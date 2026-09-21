@@ -34,6 +34,16 @@ impl EventListener for ChannelEventListener {
     }
 }
 
+/// How often the wait helpers check their condition again: every 100 ms on a local
+/// stack, which answers in milliseconds, since every wait of a test is time the
+/// suite spends. Against the deployed regtest, every half second: the helpers often
+/// sync a wallet when they check, and other runs use the same services.
+const POLL_INTERVAL: std::time::Duration = if cfg!(feature = "local-itest") {
+    std::time::Duration::from_millis(100)
+} else {
+    std::time::Duration::from_millis(500)
+};
+
 pub async fn wait_for<F, Fut, T>(mut check_fn: F, timeout_secs: u64) -> Result<T>
 where
     F: FnMut() -> Fut,
@@ -59,7 +69,7 @@ where
                         e
                     ));
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                tokio::time::sleep(POLL_INTERVAL).await;
             }
         }
     }
