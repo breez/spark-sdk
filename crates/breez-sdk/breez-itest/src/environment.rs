@@ -80,7 +80,9 @@ impl Environment {
     fn faucet_config(&self) -> FaucetConfig {
         match self {
             Environment::Deployed => FaucetConfig::default(),
-            Environment::Local(stack) => FaucetConfig::for_ssp(&stack.ssp_base_url()),
+            Environment::Local(stack) => {
+                FaucetConfig::for_local_stack(&stack.ssp_base_url(), Arc::clone(stack.fixtures()))
+            }
         }
     }
 
