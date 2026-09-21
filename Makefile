@@ -186,6 +186,12 @@ spark-itest-mysql:
 deployed-itest:
 	cargo xtask deployed-itest
 
+deployed-itest-pg:
+	USE_POSTGRES_BACKEND=true cargo xtask deployed-itest
+
+deployed-itest-mysql:
+	USE_MYSQL_BACKEND=true cargo xtask deployed-itest
+
 # Build the images a local cluster runs, skipping those already present. `make itest`
 # also builds the two that hold the state snapshot.
 itest-images:
