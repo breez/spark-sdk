@@ -5,15 +5,16 @@
 //! nodes funded on that chain), so they are captured from one cluster and
 //! restored together.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cluster::{
-    LEAVES_PER_DENOMINATION, MAX_DENOMINATION_POWER, MIN_SIGNERS, NUM_OPERATORS, POSTGRES_IMAGE,
-    POSTGRES_VERSION, SSPD_WALLET_SEED_HEX,
+    BITCOIND_IMAGE, BITCOIND_VERSION, LEAVES_PER_DENOMINATION, MAX_DENOMINATION_POWER, MIN_SIGNERS,
+    NUM_OPERATORS, POSTGRES_IMAGE, POSTGRES_VERSION, SSPD_WALLET_SEED_HEX,
 };
 use crate::{images, spark_itest_dir, workspace_root};
 
@@ -123,6 +124,7 @@ pub fn check() -> Result<()> {
     let mut required: Vec<PathBuf> = (0..NUM_OPERATORS).map(operator_dump).collect();
     required.push(sspd_dump());
     required.push(bitcoind_datadir());
+    required.push(digest_path());
     for path in required {
         if !path.exists() {
             bail!(
@@ -141,10 +143,23 @@ pub fn bootstrap_key() -> Result<String> {
     Ok(format!("{digest:x}"))
 }
 
+/// Images built from the snapshot carry its digest under this label.
+const SNAPSHOT_LABEL: &str = "spark-itest-snapshot";
+
+/// Removes the snapshot and the images built from it, which a capture replaces.
 pub fn discard() -> Result<()> {
     let dir = snapshot_dir();
     if !dir.exists() {
         return Ok(());
+    }
+    if let Ok(digest) = digest() {
+        remove_images(&digest);
+    }
+    // The manifest first, so that a discard cut short leaves no snapshot that
+    // passes the check.
+    if manifest_path().exists() {
+        std::fs::remove_file(manifest_path())
+            .with_context(|| format!("failed to remove {}", manifest_path().display()))?;
     }
     for entry in
         std::fs::read_dir(&dir).with_context(|| format!("failed to read {}", dir.display()))?
@@ -168,7 +183,39 @@ pub fn is_current() -> bool {
     check().is_ok()
 }
 
-pub fn write_manifest() -> Result<()> {
+/// Removes the images built from the snapshot with `digest`, whichever recipe
+/// Docker built them from. Docker keeps an image that a container still uses.
+fn remove_images(digest: &str) {
+    let Ok(listed) = Command::new("docker")
+        .args([
+            "image",
+            "ls",
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+            "--filter",
+        ])
+        .arg(format!("label={SNAPSHOT_LABEL}={digest}"))
+        .output()
+    else {
+        return;
+    };
+    for image in String::from_utf8_lossy(&listed.stdout).lines() {
+        let _ = Command::new("docker")
+            .args(["image", "rm", image])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Records a finished capture: its digest, then the manifest, which the check
+/// takes to mean that the capture finished.
+pub fn record_capture() -> Result<()> {
+    write_digest()?;
+    write_manifest()
+}
+
+fn write_manifest() -> Result<()> {
     std::fs::create_dir_all(snapshot_dir())?;
     let path = manifest_path();
     std::fs::write(
@@ -176,4 +223,118 @@ pub fn write_manifest() -> Result<()> {
         serde_json::to_string_pretty(&SnapshotManifest::expected()?)?,
     )
     .with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// The digest of what the capture wrote, recorded beside it. xtask and the harness
+/// derive the tags of the snapshot's images from this digest, so the images built
+/// from a copy of the snapshot, such as the one CI restores from its cache, get
+/// the same tags.
+fn digest_path() -> PathBuf {
+    snapshot_dir().join("digest")
+}
+
+/// Hashes the dumps and the chain, for [`write_digest`] to record.
+fn content_digest() -> Result<String> {
+    let mut hasher = Sha256::new();
+    let mut files: Vec<PathBuf> = (0..NUM_OPERATORS).map(operator_dump).collect();
+    files.push(sspd_dump());
+    collect_files(&bitcoind_datadir(), &mut files)?;
+    files.sort();
+    let dir = snapshot_dir();
+    for file in files {
+        hasher.update(file.strip_prefix(&dir)?.to_string_lossy().as_bytes());
+        hasher.update(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
+    }
+    Ok(hex::encode(&hasher.finalize()[..8]))
+}
+
+fn write_digest() -> Result<()> {
+    let digest = content_digest()?;
+    std::fs::write(digest_path(), &digest)
+        .with_context(|| format!("failed to write {}", digest_path().display()))
+}
+
+fn digest() -> Result<String> {
+    std::fs::read_to_string(digest_path())
+        .map(|digest| digest.trim().to_string())
+        .with_context(|| format!("failed to read {}", digest_path().display()))
+}
+
+/// The bitcoind image that holds the snapshot's chain. Copying the data into
+/// every test's container costs more than starting one that has it.
+pub const CHAIN_IMAGE: &str = "spark-itest-chain";
+
+/// The node's data stays out of the base image's volume, so it lives in the
+/// image's own layers rather than being copied into a volume at every start.
+pub fn chain_datadir() -> &'static str {
+    "/snapshot/bitcoin"
+}
+
+fn chain_dockerfile() -> String {
+    let datadir = chain_datadir();
+    format!(
+        "FROM {BITCOIND_IMAGE}:{BITCOIND_VERSION}\n\
+         COPY --chown=bitcoin:bitcoin bitcoind/ {datadir}/\n",
+    )
+}
+
+/// Builds [`CHAIN_IMAGE`] from the snapshot unless it is already there, and
+/// returns its tag.
+pub fn build_chain_image() -> Result<String> {
+    let dockerfile = chain_dockerfile();
+    let mut hasher = Sha256::new();
+    hasher.update(dockerfile.as_bytes());
+    hasher.update(digest()?.as_bytes());
+    let tag = hex::encode(&hasher.finalize()[..8]);
+    build_snapshot_image(CHAIN_IMAGE, &tag, &dockerfile)?;
+    Ok(tag)
+}
+
+fn collect_files(dir: &Path, into: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_files(&path, into)?;
+        } else {
+            into.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Builds `<image>:<tag>` from `dockerfile` with the snapshot as its context,
+/// unless that tag is already there.
+fn build_snapshot_image(image: &str, tag: &str, dockerfile: &str) -> Result<()> {
+    use std::io::Write;
+
+    let image = format!("{image}:{tag}");
+    let present = Command::new("docker")
+        .args(["image", "inspect", &image])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("running docker")?
+        .success();
+    if present {
+        return Ok(());
+    }
+
+    let mut build = Command::new("docker")
+        .args(["build", "--quiet", "-t", &image, "-f", "-", "--label"])
+        .arg(format!("{SNAPSHOT_LABEL}={}", digest()?))
+        .arg(snapshot_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .context("running docker build")?;
+    build
+        .stdin
+        .take()
+        .context("docker build's stdin")?
+        .write_all(dockerfile.as_bytes())?;
+    let status = build.wait()?;
+    if !status.success() {
+        bail!("building {image} failed with {status}");
+    }
+    Ok(())
 }

@@ -75,8 +75,7 @@ impl TestFixtures {
         let fixture_id = FixtureId::new();
         let network = ClusterNetwork::create(&fixture_id)?;
 
-        let mut bitcoind =
-            BitcoindFixture::restored(&fixture_id, &state_snapshot::bitcoind_datadir()).await?;
+        let mut bitcoind = BitcoindFixture::restored(&fixture_id).await?;
         bitcoind.adopt_restored_wallet().await?;
 
         // Create the SparkSoFixture with the docker_ref and bitcoind connection
