@@ -6,6 +6,7 @@
 //! testcontainers, which joins an existing network and leaves it in place.
 
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use rand::Rng;
@@ -14,6 +15,8 @@ use crate::fixtures::setup::FixtureId;
 
 const LABEL: &str = "spark-itest";
 const ATTEMPTS: usize = 20;
+/// How long the removal of a network waits for its containers to be removed.
+const REMOVAL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Removes the network when dropped. Drop it after the containers on it.
 pub struct ClusterNetwork {
@@ -52,11 +55,32 @@ impl ClusterNetwork {
 
 impl Drop for ClusterNetwork {
     fn drop(&mut self) {
-        // Fails while a container is still attached, and prune_abandoned removes
-        // the network later instead.
-        let _ = Command::new("docker")
-            .args(["network", "rm", &self.name])
-            .output();
+        if super::keeps_containers() {
+            return;
+        }
+        // Docker refuses to remove a network while a container is attached, and
+        // the remover takes the cluster's containers down after the test returns.
+        // So the network is removed there too, once they are gone. prune_abandoned
+        // removes one this gives up on.
+        let name = std::mem::take(&mut self.name);
+        super::remover().remove(async move {
+            let deadline = Instant::now() + REMOVAL_DEADLINE;
+            while Instant::now() < deadline {
+                let removed = tokio::process::Command::new("docker")
+                    .args(["network", "rm", &name])
+                    .output()
+                    .await
+                    .is_ok_and(|output| output.status.success());
+                if removed {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            tracing::warn!(
+                "could not remove docker network {name} within {REMOVAL_DEADLINE:?}. The \
+                 first cluster to start once it is an hour old prunes it"
+            );
+        });
     }
 }
 

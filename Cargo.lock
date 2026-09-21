@@ -7251,6 +7251,7 @@ dependencies = [
  "frost-secp256k1-tr",
  "futures",
  "hex",
+ "libc",
  "platform-utils",
  "prost",
  "rand 0.8.6",
