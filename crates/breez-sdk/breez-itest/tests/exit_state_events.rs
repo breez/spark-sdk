@@ -9,13 +9,13 @@ use breez_sdk_spark::*;
 use rstest::*;
 use tracing::info;
 
-/// Silence required before the send, so the events counted after it cannot be
-/// leftovers from funding.
-const QUIET_WINDOW_SECS: u64 = 20;
+/// How long the test listens after each sync: the SDK's own background task
+/// forwards a change, and that task can be busy with a sync.
+const REPORTING_WINDOW_SECS: u64 = 2;
 
-/// How long to keep counting after the send. Long enough to cover several
-/// 5-second background syncs, each of which wakes the exit chain downloader.
-const COUNT_WINDOW_SECS: u64 = 60;
+/// The fewest syncs counted after a send, so that a change the SDK forwards late
+/// or reports again on a later sync shows up in the count.
+const MIN_COUNTED_SYNCS: usize = 3;
 
 const FUNDING_SATS: u64 = 10_000;
 
@@ -99,20 +99,46 @@ fn amount_matching_one_leaf(values: &[u64]) -> Result<u64> {
         .ok_or_else(|| anyhow::anyhow!("wallet holds no leaves"))
 }
 
-/// Settles the wallet and proves it settled: one full sync, which also collects
-/// every outstanding exit chain, then a window that must stay silent.
-async fn quiesce(instance: &mut SdkInstance) -> Result<()> {
+/// The exit state changes one full sync reports.
+async fn exit_state_changes(instance: &mut SdkInstance) -> Result<usize> {
     instance.sdk.sync_wallet(SyncWalletRequest {}).await?;
-    clear_event_receiver(&mut instance.events).await;
+    Ok(
+        count_unilateral_exit_state_changed_events(&mut instance.events, REPORTING_WINDOW_SECS)
+            .await,
+    )
+}
 
-    let stragglers =
-        count_unilateral_exit_state_changed_events(&mut instance.events, QUIET_WINDOW_SECS).await;
-    anyhow::ensure!(
-        stragglers == 0,
-        "wallet is not quiescent: {stragglers} UnilateralExitStateChanged events \
-         arrived in the {QUIET_WINDOW_SECS}s before the send"
-    );
-    Ok(())
+/// The exit state changes the SDK reports over the syncs after a send: over
+/// [`MIN_COUNTED_SYNCS`] of them, and then until it reports none during a sync.
+async fn exit_state_changes_after_send(instance: &mut SdkInstance) -> Result<usize> {
+    let mut changes = 0;
+    for sync in 1..=MIN_COUNTED_SYNCS + QUIESCE_SYNCS {
+        let reported = exit_state_changes(instance).await?;
+        changes += reported;
+        if sync >= MIN_COUNTED_SYNCS && reported == 0 {
+            return Ok(changes);
+        }
+    }
+    anyhow::bail!(
+        "the wallet still reported exit state changes after {} syncs",
+        MIN_COUNTED_SYNCS + QUIESCE_SYNCS
+    )
+}
+
+/// Enough syncs for the wallet to finish what funding or a send left it, few
+/// enough that a wallet reporting a change every time fails the test rather than
+/// hanging it.
+const QUIESCE_SYNCS: usize = 5;
+
+/// Leaves the wallet with nothing left to report, so the changes counted after a
+/// send cannot be leftovers from funding.
+async fn quiesce(instance: &mut SdkInstance) -> Result<()> {
+    for _ in 0..QUIESCE_SYNCS {
+        if exit_state_changes(instance).await? == 0 {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("the wallet still reported exit state changes after {QUIESCE_SYNCS} syncs")
 }
 
 async fn send_sats(alice: &SdkInstance, destination: &str, amount_sats: u64) -> Result<Payment> {
@@ -174,8 +200,7 @@ async fn test_exit_state_events_for_a_send_that_swaps(
     let payment = send_sats(&alice, &spark_address(&bob).await?, amount).await?;
     info!("Alice send status: {:?}", payment.status);
 
-    let events =
-        count_unilateral_exit_state_changed_events(&mut alice.events, COUNT_WINDOW_SECS).await;
+    let events = exit_state_changes_after_send(&mut alice).await?;
 
     let after = leaves(&alice.sdk).await?;
     let minted = minted(&before, &after);
@@ -220,8 +245,7 @@ async fn test_exit_state_events_for_a_send_without_a_swap(
     let payment = send_sats(&alice, &spark_address(&bob).await?, amount).await?;
     info!("Alice send status: {:?}", payment.status);
 
-    let events =
-        count_unilateral_exit_state_changed_events(&mut alice.events, COUNT_WINDOW_SECS).await;
+    let events = exit_state_changes_after_send(&mut alice).await?;
 
     let after = leaves(&alice.sdk).await?;
     let minted = minted(&before, &after);
