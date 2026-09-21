@@ -594,7 +594,7 @@ jobs:
           REPO: ${{ github.repository }}
           LANGS_DIR: crates/breez-sdk/bindings/examples/cli/langs/
           MAX_FIX_ATTEMPTS: 3
-          IGNORED_CHECKS: '^(Integration test|Breez integration tests|Rust CLI binding tests|WASM binding tests)'
+          IGNORED_CHECKS: '^(Integration test|Deployed regtest tests|Breez integration tests|Rust CLI binding tests|WASM binding tests)'
           FIX_PROMPT: |
             The CI checks whose failed-step logs are in ci-logs/ fail on this
             PR but not on its base commit, so the language CLI changes under

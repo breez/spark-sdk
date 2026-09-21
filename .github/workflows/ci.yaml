@@ -379,6 +379,61 @@ jobs:
       - name: Run Tests
         run: make ${{ matrix.backend.target }} SHARD=${{ matrix.shard }}
 
+  deployed-itest:
+    name: Deployed regtest tests (in-memory)
+    runs-on: ubuntu-latest
+    # The deployed regtest's faucet takes credentials a pull request from a fork
+    # gets no copy of.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
+    env:
+      FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
+      FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: itest
+          rust-cache-save: 'false'
+
+      # Reaches the deployed regtest, so it needs neither a cluster's images nor
+      # the state snapshot they start from.
+      - name: Run Tests
+        run: make deployed-itest
+
+  deployed-itest-sql:
+    name: Deployed regtest tests (${{ matrix.backend.name }})
+    runs-on: ubuntu-latest
+    needs: storage-changes
+    # Runs when itest-sql does, for the same reason.
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork)
+      && needs.storage-changes.outputs.run-sql == 'true'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - { name: postgres, target: deployed-itest-pg }
+          - { name: mysql,    target: deployed-itest-mysql }
+    env:
+      FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
+      FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: itest
+          rust-cache-save: 'false'
+
+      - name: Run Tests
+        run: make ${{ matrix.backend.target }}
+
   compat-itest:
     name: Signer compatibility tests
     runs-on: ubuntu-latest
