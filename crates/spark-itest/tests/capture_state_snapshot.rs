@@ -117,7 +117,7 @@ async fn capture() -> Result<()> {
         .stop_and_archive(&state_snapshot::bitcoind_datadir())
         .await?;
 
-    state_snapshot::write_manifest()?;
+    state_snapshot::record_capture()?;
     info!(
         "State snapshot written to {}",
         state_snapshot::snapshot_dir().display()

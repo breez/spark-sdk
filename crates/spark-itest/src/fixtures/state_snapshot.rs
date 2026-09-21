@@ -8,7 +8,8 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::{GenericImage, ImageExt};
 
 pub use spark_itest_images::snapshot::{
-    MOUNT_PATH, bitcoind_datadir, check, discard, is_current, snapshot_dir, write_manifest,
+    MOUNT_PATH, bitcoind_datadir, chain_datadir, check, discard, is_current, record_capture,
+    snapshot_dir,
 };
 
 pub fn mount() -> Mount {
@@ -109,6 +110,20 @@ pub async fn restore_database(network: &str, host: &str, name: &str) -> Result<(
     )
     .await
     .with_context(|| format!("restoring {name}"))
+}
+
+/// The bitcoind image that holds the snapshot's chain, built on first use.
+pub async fn chain_image() -> Result<(String, String)> {
+    static IMAGE: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    let tag = IMAGE
+        .get_or_try_init(|| async {
+            tokio::task::spawn_blocking(spark_itest_images::snapshot::build_chain_image).await?
+        })
+        .await?;
+    Ok((
+        spark_itest_images::snapshot::CHAIN_IMAGE.to_string(),
+        tag.clone(),
+    ))
 }
 
 /// A container of its own rather than an exec in the database's container:
