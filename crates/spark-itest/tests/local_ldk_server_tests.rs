@@ -17,6 +17,7 @@ use spark::tree::{InMemoryTreeStore, SynchronousTreeService, TreeNodeId, TreeSer
 use spark::utils::leaf_key_tweak::with_node_id_keys;
 use spark_itest::fixtures::bitcoind::BitcoindFixture;
 use spark_itest::fixtures::ldk_server::LdkServerFixture;
+use spark_itest::fixtures::setup::TestFixtures;
 use spark_itest::helpers::{deposit_with_amount, refund_timelock};
 use spark_itest::lightning_stack::LightningStack;
 use spark_wallet::{ServiceProviderConfig, SparkWalletConfig};
@@ -32,8 +33,11 @@ const CHANNEL_CONFIRMATIONS: u64 = 6;
 
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Well inside the receive worker's 60 second backup timer, so a daemon that
-/// misses the operators' event for an applied handover most likely fails it.
+/// The daemon's own default for its receive worker's backup interval.
+const DAEMON_BACKUP_INTERVAL_SECS: u64 = 60;
+
+/// Well inside [`DAEMON_BACKUP_INTERVAL_SECS`], so the test most likely fails when
+/// the daemon misses the operators' event for an applied handover.
 const EVENT_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const POLL: Duration = Duration::from_millis(100);
@@ -445,7 +449,10 @@ async fn send_over_real_channel() -> Result<()> {
 #[tokio::test]
 #[test_log::test]
 async fn receive_over_real_channel() -> Result<()> {
-    let stack = LightningStack::start().await?;
+    let stack = LightningStack::start_on(
+        TestFixtures::builder().with_receive_backup_interval_secs(DAEMON_BACKUP_INTERVAL_SECS),
+    )
+    .await?;
     setup_channel(&stack).await?;
 
     let alice_identity =

@@ -57,6 +57,9 @@ pub struct LdkSettings {
     pub cert_pem: Vec<u8>,
     /// Unset, the daemon refuses to issue an invoice that carries a Spark address.
     pub invoice_signing_key_hex: Option<String>,
+    /// How many seconds the daemon's receive worker goes without a wakeup before it
+    /// checks the pending receives anyway.
+    pub receive_backup_interval_secs: u64,
 }
 
 pub struct SspdFixture {
@@ -72,10 +75,10 @@ pub struct SspdFixture {
 }
 
 impl Drop for SspdFixture {
-    // A failing test shows the daemon's latest stdout, which is only logged as it
-    // runs with SPARK_ITEST_VERBOSE.
+    // A failing test shows the daemon's latest stdout, which the fixture logs as
+    // the daemon writes it only with SPARK_ITEST_VERBOSE.
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        if std::thread::panicking() && std::env::var_os("SPARK_ITEST_VERBOSE").is_none() {
             for line in self.recent_log.take() {
                 info!("{line}");
             }
@@ -187,6 +190,11 @@ impl SspdFixture {
                 ldk.internal_url.clone(),
                 "--ldk-server-cert-path".to_string(),
                 "/config/ldk-server.crt".to_string(),
+                "--receive-backup-interval-seconds".to_string(),
+                ldk.receive_backup_interval_secs.to_string(),
+                // The receive worker says when it checks, which a test can wait for.
+                "--log-level".to_string(),
+                "info,sspd_lib::lightning::receive=debug".to_string(),
             ]);
             image = image.with_env_var("SSPD_LDK_SERVER_API_KEY", ldk.api_key.clone());
             if let Some(key) = &ldk.invoice_signing_key_hex {
@@ -286,6 +294,24 @@ impl SspdFixture {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         anyhow::bail!("sspd onchain balance stuck at {last} sats, wanted {min_sats}")
+    }
+
+    /// Waits until the daemon writes `count` more lines that contain `pattern`.
+    pub async fn wait_for_log(&self, pattern: &str, count: usize, timeout: Duration) -> Result<()> {
+        let start = self.recent_log.pushed();
+        let deadline = Instant::now() + timeout;
+        loop {
+            let written = self.recent_log.matches_since(start, pattern);
+            if written >= count {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "sspd wrote {written} of the {count} expected lines containing {pattern:?} in \
+                 {timeout:?}",
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     pub async fn pool_leaf_counts(&self) -> Result<HashMap<u64, u32>> {

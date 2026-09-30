@@ -10,7 +10,7 @@ use spark_wallet::{
 use sspd_lib::lightning::ldk::LdkServerNode;
 use sspd_lib::wakeup::Wakeup;
 
-use crate::fixtures::setup::{TestFixtures, create_test_signer_alice};
+use crate::fixtures::setup::{ClusterBuilder, TestFixtures, create_test_signer_alice};
 use crate::fixtures::sspd::{SspdFixture, internal_api};
 
 const POOL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -27,10 +27,13 @@ pub struct LightningStack {
 
 impl LightningStack {
     pub async fn start() -> Result<Self> {
-        let fixtures = TestFixtures::builder()
-            .with_lightning(&["ssp", "cp"])
-            .build()
-            .await?;
+        Self::start_on(TestFixtures::builder()).await
+    }
+
+    /// A stack on the cluster `builder` describes, with the stack's lightning
+    /// nodes added.
+    pub async fn start_on(builder: ClusterBuilder) -> Result<Self> {
+        let fixtures = builder.with_lightning(&["ssp", "cp"]).build().await?;
         let ssp_ldk = fixtures.lightning("ssp");
         let cp_ldk = fixtures.lightning("cp");
 

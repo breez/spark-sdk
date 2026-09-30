@@ -38,7 +38,12 @@ pub struct TestFixtures {
 pub struct ClusterBuilder {
     sspd: bool,
     lightning: Vec<&'static str>,
+    receive_backup_interval_secs: Option<u64>,
 }
+
+/// The daemon's own default is a minute, so a test that waits for the receive
+/// worker's own check would wait that long for it.
+const RECEIVE_BACKUP_INTERVAL_SECS: u64 = 1;
 
 impl ClusterBuilder {
     /// Runs the daemon the wallets pay through.
@@ -51,6 +56,18 @@ impl ClusterBuilder {
     pub fn with_lightning(mut self, names: &[&'static str]) -> Self {
         self.lightning = names.to_vec();
         self.sspd = true;
+        self
+    }
+
+    /// How many seconds the daemon's receive worker goes without a wakeup before it
+    /// checks the pending receives anyway. One unless set. Only a daemon with a
+    /// lightning node runs that worker, and with zero it would check without pause.
+    pub fn with_receive_backup_interval_secs(mut self, secs: u64) -> Self {
+        assert!(
+            secs > 0,
+            "the daemon's receive worker needs a pause of a second at least"
+        );
+        self.receive_backup_interval_secs = Some(secs);
         self
     }
 
@@ -120,12 +137,14 @@ async fn start_sspd(
     database: &DatabaseFixture,
     spark_so: &SparkSoFixture,
     lightning: Option<&(&'static str, LdkServerFixture)>,
+    receive_backup_interval_secs: u64,
 ) -> Result<SspdFixture> {
     let ldk = lightning.map(|(_, node)| LdkSettings {
         internal_url: format!("{}:{GRPC_PORT}", node.container_name),
         api_key: node.api_key.clone(),
         cert_pem: node.cert_pem.clone(),
         invoice_signing_key_hex: node.node_secret_key_hex(),
+        receive_backup_interval_secs,
     });
     SspdFixture::start(
         fixture_id,
@@ -179,6 +198,9 @@ impl TestFixtures {
                         &database,
                         &spark_so,
                         lightning.first(),
+                        builder
+                            .receive_backup_interval_secs
+                            .unwrap_or(RECEIVE_BACKUP_INTERVAL_SECS),
                     )
                     .await?,
                 ),
