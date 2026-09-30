@@ -468,6 +468,41 @@ pub async fn wait_for_claimed_event(
     }
 }
 
+/// Syncs until the wallet reports `payment_id` with `status`. On a timeout, the
+/// helper reports the status the wallet gave last, which tells a payment stuck
+/// short of `status` from one the wallet never listed.
+pub async fn wait_for_payment_status(
+    sdk: &BreezSdk,
+    payment_id: &str,
+    status: PaymentStatus,
+    timeout_secs: u64,
+) -> Result<Payment> {
+    let id = payment_id.to_string();
+    wait_for(
+        || {
+            let sdk = sdk.clone();
+            let id = id.clone();
+            async move {
+                sdk.sync_wallet(SyncWalletRequest {}).await?;
+                let payment = sdk
+                    .get_payment(GetPaymentRequest {
+                        payment_id: id.clone(),
+                    })
+                    .await?
+                    .payment;
+                anyhow::ensure!(
+                    payment.status == status,
+                    "payment {id} is {:?}, not {status:?}",
+                    payment.status
+                );
+                Ok(payment)
+            }
+        },
+        timeout_secs,
+    )
+    .await
+}
+
 /// Wait for a payment to succeed by listening to SDK events
 ///
 /// # Arguments
