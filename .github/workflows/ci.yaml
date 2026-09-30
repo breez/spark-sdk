@@ -402,8 +402,8 @@ jobs:
         with:
           snapshot-key: ${{ secrets.ITEST_SNAPSHOT_KEY }}
 
-      # `make compat-itest` builds the daemon's image when it is missing, for
-      # rebuilding a stale snapshot, so it is loaded here rather than built.
+      # `make compat-itest` prepares every image a snapshot capture needs, the
+      # daemon's included, so the job loads them here rather than building them.
       - name: Load the itest images
         uses: ./.github/actions/itest-images
         with:

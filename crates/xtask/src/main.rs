@@ -1383,10 +1383,25 @@ fn capture_itest_state_cmd() -> Result<()> {
     capture_itest_state(&sh)
 }
 
+/// Captures a new snapshot only when the one on disk is stale or missing. The
+/// readiness test also starts a container and builds two images, so a failure
+/// there does not show that the snapshot is wrong.
 fn ensure_itest_state(sh: &Shell) -> Result<()> {
+    if itest_snapshot::check().is_err() {
+        capture_itest_state(sh)?;
+        return state_snapshot_is_ready(sh);
+    }
+    state_snapshot_is_ready(sh).context(
+        "the state snapshot failed its readiness test. If Docker failed, run again. If the \
+         snapshot is wrong, bump BOOTSTRAP_EPOCH in crates/spark-itest-images/src/snapshot.rs \
+         and run again: xtask then captures a new snapshot, and CI replaces its cached copy",
+    )
+}
+
+fn state_snapshot_is_ready(sh: &Shell) -> Result<()> {
     cmd!(
         sh,
-        "cargo test -p spark-itest --test capture_state_snapshot ensure_state_snapshot -- --ignored --nocapture"
+        "cargo test -p spark-itest --test capture_state_snapshot state_snapshot_is_ready -- --ignored --nocapture"
     )
     .run()?;
     Ok(())
@@ -1405,7 +1420,7 @@ fn capture_itest_state(sh: &Shell) -> Result<()> {
 
 fn compat_itest_cmd() -> Result<()> {
     // Some tests swap leaves with the daemon, and `ensure_itest_state` runs it
-    // to rebuild a stale snapshot.
+    // to capture a new snapshot when the current one is stale.
     let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
     ensure_itest_state(&sh)?;
 
