@@ -30,10 +30,17 @@ const BOOTSTRAP_EPOCH: u32 = 5;
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotManifest {
     pub bootstrap_epoch: u32,
-    pub operator_version: String,
+    /// The operator image the snapshot was captured against, which covers the
+    /// pinned commit, the operator's configuration and its entrypoint. The
+    /// captured databases depend on these three and on the migrations image.
+    pub operator_image: String,
+    /// The image that migrated the operators' databases.
+    pub migrations_image: String,
     pub num_operators: usize,
     pub min_signers: usize,
     pub postgres_image: String,
+    /// The node that wrote the chain the snapshot ships.
+    pub bitcoind_image: String,
     pub sspd_migrations: String,
     pub pool_leaves_per_denomination: u32,
     pub pool_max_denomination_power: u32,
@@ -44,27 +51,18 @@ impl SnapshotManifest {
     pub fn expected() -> Result<Self> {
         Ok(Self {
             bootstrap_epoch: BOOTSTRAP_EPOCH,
-            operator_version: pinned_operator_version()?,
+            operator_image: images::tag(images::SPARK_SO)?,
+            migrations_image: images::tag(images::MIGRATIONS)?,
             num_operators: NUM_OPERATORS,
             min_signers: MIN_SIGNERS,
             postgres_image: format!("{POSTGRES_IMAGE}:{POSTGRES_VERSION}"),
+            bitcoind_image: format!("{BITCOIND_IMAGE}:{BITCOIND_VERSION}"),
             sspd_migrations: sspd_migrations_digest()?,
             pool_leaves_per_denomination: LEAVES_PER_DENOMINATION,
             pool_max_denomination_power: MAX_DENOMINATION_POWER,
             sspd_wallet_seed: SSPD_WALLET_SEED_HEX.to_string(),
         })
     }
-}
-
-fn pinned_operator_version() -> Result<String> {
-    let dockerfile = images::docker_dir().join("spark-so-private.dockerfile");
-    let contents = std::fs::read_to_string(&dockerfile)
-        .with_context(|| format!("failed to read {}", dockerfile.display()))?;
-    contents
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("ARG VERSION="))
-        .map(str::to_string)
-        .with_context(|| format!("no `ARG VERSION=` in {}", dockerfile.display()))
 }
 
 fn sspd_migrations_digest() -> Result<String> {
