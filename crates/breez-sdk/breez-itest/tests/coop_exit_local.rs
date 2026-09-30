@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use bitcoin::{Address, Txid};
-use breez_sdk_itest::{Environment, env, wait_for_balance};
+use breez_sdk_itest::{Environment, POLL, env, wait_for_balance};
 use breez_sdk_spark::{
     GetInfoRequest, GetPaymentRequest, PaymentMethod, PaymentRequest, PaymentStatus, PaymentType,
     PrepareSendPaymentRequest, ReceivePaymentMethod, ReceivePaymentRequest, SendPaymentRequest,
@@ -196,7 +196,7 @@ async fn test_coop_exit_withdraw_local(#[future] env: Result<Environment>) -> Re
         if Instant::now() >= deadline {
             anyhow::bail!("coop exit did not broadcast + claim within 300s");
         }
-        sleep(Duration::from_secs(3)).await;
+        sleep(POLL).await;
     };
     info!("coop exit complete: tx {coop_exit_txid}, SSP claimed the user's leaves");
 

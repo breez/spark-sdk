@@ -26,7 +26,7 @@ use bitcoin::{
     consensus::encode::deserialize,
 };
 use breez_sdk_itest::{
-    LocalSdk, SignerBackend, build_local_sdk, rebuild_on_empty_storage, wait_for_balance,
+    LocalSdk, POLL, SignerBackend, build_local_sdk, rebuild_on_empty_storage, wait_for_balance,
 };
 use breez_sdk_spark::signer::{CpfpSigner, single_key_cpfp_signer};
 use breez_sdk_spark::{
@@ -4791,7 +4791,8 @@ async fn get_info(sdk: &LocalSdk) -> Result<GetInfoResponse> {
 
 async fn wait_for_recoverable_funds_event(sdk: &mut LocalSdk, total: u64) -> Result<()> {
     let mut reported = Vec::new();
-    for _ in 0..30 {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while Instant::now() < deadline {
         sdk.sdk.sync_wallet(SyncWalletRequest {}).await?;
         while let Ok(event) = sdk.events.try_recv() {
             if let SdkEvent::RecoverableFunds {
@@ -4804,7 +4805,7 @@ async fn wait_for_recoverable_funds_event(sdk: &mut LocalSdk, total: u64) -> Res
                 reported.push(recoverable_funds_sats);
             }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(POLL).await;
     }
     anyhow::bail!("no RecoverableFunds event reported {total} sats, only {reported:?}")
 }
@@ -4872,13 +4873,14 @@ async fn wait_for_verdict(
     expected: impl Fn(&RecoveryVerdict) -> bool,
 ) -> Result<()> {
     let mut last = None;
-    for _ in 0..10 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
         let verdict = check(sdk, recovery.clone()).await?;
         if expected(&verdict) {
             return Ok(());
         }
         last = Some(verdict);
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(POLL).await;
     }
     anyhow::bail!("the verdict stayed {last:?}")
 }
@@ -4887,7 +4889,8 @@ async fn wait_for_verdict(
 /// a chain read fails, the SDK still quotes a recovered leaf.
 async fn wait_for_empty_quote(sdk: &LocalSdk, destination: &Address) -> Result<()> {
     let mut last = None;
-    for _ in 0..10 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
         let quote = prepare_recovery(
             sdk,
             destination,
@@ -4899,7 +4902,7 @@ async fn wait_for_empty_quote(sdk: &LocalSdk, destination: &Address) -> Result<(
             return Ok(());
         }
         last = Some((quote.leaves, quote.skipped));
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(POLL).await;
     }
     anyhow::bail!("the quote kept its leaves: {last:?}")
 }
@@ -4938,7 +4941,8 @@ async fn wait_for_mempool_spend(sdk: &LocalSdk, outpoint: OutPoint) -> Result<()
         "txid": outpoint.txid.to_string(),
         "vout": outpoint.vout,
     }]);
-    for _ in 0..600 {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while Instant::now() < deadline {
         let spends: Vec<serde_json::Value> = sdk
             .fixtures
             .bitcoind
@@ -4950,7 +4954,7 @@ async fn wait_for_mempool_spend(sdk: &LocalSdk, outpoint: OutPoint) -> Result<()
         {
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(POLL).await;
     }
     anyhow::bail!("no transaction in the mempool spends {outpoint}")
 }
@@ -5028,7 +5032,7 @@ async fn renewed(sdk: &LocalSdk, before: usize) -> Result<bool> {
             return Ok(true);
         }
         sdk.sdk.sync_wallet(SyncWalletRequest {}).await?;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(POLL).await;
     }
     Ok(false)
 }
