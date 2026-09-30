@@ -29,7 +29,24 @@ pub fn reference(image: &str) -> Result<String> {
     Ok(format!("{image}:{}", tag(image)?))
 }
 
+/// The tag of `image`: a hash of what it is built from. The process hashes each
+/// image's inputs once, since hashing them means walking the workspace and
+/// running cargo, and the inputs do not change while it runs.
 pub fn tag(image: &str) -> Result<String> {
+    static TAGS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+        std::sync::Mutex::new(None);
+
+    let mut tags = TAGS.lock().expect("the image tags");
+    let tags = tags.get_or_insert_with(std::collections::HashMap::new);
+    if let Some(tag) = tags.get(image) {
+        return Ok(tag.clone());
+    }
+    let tag = hash_inputs(image)?;
+    tags.insert(image.to_string(), tag.clone());
+    Ok(tag)
+}
+
+fn hash_inputs(image: &str) -> Result<String> {
     let docker = docker_dir();
     let mut inputs = match image {
         SPARK_SO => vec![
