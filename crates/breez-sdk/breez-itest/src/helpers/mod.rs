@@ -44,6 +44,14 @@ const POLL_INTERVAL: std::time::Duration = if cfg!(feature = "local-itest") {
     std::time::Duration::from_millis(500)
 };
 
+/// How often a test's own loop looks again, longer than [`POLL_INTERVAL`] since such
+/// a loop usually syncs a wallet or reads the chain each time it looks.
+pub const POLL: std::time::Duration = if cfg!(feature = "local-itest") {
+    std::time::Duration::from_millis(250)
+} else {
+    std::time::Duration::from_secs(1)
+};
+
 pub async fn wait_for<F, Fut, T>(mut check_fn: F, timeout_secs: u64) -> Result<T>
 where
     F: FnMut() -> Fut,

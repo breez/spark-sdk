@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bitcoin::{Address, Amount};
-use breez_sdk_itest::{SignerBackend, build_local_sdk_with_config, wait_for_balance};
+use breez_sdk_itest::{POLL, SignerBackend, build_local_sdk_with_config, wait_for_balance};
 use breez_sdk_spark::{
     ClaimDepositOutcome, ClaimDepositRequest, GetInfoRequest, InstantClaimStatus,
     ListUnclaimedDepositsRequest, MaxFee, MaxOnchainFee, ReceivePaymentMethod,
@@ -132,7 +132,7 @@ async fn test_instant_static_deposit_claim_local() -> Result<()> {
                     anyhow::bail!("instant claim never became claimable within 90s: {e}");
                 }
                 info!("instant claim not ready yet, retrying: {e}");
-                sleep(Duration::from_secs(2)).await;
+                sleep(POLL).await;
             }
             Err(e) => return Err(anyhow::anyhow!("instant claim failed (terminal): {e}")),
         }
@@ -206,7 +206,7 @@ async fn test_instant_static_deposit_claim_local() -> Result<()> {
             );
         }
         info!("deferred CLAIM not complete yet, retrying");
-        sleep(Duration::from_secs(3)).await;
+        sleep(POLL).await;
     };
     info!("Deferred CLAIM co-signed + broadcast the deposit-spend: {spend_txid}");
 
