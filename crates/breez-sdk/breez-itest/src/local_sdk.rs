@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use crate::chain_service::LocalBitcoindChainService;
+use crate::environment::Needs;
 use crate::fixtures::lnurl::LnurlFixture;
 use crate::helpers::regtest::SignerBackend;
 use crate::{FaucetConfig, SdkInstance};
@@ -372,13 +373,14 @@ impl LocalStack {
         }
     }
 
-    /// Starts operators, an sspd and a bitcoind, and stocks the SSP's pool.
-    pub async fn start() -> Result<Self> {
-        let fixtures = TestFixtures::builder()
-            .with_lightning(&["ssp"])
-            .build()
-            .await?;
-        let fixtures = Arc::new(fixtures);
+    /// Starts operators, an sspd and a bitcoind from the state snapshot, which
+    /// holds the SSP's pool, and runs what `needs` names besides.
+    pub async fn start(needs: &[Needs]) -> Result<Self> {
+        let mut builder = TestFixtures::builder().with_sspd();
+        if needs.contains(&Needs::Lightning) {
+            builder = builder.with_lightning(&["ssp"]);
+        }
+        let fixtures = Arc::new(builder.build().await?);
 
         let ssp_base_url = fixtures.sspd().base_url.clone();
 
