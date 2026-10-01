@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use std::str::FromStr;
 
 use anyhow::Result;
-use bitcoin::{Address, Txid};
+use bitcoin::consensus::encode::deserialize_hex;
+use bitcoin::{Address, OutPoint, Transaction, Txid};
 use breez_sdk_spark::{
     BitcoinChainService, ChainServiceError, Outspend, RecommendedFees, TxStatus, Utxo,
 };
@@ -98,6 +99,23 @@ impl LocalBitcoindChainService {
             ..Self::new(bitcoind)
         }
     }
+
+    /// The status of a transaction that the block `block_hash` contains.
+    async fn confirmed_in(&self, block_hash: &str) -> Result<TxStatus, ChainServiceError> {
+        let header: Value = self
+            .bitcoind
+            .rpc("getblockheader", &[json!(block_hash)])
+            .await
+            .map_err(to_chain_err)?;
+        Ok(TxStatus {
+            confirmed: true,
+            block_height: header
+                .get("height")
+                .and_then(Value::as_u64)
+                .and_then(|h| u32::try_from(h).ok()),
+            block_time: header.get("time").and_then(Value::as_u64),
+        })
+    }
 }
 
 fn to_chain_err<E: std::fmt::Display>(e: E) -> ChainServiceError {
@@ -125,19 +143,7 @@ impl BitcoinChainService for LocalBitcoindChainService {
                 block_time: None,
             });
         };
-        let header: Value = self
-            .bitcoind
-            .rpc("getblockheader", &[json!(block_hash)])
-            .await
-            .map_err(to_chain_err)?;
-        Ok(TxStatus {
-            confirmed: true,
-            block_height: header
-                .get("height")
-                .and_then(Value::as_u64)
-                .and_then(|h| u32::try_from(h).ok()),
-            block_time: result.get("blocktime").and_then(Value::as_u64),
-        })
+        self.confirmed_in(block_hash).await
     }
 
     async fn tip_height(&self) -> Result<u32, ChainServiceError> {
@@ -234,24 +240,53 @@ impl BitcoinChainService for LocalBitcoindChainService {
     }
 
     async fn get_outspend(&self, txid: String, vout: u32) -> Result<Outspend, ChainServiceError> {
-        let parsed = Txid::from_str(&txid).map_err(to_chain_err)?;
-        let target_txid = parsed.to_string();
-
-        // bitcoind has no direct outspend RPC: scan mempool then blocks for a
-        // transaction whose inputs consume (target_txid:vout).
-        if let Some(spend) = find_spender_in_mempool(&self.bitcoind, &target_txid, vout)
+        let outpoint = OutPoint::new(Txid::from_str(&txid).map_err(to_chain_err)?, vout);
+        // bitcoind runs with `-txospenderindex`, so it names a confirmed spender as
+        // well as one in its mempool.
+        let found: Vec<Value> = self
+            .bitcoind
+            .rpc(
+                "gettxspendingprevout",
+                &[
+                    json!([{ "txid": outpoint.txid.to_string(), "vout": vout }]),
+                    json!({ "mempool_only": false, "return_spending_tx": true }),
+                ],
+            )
             .await
-            .map_err(to_chain_err)?
-        {
-            return Ok(spend);
-        }
-        if let Some(spend) = find_spender_in_blocks(&self.bitcoind, &target_txid, vout)
-            .await
-            .map_err(to_chain_err)?
-        {
-            return Ok(spend);
-        }
-        Ok(Outspend::Unspent)
+            .map_err(to_chain_err)?;
+        let Some(found) = found.first() else {
+            return Err(ChainServiceError::Generic(
+                "bitcoind answered no gettxspendingprevout entry".to_string(),
+            ));
+        };
+        let Some(spender_hex) = found.get("spendingtx").and_then(Value::as_str) else {
+            return Ok(Outspend::Unspent);
+        };
+        let spender: Transaction = deserialize_hex(spender_hex).map_err(to_chain_err)?;
+        let vin = spender
+            .input
+            .iter()
+            .position(|input| input.previous_output == outpoint)
+            .and_then(|vin| u32::try_from(vin).ok())
+            .ok_or_else(|| {
+                ChainServiceError::Generic(format!(
+                    "bitcoind named {} as the spender of {outpoint}, which it does not spend",
+                    spender.compute_txid()
+                ))
+            })?;
+        let status = match found.get("blockhash").and_then(Value::as_str) {
+            Some(block_hash) => self.confirmed_in(block_hash).await?,
+            None => TxStatus {
+                confirmed: false,
+                block_height: None,
+                block_time: None,
+            },
+        };
+        Ok(Outspend::Spent {
+            txid: spender.compute_txid().to_string(),
+            vin,
+            status,
+        })
     }
 
     async fn broadcast_transaction(&self, tx: String) -> Result<(), ChainServiceError> {
@@ -386,94 +421,6 @@ async fn mempool_view(bitcoind: &BitcoindRpc, script_hex: &str) -> Result<Mempoo
         }
     }
     Ok(view)
-}
-
-async fn find_spender_in_mempool(
-    bitcoind: &BitcoindRpc,
-    target_txid: &str,
-    vout: u32,
-) -> Result<Option<Outspend>> {
-    let mempool: Vec<String> = bitcoind.rpc("getrawmempool", &[]).await?;
-    for entry in mempool {
-        let tx: Value = bitcoind
-            .rpc("getrawtransaction", &[json!(entry), json!(true)])
-            .await?;
-        if let Some(vin) = match_input(&tx, target_txid, vout) {
-            let spender_txid = tx
-                .get("txid")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("mempool spender missing txid"))?
-                .to_string();
-            return Ok(Some(Outspend::Spent {
-                txid: spender_txid,
-                vin,
-                status: TxStatus {
-                    confirmed: false,
-                    block_height: None,
-                    block_time: None,
-                },
-            }));
-        }
-    }
-    Ok(None)
-}
-
-async fn find_spender_in_blocks(
-    bitcoind: &BitcoindRpc,
-    target_txid: &str,
-    vout: u32,
-) -> Result<Option<Outspend>> {
-    let tip_info: Value = bitcoind.rpc("getblockchaininfo", &[]).await?;
-    let tip_height = tip_info
-        .get("blocks")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| anyhow::anyhow!("missing blocks in getblockchaininfo"))?;
-
-    for height in (0..=tip_height).rev() {
-        let block_hash: String = bitcoind.rpc("getblockhash", &[json!(height)]).await?;
-        let block: Value = bitcoind
-            .rpc("getblock", &[json!(block_hash), json!(2)])
-            .await?;
-        let Some(txs) = block.get("tx").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        let block_time = block.get("time").and_then(|v| v.as_u64());
-        for tx in txs {
-            if let Some(vin) = match_input(tx, target_txid, vout) {
-                let spender_txid = tx
-                    .get("txid")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("block spender missing txid"))?
-                    .to_string();
-                return Ok(Some(Outspend::Spent {
-                    txid: spender_txid,
-                    vin,
-                    status: TxStatus {
-                        confirmed: true,
-                        block_height: u32::try_from(height).ok(),
-                        block_time,
-                    },
-                }));
-            }
-        }
-    }
-    Ok(None)
-}
-
-fn match_input(tx: &Value, target_txid: &str, vout: u32) -> Option<u32> {
-    let inputs = tx.get("vin")?.as_array()?;
-    for (idx, input) in inputs.iter().enumerate() {
-        let Some(in_txid) = input.get("txid").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(in_vout) = input.get("vout").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        if in_txid == target_txid && u32::try_from(in_vout).ok() == Some(vout) {
-            return u32::try_from(idx).ok();
-        }
-    }
-    None
 }
 
 /// A chain service that stops serving raw transactions while switched off, as
