@@ -7,9 +7,9 @@ knobs:
     # run at once. Tests restore their keyshares from the state snapshot, so this
     # only bounds the cost of a replenishment round after a pool drains.
     spark.so.dkg.batch_size: 300
-    # Cancels expired transfers every 5s rather than every minute, for tests that
-    # wait on an expiry.
-    spark.so.task.cancel_expired_transfers.interval_seconds: 5
+    # Cancels expired transfers every second rather than every minute, for tests
+    # that wait on an expiry.
+    spark.so.task.cancel_expired_transfers.interval_seconds: 1
     # The operator refuses to reserve an instant (0-conf) static deposit on a
     # network this knob does not enable.
     "spark.so.enable_instant_static_deposit@REGTEST": 1

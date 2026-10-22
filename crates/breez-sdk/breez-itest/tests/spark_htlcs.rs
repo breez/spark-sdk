@@ -340,8 +340,8 @@ async fn test_03_reconcile_stale_pending_payment(#[future] env: Result<Environme
 
     // Step 1: Alice sends a Spark HTLC with a 30-second expiry. The expiry only
     // needs to outlast steps 2-3 below, so the HTLC is still Pending when the
-    // offset advances past it. The operators then mark it Returned ~60s after
-    // expiry, so the reconcile event lands late (see the generous wait below).
+    // offset advances past it. The operators then return it, and Alice's SDK
+    // reconciles it in its first sync after the payment is one sync interval old.
     let (_, payment_hash) = generate_preimage_hash_pair();
 
     let bob_spark_address = bob
