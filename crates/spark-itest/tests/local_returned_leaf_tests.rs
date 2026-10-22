@@ -28,7 +28,7 @@ async fn send_htlc_and_let_it_expire(from: &SparkWallet, to: &SparkWallet) -> Re
         balance,
         &to.get_spark_address()?,
         &payment_hash,
-        Duration::from_secs(30),
+        Duration::from_secs(10),
         None,
     )
     .await?;
