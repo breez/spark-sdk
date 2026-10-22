@@ -1364,6 +1364,7 @@ const SNAPSHOT_SUITE: &str = "capture_state_snapshot";
 /// crates the two packages share once.
 fn itest_cargo<'a>(sh: &'a Shell, tests: &[&str]) -> xshell::Cmd<'a> {
     let mut args = vec!["test"];
+    args.extend(["--profile", "itest"]);
     args.extend(["-p", SPARK_ITEST, "-p", BREEZ_ITEST]);
     args.extend(["--features", "breez-sdk-itest/local-itest"]);
     for test in tests {
