@@ -63,11 +63,18 @@ pub fn tag(image: &str) -> Result<String> {
     };
     inputs.sort();
 
+    // Relative paths, so checkouts of the same tree in different folders compute
+    // the same tags.
+    let root = workspace_root().canonicalize()?;
     let mut hasher = Sha256::new();
     for path in inputs {
         let contents = std::fs::read(&path)
             .with_context(|| format!("reading {} to tag {image}", path.display()))?;
-        hasher.update(path.to_string_lossy().as_bytes());
+        let path = path.canonicalize()?;
+        let relative = path
+            .strip_prefix(&root)
+            .with_context(|| format!("{} is outside the workspace", path.display()))?;
+        hasher.update(relative.to_string_lossy().as_bytes());
         hasher.update(contents);
     }
     Ok(hex::encode(&hasher.finalize()[..6]))
