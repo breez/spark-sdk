@@ -117,7 +117,8 @@ async fn wait_for_unclaimed_event(
 /// the UTXO until the provider spends it, so the deposit stays listed. Through
 /// that window it must read as claimed rather than failed: it reaches
 /// `Claimed` once the credit lands, never carries a claim error, is never named
-/// by an `UnclaimedDeposits`, and is never deleted and re-announced.
+/// by an `UnclaimedDeposits`, and is never deleted and re-announced. The watch
+/// ends after `window` seconds, or after three syncs that find the deposit gone.
 async fn assert_settled_while_reported(
     sdk: &BreezSdk,
     event_rx: &mut tokio::sync::mpsc::Receiver<SdkEvent>,
@@ -126,6 +127,7 @@ async fn assert_settled_while_reported(
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(window);
     let mut went_absent = false;
+    let mut syncs_while_absent = 0;
     let mut saw_claimed = false;
     while tokio::time::Instant::now() < deadline {
         while let Ok(event) = event_rx.try_recv() {
@@ -169,7 +171,17 @@ async fn assert_settled_while_reported(
                 );
             }
             // The provider spent the output and both sources stopped reporting it.
-            None => went_absent = true,
+            // If the SDK deleted the row while the UTXO was still reported, its
+            // next sync announces the deposit again.
+            None => {
+                went_absent = true;
+                if syncs_while_absent == 3 {
+                    break;
+                }
+                sdk.sync_wallet(SyncWalletRequest {}).await?;
+                syncs_while_absent += 1;
+                continue;
+            }
         }
         sleep(POLL).await;
     }
@@ -1869,8 +1881,11 @@ async fn test_zero_conf_deposit_discovered_without_auto_claim(
     );
 
     // Discovery does not depend on the ceiling, but claiming does: with none
-    // configured the deposit stays unclaimed and uncredited.
-    sleep(Duration::from_secs(15)).await;
+    // configured the deposit stays unclaimed and uncredited. The SDK claims
+    // deposits inside a sync, before it reports the sync done.
+    for _ in 0..2 {
+        bob.sdk.sync_wallet(SyncWalletRequest {}).await?;
+    }
     let balance = bob
         .sdk
         .get_info(GetInfoRequest {
