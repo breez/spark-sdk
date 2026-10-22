@@ -109,6 +109,41 @@ debug = false
 [profile.release.package.nip65-publisher]
 debug = "line-tables-only"
 
+# For the itests: their test process signs, verifies, hashes, encrypts and parses
+# in these dependencies, which run far slower unoptimized. A list rather than
+# "*", which would also optimize the crates that only run while compiling: that
+# costs far more compile time and saves no test time. The workspace crates stay
+# unoptimized, with their debug assertions.
+[profile.itest]
+inherits = "test"
+
+[profile.itest.package]
+bitcoin = { opt-level = 2 }
+bitcoin_hashes = { opt-level = 2 }
+bytes = { opt-level = 2 }
+crypto-bigint = { opt-level = 2 }
+ecdsa = { opt-level = 2 }
+elliptic-curve = { opt-level = 2 }
+frost-core = { opt-level = 2 }
+frost-rerandomized = { opt-level = 2 }
+frost-secp256k1-tr = { opt-level = 2 }
+h2 = { opt-level = 2 }
+hmac = { opt-level = 2 }
+http = { opt-level = 2 }
+hyper = { opt-level = 2 }
+k256 = { opt-level = 2 }
+libsqlite3-sys = { opt-level = 2 }
+prost = { opt-level = 2 }
+ring = { opt-level = 2 }
+rusqlite = { opt-level = 2 }
+rustls = { opt-level = 2 }
+secp256k1 = { opt-level = 2 }
+secp256k1-sys = { opt-level = 2 }
+serde_json = { opt-level = 2 }
+sha2 = { opt-level = 2 }
+tokio = { opt-level = 2 }
+tonic = { opt-level = 2 }
+
 [workspace]
 resolver = "3"
 members = [
