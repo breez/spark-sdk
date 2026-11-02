@@ -28,6 +28,11 @@ impl LnurlRepository {
     }
 }
 
+/// `text` without NUL characters, which Postgres refuses in a text column.
+fn without_nul(text: &str) -> String {
+    text.replace('\0', "")
+}
+
 /// Record `statement_hash` as acted on, returning whether this call recorded it.
 ///
 /// Runs on any client, so a route that has to record inside its own
@@ -1126,6 +1131,8 @@ impl crate::webhooks::WebhookRepository for LnurlRepository {
         body: Option<&str>,
         url: &str,
     ) -> Result<(), WebhookRepositoryError> {
+        // A partner's endpoint may have written the body, with NUL characters in it.
+        let body = body.map(without_nul);
         let client = self.pool.get().await?;
         let stmt = client
             .prepare_cached(
