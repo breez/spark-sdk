@@ -38,6 +38,8 @@ testcontainers-modules = { workspace = true, features = ["postgres"] }
 
 [features]
 dev = []
+# Settings that only tests and local environments may use.
+insecure = []
 
 [lints]
 workspace = true

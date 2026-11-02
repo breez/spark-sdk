@@ -331,6 +331,9 @@ services:
     build:
       context: ../..
       dockerfile: crates/breez-sdk/lnurl/Dockerfile
+      args:
+        # For BREEZ_LNURL_ALLOW_INSECURE_WEBHOOK_URLS below.
+        CARGO_FEATURES: insecure
     restart: unless-stopped
     environment:
       BREEZ_LNURL_NETWORK: regtest
@@ -344,6 +347,8 @@ services:
       BREEZ_LNURL_SSP_AUTH_SEED: ${LNURL_AUTH_SEED}
       # A local environment is registered against as often as its test needs.
       BREEZ_LNURL_MAX_REGISTRATIONS_PER_DAY: "0"
+      # The webhook receivers of a local environment serve plain http.
+      BREEZ_LNURL_ALLOW_INSECURE_WEBHOOK_URLS: "true"
     volumes:
       - local:/local:ro
     ports:

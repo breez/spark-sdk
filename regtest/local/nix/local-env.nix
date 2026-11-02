@@ -397,6 +397,8 @@ let
           ''--ssp-auth-seed="$LNURL_AUTH_SEED"''
           # A local environment is registered against as often as its test needs.
           "--max-registrations-per-day=0"
+          # The webhook receivers of a local environment serve plain http.
+          "--allow-insecure-webhook-urls"
         ];
         depends_on = started [ "sspd" ] // completed [ "init" ];
         readiness_probe = probe ''curl -sf -o /dev/null "http://127.0.0.1:$LNURL_PORT/health"'';

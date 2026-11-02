@@ -6,6 +6,7 @@ use tracing::{debug, error, warn};
 
 use bitcoin::hashes::{Hash, HashEngine, Hmac, HmacEngine, sha256};
 use platform_utils::read_capped_text;
+use reqwest::{StatusCode, redirect};
 
 use super::config::WebhookConfigCache;
 use super::repository::{WebhookDelivery, WebhookRepository};
@@ -59,6 +60,24 @@ pub fn start_background_processor<DB>(
         config_cache,
     ));
     tokio::spawn(webhook_cleanup_processor(db, webhook_delivery_ttl_days));
+}
+
+/// The HTTP client that delivers webhooks. Without `allow_insecure_urls` it
+/// sends only to https URLs, also after a redirect.
+pub(crate) fn webhook_client(allow_insecure_urls: bool) -> reqwest::Result<reqwest::Client> {
+    let redirects = redirect::Policy::custom(|attempt| match attempt.status() {
+        StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT => {
+            redirect::Policy::default().redirect(attempt)
+        }
+        // After a 301, 302 or 303 reqwest would send a GET without the body.
+        _ => attempt.stop(),
+    });
+    reqwest::Client::builder()
+        .https_only(!allow_insecure_urls)
+        .redirect(redirects)
+        // The Referer header contains the query string of the partner's URL.
+        .referer(false)
+        .build()
 }
 
 /// Calculate the next retry delay with exponential backoff.
@@ -292,9 +311,14 @@ async fn send_webhook(
         .timeout(tokio::time::Duration::from_secs(WEBHOOK_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| WebhookError {
-            status_code: None,
-            body: Some(truncate_string(&format!("{e:?}"), MAX_ERROR_BODY_LEN)),
+        .map_err(|e| {
+            // The row stores the URL already, and a long one would leave no
+            // room for the reason.
+            let reason = format!("{:#}", anyhow::Error::from(e.without_url()));
+            WebhookError {
+                status_code: None,
+                body: Some(truncate_string(&reason, MAX_ERROR_BODY_LEN)),
+            }
         })?;
 
     let status = response.status();
@@ -302,10 +326,21 @@ async fn send_webhook(
         return Ok(());
     }
 
-    let body = read_capped_text(response, MAX_ERROR_BODY_READ)
-        .await
-        .ok()
-        .map(|b| truncate_string(&b, MAX_ERROR_BODY_LEN));
+    let location = response.headers().get(reqwest::header::LOCATION);
+    let body = match location.filter(|_| status.is_redirection()) {
+        Some(location) => {
+            let location = String::from_utf8_lossy(location.as_bytes());
+            let target = match response.url().join(&location) {
+                Ok(url) => url.to_string(),
+                Err(_) => location.into_owned(),
+            };
+            Some(format!(
+                "the server did not follow the redirect to {target}"
+            ))
+        }
+        None => read_capped_text(response, MAX_ERROR_BODY_READ).await.ok(),
+    };
+    let body = body.map(|b| truncate_string(&b, MAX_ERROR_BODY_LEN));
 
     Err(WebhookError {
         status_code: Some(i32::from(status.as_u16())),
@@ -329,7 +364,7 @@ mod tests {
     use std::time::Duration;
 
     use axum::Router;
-    use axum::routing::post;
+    use axum::routing::{any, post};
     use spark_postgres::deadpool_postgres::Pool;
     use spark_postgres::tokio_postgres::Row;
     use testcontainers::ContainerAsync;
@@ -465,6 +500,41 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    /// Start a mock HTTP server that answers every request to `/hook` with a
+    /// 200 and counts them. Returns its base URL and the count.
+    async fn start_counting_server() -> (String, Arc<AtomicUsize>) {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let router = Router::new().route(
+            "/hook",
+            any({
+                let requests = Arc::clone(&requests);
+                move || {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    async { axum::http::StatusCode::OK }
+                }
+            }),
+        );
+        (start_mock_server(router).await, requests)
+    }
+
+    /// Start a mock HTTP server that redirects every request to `location`.
+    /// Returns the URL to post to.
+    async fn start_redirecting_server(status: axum::http::StatusCode, location: String) -> String {
+        let router = Router::new().route(
+            "/hook",
+            post(move || {
+                let location = location.clone();
+                async move { (status, [(axum::http::header::LOCATION, location)]) }
+            }),
+        );
+        format!("{}/hook", start_mock_server(router).await)
+    }
+
+    /// A client that delivers to the mock servers, which serve plain http.
+    fn local_client() -> reqwest::Client {
+        webhook_client(true).expect("build webhook client")
     }
 
     // ── Tests ───────────────────────────────────────────────────────────
@@ -1003,5 +1073,132 @@ mod tests {
         let expected: Hmac<sha256::Hash> = Hmac::from_engine(engine);
         let expected_hex = hex::encode(expected.to_byte_array());
         assert_eq!(sig, expected_hex, "signature should match HMAC-SHA256");
+    }
+
+    /// Makes one delivery attempt to `url`, and returns the status code and the
+    /// error body stored for its failure.
+    async fn stored_failure(client: &reqwest::Client, url: &str) -> (Option<i32>, Option<String>) {
+        let (_pg, db, pool) = setup_test_db().await;
+        insert_delivery(&db, "failure_1", TEST_DOMAIN).await;
+        let config = config_cache_with(TEST_DOMAIN, url, TEST_SECRET);
+        process_pending_webhook_deliveries(&db, client, &new_semaphores(), &config).await;
+
+        let row = wait_for_delivery(&pool, "failure_1", "the attempt to fail", |row| {
+            row.try_get::<_, i32>("retry_count").unwrap() == 1
+        })
+        .await;
+        let succeeded_at: Option<i64> = row.try_get("succeeded_at").unwrap();
+        assert!(succeeded_at.is_none(), "succeeded_at should be NULL");
+        (
+            row.try_get("last_error_status_code").unwrap(),
+            row.try_get("last_error_body").unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn plain_http_url_is_refused() {
+        let (base_url, requests) = start_counting_server().await;
+        let client = webhook_client(false).expect("build webhook client");
+
+        let failure = stored_failure(&client, &format!("{base_url}/hook")).await;
+
+        let reason = "builder error: URL scheme is not allowed";
+        assert_eq!(failure, (None, Some(reason.to_string())));
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn long_url_leaves_room_for_the_failure_reason() {
+        let url = format!("http://127.0.0.1:1/{}", "x".repeat(MAX_ERROR_BODY_LEN));
+        let (_, reason) = stored_failure(&local_client(), &url).await;
+        let reason = reason.expect("the reason should be stored");
+        assert!(reason.contains("Connection refused"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn redirect_307_and_308_are_followed_with_the_signed_payload() {
+        for status in [
+            axum::http::StatusCode::TEMPORARY_REDIRECT,
+            axum::http::StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let received = Arc::new(tokio::sync::Mutex::new(None));
+            let router = Router::new().route(
+                "/moved",
+                any({
+                    let received = Arc::clone(&received);
+                    move |method: axum::http::Method,
+                          headers: axum::http::HeaderMap,
+                          body: String| async move {
+                        *received.lock().await = Some((method, headers, body));
+                    }
+                }),
+            );
+            let target = format!("{}/moved", start_mock_server(router).await);
+            let url = start_redirecting_server(status, target).await;
+
+            let result =
+                send_webhook(&local_client(), &format!("{url}?key=1"), "{}", TEST_SECRET).await;
+
+            assert!(result.is_ok(), "a {status} should be followed");
+            let (method, headers, body) = received.lock().await.take().expect("a request");
+            assert_eq!(method, axum::http::Method::POST);
+            assert_eq!(body, "{}");
+            assert!(headers.contains_key(SIGNATURE_HEADER));
+            assert!(!headers.contains_key(axum::http::header::REFERER));
+        }
+    }
+
+    #[tokio::test]
+    async fn other_redirects_are_failed_attempts() {
+        let (target_url, target_requests) = start_counting_server().await;
+        let location = format!("{target_url}/hook");
+        let reason = format!("the server did not follow the redirect to {location}");
+        for status in [
+            axum::http::StatusCode::MOVED_PERMANENTLY,
+            axum::http::StatusCode::FOUND,
+            axum::http::StatusCode::SEE_OTHER,
+        ] {
+            let url = start_redirecting_server(status, location.clone()).await;
+
+            let result = send_webhook(&local_client(), &url, "{}", TEST_SECRET).await;
+
+            let Err(error) = result else {
+                panic!("a {status} should be a failed attempt");
+            };
+            assert_eq!(error.status_code, Some(i32::from(status.as_u16())));
+            assert_eq!(error.body.as_ref(), Some(&reason));
+        }
+        assert_eq!(
+            target_requests.load(Ordering::SeqCst),
+            0,
+            "the server should not follow the redirects"
+        );
+    }
+
+    #[tokio::test]
+    async fn redirect_loop_is_a_failed_attempt() {
+        let status = axum::http::StatusCode::TEMPORARY_REDIRECT;
+        let url = start_redirecting_server(status, "/hook".to_string()).await;
+
+        let result = send_webhook(&local_client(), &url, "{}", TEST_SECRET).await;
+
+        let Err(error) = result else {
+            panic!("a redirect loop should be a failed attempt");
+        };
+        let reason = "error following redirect: too many redirects";
+        assert_eq!(error.body.as_deref(), Some(reason));
+    }
+
+    #[tokio::test]
+    async fn relative_redirect_stores_the_full_target() {
+        let url =
+            start_redirecting_server(axum::http::StatusCode::FOUND, "/moved".to_string()).await;
+
+        let result = send_webhook(&local_client(), &url, "{}", TEST_SECRET).await;
+
+        let error = result.expect_err("a 302 should be a failed attempt");
+        let target = url.replace("/hook", "/moved");
+        let expected = format!("the server did not follow the redirect to {target}");
+        assert_eq!(error.body, Some(expected));
     }
 }

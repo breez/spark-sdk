@@ -42,7 +42,7 @@ use std::str::FromStr;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, watch};
 use tower_http::cors::{Any, CorsLayer};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -173,6 +173,12 @@ struct Args {
     /// for audit/debugging before they are cleaned up periodically.
     #[arg(long, default_value = "90")]
     pub webhook_delivery_ttl_days: u32,
+
+    /// Deliver webhooks to plain http URLs too. For tests and local
+    /// environments only.
+    #[cfg(feature = "insecure")]
+    #[arg(long)]
+    pub allow_insecure_webhook_urls: bool,
 }
 
 /// Fetches the comma-separated certificate revocation list at `url`.
@@ -451,9 +457,17 @@ where
     // Create watch channel for triggering background processing
     let (invoice_paid_trigger, invoice_paid_rx) = watch::channel(());
 
+    #[cfg(feature = "insecure")]
+    let allow_insecure_webhook_urls = args.allow_insecure_webhook_urls;
+    #[cfg(not(feature = "insecure"))]
+    let allow_insecure_webhook_urls = false;
+    if allow_insecure_webhook_urls {
+        warn!("webhook delivery to plain http URLs is allowed");
+    }
+
     // Create a shared HTTP client for webhook delivery. reqwest's default pool
     // settings keep connections warm and HTTP/2 multiplexes requests per host.
-    let http_client = reqwest::Client::new();
+    let http_client = webhooks::webhook_client(allow_insecure_webhook_urls)?;
 
     let webhook_service = webhooks::WebhookService::new(repository.clone());
 
@@ -803,6 +817,14 @@ mod tests {
         // clobber env/TOML values).
         assert!(!obj.contains_key("min_sendable"));
         assert!(!obj.contains_key("network"));
+    }
+
+    /// Only a build with the `insecure` feature has the setting.
+    #[test]
+    fn insecure_setting_needs_the_insecure_feature() {
+        let parsed =
+            Args::command().try_get_matches_from(["lnurl", "--allow-insecure-webhook-urls"]);
+        assert_eq!(parsed.is_ok(), cfg!(feature = "insecure"));
     }
 
     #[test]
