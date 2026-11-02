@@ -137,6 +137,13 @@ fn explicit_cli_overrides_excludes_defaults() {
     assert!(!obj.contains_key("network"));
 }
 
+/// Only a build with the `insecure` feature has the setting.
+#[test]
+fn insecure_setting_needs_the_insecure_feature() {
+    let parsed = Args::command().try_get_matches_from(["lnurl", "--allow-insecure-webhook-urls"]);
+    assert_eq!(parsed.is_ok(), cfg!(feature = "insecure"));
+}
+
 #[test]
 fn cli_wins_over_lower_layer_but_default_does_not() {
     // Mirrors main()'s layering. A second `Serialized` layer stands in for

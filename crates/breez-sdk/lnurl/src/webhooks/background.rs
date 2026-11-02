@@ -6,6 +6,7 @@ use tracing::{debug, error, warn};
 
 use bitcoin::hashes::{Hash, HashEngine, Hmac, HmacEngine, sha256};
 use platform_utils::read_capped_text;
+use reqwest::{StatusCode, redirect};
 
 use super::config::WebhookConfigCache;
 use super::repository::{WebhookDelivery, WebhookRepository};
@@ -59,6 +60,24 @@ pub fn start_background_processor<DB>(
         config_cache,
     ));
     tokio::spawn(webhook_cleanup_processor(db, webhook_delivery_ttl_days));
+}
+
+/// The HTTP client that delivers webhooks. Without `allow_insecure_urls` it
+/// sends only to https URLs, also after a redirect.
+pub(crate) fn webhook_client(allow_insecure_urls: bool) -> reqwest::Result<reqwest::Client> {
+    let redirects = redirect::Policy::custom(|attempt| match attempt.status() {
+        StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT => {
+            redirect::Policy::default().redirect(attempt)
+        }
+        // After a 301, 302 or 303 reqwest would send a GET without the body.
+        _ => attempt.stop(),
+    });
+    reqwest::Client::builder()
+        .https_only(!allow_insecure_urls)
+        .redirect(redirects)
+        // The Referer header contains the query string of the partner's URL.
+        .referer(false)
+        .build()
 }
 
 /// Calculate the next retry delay with exponential backoff.
@@ -292,9 +311,14 @@ async fn send_webhook(
         .timeout(tokio::time::Duration::from_secs(WEBHOOK_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| WebhookError {
-            status_code: None,
-            body: Some(truncate_string(&format!("{e:?}"), MAX_ERROR_BODY_LEN)),
+        .map_err(|e| {
+            // The row stores the URL already, and a long one would leave no
+            // room for the reason.
+            let reason = format!("{:#}", anyhow::Error::from(e.without_url()));
+            WebhookError {
+                status_code: None,
+                body: Some(truncate_string(&reason, MAX_ERROR_BODY_LEN)),
+            }
         })?;
 
     let status = response.status();
@@ -302,10 +326,21 @@ async fn send_webhook(
         return Ok(());
     }
 
-    let body = read_capped_text(response, MAX_ERROR_BODY_READ)
-        .await
-        .ok()
-        .map(|b| truncate_string(&b, MAX_ERROR_BODY_LEN));
+    let location = response.headers().get(reqwest::header::LOCATION);
+    let body = match location.filter(|_| status.is_redirection()) {
+        Some(location) => {
+            let location = String::from_utf8_lossy(location.as_bytes());
+            let target = match response.url().join(&location) {
+                Ok(url) => url.to_string(),
+                Err(_) => location.into_owned(),
+            };
+            Some(format!(
+                "the server did not follow the redirect to {target}"
+            ))
+        }
+        None => read_capped_text(response, MAX_ERROR_BODY_READ).await.ok(),
+    };
+    let body = body.map(|b| truncate_string(&b, MAX_ERROR_BODY_LEN));
 
     Err(WebhookError {
         status_code: Some(i32::from(status.as_u16())),

@@ -121,9 +121,10 @@ rec {
         '';
       });
     in
-    { pname, crates }: craneLib.buildPackage (common // {
+    { pname, crates, features ? [ ] }: craneLib.buildPackage (common // {
       inherit pname cargoArtifacts;
-      cargoExtraArgs = crateArgs crates;
+      cargoExtraArgs = crateArgs crates
+        + lib.concatMapStrings (feature: " --features ${feature}") features;
     });
 
   sspd = workspaceBin {
@@ -134,6 +135,8 @@ rec {
   lnurl = workspaceBin {
     pname = "lnurl";
     crates = [ "lnurl" ];
+    # For --allow-insecure-webhook-urls, which local-env.nix passes.
+    features = [ "insecure" ];
   };
 
   data-sync = buildGo127Module {
