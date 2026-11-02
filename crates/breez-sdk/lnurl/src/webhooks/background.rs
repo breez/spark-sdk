@@ -777,6 +777,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn failure_with_a_nul_in_the_error_body_is_recorded() {
+        let (_pg, db, pool) = setup_test_db().await;
+
+        let router = Router::new().route(
+            "/hook",
+            post(|| async { (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "bad\0body") }),
+        );
+        let url = format!("{}/hook", start_mock_server(router).await);
+        insert_delivery(&db, "nul_1", TEST_DOMAIN).await;
+
+        let config = config_cache_with(TEST_DOMAIN, &url, TEST_SECRET);
+        process_pending_webhook_deliveries(&db, &local_client(), &new_semaphores(), &config).await;
+
+        let row = wait_for_delivery(&pool, "nul_1", "the failure to be recorded", |row| {
+            row.try_get::<_, i32>("retry_count").unwrap() == 1
+        })
+        .await;
+        let last_error_body: Option<String> = row.try_get("last_error_body").unwrap();
+        assert_eq!(last_error_body.as_deref(), Some("badbody"));
+    }
+
     /// Serves `body` on `/hook` with a 500 and returns the delivery error.
     ///
     /// Drives `send_webhook` directly: the cap is in the response read, so this
