@@ -590,15 +590,23 @@ where
             get(LnurlServer::<DB>::handle_invoice),
         )
         .route(
+            "/lnurlp/{identifier}/ownership",
+            get(LnurlServer::<DB>::verify_ownership),
+        )
+        .route(
             "/lnurlp/verify/{payment_hash}",
             get(LnurlServer::<DB>::verify),
         )
-        // `verify` is also a valid username. As a static path this outranks
+        // `verify` is also a valid username. As static paths these outrank
         // `/lnurlp/verify/{payment_hash}`, which would otherwise capture that
-        // user's invoice callback.
+        // user's invoice callback and ownership check.
         .route(
             "/lnurlp/verify/invoice",
             get(LnurlServer::<DB>::handle_verify_user_invoice),
+        )
+        .route(
+            "/lnurlp/verify/ownership",
+            get(LnurlServer::<DB>::handle_verify_user_ownership),
         )
         // Legacy verify path, which verify URLs already handed out still use.
         .route("/verify/{payment_hash}", get(LnurlServer::<DB>::verify))

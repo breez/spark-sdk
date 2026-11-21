@@ -113,6 +113,26 @@ pub struct PayResponse {
     #[serde(rename = "nostrPubkey")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nostr_pubkey: Option<XOnlyPublicKey>,
+
+    /// URL that answers whether the wallet owning the address signed a
+    /// message, for services that ask a payee to prove it owns the address.
+    #[serde(rename = "ownershipVerify")]
+    pub ownership_verify: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OwnershipParams {
+    pub message: String,
+    /// Hex, in DER or compact encoding, as the SDK's `sign_message` returns it.
+    pub signature: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OwnershipResponse {
+    pub valid: bool,
+    /// The key that owns the address. Only present when `valid` is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pubkey: Option<String>,
 }
 
 pub struct LnurlServer<DB> {
@@ -639,7 +659,64 @@ where
             comment_allowed: Some(MAX_COMMENT_LENGTH as u32),
             allows_nostr,
             nostr_pubkey,
+            ownership_verify: format!(
+                "{}://{}/lnurlp/{}/ownership",
+                state.scheme, &user.domain, user.name
+            ),
         }))
+    }
+
+    /// Answers whether the wallet that owns the address signed `message`.
+    /// The answer names the owner's key only when it did.
+    pub async fn verify_ownership(
+        Host(host): Host,
+        Path(identifier): Path<String>,
+        Query(params): Query<OwnershipParams>,
+        Extension(state): Extension<State<DB>>,
+    ) -> Result<Json<OwnershipResponse>, (StatusCode, Json<Value>)> {
+        let username = sanitize_username(&identifier);
+        let user = state
+            .db
+            .get_user_by_name(&sanitize_domain(&state, &host).await?, &username)
+            .await
+            .map_err(|e| {
+                error!("failed to execute query: {}", e);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(Value::String("internal server error".into())),
+                )
+            })?;
+
+        let not_owner = Json(OwnershipResponse {
+            valid: false,
+            pubkey: None,
+        });
+        let Some(user) = user else {
+            return Ok(not_owner);
+        };
+        let Some(signature) = parse_der_or_compact(&params.signature) else {
+            trace!("invalid ownership signature, could not parse");
+            return Ok(not_owner);
+        };
+        let owner = parse_pubkey(&user.pubkey)?;
+        if verify_signature_ecdsa(&Secp256k1::new(), &params.message, &signature, &owner).is_err() {
+            return Ok(not_owner);
+        }
+
+        Ok(Json(OwnershipResponse {
+            valid: true,
+            pubkey: Some(owner.to_string()),
+        }))
+    }
+
+    /// The ownership check of the user named `verify`. Its path is static, so
+    /// the name comes from here rather than from the path.
+    pub async fn handle_verify_user_ownership(
+        host: Host,
+        params: Query<OwnershipParams>,
+        state: Extension<State<DB>>,
+    ) -> Result<Json<OwnershipResponse>, (StatusCode, Json<Value>)> {
+        Self::verify_ownership(host, Path("verify".to_string()), params, state).await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1408,6 +1485,13 @@ fn parse_signed_request(
     })?;
 
     Ok((pubkey, signature))
+}
+
+fn parse_der_or_compact(signature: &str) -> Option<Signature> {
+    let signature = hex::decode(signature).ok()?;
+    Signature::from_der(&signature)
+        .or_else(|_| Signature::from_compact(&signature))
+        .ok()
 }
 
 /// Whether a signed request's timestamp is inside the accept window, bounded
@@ -4237,5 +4321,179 @@ mod tests {
                 "{lnurl} should not address alice@example.com"
             );
         }
+    }
+
+    // -- Ownership -------------------------------------------------------------
+
+    const OWNERSHIP_MESSAGE: &str = "MtPelerin-1234";
+
+    /// A server for `tips.example`, where the user `name` is registered to the
+    /// key of `transfer_key(1)`, and `cash.example` is an alias of it.
+    async fn ownership_server(
+        name: &str,
+    ) -> (
+        testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+        crate::test_support::TestServer,
+    ) {
+        use crate::domain_aliases::Alias;
+        use crate::test_support::{TestServer, test_db, test_state};
+
+        let (pg, db) = test_db().await;
+        let user = User {
+            domain: "tips.example".to_string(),
+            pubkey: transfer_key(1).1.to_string(),
+            name: name.to_string(),
+            description: None,
+        };
+        db.upsert_user(&user, None).await.unwrap();
+        let state = test_state(db).await;
+        state
+            .domains
+            .write()
+            .await
+            .insert("tips.example".to_string(), None);
+        state.aliases.write().await.insert(
+            "cash.example".to_string(),
+            Alias {
+                target: "tips.example".to_string(),
+                refusal: None,
+            },
+        );
+        (pg, TestServer::start(crate::router(state)).await)
+    }
+
+    async fn get(
+        server: &crate::test_support::TestServer,
+        domain: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Value {
+        server
+            .request(axum::http::Method::GET, domain, path)
+            .query(query)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    /// The path of the ownership check the LNURL-pay response of `name` on
+    /// `domain` points to, after checking it is a URL on that domain.
+    async fn ownership_path(
+        server: &crate::test_support::TestServer,
+        domain: &str,
+        name: &str,
+    ) -> String {
+        let pay = get(server, domain, &format!("/.well-known/lnurlp/{name}"), &[]).await;
+        let url = pay["ownershipVerify"].as_str().unwrap();
+        let origin = format!("https://{domain}");
+        assert_eq!(url, format!("{origin}/lnurlp/{name}/ownership"));
+        url.strip_prefix(&origin).unwrap().to_string()
+    }
+
+    async fn check_ownership(
+        server: &crate::test_support::TestServer,
+        domain: &str,
+        path: &str,
+        message: &str,
+        signature: &str,
+    ) -> Value {
+        get(
+            server,
+            domain,
+            path,
+            &[("message", message), ("signature", signature)],
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_owner_of_an_address_proves_it_with_a_signed_message() {
+        let (_pg, server) = ownership_server("alice").await;
+        let path = ownership_path(&server, "tips.example", "alice").await;
+        let check = |signature: String| {
+            let (server, path) = (&server, path.clone());
+            async move {
+                check_ownership(server, "tips.example", &path, OWNERSHIP_MESSAGE, &signature).await
+            }
+        };
+        let (owner_secret, owner) = transfer_key(1);
+        let (other_secret, _) = transfer_key(2);
+        let signature = sign(&owner_secret, OWNERSHIP_MESSAGE);
+
+        let proven = json!({ "valid": true, "pubkey": owner.to_string() });
+        assert_eq!(check(hex::encode(signature.serialize_der())).await, proven);
+        assert_eq!(
+            check(hex::encode(signature.serialize_compact())).await,
+            proven
+        );
+
+        let not_proven = json!({ "valid": false });
+        let by_another_key = sign(&other_secret, OWNERSHIP_MESSAGE).serialize_der();
+        assert_eq!(check(hex::encode(by_another_key)).await, not_proven);
+        let of_another_message = sign(&owner_secret, "MtPelerin-5678").serialize_der();
+        assert_eq!(check(hex::encode(of_another_message)).await, not_proven);
+        assert_eq!(check("not hex".to_string()).await, not_proven);
+        assert_eq!(check(hex::encode([1u8; 10])).await, not_proven);
+
+        let unknown_user = check_ownership(
+            &server,
+            "tips.example",
+            "/lnurlp/bob/ownership",
+            OWNERSHIP_MESSAGE,
+            &hex::encode(signature.serialize_der()),
+        )
+        .await;
+        assert_eq!(unknown_user, not_proven);
+    }
+
+    /// A service that resolved an address on an alias checks ownership on the
+    /// alias, the origin it resolved the address on.
+    #[tokio::test]
+    async fn an_address_on_an_alias_is_proven_on_the_alias() {
+        let (_pg, server) = ownership_server("alice").await;
+        let path = ownership_path(&server, "cash.example", "alice").await;
+        let (owner_secret, owner) = transfer_key(1);
+        let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
+
+        let proven = check_ownership(
+            &server,
+            "cash.example",
+            &path,
+            OWNERSHIP_MESSAGE,
+            &signature,
+        )
+        .await;
+        assert_eq!(
+            proven,
+            json!({ "valid": true, "pubkey": owner.to_string() })
+        );
+    }
+
+    /// The ownership check of the user named `verify` shares its first segments
+    /// with the LUD-21 verify route.
+    #[tokio::test]
+    async fn the_user_named_verify_proves_ownership() {
+        let (_pg, server) = ownership_server("verify").await;
+        let path = ownership_path(&server, "tips.example", "verify").await;
+        let (owner_secret, owner) = transfer_key(1);
+        let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
+
+        let proven = check_ownership(
+            &server,
+            "tips.example",
+            &path,
+            OWNERSHIP_MESSAGE,
+            &signature,
+        )
+        .await;
+        assert_eq!(
+            proven,
+            json!({ "valid": true, "pubkey": owner.to_string() })
+        );
     }
 }
