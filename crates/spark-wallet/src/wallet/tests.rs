@@ -1062,13 +1062,13 @@ fn claimable_transfers(count: usize) -> Vec<Transfer> {
             sender_identity_public_key: test_public_key(1),
             receiver_identity_public_key: test_public_key(2),
             status: TransferStatus::SenderKeyTweaked,
-            total_value: 1_000,
             expiry_time: None,
             leaves: Vec::new(),
             created_time: None,
             updated_time: None,
             transfer_type: TransferType::Transfer,
             spark_invoice: None,
+            receivers: Vec::new(),
         })
         .collect()
 }

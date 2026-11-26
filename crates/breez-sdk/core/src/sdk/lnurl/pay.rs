@@ -4,13 +4,13 @@ use breez_sdk_common::lnurl::{
     error::LnurlError,
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
-use spark_wallet::TransferId;
-use tracing::{info, warn};
+use spark_wallet::{SendQuoteAmount, TransferId};
+use tracing::{debug, info, warn};
 use utils::amount::sat_to_msat;
 
 use crate::{
-    ConversionEstimate, ConversionPurpose, ConversionType, FeePolicy, InputType, LnurlPayContext,
-    LnurlPayInfo, LnurlPayRequest, LnurlPayRequestDetails, LnurlPayResponse,
+    ConversionEstimate, ConversionPurpose, ConversionType, FeePolicy, InputType, LightningFeeQuote,
+    LnurlPayContext, LnurlPayInfo, LnurlPayRequest, LnurlPayRequestDetails, LnurlPayResponse,
     PrepareLnurlPayRequest, PrepareLnurlPayResponse, PublishSignedLnurlPayResponse,
     SendPaymentMethod, SendPaymentOptions, SignedTransferPackage, SuccessAction, TransferTarget,
     UnsignedTransferPackage,
@@ -23,7 +23,11 @@ use crate::{
         helpers::process_success_action,
         payments::{client_signing, conversion, send, validation},
     },
-    utils::{fees, payments::insert_payment_metadata_with_cache_fallback},
+    token_conversion::DEFAULT_CONVERSION_MAX_SLIPPAGE_BPS,
+    utils::{
+        fees::{self, slippage_margin_sats},
+        payments::insert_payment_metadata_with_cache_fallback,
+    },
 };
 
 /// Validates an LNURL pay request and returns the (possibly upgraded) fee policy.
@@ -119,12 +123,25 @@ pub(super) async fn prepare(
     let SendPaymentMethod::Bolt11Invoice {
         invoice_details,
         lightning_fee_sats,
+        fee_quote,
         ..
     } = prepare_response.payment_method
     else {
         return Err(SdkError::Generic(
             "Expected Bolt11Invoice payment method".to_string(),
         ));
+    };
+    let (lightning_fee_sats, fee_quote) = match fee_quote {
+        Some(_) if pays_over_spark(sdk, &invoice_details.invoice.bolt11)? => (
+            sdk.spark_wallet
+                .fetch_lightning_send_fee_estimate(
+                    &invoice_details.invoice.bolt11,
+                    Some(amount_sats),
+                )
+                .await?,
+            None,
+        ),
+        fee_quote => (lightning_fee_sats, fee_quote),
     };
 
     Ok(PrepareLnurlPayResponse {
@@ -136,6 +153,7 @@ pub(super) async fn prepare(
         success_action: success_data.success_action.map(From::from),
         conversion_estimate: prepare_response.conversion_estimate,
         fee_policy,
+        fee_quote,
     })
 }
 
@@ -160,9 +178,29 @@ async fn prepare_fees_included(
         request.pay_request.max_sendable,
     )?;
 
+    let mut sizing_invoice = None;
+    if sdk.quote_lightning_sends {
+        match prepare_quoted_fees_included(
+            sdk,
+            &request,
+            amount_sats,
+            min_sendable_sats,
+            conversion_estimate.as_ref(),
+        )
+        .await?
+        {
+            QuotedFeesIncluded::Quoted(response) => return Ok(*response),
+            QuotedFeesIncluded::NoPartnerFee(invoice) => sizing_invoice = invoice,
+        }
+        debug!("Sending without a fee quote: it carries no partner fee");
+    }
+
     // 2. First query: get invoice for full amount to estimate fees.
     // Note: we don't intend to pay this invoice, it's only for fee estimation.
-    let first_data = query_lnurl_invoice(sdk, &request, sat_to_msat(amount_sats)).await?;
+    let first_data = match sizing_invoice {
+        Some(invoice) => invoice,
+        None => query_lnurl_invoice(sdk, &request, sat_to_msat(amount_sats)).await?,
+    };
 
     // 3. Get fee estimate for first invoice
     let first_fee = sdk
@@ -206,7 +244,112 @@ async fn prepare_fees_included(
         success_action: success_data.success_action.map(From::from),
         conversion_estimate,
         fee_policy: FeePolicy::FeesIncluded,
+        // Unquoted: the send overpays the invoice to spend the whole amount.
+        fee_quote: None,
     })
+}
+
+/// A `FeesIncluded` LNURL pay priced by a send quote, or, when it carries no
+/// partner fee, the invoice it was sized with if that one is for the full
+/// amount.
+enum QuotedFeesIncluded {
+    Quoted(Box<PrepareLnurlPayResponse>),
+    NoPartnerFee(Option<CallbackResponse>),
+}
+
+/// A `FeesIncluded` LNURL pay priced by a send quote. The invoice is sized by
+/// the fees quoted on paying the full amount, and the quote spends exactly
+/// that amount on it: whatever the fees leave beyond the invoice goes to them.
+///
+/// With a conversion the sats are only known once it lands, so the invoice is
+/// sized below the estimate by the conversion's slippage allowance and the
+/// quote prices the invoice alone: whatever the conversion delivers beyond it
+/// stays in the wallet.
+async fn prepare_quoted_fees_included(
+    sdk: &BreezSdk,
+    request: &PrepareLnurlPayRequest,
+    amount_sats: u64,
+    min_sendable_sats: u64,
+    conversion_estimate: Option<&ConversionEstimate>,
+) -> Result<QuotedFeesIncluded, SdkError> {
+    let budget_sats = match conversion_estimate {
+        // A conversion of a token amount may deliver less than estimated.
+        Some(estimate) if request.token_identifier.is_some() => {
+            amount_sats.saturating_sub(slippage_margin_sats(
+                estimate.amount_out,
+                estimate
+                    .options
+                    .max_slippage_bps
+                    .unwrap_or(DEFAULT_CONVERSION_MAX_SLIPPAGE_BPS),
+            ))
+        }
+        _ => amount_sats,
+    };
+    let sizing_invoice = query_lnurl_invoice(sdk, request, sat_to_msat(budget_sats)).await?;
+    if pays_over_spark(sdk, &sizing_invoice.pr)? {
+        return Ok(QuotedFeesIncluded::NoPartnerFee(
+            (budget_sats == amount_sats).then_some(sizing_invoice),
+        ));
+    }
+    let sizing_quote = sdk
+        .spark_wallet
+        .fetch_lightning_send_quote(&sizing_invoice.pr, SendQuoteAmount::Invoice, None)
+        .await?;
+    if !sizing_quote.carries_partner_fee() {
+        return Ok(QuotedFeesIncluded::NoPartnerFee(
+            (budget_sats == amount_sats).then_some(sizing_invoice),
+        ));
+    }
+    let actual_amount = budget_sats.saturating_sub(
+        sizing_quote
+            .total_sats
+            .saturating_sub(sizing_quote.amount_sats),
+    );
+    if actual_amount < min_sendable_sats {
+        return Err(SdkError::InvalidInput(format!(
+            "Amount after fees ({actual_amount} sats) is below LNURL minimum ({min_sendable_sats} sats)"
+        )));
+    }
+
+    let success_data = query_lnurl_invoice(sdk, request, sat_to_msat(actual_amount)).await?;
+    let quote_amount = if conversion_estimate.is_some() {
+        SendQuoteAmount::Invoice
+    } else {
+        SendQuoteAmount::Total(amount_sats)
+    };
+    let quote = sdk
+        .spark_wallet
+        .fetch_lightning_send_quote(&success_data.pr, quote_amount, None)
+        .await?;
+    if quote.total_sats > budget_sats {
+        return Err(SdkError::Generic(
+            "The quoted fees exceed the amount to send".to_string(),
+        ));
+    }
+    let InputType::Bolt11Invoice(invoice_details) = sdk.parse(&success_data.pr).await? else {
+        return Err(SdkError::Generic(
+            "Expected Bolt11 invoice from LNURL".to_string(),
+        ));
+    };
+    let fee_sats = quote.total_sats.saturating_sub(quote.amount_sats);
+    info!(
+        "LNURL FeesIncluded quoted: amount={amount_sats}, receiver_amount={}, fee={fee_sats}",
+        quote.amount_sats
+    );
+
+    Ok(QuotedFeesIncluded::Quoted(Box::new(
+        PrepareLnurlPayResponse {
+            amount_sats,
+            comment: request.comment.clone(),
+            pay_request: request.pay_request.clone(),
+            invoice_details,
+            fee_sats,
+            success_action: success_data.success_action.map(From::from),
+            conversion_estimate: conversion_estimate.cloned(),
+            fee_policy: FeePolicy::FeesIncluded,
+            fee_quote: Some(LightningFeeQuote::from(&quote)),
+        },
+    )))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -231,9 +374,11 @@ pub(super) async fn send(
         .await;
     }
 
-    sdk.maybe_ensure_spark_private_mode_initialized().await?;
-
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
+    let has_conversion = request.prepare_response.conversion_estimate.is_some();
+    // Conversions and quoted sends spend the whole prepared amount.
+    let spends_amount =
+        has_conversion || (is_fees_included && request.prepare_response.fee_quote.is_some());
 
     // For FeesIncluded, extract amount from the invoice (set during prepare)
     let receiver_amount_sats = fees::lnurl_receiver_amount_sats(
@@ -254,11 +399,76 @@ pub(super) async fn send(
         request.prepare_response.fee_sats,
     );
 
-    // Calculate amount override for FeesIncluded operations. Over Spark the
-    // Lightning fee is not paid, so the whole prepared amount goes out.
+    // For conversions, use FeesIncluded so the send path deducts fees from
+    // the post-conversion balance, and for quoted sends so the quote spends
+    // the whole amount. A quoted conversion's quote prices the invoice alone.
+    // Otherwise the LNURL flow handles fees via invoice sizing and
+    // amount_override.
+    let quoted_conversion = has_conversion && request.prepare_response.fee_quote.is_some();
+    let internal_fee_policy = if is_fees_included && spends_amount && !quoted_conversion {
+        FeePolicy::FeesIncluded
+    } else {
+        FeePolicy::FeesExcluded
+    };
+    let send_amount = lnurl_send_amount(&request.prepare_response, receiver_amount_sats);
+
+    // The LNURL metadata is saved under the payment id before sending, so that
+    // a payment found by sync after a lost response still shows it.
+    let quote_transfer_id = match &request.prepare_response.fee_quote {
+        Some(fee_quote) if !is_spark_route => Some(send::bolt11::quote_transfer_id(fee_quote)?),
+        _ => None,
+    };
+    let (metadata_payment_id, idempotency_key) =
+        metadata_payment_id(request.idempotency_key, quote_transfer_id, has_conversion)?;
+
+    let send_request = SendPaymentRequest {
+        prepare_response: PrepareSendPaymentResponse {
+            payment_method: SendPaymentMethod::Bolt11Invoice {
+                invoice_details: request.prepare_response.invoice_details.clone(),
+                spark_transfer_fee_sats,
+                lightning_fee_sats: request.prepare_response.fee_sats,
+                fee_quote: request.prepare_response.fee_quote.clone(),
+            },
+            amount: u128::from(send_amount),
+            // LNURL always sends sats: token_identifier is None on the
+            // internal PrepareSendPaymentResponse even when a conversion
+            // is present (the token info is in conversion_estimate).
+            token_identifier: None,
+            conversion_estimate: request.prepare_response.conversion_estimate.clone(),
+            fee_policy: internal_fee_policy,
+        },
+        // The Spark preference goes in explicitly: a conversion reads it
+        // only from the options when sizing for the fee.
+        options: Some(SendPaymentOptions::Bolt11Invoice {
+            prefer_spark: sdk.config.prefer_spark_over_lightning,
+            completion_timeout_secs: None,
+        }),
+        idempotency_key,
+    };
+
+    // A quoted send that went through without an idempotency key is found
+    // under the transfer its quote fixes, and returned as a keyed one is above.
+    if let Some(send::bolt11::PriorSend::Recorded(payment)) =
+        send::bolt11::prior_send(sdk, &send_request).await?
+    {
+        return finalize_lnurl_pay(
+            sdk,
+            *payment,
+            request.prepare_response.pay_request,
+            request.prepare_response.comment,
+            request.prepare_response.success_action,
+            false,
+        )
+        .await;
+    }
+
+    sdk.maybe_ensure_spark_private_mode_initialized().await?;
+
+    // Calculate amount override for unquoted FeesIncluded operations. Over
+    // Spark the Lightning fee is not paid, so the whole prepared amount goes out.
     let amount_override = if is_fees_included && is_spark_route {
         Some(request.prepare_response.amount_sats)
-    } else if is_fees_included {
+    } else if is_fees_included && !spends_amount {
         // Re-estimate current fee for the invoice
         let current_fee = sdk
             .spark_wallet
@@ -288,64 +498,20 @@ pub(super) async fn send(
         None
     };
 
-    // For conversions, use FeesIncluded so the send path deducts fees from
-    // the post-conversion balance. For non-conversion FeesIncluded, the LNURL
-    // flow handles fees via invoice sizing and amount_override.
-    let has_conversion = request.prepare_response.conversion_estimate.is_some();
-    let internal_fee_policy = if is_fees_included && has_conversion {
-        FeePolicy::FeesIncluded
-    } else {
-        FeePolicy::FeesExcluded
-    };
-    let send_amount = conversion_send_amount(&request.prepare_response, receiver_amount_sats);
-
-    // Save the LNURL metadata under the payment id before sending, so that a
-    // payment found by sync after a lost response still shows it. The payment
-    // id is the idempotency key, so use the caller's or create one. Sends with
-    // a conversion can't take an idempotency key, so they save it after.
-    let idempotency_key = if has_conversion {
-        request.idempotency_key
-    } else {
-        let transfer_id = match request.idempotency_key.as_deref() {
-            Some(key) => TransferId::from_str(key)?,
-            None => TransferId::generate(),
-        };
+    if let Some(payment_id) = metadata_payment_id {
         save_lnurl_pay_metadata(
             sdk,
-            transfer_id.to_string(),
+            payment_id,
             &request.prepare_response.pay_request,
             request.prepare_response.comment.clone(),
             request.prepare_response.success_action.clone(),
         )
         .await?;
-        Some(transfer_id.to_string())
-    };
+    }
 
     let payment = Box::pin(send::orchestrate_send(
         sdk,
-        SendPaymentRequest {
-            prepare_response: PrepareSendPaymentResponse {
-                payment_method: SendPaymentMethod::Bolt11Invoice {
-                    invoice_details: request.prepare_response.invoice_details,
-                    spark_transfer_fee_sats,
-                    lightning_fee_sats: request.prepare_response.fee_sats,
-                },
-                amount: u128::from(send_amount),
-                // LNURL always sends sats — token_identifier is None on the
-                // internal PrepareSendPaymentResponse even when a conversion
-                // is present (the token info is in conversion_estimate).
-                token_identifier: None,
-                conversion_estimate: request.prepare_response.conversion_estimate,
-                fee_policy: internal_fee_policy,
-            },
-            // The Spark preference goes in explicitly: a conversion reads it
-            // only from the options when sizing for the fee.
-            options: Some(SendPaymentOptions::Bolt11Invoice {
-                prefer_spark: sdk.config.prefer_spark_over_lightning,
-                completion_timeout_secs: None,
-            }),
-            idempotency_key,
-        },
+        send_request,
         true,
         // For conversions, don't pass amount_override — let
         // complete_conversion_and_send compute it from sats_change.
@@ -368,6 +534,32 @@ pub(super) async fn send(
         true,
     )
     .await
+}
+
+/// The id an LNURL send's payment will have, to save its metadata under before
+/// sending, and the idempotency key to send with. The id is the caller's key,
+/// or for an unkeyed quoted Lightning send the transfer its quote fixes, which
+/// keeps it unkeyed so a retry finds it, else a generated key. Sends with a
+/// conversion can't take an idempotency key, so they save it after.
+fn metadata_payment_id(
+    idempotency_key: Option<String>,
+    quote_transfer_id: Option<TransferId>,
+    has_conversion: bool,
+) -> Result<(Option<String>, Option<String>), SdkError> {
+    if has_conversion {
+        return Ok((None, idempotency_key));
+    }
+    Ok(match (idempotency_key, quote_transfer_id) {
+        (Some(key), _) => {
+            let key = TransferId::from_str(&key)?.to_string();
+            (Some(key.clone()), Some(key))
+        }
+        (None, Some(transfer_id)) => (Some(transfer_id.to_string()), None),
+        (None, None) => {
+            let key = TransferId::generate().to_string();
+            (Some(key.clone()), Some(key))
+        }
+    })
 }
 
 /// Saves the LNURL metadata for a payment that is about to be sent. The
@@ -400,16 +592,20 @@ async fn save_lnurl_pay_metadata(
     Ok(())
 }
 
-/// The amount an LNURL send hands to the send flow. A conversion quoted for
-/// a minimum output converts for that amount plus the fee, so it gets the
-/// invoice amount and the fee is added once. A conversion run on its input
-/// keeps the prepared amount, from which the send takes the fee.
-fn conversion_send_amount(
-    prepare_response: &PrepareLnurlPayResponse,
-    receiver_amount_sats: u64,
-) -> u64 {
+/// The amount an LNURL send hands to the send flow. A fees-included fee quote
+/// spends the whole prepared amount. A conversion quoted for a minimum output
+/// converts for that amount plus the fee, so it gets the invoice amount and the
+/// fee is added once. A conversion run on its input keeps the prepared amount,
+/// from which the send takes the fee.
+fn lnurl_send_amount(prepare_response: &PrepareLnurlPayResponse, receiver_amount_sats: u64) -> u64 {
     let Some(estimate) = prepare_response.conversion_estimate.as_ref() else {
-        return receiver_amount_sats;
+        let quote_spends_amount = prepare_response.fee_policy == FeePolicy::FeesIncluded
+            && prepare_response.fee_quote.is_some();
+        return if quote_spends_amount {
+            prepare_response.amount_sats
+        } else {
+            receiver_amount_sats
+        };
     };
     if conversion::uses_amount_in(u128::from(prepare_response.amount_sats), Some(estimate)) {
         prepare_response.amount_sats
@@ -506,17 +702,23 @@ pub(super) async fn build_package(
         ));
     }
 
-    let receiver_amount_sats = fees::lnurl_receiver_amount_sats(
-        prepare_response.fee_policy,
-        prepare_response.invoice_details.amount_msat,
-        prepare_response.amount_sats,
-    )?;
+    let receiver_amount_sats = if prepare_response.fee_quote.is_some() {
+        // A fees-included quote spends the whole amount.
+        prepare_response.amount_sats
+    } else {
+        fees::lnurl_receiver_amount_sats(
+            prepare_response.fee_policy,
+            prepare_response.invoice_details.amount_msat,
+            prepare_response.amount_sats,
+        )?
+    };
 
     let internal = PrepareSendPaymentResponse {
         payment_method: SendPaymentMethod::Bolt11Invoice {
             invoice_details: prepare_response.invoice_details.clone(),
             spark_transfer_fee_sats: None,
             lightning_fee_sats: prepare_response.fee_sats,
+            fee_quote: prepare_response.fee_quote.clone(),
         },
         amount: u128::from(receiver_amount_sats),
         token_identifier: None,
@@ -604,6 +806,13 @@ pub(super) async fn publish_signed_package(
     )
     .await?;
     Ok(PublishSignedLnurlPayResponse::PaymentSent { response })
+}
+
+/// Whether paying `invoice` goes by a direct Spark transfer, which no partner
+/// fee prices: the app prefers Spark and the invoice carries a Spark address.
+fn pays_over_spark(sdk: &BreezSdk, invoice: &str) -> Result<bool, SdkError> {
+    Ok(sdk.config.prefer_spark_over_lightning
+        && sdk.spark_wallet.extract_spark_address(invoice)?.is_some())
 }
 
 /// Calls the LNURL pay endpoint for the given `amount_msat` and unwraps the
@@ -802,35 +1011,77 @@ mod tests {
     }
 
     #[test_all]
-    fn test_conversion_send_amount_table() {
-        use super::conversion_send_amount;
-        use crate::{ConversionEstimate, PrepareLnurlPayResponse};
+    fn test_metadata_payment_id() {
+        use super::metadata_payment_id;
+        use spark_wallet::TransferId;
 
-        let prepared = |amount_sats: u64, amount_out: Option<u128>| PrepareLnurlPayResponse {
-            amount_sats,
-            comment: None,
-            pay_request: pay_request_details(),
-            fee_sats: 30,
-            invoice_details: invoice_details(),
-            success_action: None,
-            conversion_estimate: amount_out.map(|amount_out| ConversionEstimate {
-                options: to_bitcoin_options(),
-                amount_in: 1_000,
-                amount_out,
-                fee: 0,
-                amount_adjustment: None,
-            }),
-            fee_policy: FeePolicy::FeesIncluded,
-        };
-        // (case, prepared_amount_sats, conversion_amount_out, receiver_amount_sats, expected)
+        let key = TransferId::generate().to_string();
+        let quoted = TransferId::generate();
+
+        // The caller's key is the id and is sent, quoted or not.
+        for quote in [None, Some(quoted.clone())] {
+            assert_eq!(
+                metadata_payment_id(Some(key.clone()), quote, false).unwrap(),
+                (Some(key.clone()), Some(key.clone()))
+            );
+        }
+        // An unkeyed quoted send stays unkeyed, under its quote's transfer.
+        assert_eq!(
+            metadata_payment_id(None, Some(quoted.clone()), false).unwrap(),
+            (Some(quoted.to_string()), None)
+        );
+        // Any other unkeyed send gets a generated key.
+        let (id, sent_key) = metadata_payment_id(None, None, false).unwrap();
+        assert!(id.is_some());
+        assert_eq!(id, sent_key);
+        // A conversion saves after the send, and passes the key on as is.
+        assert_eq!(
+            metadata_payment_id(Some(key.clone()), Some(quoted), true).unwrap(),
+            (None, Some(key))
+        );
+        assert!(metadata_payment_id(Some("not a uuid".to_string()), None, false).is_err());
+    }
+
+    #[test_all]
+    fn test_lnurl_send_amount_table() {
+        use super::lnurl_send_amount;
+        use crate::{ConversionEstimate, LightningFeeQuote, PrepareLnurlPayResponse};
+
+        let prepared =
+            |amount_sats: u64, amount_out: Option<u128>, quoted: bool| PrepareLnurlPayResponse {
+                amount_sats,
+                comment: None,
+                pay_request: pay_request_details(),
+                fee_sats: 30,
+                invoice_details: invoice_details(),
+                success_action: None,
+                conversion_estimate: amount_out.map(|amount_out| ConversionEstimate {
+                    options: to_bitcoin_options(),
+                    amount_in: 1_000,
+                    amount_out,
+                    fee: 0,
+                    amount_adjustment: None,
+                }),
+                fee_policy: FeePolicy::FeesIncluded,
+                fee_quote: quoted.then(|| LightningFeeQuote {
+                    serialized_manifest: String::new(),
+                    issuer_signature: String::new(),
+                    expires_at: 0,
+                    payment_msats: 0,
+                }),
+            };
+        // (case, prepared_amount_sats, conversion_amount_out, quoted, receiver_amount_sats, expected)
         let cases = [
-            ("no conversion", 10_000, None, 9_970, 9_970),
+            ("no conversion", 10_000, None, false, 9_970, 9_970),
+            // The quote's total is the prepared amount, the fee included.
+            ("quoted, no conversion", 10_000, None, true, 9_970, 10_000),
             // The send adds the fee to the invoice amount, so 9_970 + 30 is
             // converted, not 10_030.
             (
                 "min amount out with slack",
                 10_000,
                 Some(10_005),
+                false,
                 9_970,
                 9_970,
             ),
@@ -838,6 +1089,17 @@ mod tests {
                 "min amount out, one sat of slack",
                 10_000,
                 Some(10_001),
+                false,
+                9_970,
+                9_970,
+            ),
+            // A quoted conversion's quote prices the invoice, and the send
+            // adds its fee once, as unquoted.
+            (
+                "quoted, min amount out",
+                10_000,
+                Some(10_005),
+                true,
                 9_970,
                 9_970,
             ),
@@ -847,15 +1109,24 @@ mod tests {
                 "output equals prepared",
                 10_000,
                 Some(10_000),
+                false,
+                9_970,
+                10_000,
+            ),
+            (
+                "quoted, output equals prepared",
+                10_000,
+                Some(10_000),
+                true,
                 9_970,
                 10_000,
             ),
             // Send all: the prepared amount adds the sat balance.
-            ("send all", 12_000, Some(10_000), 11_970, 12_000),
+            ("send all", 12_000, Some(10_000), false, 11_970, 12_000),
         ];
-        for (case, amount_sats, amount_out, receiver, expected) in cases {
+        for (case, amount_sats, amount_out, quoted, receiver, expected) in cases {
             assert_eq!(
-                conversion_send_amount(&prepared(amount_sats, amount_out), receiver),
+                lnurl_send_amount(&prepared(amount_sats, amount_out, quoted), receiver),
                 expected,
                 "{case}"
             );
@@ -992,6 +1263,7 @@ mod tests {
                     success_action: None,
                     conversion_estimate: None,
                     fee_policy: FeePolicy::FeesIncluded,
+                    fee_quote: None,
                 },
                 idempotency_key: Some(PAYMENT_ID.to_string()),
             }

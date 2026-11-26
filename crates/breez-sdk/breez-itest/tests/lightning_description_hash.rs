@@ -33,6 +33,7 @@ async fn test_01_description_hash_invoice_is_paid(
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
+                fee_policy: None,
             },
         })
         .await?

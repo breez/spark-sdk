@@ -1,9 +1,9 @@
-use spark_wallet::SparkAddress;
+use spark_wallet::{QuotedLightningSend, SparkAddress};
 use utils::amount::msat_to_sat_ceil;
 
 use crate::{
     Bolt11InvoiceDetails, ConversionOptions, ConversionPurpose, ConversionType, FeePolicy,
-    SendPaymentMethod,
+    LightningFeeQuote, SendPaymentMethod,
     error::SdkError,
     models::{PrepareSendPaymentRequest, PrepareSendPaymentResponse},
     sdk::BreezSdk,
@@ -11,7 +11,7 @@ use crate::{
     utils::fees,
 };
 
-use super::super::{conversion, validation};
+use super::super::{conversion, send_fee_quote, send_quote_amount, validation};
 
 /// Validates a Bolt11 invoice request.
 fn validate_request(
@@ -136,6 +136,38 @@ pub(super) async fn prepare(
     .await
 }
 
+/// The Lightning fee for paying `invoice` for `amount`, with the quote it was
+/// priced from when partner fees are quoted and the SSP prices one, otherwise
+/// the fee estimate.
+async fn fee_and_quote(
+    sdk: &BreezSdk,
+    input: &str,
+    invoice: &Bolt11InvoiceDetails,
+    fee_policy: FeePolicy,
+    amount: u128,
+) -> Result<(u64, Option<QuotedLightningSend>), SdkError> {
+    let fee_quote = if sdk.quote_lightning_sends {
+        send_fee_quote(
+            sdk,
+            input,
+            send_quote_amount(invoice, fee_policy, amount)?,
+            None,
+        )
+        .await?
+    } else {
+        None
+    };
+    let fee_sats = match &fee_quote {
+        Some(quote) => quote.total_sats.saturating_sub(quote.amount_sats),
+        None => {
+            sdk.spark_wallet
+                .fetch_lightning_send_fee_estimate(input, Some(amount.try_into()?))
+                .await?
+        }
+    };
+    Ok((fee_sats, fee_quote))
+}
+
 fn invoice_amount_sats(amount_msat: u64) -> u64 {
     msat_to_sat_ceil(amount_msat)
 }
@@ -160,12 +192,10 @@ async fn prepare_sats_denominated(
             .map(|msat| u128::from(invoice_amount_sats(msat))))
         .ok_or(SdkError::InvalidInput("Amount is required".to_string()))?;
 
-    // For FeesIncluded, estimate fee for user's full amount
+    // For FeesIncluded, the fee is priced on the user's full amount.
     let amount_sats: u64 = amount.try_into()?;
-    let lightning_fee_sats = sdk
-        .spark_wallet
-        .fetch_lightning_send_fee_estimate(input, Some(amount_sats))
-        .await?;
+    let (lightning_fee_sats, fee_quote) =
+        fee_and_quote(sdk, input, invoice, fee_policy, amount).await?;
 
     fees::check_bolt11_amount_covers_fee(
         fee_policy,
@@ -196,6 +226,7 @@ async fn prepare_sats_denominated(
             invoice_details: invoice.clone(),
             spark_transfer_fee_sats,
             lightning_fee_sats,
+            fee_quote: fee_quote.as_ref().map(LightningFeeQuote::from),
         },
         amount,
         token_identifier,
@@ -248,10 +279,10 @@ async fn prepare_token_denominated(
         ));
     }
 
-    let lightning_fee_sats = sdk
-        .spark_wallet
-        .fetch_lightning_send_fee_estimate(input, Some(estimated_sats.try_into()?))
-        .await?;
+    // The sats are only known once the conversion lands, so this quote prices
+    // the estimate for the fee shown and the send is quoted again on them.
+    let (lightning_fee_sats, fee_quote) =
+        fee_and_quote(sdk, input, invoice, fee_policy, estimated_sats).await?;
 
     fees::check_conversion_covers_bolt11(
         estimated_sats.try_into()?,
@@ -273,6 +304,7 @@ async fn prepare_token_denominated(
             invoice_details: invoice.clone(),
             spark_transfer_fee_sats,
             lightning_fee_sats,
+            fee_quote: fee_quote.as_ref().map(LightningFeeQuote::from),
         },
         amount: estimated_sats,
         // ToBitcoin conversion outputs sats — token_identifier is None

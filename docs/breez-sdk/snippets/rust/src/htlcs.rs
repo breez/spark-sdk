@@ -65,6 +65,7 @@ async fn receive_hodl_invoice_payment(sdk: &BreezSdk) -> Result<()> {
                 payment_hash: Some(payment_hash),
                 receiver_identity_public_key: None,
                 preimage: None,
+                fee_policy: None,
             },
         })
         .await?;
