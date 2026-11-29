@@ -1,8 +1,8 @@
 name: Claude Code Review
 
 on:
-  # Turned on after a dry run on main: claude-code-action only runs a workflow
-  # that matches the default branch, so this cannot be tested from a PR.
+  # Manual for now: a review starts only from a "@claude review" comment or a manual
+  # run. Uncomment to review every non-draft PR when it is opened or marked ready.
   # pull_request:
   #   types: [opened, ready_for_review, reopened]
   issue_comment:
@@ -163,6 +163,7 @@ jobs:
           fi
           cat review.md >> "$GITHUB_STEP_SUMMARY"
           ARGS="--base ${{ steps.base.outputs.sha }} --pr $PR --repo $GITHUB_REPOSITORY --head $(git rev-parse HEAD)"
+          ARGS="$ARGS --usage ${{ steps.review.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}"
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.post }}" = "true" ]; then
             python3 .github/scripts/post_review.py $ARGS
           else
