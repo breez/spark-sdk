@@ -10,6 +10,11 @@ In both, the SDK only sets the bridge up. No wallet funds move, and nothing is w
 Both are [bridges](./bridging.md) with a Cash App user on one side. To pay a Spark address, or a USDC/USDT address from another chain, see [Bridging USDC/USDT](./bridging.md).
 
 <div class="warning">
+<h4>Approval required</h4>
+Cash App to USDC/USDT is available to approved partners only. To request approval, email <a href="mailto:contact@breez.technology">contact@breez.technology</a> with your API key's email address and a description of your product.
+</div>
+
+<div class="warning">
 <h4>Developer note</h4>
 Cash App is available in the US and UK only (excluding New York State for Bitcoin/Lightning features). Cash App handles region restrictions on their end, so no client-side gating is needed.
 </div>
