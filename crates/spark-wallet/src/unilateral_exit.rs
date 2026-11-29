@@ -39,6 +39,9 @@ pub const EXITING_STATUSES: [TreeNodeStatus; 3] = [
 #[derive(Clone, Debug)]
 pub struct ExitStateExport {
     pub pedigrees: Vec<LeafPedigree>,
+    /// Leaves in `pedigrees` that only the coordinator vouches for: another
+    /// operator does not report them, or reports them differently.
+    pub missing_from_operators: Vec<TreeNodeId>,
 }
 
 /// How a restored exit state landed in the tree store.

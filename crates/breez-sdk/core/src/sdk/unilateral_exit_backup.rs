@@ -31,6 +31,10 @@ struct ExitStateEnvelope<P> {
     network: Network,
     identity_public_key: String,
     pedigrees: Vec<P>,
+    /// Leaves in `pedigrees` that only the coordinator vouches for: another
+    /// operator does not report them, or reports them differently.
+    #[serde(default)]
+    missing_from_operators: Vec<TreeNodeId>,
 }
 
 /// The field every layout shares, read first to pick the layout.
@@ -120,12 +124,14 @@ fn encode_exit_state(
     network: Network,
     identity_public_key: String,
     pedigrees: Vec<LeafPedigree>,
+    missing_from_operators: Vec<TreeNodeId>,
 ) -> Result<String, SdkError> {
     let envelope = ExitStateEnvelope {
         version: EXIT_STATE_VERSION,
         network,
         identity_public_key,
         pedigrees: pedigrees.into_iter().map(HexLeafPedigree::from).collect(),
+        missing_from_operators,
     };
     serde_json::to_string(&envelope)
         .map_err(|e| SdkError::Generic(format!("Failed to serialize exit state: {e}")))
@@ -150,6 +156,7 @@ fn decode_exit_state(
                     .into_iter()
                     .map(LeafPedigree::from)
                     .collect(),
+                missing_from_operators: envelope.missing_from_operators,
             }
         }
         STRUCT_TX_EXIT_STATE_VERSION => parse_exit_state(exit_state)?,
@@ -192,6 +199,7 @@ impl BreezSdk {
             self.config.network.into(),
             self.spark_wallet.get_identity_public_key().to_string(),
             export.pedigrees,
+            export.missing_from_operators,
         )?;
         debug!(
             leaves,
@@ -307,6 +315,7 @@ mod tests {
             Network::Regtest,
             identity_of(pedigree),
             vec![pedigree.clone()],
+            Vec::new(),
         )
         .unwrap()
     }
@@ -355,13 +364,58 @@ mod tests {
             network: Network::Regtest,
             identity_public_key: identity_of(&pedigree),
             pedigrees: vec![pedigree.clone()],
+            missing_from_operators: Vec::new(),
         })
         .unwrap();
-        let json: Value = serde_json::from_str(&exit_state).unwrap();
+        let mut json: Value = serde_json::from_str(&exit_state).unwrap();
         assert!(json["pedigrees"][0]["leaf"]["node_tx"].is_object());
+        // Exports in this layout were all taken before the field existed.
+        json.as_object_mut()
+            .unwrap()
+            .remove("missing_from_operators");
+        let exit_state = json.to_string();
 
         let decoded = decode_exit_state(&exit_state, Network::Regtest).unwrap();
 
+        assert_eq!(decoded.pedigrees.len(), 1);
+        assert_same_pedigree(&decoded.pedigrees[0], &pedigree);
+    }
+
+    #[test]
+    fn envelope_carries_the_leaves_missing_from_operators() {
+        let pedigree = regtest_pedigree();
+        let missing = vec![pedigree.leaf.id.clone()];
+        let exit_state = encode_exit_state(
+            Network::Regtest,
+            identity_of(&pedigree),
+            vec![pedigree.clone()],
+            missing.clone(),
+        )
+        .unwrap();
+        let json: Value = serde_json::from_str(&exit_state).unwrap();
+        assert_eq!(json["missing_from_operators"], serde_json::json!(["leaf"]));
+
+        let decoded = decode_exit_state(&exit_state, Network::Regtest).unwrap();
+        assert_eq!(decoded.missing_from_operators, missing);
+    }
+
+    #[test]
+    fn envelope_writes_an_empty_list_when_no_leaf_is_missing_from_operators() {
+        let json: Value = serde_json::from_str(&encode_regtest(&regtest_pedigree())).unwrap();
+        assert_eq!(json["missing_from_operators"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn envelope_without_the_missing_list_is_still_read() {
+        let pedigree = regtest_pedigree();
+        let mut json: Value = serde_json::from_str(&encode_regtest(&pedigree)).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("missing_from_operators");
+
+        let decoded = decode_exit_state(&json.to_string(), Network::Regtest).unwrap();
+
+        assert!(decoded.missing_from_operators.is_empty());
         assert_eq!(decoded.pedigrees.len(), 1);
         assert_same_pedigree(&decoded.pedigrees[0], &pedigree);
     }

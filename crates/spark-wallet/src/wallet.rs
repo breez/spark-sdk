@@ -1786,14 +1786,29 @@ impl SparkWallet {
     /// Reads out the wallet's whole unilateral exit state: every stored leaf
     /// with its ancestor chain.
     pub async fn export_exit_state(&self) -> Result<ExitStateExport, SparkWalletError> {
-        let leaf_ids = self.tree_service.list_leaves().await?.leaf_ids();
+        let leaves = self.tree_service.list_leaves().await?;
+        let leaf_ids = leaves.leaf_ids();
         let pedigrees = self.tree_service.load_exit_chains(&leaf_ids).await?;
+        let disputed: HashSet<&TreeNodeId> = leaves
+            .available_missing_from_operators
+            .iter()
+            .map(|leaf| &leaf.id)
+            .collect();
+        let missing_from_operators: Vec<TreeNodeId> = pedigrees
+            .iter()
+            .filter(|pedigree| disputed.contains(&pedigree.leaf.id))
+            .map(|pedigree| pedigree.leaf.id.clone())
+            .collect();
         debug!(
             leaves = leaf_ids.len(),
             exported = pedigrees.len(),
+            missing_from_operators = missing_from_operators.len(),
             "export_exit_state: read exit state from local storage"
         );
-        Ok(ExitStateExport { pedigrees })
+        Ok(ExitStateExport {
+            pedigrees,
+            missing_from_operators,
+        })
     }
 
     /// Merges a previously exported exit state back into the tree store,
@@ -4071,6 +4086,41 @@ mod tests {
 
         let reexport = restored.export_exit_state().await.unwrap();
         assert_eq!(chain_ids(&reexport.pedigrees), chain_ids(&export.pedigrees));
+    }
+
+    /// A leaf the operators do not all report is exported, and named.
+    #[macros::async_test_all]
+    async fn export_exit_state_names_leaves_missing_from_operators() {
+        let store = Arc::new(InMemoryTreeStore::new());
+        let wallet = wallet_over(Arc::clone(&store) as Arc<dyn TreeStore>).await;
+        let owner = wallet.get_identity_public_key();
+
+        let root = root_node("root");
+        let confirmed = child_of("confirmed", &root, TreeNodeStatus::Available);
+        let disputed = child_of("disputed", &root, TreeNodeStatus::Available);
+        let pedigrees = [
+            pedigree_owned_by(&wallet, owner, confirmed.clone(), vec![root.clone()]).await,
+            pedigree_owned_by(&wallet, owner, disputed.clone(), vec![root]).await,
+        ];
+        store
+            .set_leaves(&[confirmed], &[disputed], SystemTime::now())
+            .await
+            .unwrap();
+        store.store_ancestors(&pedigrees).await.unwrap();
+
+        let export = wallet.export_exit_state().await.unwrap();
+
+        let mut exported: Vec<String> = export
+            .pedigrees
+            .iter()
+            .map(|pedigree| pedigree.leaf.id.to_string())
+            .collect();
+        exported.sort();
+        assert_eq!(exported, ["confirmed".to_string(), "disputed".to_string()]);
+        assert_eq!(
+            export.missing_from_operators,
+            [TreeNodeId::from_str("disputed").unwrap()]
+        );
     }
 
     /// A leaf whose exit finished (swept, or stopped with no refund) is left out
