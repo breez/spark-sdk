@@ -34,7 +34,8 @@ the intent catch code that does something else.
    medium.
 2. **Plan.** Follow `references/plan.md`: overview, risk areas, file groups, and
    which repo themes apply. Do this yourself; do not spawn an agent for it.
-3. **Find.** Run the passes for the size, in parallel subagents, as described in
+3. **Find.** Run the passes for the size, in parallel foreground subagents (in CI a
+   background subagent is lost when the run ends), as described in
    `references/passes.md`. Give every pass the base, the PR description, the risk
    areas and the themes. Each returns findings with `file:line`, severity, the
    problem and a fix.
