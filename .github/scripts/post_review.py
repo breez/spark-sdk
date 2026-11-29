@@ -36,6 +36,50 @@ def diff_lines(base):
     return lines
 
 
+def read_result(path):
+    """The final result message of a Claude Code run: a JSON array or one JSON object per line."""
+    text = open(path).read().strip()
+    try:
+        msgs = json.loads(text)
+    except json.JSONDecodeError:
+        msgs = [json.loads(l) for l in text.splitlines() if l.strip()]
+    if isinstance(msgs, dict):
+        msgs = [msgs]
+    results = [m for m in msgs if isinstance(m, dict) and m.get("type") == "result"]
+    return results[-1] if results else None
+
+
+def tokens(n):
+    return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.0f}K"
+
+
+def usage_line(path):
+    """One line of token use per model, including subagents, for the review summary."""
+    if not path or not os.path.exists(path):
+        return ""
+    r = read_result(path)
+    if not r:
+        return ""
+    parts = []
+    for model, u in sorted((r.get("modelUsage") or {}).items()):
+        cached = u.get("cacheReadInputTokens", 0) + u.get("cacheCreationInputTokens", 0)
+        total_in = u.get("inputTokens", 0) + cached
+        if total_in or u.get("outputTokens"):
+            parts.append(f"{model.removeprefix('claude-')}: {tokens(total_in)} in "
+                         f"({tokens(cached)} cached), {tokens(u.get('outputTokens', 0))} out")
+    if not parts:
+        u = r.get("usage") or {}
+        cached = u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+        parts.append(f"{tokens(u.get('input_tokens', 0) + cached)} in ({tokens(cached)} cached), "
+                     f"{tokens(u.get('output_tokens', 0))} out")
+    line = "Usage: " + "; ".join(parts)
+    if r.get("total_cost_usd") is not None:
+        line += f". About ${r['total_cost_usd']:.2f} at API prices"
+    if r.get("duration_ms"):
+        line += f", {r['duration_ms'] / 60000:.0f} min"
+    return f"<sub>{line}.</sub>"
+
+
 def comment_body(f):
     body = f"**{f['severity']}: {f['title']}**\n\n{f['body'].strip()}"
     return body
@@ -48,6 +92,7 @@ def main():
     ap.add_argument("--repo", required=True)
     ap.add_argument("--head", required=True)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--usage", help="Claude Code execution file, for the token line")
     a = ap.parse_args()
 
     summary = open("review.md").read().rstrip()
@@ -80,6 +125,10 @@ def main():
                 url = f"https://github.com/{a.repo}/blob/{a.head}/{f['path']}#L{f['line']}"
                 where = f"[`{f['path']}:{f['line']}`]({url})"
             summary += f"- **{f['severity']}: {f['title']}** ({where}). {f['body'].strip()}\n"
+
+    usage = usage_line(a.usage)
+    if usage:
+        summary += "\n\n" + usage
 
     # The next re-review reads this marker to review only the commits after it.
     summary += f"\n\n<!-- breez-review head={a.head} -->"
