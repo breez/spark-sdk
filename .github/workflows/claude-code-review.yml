@@ -84,6 +84,7 @@ jobs:
         run: cargo fetch --locked || true
 
       - name: Run the review
+        id: review
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -93,12 +94,24 @@ jobs:
             mode=full.
             Write review.md and findings.json at the repository root as the skill's CI
             output says. Do not post them; the workflow does that.
+            This is a non-interactive run: it ends when you end your turn. Run every
+            subagent in the foreground (never run_in_background) and wait for all the
+            passes to return. Do not end your turn until review.md is written.
           claude_args: >-
             --model claude-opus-5-5
             --allowedTools "Agent,Skill,Read,Grep,Glob,Write,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git merge-base:*),Bash(git rev-parse:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
 
+      - name: Keep the transcript when no report came out
+        if: always() && steps.review.outcome != 'skipped' && hashFiles('review.md') == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-review-transcript
+          path: ${{ runner.temp }}/claude-execution-output.json
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Publish the review
-        if: always()
+        if: always() && steps.pr.outputs.fork != 'true'
         run: |
           if [ ! -s review.md ]; then
             echo "The review produced no report." >> "$GITHUB_STEP_SUMMARY"
@@ -112,3 +125,9 @@ jobs:
             python3 .github/scripts/post_review.py $ARGS --dry-run > review-payload.json
             echo '```json' >> "$GITHUB_STEP_SUMMARY"; cat review-payload.json >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Tell the commenter it failed
+        if: failure() && github.event_name == 'issue_comment'
+        run: |
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
+            --body "breez-review failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
