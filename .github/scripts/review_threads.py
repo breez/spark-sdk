@@ -55,18 +55,6 @@ def reactions(repo, comment_id):
     return [tuple(r.split("\t")) for r in rows.splitlines() if r]
 
 
-def ci_state(repo, sha):
-    runs = json.loads(gh("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"))["check_runs"]
-    runs = [r for r in runs if "claude" not in r["name"].lower()]
-    return {
-        "sha": sha,
-        "total": len(runs),
-        "pending": [r["name"] for r in runs if r["status"] != "completed"],
-        "failed": [r["name"] for r in runs if r["status"] == "completed"
-                   and r["conclusion"] not in ("success", "skipped", "neutral")],
-    }
-
-
 def login(c):
     return (c.get("author") or {}).get("login", "")
 
@@ -125,8 +113,6 @@ def collect(a):
             targets.append(item)
     out = {"repo": a.repo, "pr": a.pr, "mode": a.mode, "head": a.head, "targets": targets,
            "capped": capped}
-    if a.mode == "verify" and a.head:
-        out["ci"] = ci_state(a.repo, a.head)
     json.dump(out, open(a.out, "w"), indent=1)
     print(f"{len(targets)} to {a.mode}, {len(capped)} past the fix limit")
 
@@ -198,7 +184,7 @@ def main():
     c.add_argument("--mode", choices=["fix", "verify"], required=True)
     c.add_argument("--by", required=True, help="login of the person who started the run")
     c.add_argument("--all", action="store_true", help="fix every breez-review comment without a thumbs-down")
-    c.add_argument("--head", default="", help="PR head SHA, for the CI state the verifier needs")
+    c.add_argument("--head", default="", help="PR head SHA the targets were collected at")
     c.add_argument("--out", required=True)
     p = sub.add_parser("publish")
     p.add_argument("--targets", required=True)

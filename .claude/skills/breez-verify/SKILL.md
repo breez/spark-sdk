@@ -1,6 +1,6 @@
 ---
 name: breez-verify
-description: Use when asked to verify or check the fixes made for PR review comments in the Breez SDK repo, "/breez-verify <pr>", or when the Claude Fix workflow runs on a "@claude verify" comment. Checks each "Fixed in <sha>" reply against its comment and CI, and records which fixes hold.
+description: Use when asked to verify or check the fixes made for PR review comments in the Breez SDK repo, "/breez-verify <pr>", or when the Claude Fix workflow runs on a "@claude verify" comment. Checks each "Fixed in <sha>" reply against its comment, and records which fixes hold.
 ---
 
 # Verify review fixes
@@ -13,13 +13,13 @@ open for them to resolve.
 ## Inputs
 
 - **Local** (`/breez-verify <pr>`): check out the PR head, then write the targets with
-  `python3 .github/scripts/review_threads.py collect --repo breez/spark-sdk --pr <pr> --mode verify --by "$(gh api user --jq .login)" --head "$(gh pr view <pr> --json headRefOid --jq .headRefOid)" --out verify-targets.json`.
+  `python3 .github/scripts/review_threads.py collect --repo breez/spark-sdk --pr <pr> --mode verify --by "$(gh api user --jq .login)" --out verify-targets.json`.
 - **CI** (`targets=verify-targets.json`): the workflow has written the targets and checked
   out the PR head.
 
 Each target has the review comment, the replies, and `fix_commit`, the commit that
-claims to fix it. `ci` gives the check runs on the PR head: pending and failed names.
-If any check is pending, stop and say so; CI has to finish first.
+claims to fix it. CI is not part of the verdict: failing checks already show on the PR
+and block the merge.
 
 ## Steps
 
@@ -31,8 +31,7 @@ For each target:
    - the change settles what the comment asked, including the author's replies;
    - it adds no new problem in the lines it touched;
    - the `CLAUDE.md` rules for those files hold (Storage implementations, binding
-     mirrors, docs macros);
-   - no failed CI check covers the code it changed.
+     mirrors, docs macros).
 4. Otherwise **not verified**, saying what is missing.
 
 ## Output
