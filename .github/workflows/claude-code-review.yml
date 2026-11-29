@@ -5,6 +5,8 @@ on:
   # that matches the default branch, so this cannot be tested from a PR.
   # pull_request:
   #   types: [opened, ready_for_review, reopened]
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       pr:
@@ -17,15 +19,21 @@ on:
 
 jobs:
   claude-review:
-    # Non-draft PRs from branches in this repo. Fork PRs get no secrets.
+    # Non-draft PRs from branches in this repo, or a "@claude review" comment on a
+    # PR from someone with write access. Fork PRs get no secrets.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.draft == false &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '@claude review') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     concurrency:
-      group: claude-review-${{ github.event.pull_request.number || inputs.pr }}
+      group: claude-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -33,15 +41,28 @@ jobs:
       issues: read
       id-token: write
     env:
-      PR: ${{ github.event.pull_request.number || inputs.pr }}
+      PR: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
       GH_TOKEN: ${{ github.token }}
 
     steps:
+      - name: Acknowledge the comment
+        if: github.event_name == 'issue_comment'
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/${{ github.event.comment.id }}/reactions" \
+            -f content=eyes > /dev/null || true
+
       - name: Resolve the PR
         id: pr
         run: |
-          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json baseRefName,isDraft \
-            --jq '"base_ref=\(.baseRefName)\ndraft=\(.isDraft)"' >> "$GITHUB_OUTPUT"
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json baseRefName,isDraft,isCrossRepository \
+            --jq '"base_ref=\(.baseRefName)\ndraft=\(.isDraft)\nfork=\(.isCrossRepository)"' >> "$GITHUB_OUTPUT"
+
+      - name: Refuse fork PRs
+        # A comment runs with secrets even on a fork PR, so its code is never checked out.
+        if: steps.pr.outputs.fork == 'true'
+        run: |
+          echo "breez-review does not run on PRs from forks." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
 
       - name: Checkout the PR head
         uses: actions/checkout@v4
@@ -85,7 +106,7 @@ jobs:
           fi
           cat review.md >> "$GITHUB_STEP_SUMMARY"
           ARGS="--base ${{ steps.base.outputs.sha }} --pr $PR --repo $GITHUB_REPOSITORY --head $(git rev-parse HEAD)"
-          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.post }}" = "true" ]; then
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.post }}" = "true" ]; then
             python3 .github/scripts/post_review.py $ARGS
           else
             python3 .github/scripts/post_review.py $ARGS --dry-run > review-payload.json
