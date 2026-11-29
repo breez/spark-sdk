@@ -16,8 +16,8 @@ description, the risk areas, the applicable themes, and these rules:
 One reviewer, no lens. "Read the PR description, then pick the riskiest flow this
 change touches and follow it end to end: every function it calls, across crates,
 into dependencies under `~/.cargo/registry` when behaviour depends on them. Check
-that the code does what the description says. Then do the same for the second
-riskiest flow, and stop there." Report correctness bugs you meet on the way, each
+that the code does what the description says. Then do the same for the next
+riskiest flow while time allows." Report correctness bugs you meet on the way, each
 with a concrete failure scenario. This pass finds what the lenses miss because it
 follows one path all the way down.
 
@@ -37,7 +37,7 @@ integrator does as little work as possible. Include the bindings mirrors named i
 Apply `references/lens-resilience.md`: restart mid-flow, crash after a side effect,
 races, offline start, flaky networks, and wallets with many leaves.
 
-## checklist (model `sonnet`)
+## checklist
 
 Read `REVIEW.md` at the repo root and check the diff against each item, plus the
 rules in `CLAUDE.md` (comment style, storage implementations, interface mirroring,

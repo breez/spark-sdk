@@ -48,11 +48,11 @@ the intent catch code that does something else.
 
    | Mode | Passes |
    |---|---|
-   | `quick` | deep-thread, checklist. Large changes add file-group owners, 3 at most, so every changed file is read |
+   | `quick` | deep-thread, api, checklist. Large changes add file-group owners, 3 at most, so every changed file is read |
    | `full` | deep-thread, design, api, resilience, checklist. Large changes add one owner per file group (8 agents at most) |
 
-   Start the checklist and the file-group owners with model `sonnet`. The other passes
-   use the session's model.
+   Start the file-group owners with model `sonnet`. The other passes use the session's
+   model.
 
 4. **Merge.** Merge findings with the same root cause into one, keeping the clearest
    wording and the best fix. Read the code behind every Blocking and Should-fix
