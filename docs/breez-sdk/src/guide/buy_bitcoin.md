@@ -38,6 +38,11 @@ MoonPay supports Apple Pay and Google Pay, but these payment methods will not wo
 CashApp pays a **Lightning (bolt11) invoice** for the purchase. The caller specifies the amount in satoshis the wallet receives; the SDK gets a bolt11 invoice from a conversion provider and returns a CashApp deep link (`cash.app/launch/lightning/...`) that opens CashApp so the user can complete payment. The invoice asks for that amount plus the provider's fee. Once paid, the provider delivers the funds to the wallet over Spark. If it can't, it refunds the payment to the wallet's [Lightning address](./receive_lnurl_pay.md) when one is registered. The response's {{#name cross_chain_info}} holds the invoice amount ({{#name deposit_amount}}), the amount the wallet receives ({{#name expected_received_amount}}) and the fee ({{#name service_fee_amount}}).
 
 <div class="warning">
+<h4>Approval required</h4>
+Buying Bitcoin through CashApp is available to approved partners only. To request approval, email <a href="mailto:contact@breez.technology">contact@breez.technology</a> with your API key's email address and a description of your product.
+</div>
+
+<div class="warning">
 <h4>Developer note</h4>
 The amount is <strong>required</strong>. With an amountless invoice, Cash App only lets the payer fund from their existing Cash App BTC balance. When the invoice carries an amount, Cash App opens up funding via fiat balance and debit card.
 

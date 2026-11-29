@@ -2,6 +2,11 @@
 
 {{#name bridge_from_cash_app}} lets a user send USDC or USDT to a recipient on an external chain. The user pays through Cash App over Lightning, and the cross-chain provider delivers the stablecoin to the recipient. See [Cash App and USDC/USDT](./cash_app.md) for what the two Cash App bridges share.
 
+<div class="warning">
+<h4>Approval required</h4>
+Cash App to USDC/USDT is available to approved partners only. To request approval, email <a href="mailto:contact@breez.technology">contact@breez.technology</a> with your API key's email address and a description of your product.
+</div>
+
 ## How it works
 
 1. Get a [bridging client](./bridging.md#getting-a-bridging-client): build one from your API key with {{#name new_bridging_client}}, or call {{#name get_bridging_client}} on a connected SDK.
