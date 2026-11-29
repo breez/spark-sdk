@@ -16,11 +16,17 @@ on:
         description: 'Post the review on the PR (otherwise it goes to the job summary only)'
         type: boolean
         default: false
+      mode:
+        description: 'quick (default) or full'
+        type: choice
+        options: [quick, full]
+        default: quick
 
 jobs:
   claude-review:
     # Non-draft PRs from branches in this repo, or a "@claude review" comment on a
-    # PR from someone with write access. Fork PRs get no secrets.
+    # PR from someone with write access ("@claude review full" runs every pass).
+    # Fork PRs get no secrets.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
@@ -64,13 +70,44 @@ jobs:
           echo "breez-review does not run on PRs from forks." >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
+      - name: Pick the mode
+        id: scope
+        if: steps.pr.outputs.fork != 'true'
+        env:
+          BODY: ${{ github.event.comment.body }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          mode=quick
+          case "$BODY" in "@claude review full"*) mode=full ;; esac
+          [ "$INPUT_MODE" = full ] && mode=full
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' \
+            | grep -qx deep-review && mode=full
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
       - name: Checkout the PR head
         uses: actions/checkout@v4
         with:
           ref: refs/pull/${{ env.PR }}/head
           fetch-depth: 0
 
+      - name: Find the last review
+        # A quick re-review on a comment covers only the commits since the last review.
+        id: since
+        if: github.event_name == 'issue_comment' && steps.scope.outputs.mode == 'quick'
+        run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
+            | grep -o 'breez-review head=[0-9a-f]\{40\}' | tail -1 | cut -d= -f2)
+          if [ -z "$last" ] || ! git merge-base --is-ancestor "$last" HEAD; then exit 0; fi
+          if [ "$last" = "$(git rev-parse HEAD)" ]; then
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "No new commits since the last breez-review."
+            echo "same=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "sha=$last" >> "$GITHUB_OUTPUT"
+
       - name: Load the review rules from the base branch
+        if: steps.since.outputs.same != 'true'
         id: base
         run: |
           git fetch --no-tags origin "${{ steps.pr.outputs.base_ref }}"
@@ -80,18 +117,21 @@ jobs:
           echo "sha=$(git merge-base "origin/${{ steps.pr.outputs.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Fetch dependency sources
+        if: steps.since.outputs.same != 'true'
         # The deep-thread pass reads dependency code under ~/.cargo/registry.
         run: cargo fetch --locked || true
 
       - name: Run the review
         id: review
+        if: steps.since.outputs.same != 'true'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
             Run the `breez-review` skill in CI mode: read .claude/skills/breez-review/SKILL.md
             and follow it with pr=${{ env.PR }} base=${{ steps.base.outputs.sha }}
-            mode=full.
+            mode=${{ steps.scope.outputs.mode }} since=${{ steps.since.outputs.sha }}
+            (an empty since means review the whole change).
             Write review.md and findings.json at the repository root as the skill's CI
             output says. Do not post them; the workflow does that.
             This is a non-interactive run: it ends when you end your turn. Run every
@@ -111,7 +151,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish the review
-        if: always() && steps.pr.outputs.fork != 'true'
+        if: always() && steps.pr.outputs.fork != 'true' && steps.since.outputs.same != 'true'
         run: |
           if [ ! -s review.md ]; then
             echo "The review produced no report." >> "$GITHUB_STEP_SUMMARY"

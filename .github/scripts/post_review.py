@@ -81,6 +81,8 @@ def main():
                 where = f"[`{f['path']}:{f['line']}`]({url})"
             summary += f"- **{f['severity']}: {f['title']}** ({where}). {f['body'].strip()}\n"
 
+    # The next re-review reads this marker to review only the commits after it.
+    summary += f"\n\n<!-- breez-review head={a.head} -->"
     payload = {"commit_id": a.head, "event": "COMMENT", "body": summary, "comments": inline}
     print(f"{len(inline)} inline, {len(outside)} outside the diff, {len(general)} general", file=sys.stderr)
     if a.dry_run:

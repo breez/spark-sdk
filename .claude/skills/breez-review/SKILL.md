@@ -17,9 +17,15 @@ Work out the change first:
   `git diff <base>` (commits plus staged and unstaged edits).
 - **Base given** (`base=<sha>`, optionally `path=<worktree>`): the change is
   `git diff <base>` in that tree.
-- **CI** (`pr=<number> base=<sha> mode=quick|full`): the workflow has checked out the PR head. The
-  change is `git diff <base>...HEAD`. Read the title and description with
-  `gh pr view <number> --json title,body`. Post the report (see Output).
+- **CI** (`pr=<number> base=<sha> mode=quick|full`, optionally `since=<sha>`): the workflow
+  has checked out the PR head. The change is `git diff <base>...HEAD`. Read the title and
+  description with `gh pr view <number> --json title,body`. Post the report (see Output).
+- **Mode:** `quick` unless `mode=full` is given, locally too.
+- **Re-review** (`since=<sha>`, the head of the last review): review only what changed
+  since then, `git diff <since> HEAD -- $(git diff --name-only <base>...HEAD)`. The
+  pathspec keeps out commits merged in from the base branch. Read anything else for
+  context, but report findings only on lines changed since `<since>`, and size the
+  change from that diff.
 
 Read the PR description when there is one. Every pass gets it: reviewers that know
 the intent catch code that does something else.
@@ -40,12 +46,13 @@ the intent catch code that does something else.
    areas and the themes. Each returns findings with `file:line`, severity, the
    problem and a fix.
 
-   | Size | Passes |
+   | Mode | Passes |
    |---|---|
-   | Any size, `mode=quick` | deep-thread, checklist |
-   | Small | bugs, deep-thread, checklist |
-   | Medium | bugs, deep-thread, design, api, resilience, checklist |
-   | Large | medium set, plus one owner per file group so every changed file is read (10 agents at most) |
+   | `quick` | deep-thread, checklist. Large changes add file-group owners, 3 at most, so every changed file is read |
+   | `full` | deep-thread, design, api, resilience, checklist. Large changes add one owner per file group (8 agents at most) |
+
+   Start the checklist and the file-group owners with model `sonnet`. The other passes
+   use the session's model.
 
 4. **Merge.** Merge findings with the same root cause into one, keeping the clearest
    wording and the best fix. Read the code behind every Blocking and Should-fix
