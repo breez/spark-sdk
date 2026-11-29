@@ -24,9 +24,9 @@ on:
 
 jobs:
   claude-review:
-    # Non-draft PRs from branches in this repo, or a "@claude review" comment on a
-    # PR from someone with write access ("@claude review full" runs every pass).
-    # Fork PRs get no secrets.
+    # Non-draft PRs from branches in this repo, or a "@claude review" comment on any
+    # PR, forks included, from someone with write access ("@claude review full" runs
+    # every pass). Automatic runs skip forks: GitHub gives them no secrets.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
@@ -63,16 +63,8 @@ jobs:
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json baseRefName,isDraft,isCrossRepository \
             --jq '"base_ref=\(.baseRefName)\ndraft=\(.isDraft)\nfork=\(.isCrossRepository)"' >> "$GITHUB_OUTPUT"
 
-      - name: Refuse fork PRs
-        # A comment runs with secrets even on a fork PR, so its code is never checked out.
-        if: steps.pr.outputs.fork == 'true'
-        run: |
-          echo "breez-review does not run on PRs from forks." >> "$GITHUB_STEP_SUMMARY"
-          exit 1
-
       - name: Pick the mode
         id: scope
-        if: steps.pr.outputs.fork != 'true'
         env:
           BODY: ${{ github.event.comment.body }}
           INPUT_MODE: ${{ inputs.mode }}
@@ -89,6 +81,8 @@ jobs:
         with:
           ref: refs/pull/${{ env.PR }}/head
           fetch-depth: 0
+          # Fork code is read by a session holding secrets: leave no git token on disk.
+          persist-credentials: false
 
       - name: Find the last review
         # A quick re-review on a comment covers only the commits since the last review.
@@ -117,7 +111,8 @@ jobs:
           echo "sha=$(git merge-base "origin/${{ steps.pr.outputs.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Fetch dependency sources
-        if: steps.since.outputs.same != 'true'
+        # A fork's Cargo.lock could point at git sources someone controls.
+        if: steps.since.outputs.same != 'true' && steps.pr.outputs.fork != 'true'
         # The deep-thread pass reads dependency code under ~/.cargo/registry.
         run: cargo fetch --locked || true
 
@@ -151,10 +146,19 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish the review
-        if: always() && steps.pr.outputs.fork != 'true' && steps.since.outputs.same != 'true'
+        if: always() && steps.since.outputs.same != 'true'
+        env:
+          OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           if [ ! -s review.md ]; then
             echo "The review produced no report." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # A PR could talk the review into quoting a secret; never post one.
+          touch findings.json
+          if grep -qF -e "$OAUTH" -e "$GH_TOKEN" review.md findings.json \
+             || grep -qE 'sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}' review.md findings.json; then
+            echo "The review contained a token, so it was not posted." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           cat review.md >> "$GITHUB_STEP_SUMMARY"
