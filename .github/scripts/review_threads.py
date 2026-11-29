@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Pick the PR review threads that breez-fix or breez-verify should handle, and post
+their results.
+
+collect: writes the threads to fix or verify to a JSON file.
+publish: replies on each thread, resolves verified breez-review threads, and posts
+one summary comment on the PR.
+
+Reactions and replies count only from the PR author and the person who started
+the run. Uses the gh CLI, so it works the same locally and in GitHub Actions.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+
+BOT_LOGINS = {"github-actions", "github-actions[bot]"}
+FINDING = re.compile(r"^\*\*(Blocking|Should-fix|Nit): ")
+FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped)(?: sha=([0-9a-f]{40}))? -->")
+VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified) -->")
+SHA = re.compile(r"^[0-9a-f]{40}$")
+# After this many fix attempts on one thread, a person has to look at it.
+MAX_FIX_ROUNDS = 2
+
+THREADS = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
+ repository(owner:$owner,name:$name){pullRequest(number:$pr){
+  reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}
+   nodes{id isResolved isOutdated path line
+    comments(first:100){nodes{databaseId body url author{login}}}}}}}}"""
+
+
+def gh(*args):
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+
+def threads(repo, pr):
+    owner, name = repo.split("/")
+    after, out = None, []
+    while True:
+        args = ["api", "graphql", "-f", f"query={THREADS}", "-f", f"owner={owner}",
+                "-f", f"name={name}", "-F", f"pr={pr}"]
+        if after:
+            args += ["-f", f"after={after}"]
+        page = json.loads(gh(*args))["data"]["repository"]["pullRequest"]["reviewThreads"]
+        out += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return out
+        after = page["pageInfo"]["endCursor"]
+
+
+def reactions(repo, comment_id):
+    rows = gh("api", "--paginate", f"repos/{repo}/pulls/comments/{comment_id}/reactions",
+              "--jq", '.[] | [.user.login, .content] | @tsv')
+    return [tuple(r.split("\t")) for r in rows.splitlines() if r]
+
+
+def ci_state(repo, sha):
+    runs = json.loads(gh("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"))["check_runs"]
+    runs = [r for r in runs if "claude" not in r["name"].lower()]
+    return {
+        "sha": sha,
+        "total": len(runs),
+        "pending": [r["name"] for r in runs if r["status"] != "completed"],
+        "failed": [r["name"] for r in runs if r["status"] == "completed"
+                   and r["conclusion"] not in ("success", "skipped", "neutral")],
+    }
+
+
+def login(c):
+    return (c.get("author") or {}).get("login", "")
+
+
+def is_mark(body):
+    return bool(FIX_MARK.search(body) or VERIFY_MARK.search(body))
+
+
+def collect(a):
+    pr_author = json.loads(gh("api", f"repos/{a.repo}/pulls/{a.pr}"))["user"]["login"]
+    deciders = {pr_author, a.by}
+    targets, capped = [], []
+    for t in threads(a.repo, a.pr):
+        cs = t["comments"]["nodes"]
+        if t["isResolved"] or not cs:
+            continue
+        first = cs[0]
+        from_review = login(first) in BOT_LOGINS and bool(FINDING.match(first["body"]))
+        marks = [i for i, c in enumerate(cs) if is_mark(c["body"])]
+        last_mark = marks[-1] if marks else 0
+        replies = [(i, c) for i, c in enumerate(cs[1:], 1)
+                   if login(c) in deciders and not is_mark(c["body"])]
+        item = {
+            "thread_id": t["id"], "comment_id": first["databaseId"], "url": first["url"],
+            "path": t["path"], "line": t["line"], "outdated": t["isOutdated"],
+            "from": "breez-review" if from_review else login(first),
+            "comment": first["body"],
+            "replies": [c["body"] for _, c in replies],
+        }
+        if a.mode == "fix":
+            votes = reactions(a.repo, first["databaseId"])
+            if any(u in deciders and r == "-1" for u, r in votes):
+                continue
+            liked = any(u in deciders and r == "+1" for u, r in votes)
+            if not (liked or (a.all and from_review)):
+                continue
+            if sum(1 for c in cs if FIX_MARK.search(c["body"])) >= MAX_FIX_ROUNDS:
+                capped.append(first["url"])
+                continue
+            if marks:
+                rejected = "verdict=not_verified" in cs[last_mark]["body"]
+                newer = any(i > last_mark for i, _ in replies)
+                if not (rejected or newer):
+                    continue
+                if rejected:
+                    item["verifier_said"] = cs[last_mark]["body"]
+            targets.append(item)
+        else:
+            if not marks:
+                continue
+            m = FIX_MARK.search(cs[last_mark]["body"])
+            if not m or m.group(1) != "fixed":
+                continue
+            item["fix_commit"] = m.group(2)
+            item["fix_reply"] = cs[last_mark]["body"]
+            targets.append(item)
+    out = {"repo": a.repo, "pr": a.pr, "mode": a.mode, "head": a.head, "targets": targets,
+           "capped": capped}
+    if a.mode == "verify" and a.head:
+        out["ci"] = ci_state(a.repo, a.head)
+    json.dump(out, open(a.out, "w"), indent=1)
+    print(f"{len(targets)} to {a.mode}, {len(capped)} past the fix limit")
+
+
+def reply(repo, pr, comment_id, body):
+    gh("api", "-X", "POST", f"repos/{repo}/pulls/{pr}/comments/{comment_id}/replies",
+       "-f", f"body={body}")
+
+
+def resolve(thread_id):
+    gh("api", "graphql", "-f",
+       "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}",
+       "-f", f"id={thread_id}")
+
+
+def publish(a):
+    data = json.load(open(a.targets))
+    results = {}
+    if a.results and os.path.exists(a.results):
+        results = {r["comment_id"]: r for r in json.load(open(a.results))}
+    repo, pr = data["repo"], data["pr"]
+    done, other = [], []
+    for t in data["targets"]:
+        r = results.get(t["comment_id"])
+        link = f"[{t['path']}:{t['line']}]({t['url']})"
+        if data["mode"] == "fix":
+            sha = (r or {}).get("commit") or ""
+            if r and r.get("status") == "fixed" and SHA.match(sha):
+                body = f"Fixed in [{sha[:7]}](https://github.com/{repo}/commit/{sha}). {r['reason']}"
+                mark = f"<!-- breez-fix status=fixed sha={sha} -->"
+                done.append(link)
+            else:
+                body = "Skipped: " + (r["reason"] if r else "the fixer did not get to this comment.")
+                mark = "<!-- breez-fix status=skipped -->"
+                other.append(f"{link}: {body}")
+        else:
+            verified = bool(r) and r.get("verdict") == "verified"
+            sha = t.get("fix_commit") or ""
+            msg = r["message"] if r else "the verifier did not get to this comment."
+            body = f"{'Verified' if verified else 'Not verified'}: {msg}"
+            if sha:
+                body += f" Fix: [{sha[:7]}](https://github.com/{repo}/commit/{sha})."
+            mark = f"<!-- breez-verify verdict={'verified' if verified else 'not_verified'} -->"
+            (done if verified else other).append(link if verified else f"{link}: {msg}")
+        reply(repo, pr, t["comment_id"], f"{body}\n\n{mark}")
+        if data["mode"] == "verify" and verified and t["from"] == "breez-review":
+            resolve(t["thread_id"])
+
+    word = ("Fixed", "Skipped") if data["mode"] == "fix" else ("Verified", "Not verified")
+    lines = [f"**breez-{data['mode']}:** {word[0].lower()} {len(done)}, {word[1].lower()} {len(other)}."]
+    if done:
+        lines += ["", f"{word[0]}:"] + [f"- {x}" for x in done]
+    if other:
+        lines += ["", f"{word[1]}:"] + [f"- {x}" for x in other]
+    if data.get("capped"):
+        lines += ["", f"Past the limit of {MAX_FIX_ROUNDS} fix attempts, needs a person:"]
+        lines += [f"- {u}" for u in data["capped"]]
+    if a.note:
+        lines += ["", a.note]
+    gh("pr", "comment", str(pr), "--repo", repo, "--body", "\n".join(lines))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("collect")
+    c.add_argument("--repo", required=True)
+    c.add_argument("--pr", required=True, type=int)
+    c.add_argument("--mode", choices=["fix", "verify"], required=True)
+    c.add_argument("--by", required=True, help="login of the person who started the run")
+    c.add_argument("--all", action="store_true", help="fix every breez-review comment without a thumbs-down")
+    c.add_argument("--head", default="", help="PR head SHA, for the CI state the verifier needs")
+    c.add_argument("--out", required=True)
+    p = sub.add_parser("publish")
+    p.add_argument("--targets", required=True)
+    p.add_argument("--results")
+    p.add_argument("--note", default="")
+    a = ap.parse_args()
+    collect(a) if a.cmd == "collect" else publish(a)
+
+
+if __name__ == "__main__":
+    main()
