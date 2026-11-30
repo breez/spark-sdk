@@ -129,10 +129,15 @@ Future<Map<String, Uri>> _buildFromSource(
       throw StateError('cargo did not produce ${library.toFilePath()}');
     }
     libraries[asset] = library;
-    output.dependencies.addAll(_sourceDependencies(outDir.resolve('lib$name.d'), repoRoot));
+    final sources = _sourceDependencies(outDir.resolve('lib$name.d'), repoRoot).toList();
+    output.dependencies
+      ..addAll(sources)
+      ..addAll(_manifests(sources, repoRoot));
   }
   output.dependencies
+    ..add(repoRoot.resolve('Cargo.toml'))
     ..add(repoRoot.resolve('Cargo.lock'))
+    ..add(repoRoot.resolve('rust-toolchain.toml'))
     ..add(repoRoot.resolve('.cargo/config.toml'));
   return libraries;
 }
@@ -218,6 +223,26 @@ Iterable<Uri> _sourceDependencies(Uri depInfo, Uri repoRoot) {
       .where((path) => path.startsWith(root) && !path.contains('/target/'))
       // Build scripts list whole directories, such as the proto sources.
       .map((path) => FileSystemEntity.isDirectorySync(path) ? Uri.directory(path) : Uri.file(path));
+}
+
+/// The manifests of the crates [sources] belong to. Cargo's dep-info lists no
+/// manifests, but their features and dependencies shape the build too.
+Set<Uri> _manifests(Iterable<Uri> sources, Uri repoRoot) {
+  final root = repoRoot.toFilePath();
+  final manifests = <Uri>{};
+  final searched = <String>{};
+  for (final source in sources) {
+    var dir = File.fromUri(source).parent;
+    while (dir.path.startsWith(root) && searched.add(dir.path)) {
+      final manifest = File('${dir.path}/Cargo.toml');
+      if (manifest.existsSync()) {
+        manifests.add(manifest.uri);
+        break;
+      }
+      dir = dir.parent;
+    }
+  }
+  return manifests;
 }
 
 // Prebuilt libraries
