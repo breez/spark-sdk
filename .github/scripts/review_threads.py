@@ -21,8 +21,8 @@ import subprocess
 BOT_LOGINS = {"github-actions", "github-actions[bot]"}
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 FINDING = re.compile(r"^\*\*(Blocking|Should-fix|Nit): ")
-FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped|failed)(?: sha=([0-9a-f]{40}))? -->")
-VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified|cannot_verify) -->")
+FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped|failed)(?: sha=([0-9a-f]{40}))?(?: version=[0-9a-f]+)? -->")
+VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified|cannot_verify)(?: version=[0-9a-f]+)? -->")
 VERDICTS = {"verified": "Verified", "not_verified": "Not verified",
             "cannot_verify": "Needs a person to check"}
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -65,6 +65,12 @@ def reactions(repo, comment_id):
 
 def login(c):
     return (c.get("author") or {}).get("login", "")
+
+
+def skill_version(mode):
+    """Which text of the skill did the work, so that its result can be traced to it."""
+    p = subprocess.run(["git", "hash-object", f".claude/skills/breez-{mode}/SKILL.md"], capture_output=True, text=True)
+    return p.stdout.strip()[:9]
 
 
 def is_bot(c):
@@ -156,7 +162,8 @@ def collect(a):
                 continue
             item["fix_commit"] = m.group(2)
             targets.append(item)
-    out = {"repo": a.repo, "pr": a.pr, "mode": a.mode, "head": a.head, "targets": targets,
+    out = {"repo": a.repo, "pr": a.pr, "mode": a.mode, "head": a.head,
+           "version": a.version or skill_version(a.mode), "targets": targets,
            "capped": capped}
     if a.mode == "verify":
         out["groups"] = group(targets)
@@ -296,6 +303,8 @@ def publish(a):
                 body += f" Fix: [{sha[:7]}](https://github.com/{repo}/commit/{sha})."
             mark = f"<!-- breez-verify verdict={verdict} -->"
             (done if verified else other).append(link if verified else f"{link}: {body}")
+        if data.get("version"):
+            mark = mark.replace(" -->", f" version={data['version']} -->")
         reply(repo, pr, t["comment_id"], f"{body}\n\n{mark}")
         if data["mode"] == "verify" and verified and t["from"] == "breez-review":
             resolve(t["thread_id"])
@@ -326,6 +335,7 @@ def main():
     c.add_argument("--by", required=True, help="login of the person who started the run")
     c.add_argument("--all", action="store_true", help="fix every breez-review comment without a thumbs-down")
     c.add_argument("--head", default="", help="PR head SHA the targets were collected at")
+    c.add_argument("--version", default="", help="version of the skill, when it is not the one in this checkout")
     c.add_argument("--out", required=True)
     e = sub.add_parser("existing")
     e.add_argument("--repo", required=True)

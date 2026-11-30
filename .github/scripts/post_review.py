@@ -107,6 +107,7 @@ def main():
     ap.add_argument("--head", required=True)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--existing", help="comments already on the PR, from review_threads.py existing")
+    ap.add_argument("--version", default="", help="version of the review skill")
     ap.add_argument("--usage", help="Claude Code execution file, for the token line")
     a = ap.parse_args()
 
@@ -157,7 +158,8 @@ def main():
         summary += "\n\n" + usage
 
     # The next re-review reads this marker to review only the commits after it.
-    summary += f"\n\n<!-- breez-review head={a.head} -->"
+    version = f" version={a.version}" if a.version else ""
+    summary += f"\n\n<!-- breez-review head={a.head}{version} -->"
     payload = {"commit_id": a.head, "event": "COMMENT", "body": summary, "comments": inline}
     print(f"{len(inline)} inline, {len(outside)} outside the diff, {len(general)} general, {len(repeated)} already raised", file=sys.stderr)
     if a.dry_run:

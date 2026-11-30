@@ -43,8 +43,9 @@ target, grouped by file:
    you had to change an existing test, say which and why. If a check fails and you cannot
    fix it, undo that change (`git checkout -- <paths>`) and skip the target.
 5. **Commit** only the files you changed: `git add <paths>`, then
-   `git commit -m "Address review: <short title>" -m "<comment url>"`. One commit per
-   comment. When two comments need the same edit, make one commit and name both.
+   `git commit -m "Address review: <short title>" -m "<comment url>" -m "Fixed-by: breez-fix <version>"`
+   with the `version` of the targets file. One commit per comment. When two comments need
+   the same edit, make one commit and name both.
 
 Never change `.claude/`, `.github/`, `.cargo/`, `crates/xtask/`, `Makefile`,
 `rust-toolchain*`, `CLAUDE.md` or `REVIEW.md`: the workflow refuses to push commits that
