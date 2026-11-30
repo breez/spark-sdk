@@ -17,7 +17,7 @@ import subprocess
 
 BOT_LOGINS = {"github-actions", "github-actions[bot]"}
 FINDING = re.compile(r"^\*\*(Blocking|Should-fix|Nit): ")
-FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped)(?: sha=([0-9a-f]{40}))? -->")
+FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped|failed)(?: sha=([0-9a-f]{40}))? -->")
 VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified) -->")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # After this many fix attempts on one thread, a person has to look at it.
@@ -96,9 +96,12 @@ def collect(a):
                 continue
             if marks:
                 rejected = "verdict=not_verified" in cs[last_mark]["body"]
+                failed = "breez-fix status=failed" in cs[last_mark]["body"]
                 newer = any(i > last_mark for i, _ in replies)
-                if not (rejected or newer):
+                if not (rejected or failed or newer):
                     continue
+                if failed:
+                    item["check_failure"] = cs[last_mark]["body"]
                 if rejected:
                     item["verifier_said"] = cs[last_mark]["body"]
             targets.append(item)
@@ -128,8 +131,36 @@ def resolve(thread_id):
        "-f", f"id={thread_id}")
 
 
+def check_failure(check):
+    """Why the fixes were not pushed, or an empty string."""
+    if check["status"] == "protected":
+        return "Not pushed: the fixes change review, CI or build files."
+    if check["status"] != "failed":
+        return ""
+    # The log is untrusted: it must not close the code block or forge a marker.
+    log = check["log"].replace("`", "'").replace("<!--", "<! --")
+    return (f"Not pushed: `make {check['check']}` fails with the fixes and passes without them."
+            f"\n\n<details><summary>Output</summary>\n\n```\n{log}\n```\n</details>")
+
+
+def check_note(check):
+    if check["status"] == "unchecked":
+        return "No Rust files changed, so no checks ran on these fixes."
+    if check["status"] != "passed":
+        return ""
+    note = "Passed before the push: `fmt-check`, `cargo-clippy-check`, `cargo-test`."
+    if check["already_failing"]:
+        names = ", ".join(f"`{c}`" for c in check["already_failing"])
+        note = f"{names} already failed on the PR without these fixes, so they were not a reason to hold them."
+    if check["files"]:
+        note += " Not covered by these checks: " + ", ".join(f"`{f}`" for f in check["files"][:20]) + "."
+    return note
+
+
 def publish(a):
     data = json.load(open(a.targets))
+    check = json.load(open(a.check)) if a.check and os.path.exists(a.check) else None
+    failure = check_failure(check) if check else ""
     results = {}
     if a.results and os.path.exists(a.results):
         results = {r["comment_id"]: r for r in json.load(open(a.results))}
@@ -140,7 +171,11 @@ def publish(a):
         link = f"[{t['path']}:{t['line']}]({t['url']})"
         if data["mode"] == "fix":
             sha = (r or {}).get("commit") or ""
-            if r and r.get("status") == "fixed" and SHA.match(sha):
+            if r and r.get("status") == "fixed" and failure:
+                body = failure
+                mark = "<!-- breez-fix status=failed -->"
+                other.append(f"{link}: {failure.splitlines()[0]}")
+            elif r and r.get("status") == "fixed" and SHA.match(sha):
                 body = f"Fixed in [{sha[:7]}](https://github.com/{repo}/commit/{sha}). {r['reason']}"
                 mark = f"<!-- breez-fix status=fixed sha={sha} -->"
                 done.append(link)
@@ -170,6 +205,8 @@ def publish(a):
     if data.get("capped"):
         lines += ["", f"Past the limit of {MAX_FIX_ROUNDS} fix attempts, needs a person:"]
         lines += [f"- {u}" for u in data["capped"]]
+    if check and done:
+        lines += ["", check_note(check)]
     if a.note:
         lines += ["", a.note]
     gh("pr", "comment", str(pr), "--repo", repo, "--body", "\n".join(lines))
@@ -190,6 +227,7 @@ def main():
     p.add_argument("--targets", required=True)
     p.add_argument("--results")
     p.add_argument("--note", default="")
+    p.add_argument("--check", help="outcome written by check_fixes.py")
     a = ap.parse_args()
     collect(a) if a.cmd == "collect" else publish(a)
 

@@ -18,8 +18,9 @@ open for them to resolve.
   out the PR head.
 
 Each target has the review comment, the replies, and `fix_commit`, the commit that
-claims to fix it. CI is not part of the verdict: failing checks already show on the PR
-and block the merge.
+claims to fix it. CI is not part of the verdict: before pushing, the workflow runs the Rust format,
+clippy and test checks on the fixes. `main` requires no checks, so a failing PR can
+still be merged: never call a fix verified because CI would catch a problem.
 
 ## Steps
 

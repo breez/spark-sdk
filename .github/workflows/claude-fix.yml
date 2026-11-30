@@ -123,7 +123,7 @@ jobs:
             --model claude-opus-5-5
             --allowedTools "${{ steps.mode.outputs.mode == 'fix' && env.FIX_TOOLS || env.VERIFY_TOOLS }}"
         env:
-          FIX_TOOLS: Agent,Read,Grep,Glob,Edit,Write,Bash(cargo check:*),Bash(cargo test:*),Bash(cargo clippy:*),Bash(cargo fmt:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout --:*)
+          FIX_TOOLS: Agent,Read,Grep,Glob,Edit,Write,Bash(cargo check:*),Bash(cargo test:*),Bash(cargo clippy:*),Bash(cargo fmt:*),Bash(make fmt-check),Bash(make cargo-clippy-check),Bash(make cargo-test),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout --:*)
           VERIFY_TOOLS: Agent,Read,Grep,Glob,Write,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*)
 
       - name: Bundle the commits
@@ -144,8 +144,48 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  publish:
+  check:
+    # Decides whether the fixes hold, with no model involved. It runs on a fresh
+    # machine because the agent job runs the PR's code, which could tamper with it.
     needs: agent
+    if: needs.agent.outputs.run == 'true' && needs.agent.outputs.mode == 'fix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      HEAD_SHA: ${{ needs.agent.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.agent.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: claude-fix
+          path: ${{ runner.temp }}/in
+
+      - name: Check the fixes
+        run: |
+          if [ ! -f "$RUNNER_TEMP/in/fix.bundle" ]; then exit 0; fi
+          sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler libudev-dev
+          git fetch -q --no-tags origin main
+          git show origin/main:.github/scripts/check_fixes.py > "$RUNNER_TEMP/check_fixes.py"
+          git fetch -q "$RUNNER_TEMP/in/fix.bundle" HEAD
+          python3 "$RUNNER_TEMP/check_fixes.py" --base "$HEAD_SHA" --tip "$(git rev-parse FETCH_HEAD)" \
+            --out "$RUNNER_TEMP/check.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claude-fix-check
+          path: ${{ runner.temp }}/check.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  publish:
+    needs: [agent, check]
     if: always() && needs.agent.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -159,7 +199,8 @@ jobs:
       MODE: ${{ needs.agent.outputs.mode }}
     steps:
       - name: Report a failed run
-        if: needs.agent.result != 'success'
+        # A check job that broke is not a passed check, so nothing is pushed.
+        if: needs.agent.result != 'success' || (needs.check.result != 'success' && needs.check.result != 'skipped')
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
             --body "Claude Fix failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -196,9 +237,19 @@ jobs:
           name: claude-fix
           path: ${{ runner.temp }}/out
 
+      - name: Get the check outcome
+        if: needs.agent.outputs.run == 'true' && needs.agent.outputs.mode == 'fix'
+        continue-on-error: true # There is none when the fixer made no commits.
+        uses: actions/download-artifact@v4
+        with:
+          name: claude-fix-check
+          path: ${{ runner.temp }}/check
+
       - name: Push the fixes
         id: push
         if: needs.agent.outputs.run == 'true' && needs.agent.outputs.mode == 'fix'
+        env:
+          BRANCH: ${{ needs.agent.outputs.branch }}
         run: |
           B="$RUNNER_TEMP/out/fix.bundle"
           if [ ! -f "$B" ]; then echo "pushed=none" >> "$GITHUB_OUTPUT"; exit 0; fi
@@ -211,13 +262,15 @@ jobs:
           git fetch -q "$B" HEAD
           TIP=$(git rev-parse FETCH_HEAD)
           git merge-base --is-ancestor "$HEAD_SHA" "$TIP"
-          # The fixer may not change how PRs are reviewed, built or fixed.
-          if git diff --name-only "$HEAD_SHA" "$TIP" | grep -E '^(\.claude/|\.github/|CLAUDE\.md$|REVIEW\.md$)'; then
-            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
-              --body "Claude Fix changed review or CI files, so its commits were not pushed."
-            exit 1
-          fi
-          git push origin "$TIP:refs/heads/${{ needs.agent.outputs.branch }}"
+          # Push only the exact commits the check job passed. A missing outcome fails.
+          STATUS=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["status"] if d["tip"]==sys.argv[2] else "mismatch")' \
+            "$RUNNER_TEMP/check/check.json" "$TIP")
+          case "$STATUS" in
+            passed|unchecked) ;;
+            failed|protected) echo "pushed=no" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) echo "unexpected check status: $STATUS"; exit 1 ;;
+          esac
+          git push origin "$TIP:refs/heads/$BRANCH"
           echo "pushed=yes" >> "$GITHUB_OUTPUT"
 
       - name: Reply on the threads
@@ -232,4 +285,5 @@ jobs:
             NOTE="CI does not start on commits pushed by this workflow's own token. Push any commit to run CI on the fixes, or set up the FIX_APP_ID app."
           fi
           python3 "$RUNNER_TEMP/review_threads.py" publish --targets "$RUNNER_TEMP/out/$MODE-targets.json" \
-            --results "$RUNNER_TEMP/out/$MODE-results.json" --note "$NOTE"
+            --results "$RUNNER_TEMP/out/$MODE-results.json" --note "$NOTE" \
+            --check "$RUNNER_TEMP/check/check.json"
