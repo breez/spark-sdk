@@ -57,6 +57,10 @@ the intent catch code that does something else.
 4. **Merge.** Merge findings with the same root cause into one, keeping the clearest
    wording and the best fix. Read the code behind every Blocking and Should-fix
    finding and drop what does not hold. Do not run a separate verifier per finding.
+   In CI, only now read `existing-comments.json` when it is there, and do not give it to
+   the passes. Mark a finding as a duplicate only when an existing comment on the same
+   file names the same problem with the same cause, so that fixing one settles the other.
+   The same area, the same theme or a nearby line is not enough. When in doubt it is new.
 5. **Rank.**
    - **Blocking:** can lose or strand funds, corrupt or strand state, or break an
      integrator's build or behaviour.

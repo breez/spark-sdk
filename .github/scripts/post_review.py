@@ -80,6 +80,20 @@ def usage_line(path):
     return f"<sub>{line}.</sub>"
 
 
+def split_duplicates(findings, existing):
+    """Leave out a finding only when the comment it repeats really exists on the same
+    file. A Blocking finding is left out only while that comment is still open."""
+    known = {c["id"]: c for c in existing}
+    new, repeated = [], []
+    for f in findings:
+        c = known.get(f.get("duplicate_of"))
+        if c and c["path"] == f.get("path") and not (f["severity"] == "Blocking" and c["resolved"]):
+            repeated.append((f, c))
+        else:
+            new.append(f)
+    return new, repeated
+
+
 def comment_body(f):
     body = f"**{f['severity']}: {f['title']}**\n\n{f['body'].strip()}"
     return body
@@ -92,11 +106,18 @@ def main():
     ap.add_argument("--repo", required=True)
     ap.add_argument("--head", required=True)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--existing", help="comments already on the PR, from review_threads.py existing")
     ap.add_argument("--usage", help="Claude Code execution file, for the token line")
     a = ap.parse_args()
 
     summary = open("review.md").read().rstrip()
-    findings = json.load(open("findings.json")) if os.path.exists("findings.json") else []
+    findings = []
+    if os.path.exists("findings.json") and os.path.getsize("findings.json"):
+        findings = json.load(open("findings.json"))
+    existing = []
+    if a.existing and os.path.exists(a.existing):
+        existing = json.load(open(a.existing))
+    findings, repeated = split_duplicates(findings, existing)
     valid = diff_lines(a.base)
 
     inline, outside = [], []
@@ -126,6 +147,11 @@ def main():
                 where = f"[`{f['path']}:{f['line']}`]({url})"
             summary += f"- **{f['severity']}: {f['title']}** ({where}). {f['body'].strip()}\n"
 
+    if repeated:
+        summary += "\n\n### Already raised, not repeated\n\n" + "".join(
+            f"- **{f['severity']}: {f['title']}** ([{'resolved' if c['resolved'] else 'open'} comment]({c['url']}))\n"
+            for f, c in repeated)
+
     usage = usage_line(a.usage)
     if usage:
         summary += "\n\n" + usage
@@ -133,7 +159,7 @@ def main():
     # The next re-review reads this marker to review only the commits after it.
     summary += f"\n\n<!-- breez-review head={a.head} -->"
     payload = {"commit_id": a.head, "event": "COMMENT", "body": summary, "comments": inline}
-    print(f"{len(inline)} inline, {len(outside)} outside the diff, {len(general)} general", file=sys.stderr)
+    print(f"{len(inline)} inline, {len(outside)} outside the diff, {len(general)} general, {len(repeated)} already raised", file=sys.stderr)
     if a.dry_run:
         print(json.dumps(payload, indent=1))
         return

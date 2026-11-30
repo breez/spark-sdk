@@ -3,6 +3,7 @@
 their results.
 
 collect: writes the threads to fix or verify to a JSON file.
+existing: writes the comments a new review must not repeat.
 publish: replies on each thread, resolves verified breez-review threads, and posts
 one summary comment on the PR.
 
@@ -161,6 +162,20 @@ def collect(a):
     print(f"{len(targets)} to {a.mode}, {len(capped)} past the fix limit")
 
 
+def existing(a):
+    """The comments a review must not repeat. Only from the bot and people with write
+    access: anyone else could post one to keep a real finding from being reported."""
+    out = []
+    for t in threads(a.repo, a.pr):
+        cs = t["comments"]["nodes"]
+        if cs and (is_bot(cs[0]) or cs[0].get("authorAssociation") in WRITERS):
+            out.append({"id": cs[0]["databaseId"], "url": cs[0]["url"], "path": t["path"],
+                        "line": t["line"], "resolved": t["isResolved"],
+                        "comment": cs[0]["body"][:1000]})
+    json.dump(out, open(a.out, "w"), indent=1)
+    print(f"{len(out)} existing comments")
+
+
 def reply(repo, pr, comment_id, body):
     gh("api", "-X", "POST", f"repos/{repo}/pulls/{pr}/comments/{comment_id}/replies",
        "-f", f"body={body}")
@@ -267,13 +282,17 @@ def main():
     c.add_argument("--all", action="store_true", help="fix every breez-review comment without a thumbs-down")
     c.add_argument("--head", default="", help="PR head SHA the targets were collected at")
     c.add_argument("--out", required=True)
+    e = sub.add_parser("existing")
+    e.add_argument("--repo", required=True)
+    e.add_argument("--pr", required=True, type=int)
+    e.add_argument("--out", required=True)
     p = sub.add_parser("publish")
     p.add_argument("--targets", required=True)
     p.add_argument("--results")
     p.add_argument("--note", default="")
     p.add_argument("--check", help="outcome written by check_fixes.py")
     a = ap.parse_args()
-    collect(a) if a.cmd == "collect" else publish(a)
+    {"collect": collect, "existing": existing, "publish": publish}[a.cmd](a)
 
 
 if __name__ == "__main__":

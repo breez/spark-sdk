@@ -108,9 +108,22 @@ jobs:
           # The PR must not rewrite the rules it is reviewed by. A PR that adds the
           # skill for the first time keeps its own copy.
           git checkout "origin/${{ steps.pr.outputs.base_ref }}" -- .claude/skills/breez-review REVIEW.md CLAUDE.md .github/scripts/post_review.py 2>/dev/null || true
+          git checkout "origin/${{ steps.pr.outputs.base_ref }}" -- .github/scripts/review_threads.py 2>/dev/null || true
           # The publish step runs this copy, taken before Claude reads any PR text.
           mkdir -p "$RUNNER_TEMP/rules" && cp .github/scripts/post_review.py "$RUNNER_TEMP/rules/"
+          cp .github/scripts/review_threads.py "$RUNNER_TEMP/rules/" || true
+          # A PR could commit these, and they would be taken for the review.
+          rm -rf review.md findings.json existing-comments.json
           echo "sha=$(git merge-base "origin/${{ steps.pr.outputs.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: List the comments already on the PR
+        # Without the list the review repeats some comments, which beats no review.
+        if: steps.since.outputs.same != 'true'
+        continue-on-error: true
+        run: |
+          python3 "$RUNNER_TEMP/rules/review_threads.py" existing --repo "$GITHUB_REPOSITORY" \
+            --pr "$PR" --out "$RUNNER_TEMP/rules/existing.json"
+          cp "$RUNNER_TEMP/rules/existing.json" existing-comments.json
 
       - name: Fetch dependency sources
         # A fork's Cargo.lock could point at git sources someone controls.
@@ -168,7 +181,7 @@ jobs:
             exit 1
           fi
           cat review.md >> "$GITHUB_STEP_SUMMARY"
-          ARGS="--base ${{ steps.base.outputs.sha }} --pr $PR --repo $GITHUB_REPOSITORY --head $(git rev-parse HEAD)"
+          ARGS="--base ${{ steps.base.outputs.sha }} --pr $PR --repo $GITHUB_REPOSITORY --head $(git rev-parse HEAD) --existing $RUNNER_TEMP/rules/existing.json"
           ARGS="$ARGS --usage ${{ steps.review.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}"
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.post }}" = "true" ]; then
             python3 "$RUNNER_TEMP/rules/post_review.py" $ARGS
