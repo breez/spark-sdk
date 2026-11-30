@@ -4,6 +4,8 @@ their results.
 
 collect: writes the threads to fix or verify to a JSON file.
 existing: writes the comments a new review must not repeat.
+to-verify: turns a local fix run into a file breez-verify can check before a push.
+check-local: checks that such a file is about the current branch.
 publish: replies on each thread, resolves verified breez-review threads, and posts
 one summary comment on the PR.
 
@@ -176,6 +178,43 @@ def existing(a):
     print(f"{len(out)} existing comments")
 
 
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True)
+
+
+def check_local(targets):
+    """Stop unless HEAD is what the targets are about: an old file, or uncommitted edits,
+    would have the verifier judge other code than the commits."""
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        raise SystemExit("There are uncommitted changes. Commit or stash them first.")
+    missing = [t["fix_commit"] for t in targets if not SHA.match(t.get("fix_commit") or "")
+               or git("merge-base", "--is-ancestor", t["fix_commit"], "HEAD").returncode]
+    if missing:
+        raise SystemExit("Not on the current branch: " + ", ".join(str(m) for m in missing))
+
+
+def to_verify(a):
+    """A verify file for commits that may not be pushed. It leaves out everything the
+    fixer said about its own work."""
+    data = json.load(open(a.targets))
+    commits = {r["comment_id"]: r.get("commit") for r in json.load(open(a.results))
+               if r.get("status") == "fixed"}
+    keep = ("thread_id", "comment_id", "url", "path", "line", "outdated", "from", "comment", "replies")
+    targets = [{**{k: t[k] for k in keep if k in t}, "fix_commit": commits[t["comment_id"]]}
+               for t in data["targets"] if t["comment_id"] in commits]
+    check_local(targets)
+    out = {"repo": data["repo"], "pr": data["pr"], "mode": "verify", "source": "local",
+           "head": git("rev-parse", "HEAD").stdout.strip(), "targets": targets, "capped": [],
+           "groups": group(targets)}
+    json.dump(out, open(a.out, "w"), indent=1)
+    print(f"{len(targets)} to verify, written to {a.out}")
+
+
+def check_file(a):
+    check_local(json.load(open(a.targets))["targets"])
+    print("every commit is on the current branch")
+
+
 def reply(repo, pr, comment_id, body):
     gh("api", "-X", "POST", f"repos/{repo}/pulls/{pr}/comments/{comment_id}/replies",
        "-f", f"body={body}")
@@ -215,6 +254,8 @@ def check_note(check):
 
 def publish(a):
     data = json.load(open(a.targets))
+    if data.get("source") == "local":
+        raise SystemExit("These targets are for a local check: nothing is posted from them.")
     check = json.load(open(a.check)) if a.check and os.path.exists(a.check) else None
     failure = check_failure(check) if check else ""
     results = {}
@@ -286,13 +327,20 @@ def main():
     e.add_argument("--repo", required=True)
     e.add_argument("--pr", required=True, type=int)
     e.add_argument("--out", required=True)
+    v = sub.add_parser("to-verify")
+    v.add_argument("--targets", required=True, help="fix-targets.json")
+    v.add_argument("--results", required=True, help="fix-results.json")
+    v.add_argument("--out", required=True)
+    k = sub.add_parser("check-local")
+    k.add_argument("--targets", required=True, help="a file written by to-verify")
     p = sub.add_parser("publish")
     p.add_argument("--targets", required=True)
     p.add_argument("--results")
     p.add_argument("--note", default="")
     p.add_argument("--check", help="outcome written by check_fixes.py")
     a = ap.parse_args()
-    {"collect": collect, "existing": existing, "publish": publish}[a.cmd](a)
+    {"collect": collect, "existing": existing, "to-verify": to_verify, "check-local": check_file,
+     "publish": publish}[a.cmd](a)
 
 
 if __name__ == "__main__":

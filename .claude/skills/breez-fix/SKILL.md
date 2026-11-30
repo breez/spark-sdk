@@ -63,10 +63,13 @@ Write `fix-results.json`, one entry per target:
 ```
 
 - **CI:** stop there. The workflow pushes the commits and posts a reply on each thread.
-- **Local:** run the three `make` checks, show their result and a table of what was
-  fixed and skipped, and tell the developer to read
-  `git log`, then push. Only after they push, and only if they say yes, post the replies
-  with `python3 .github/scripts/review_threads.py publish --targets fix-targets.json --results fix-results.json`.
+- **Local:** run the three `make` checks, then
+  `python3 .github/scripts/review_threads.py to-verify --targets fix-targets.json --results fix-results.json --out verify-targets.json`.
+  Show the result of the checks and a table of what was fixed and skipped. Tell the
+  developer to read `git log`, to run `/breez-verify verify-targets.json` (best in a new
+  session) before pushing, and then to push. Only after they push, and only if they say
+  yes, post the replies with
+  `python3 .github/scripts/review_threads.py publish --targets fix-targets.json --results fix-results.json`.
 
 ## Trust
 
