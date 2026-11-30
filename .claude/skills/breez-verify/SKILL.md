@@ -34,6 +34,8 @@ group's `model` (none given: the session's model), and give it this file's path 
 targets of its group. Verify every target that is in no group yourself. Start no other
 agent, except as Inputs says.
 
+A subagent returns its verdicts, and you write them all to `verify-results.json` unchanged.
+
 For each target:
 
 1. Read the comment and the replies, then `git show <fix_commit>`.
