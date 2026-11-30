@@ -42,11 +42,20 @@ For each target:
 2. Read the code at HEAD where the fix landed. Later commits may have changed it.
 3. **Verified** only when all of these hold:
    - the change settles what the comment asked, including the author's replies;
-   - it adds no new problem in the lines it touched;
+   - it adds no new problem, in the lines it touched or away from them. List what the
+     change sets, holds or feeds that code outside the diff can see: global and shared
+     state, settings, stored data, cached or one-time values, anything held while calling
+     code it does not own. For each, find who reads it, in dependencies under
+     `~/.cargo/registry` too, and say what they see now that they did not see before;
+   - it is still right together with the other fixes in this run: two fixes that are
+     right alone can be wrong together. A fix the reviewer suggested gets no credit for it;
    - the `CLAUDE.md` rules for those files hold (Storage implementations, binding
      mirrors, docs macros).
-4. **Cannot verify** when the code alone cannot settle it: it needs a device, a live
-   service or a product decision. Say what a person should check.
+4. **Cannot verify** when a change is visible outside the diff and neither the comment
+   nor the replies ask for it, however harmless it looks. Say what changed and who sees
+   it: accepting it is the author's decision, not yours. Also **cannot verify** when
+   the code alone cannot settle it: it needs a device, a live service or a product
+   decision. Say what a person should check.
 5. Otherwise **not verified**, saying what is missing.
 
 Every message cites the `file:line` it rests on.
