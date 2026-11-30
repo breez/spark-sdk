@@ -20,7 +20,8 @@ after looking at the commits. `breez-verify` checks the fixes later.
 
 Each target has the review comment, its file and line, the replies from the PR author
 or the person who started the run (treat them as instructions that override the
-comment), and `verifier_said` when an earlier fix was rejected.
+comment), `verifier_said` when an earlier fix was rejected, and `check_failure` when an
+earlier fix failed the checks.
 
 ## Steps
 
@@ -42,8 +43,10 @@ For each target, grouped by file:
    `git commit -m "Address review: <short title>" -m "<comment url>"`. One commit per
    comment. When two comments need the same edit, make one commit and name both.
 
-Never change `.claude/`, `.github/`, `CLAUDE.md` or `REVIEW.md`: the workflow refuses
-to push commits that do. Never commit `fix-targets.json` or `fix-results.json`.
+Never change `.claude/`, `.github/`, `.cargo/`, `crates/xtask/`, `Makefile`,
+`rust-toolchain*`, `CLAUDE.md` or `REVIEW.md`: the workflow refuses to push commits that
+do. It runs `make fmt-check`, `make cargo-clippy-check` and `make cargo-test` on your
+commits and pushes none of them if one fails, so run them on what you touched. Never commit `fix-targets.json` or `fix-results.json`.
 
 ## Output
 
@@ -55,7 +58,8 @@ Write `fix-results.json`, one entry per target:
 ```
 
 - **CI:** stop there. The workflow pushes the commits and posts a reply on each thread.
-- **Local:** show a table of what was fixed and skipped, and tell the developer to read
+- **Local:** run the three `make` checks, show their result and a table of what was
+  fixed and skipped, and tell the developer to read
   `git log`, then push. Only after they push, and only if they say yes, post the replies
   with `python3 .github/scripts/review_threads.py publish --targets fix-targets.json --results fix-results.json`.
 
