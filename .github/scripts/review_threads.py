@@ -18,10 +18,14 @@ import subprocess
 BOT_LOGINS = {"github-actions", "github-actions[bot]"}
 FINDING = re.compile(r"^\*\*(Blocking|Should-fix|Nit): ")
 FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped|failed)(?: sha=([0-9a-f]{40}))? -->")
-VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified) -->")
+VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified|cannot_verify) -->")
+VERDICTS = {"verified": "Verified", "not_verified": "Not verified",
+            "cannot_verify": "Needs a person to check"}
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # After this many fix attempts on one thread, a person has to look at it.
 MAX_FIX_ROUNDS = 2
+# How a verify run is split into agents; see group().
+GROUP_SIZE, MAX_GROUPS, MAX_OWN_NITS = 12, 3, 10
 
 THREADS = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
  repository(owner:$owner,name:$name){pullRequest(number:$pr){
@@ -61,6 +65,33 @@ def login(c):
 
 def is_mark(body):
     return bool(FIX_MARK.search(body) or VERIFY_MARK.search(body))
+
+
+def is_nit(target):
+    return bool(re.match(r"\W*nit\b", target["comment"], re.I))
+
+
+def group(targets):
+    """The targets that get an agent of their own. Agents are the main cost, so their
+    number is fixed here: one for the nits when there are many, and two or three for the
+    rest when there are too many for one session. The main session does what is left."""
+    nits = [t for t in targets if is_nit(t)]
+    files = {}
+    for t in targets:
+        if not is_nit(t):
+            files.setdefault(t["path"], []).append(t["comment_id"])
+    total = sum(len(ids) for ids in files.values())
+    n = min(MAX_GROUPS, len(files), -(-total // GROUP_SIZE))
+    groups = []
+    if n > 1:
+        # Comments on one file stay together, and the biggest files are placed first.
+        buckets = [[] for _ in range(n)]
+        for ids in sorted(files.values(), key=len, reverse=True):
+            min(buckets, key=len).extend(ids)
+        groups = [{"comment_ids": b} for b in buckets]
+    if len(nits) > MAX_OWN_NITS:
+        groups.append({"comment_ids": [t["comment_id"] for t in nits], "model": "sonnet"})
+    return groups
 
 
 def collect(a):
@@ -112,10 +143,11 @@ def collect(a):
             if not m or m.group(1) != "fixed":
                 continue
             item["fix_commit"] = m.group(2)
-            item["fix_reply"] = cs[last_mark]["body"]
             targets.append(item)
     out = {"repo": a.repo, "pr": a.pr, "mode": a.mode, "head": a.head, "targets": targets,
            "capped": capped}
+    if a.mode == "verify":
+        out["groups"] = group(targets)
     json.dump(out, open(a.out, "w"), indent=1)
     print(f"{len(targets)} to {a.mode}, {len(capped)} past the fix limit")
 
@@ -187,11 +219,14 @@ def publish(a):
             verified = bool(r) and r.get("verdict") == "verified"
             sha = t.get("fix_commit") or ""
             msg = r["message"] if r else "the verifier did not get to this comment."
-            body = f"{'Verified' if verified else 'Not verified'}: {msg}"
+            verdict = r.get("verdict") if r else None
+            if verdict not in VERDICTS:
+                verdict = "cannot_verify"
+            body = f"{VERDICTS[verdict]}: {msg}"
             if sha:
                 body += f" Fix: [{sha[:7]}](https://github.com/{repo}/commit/{sha})."
-            mark = f"<!-- breez-verify verdict={'verified' if verified else 'not_verified'} -->"
-            (done if verified else other).append(link if verified else f"{link}: {msg}")
+            mark = f"<!-- breez-verify verdict={verdict} -->"
+            (done if verified else other).append(link if verified else f"{link}: {body}")
         reply(repo, pr, t["comment_id"], f"{body}\n\n{mark}")
         if data["mode"] == "verify" and verified and t["from"] == "breez-review":
             resolve(t["thread_id"])

@@ -24,6 +24,11 @@ still be merged: never call a fix verified because CI would catch a problem.
 
 ## Steps
 
+For each group in the targets file's `groups`, start one foreground subagent with the
+group's `model` (none given: the session's model), and give it this file's path and the
+targets of its group. Verify every target that is in no group yourself. Start no other
+agent.
+
 For each target:
 
 1. Read the comment and the replies, then `git show <fix_commit>`.
@@ -33,15 +38,20 @@ For each target:
    - it adds no new problem in the lines it touched;
    - the `CLAUDE.md` rules for those files hold (Storage implementations, binding
      mirrors, docs macros).
-4. Otherwise **not verified**, saying what is missing.
+4. **Cannot verify** when the code alone cannot settle it: it needs a device, a live
+   service or a product decision. Say what a person should check.
+5. Otherwise **not verified**, saying what is missing.
+
+Every message cites the `file:line` it rests on.
 
 ## Output
 
-Write `verify-results.json`, one entry per target, with a message of 25 words or fewer:
+Write `verify-results.json`, one entry per target, with a message of 40 words or fewer:
 
 ```json
 [{"comment_id": 123, "verdict": "verified", "message": "<why it holds>"},
- {"comment_id": 456, "verdict": "not_verified", "message": "<what is missing>"}]
+ {"comment_id": 456, "verdict": "not_verified", "message": "<what is missing>"},
+ {"comment_id": 789, "verdict": "cannot_verify", "message": "<what a person should check>"}]
 ```
 
 - **CI:** stop there.

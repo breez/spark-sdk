@@ -25,19 +25,23 @@ earlier fix failed the checks.
 
 ## Steps
 
-For each target, grouped by file:
+Do all of this yourself, without subagents: the commits share one checkout. For each
+target, grouped by file:
 
 1. **Read** the comment, the replies and the code around `path:line` at HEAD. An
    `outdated` comment points at code that has moved: find where it is now.
 2. **Decide.** Skip, with a one-line reason, when the comment is wrong, is already
    handled, needs a design or API decision the comment does not settle, would change
    the public API without the author asking for it, or conflicts with another target.
-   A skip with a clear reason is better than a guess.
+   A skip with a clear reason is better than a guess. The reason cites the `file:line`
+   that shows it, or asks the one question the author has to answer.
 3. **Fix** with the smallest change that settles the comment, following `CLAUDE.md`
    (every Storage implementation, binding mirrors, comment style, no em-dashes).
 4. **Check** what you touched: `cargo check -p <crate>` for Rust, and the unit tests of
    the module you changed when they are quick. Docs and snippets need no build. If a
-   check fails and you cannot fix it, undo that change (`git checkout -- <paths>`) and
+   Say in the result what you ran and, for a bug, that the new test failed before the
+   fix. If you had to change an existing test, say which and why. If a check fails and
+   you cannot fix it, undo that change (`git checkout -- <paths>`) and
    skip the target.
 5. **Commit** only the files you changed: `git add <paths>`, then
    `git commit -m "Address review: <short title>" -m "<comment url>"`. One commit per
@@ -46,15 +50,16 @@ For each target, grouped by file:
 Never change `.claude/`, `.github/`, `.cargo/`, `crates/xtask/`, `Makefile`,
 `rust-toolchain*`, `CLAUDE.md` or `REVIEW.md`: the workflow refuses to push commits that
 do. It runs `make fmt-check`, `make cargo-clippy-check` and `make cargo-test` on your
-commits and pushes none of them if one fails, so run them on what you touched. Never commit `fix-targets.json` or `fix-results.json`.
+commits and pushes none of them if one fails, so run them on what you touched. Never
+commit `fix-targets.json` or `fix-results.json`.
 
 ## Output
 
 Write `fix-results.json`, one entry per target:
 
 ```json
-[{"comment_id": 123, "status": "fixed", "commit": "<full sha>", "reason": "<one sentence on what changed>"},
- {"comment_id": 456, "status": "skipped", "commit": null, "reason": "<one sentence on why>"}]
+[{"comment_id": 123, "status": "fixed", "commit": "<full sha>", "reason": "<what changed, and the evidence>"},
+ {"comment_id": 456, "status": "skipped", "commit": null, "reason": "<file:line that shows why, or the question to answer>"}]
 ```
 
 - **CI:** stop there. The workflow pushes the commits and posts a reply on each thread.
