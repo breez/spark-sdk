@@ -1,8 +1,10 @@
 name: Claude Review Learning
 
 on:
-  schedule:
-    - cron: '17 6 * * 1'
+  # Off: what people do with the agents' work is collected in a private repository now,
+  # for every skill, and changes to a skill are tested there before they are proposed.
+  # schedule:
+  #   - cron: '17 6 * * 1'
   workflow_dispatch:
     inputs:
       days:
