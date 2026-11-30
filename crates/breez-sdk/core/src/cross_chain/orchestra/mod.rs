@@ -140,6 +140,10 @@ const IDLE_MONITOR_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// it is sized from the fee the first order charged.
 const MAX_LIGHTNING_RECEIVE_RESIZES: u32 = 2;
 
+/// How many times a send to a USD stablecoin doubles an `/estimate` probe the
+/// route rejects as too small, looking for one it accepts.
+const MAX_STABLE_PROBE_DOUBLINGS: u32 = 3;
+
 /// Resolves the Orchestra config from Breez server.
 ///
 /// Fetched lazily on first cross-chain use (not at connect) so a slow or down
@@ -1506,6 +1510,72 @@ impl OrchestraQuoter {
         })
     }
 
+    /// The deposit that delivers `target` of a USD stablecoin, where `amount`
+    /// is `target`'s value in source units.
+    ///
+    /// Scales a probe of `amount` to the target. A route with a fixed delivery
+    /// cost and a minimum delivery (USDT on Tron) can reject that probe though
+    /// a larger deposit delivers `target`. The deposit is then moved from a
+    /// larger probe the route accepts, at the rate of `amount` to `target`.
+    async fn estimate_stable_send(
+        &self,
+        source_chain: &str,
+        source_asset: &str,
+        route: &CrossChainRoutePair,
+        amount: u128,
+        target: u128,
+    ) -> Result<u128, SdkError> {
+        let probe = |source_amount| {
+            self.estimate_required_source_amount(
+                source_chain,
+                source_asset,
+                &route.chain,
+                &route.asset,
+                source_amount,
+                target,
+                false,
+                None,
+            )
+        };
+        let rejection = match probe(amount).await {
+            Err(
+                e @ SdkError::CrossChainAmountOutOfRange {
+                    too_small: true, ..
+                },
+            ) => e,
+            result => return result.map(|sized| sized.required_in),
+        };
+
+        let mut probe_in = amount;
+        let mut accepted = None;
+        for _ in 0..MAX_STABLE_PROBE_DOUBLINGS {
+            probe_in = probe_in.saturating_mul(2);
+            match probe(probe_in).await {
+                Ok(sized) => {
+                    accepted = Some(sized);
+                    break;
+                }
+                Err(SdkError::CrossChainAmountOutOfRange {
+                    too_small: true, ..
+                }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let Some(accepted) = accepted else {
+            return Err(rejection);
+        };
+
+        // Aimed a cent over the target: delivery is rounded down to the cent.
+        let aim = target.saturating_add(one_cent(route.decimals));
+        let deposit = deposit_at_rate(aim, &accepted, amount, target)?;
+        debug!(
+            "Orchestra: probe of {amount} rejected as too small, sized {deposit} to deliver \
+             {target} from a probe of {} delivering {}",
+            accepted.probe_in, accepted.probe_out
+        );
+        Ok(probe(deposit).await?.required_in)
+    }
+
     /// Sizes a payment of `amount` source units with the provider's fees
     /// added on top, for a destination the SDK has no price for. An exact-in
     /// estimate gives what it delivers and the fee. The `target` is what
@@ -1916,6 +1986,35 @@ fn top_up_for_shortfall(
     }
     mul_div(shortfall, probe_in, probe_out, true)
         .ok_or_else(|| SdkError::Generic("Cross-chain: top-up scaling overflow".to_string()))
+}
+
+/// The deposit that delivers `target`, moved from `probe`'s at `rate_in`
+/// source units per `rate_out` destination units, rounded up. Errors on a
+/// zero `rate_out` or overflow.
+fn deposit_at_rate(
+    target: u128,
+    probe: &SizedDeposit,
+    rate_in: u128,
+    rate_out: u128,
+) -> Result<u128, SdkError> {
+    let overflow = || SdkError::Generic("Cross-chain: deposit scaling overflow".to_string());
+    if probe.probe_out >= target {
+        let excess = probe.probe_out.saturating_sub(target);
+        let excess_in = mul_div(excess, rate_in, rate_out, false).ok_or_else(overflow)?;
+        Ok(probe.probe_in.saturating_sub(excess_in))
+    } else {
+        let shortfall = target.saturating_sub(probe.probe_out);
+        let shortfall_in = mul_div(shortfall, rate_in, rate_out, true).ok_or_else(overflow)?;
+        probe
+            .probe_in
+            .checked_add(shortfall_in)
+            .ok_or_else(overflow)
+    }
+}
+
+/// One US cent in the base units of a USD stablecoin with `decimals`.
+fn one_cent(decimals: u8) -> u128 {
+    10u128.saturating_pow(u32::from(decimals.saturating_sub(2)))
 }
 
 /// `a * b / c`, rounded up when `round_up`. Where `a * b` overflows, as two
@@ -2694,19 +2793,15 @@ impl OrchestraQuoter {
                     .compute_target_destination_amount(&amounts.source_asset, route, amount)
                     .await?;
                 amounts.source_amount = self
-                    .estimate_required_source_amount(
+                    .estimate_stable_send(
                         source_chain,
                         &amounts.source_asset.asset,
-                        &route.chain,
-                        &route.asset,
+                        route,
                         amount,
                         destination_amount,
-                        false,
-                        None,
                     )
                     .await
-                    .map_err(|e| amounts.with_limits(e, route))?
-                    .required_in;
+                    .map_err(|e| amounts.with_limits(e, route))?;
                 amounts.destination_amount = Some(destination_amount);
             } else {
                 let sized = self
@@ -8147,13 +8242,15 @@ mod tests {
         assert_eq!(prepared.expires_at, "2026-11-10T22:47:46.800Z");
     }
 
-    /// A Bitcoin on-chain exit: `reserve` sats plus `bps` of the amount come
-    /// off it, and less than `floor` delivered is rejected.
+    /// A delivery that `reserve` plus `bps` of the amount come off, rejected
+    /// below `floor`. A Bitcoin on-chain exit in sats, or with `usd_per_btc`
+    /// set, a 6-decimal USD stablecoin rounded down to the cent.
     #[derive(Clone, Copy)]
     struct FakeExit {
         reserve: u128,
         bps: u32,
         floor: u128,
+        usd_per_btc: Option<u128>,
     }
 
     /// Lists one Lightning route to `destination`, answers `/estimate` with
@@ -8186,9 +8283,16 @@ mod tests {
         }
 
         fn bitcoin_exit(exit: FakeExit, quote: serde_json::Value) -> Arc<Self> {
-            let route = native_route("bitcoin", None, "BTC", 8);
+            Self::exit_to(&native_route("bitcoin", None, "BTC", 8), exit, quote)
+        }
+
+        fn exit_to(
+            route: &CrossChainRoutePair,
+            exit: FakeExit,
+            quote: serde_json::Value,
+        ) -> Arc<Self> {
             Arc::new(Self {
-                destination: native_destination(&route),
+                destination: native_destination(route),
                 estimate: serde_json::json!({}),
                 exit: Some(exit),
                 quote,
@@ -8207,13 +8311,19 @@ mod tests {
                 .unwrap()
                 .parse()
                 .unwrap();
+            let value = exit
+                .usd_per_btc
+                .map_or(amount, |rate| amount.saturating_mul(rate) / 100);
             // Orchestra reports its own fee, but not the reserve.
-            let provider_fee = amount.saturating_mul(exit.bps.into()) / 10_000;
-            let delivered = amount
+            let provider_fee = value.saturating_mul(exit.bps.into()) / 10_000;
+            let mut delivered = value
                 .saturating_sub(exit.reserve)
                 .saturating_sub(provider_fee);
+            if exit.usd_per_btc.is_some() {
+                delivered = delivered.saturating_sub(delivered % 10_000);
+            }
             if delivered < exit.floor {
-                let message = format!("Estimated BTC output ({delivered} sats) is too small");
+                let message = format!("Estimated output ({delivered}) is too small");
                 return (
                     400,
                     serde_json::json!({ "error": {
@@ -8221,8 +8331,13 @@ mod tests {
                     }}),
                 );
             }
+            let fee_asset = if exit.usd_per_btc.is_some() {
+                "USDC"
+            } else {
+                "BTC"
+            };
             let mut estimate =
-                native_quote(&delivered.to_string(), &provider_fee.to_string(), "BTC");
+                native_quote(&delivered.to_string(), &provider_fee.to_string(), fee_asset);
             estimate["feeBps"] = exit.bps.into();
             (200, estimate)
         }
@@ -8457,6 +8572,7 @@ mod tests {
         reserve: 1_470,
         bps: 25,
         floor: 8_530,
+        usd_per_btc: None,
     };
 
     #[async_test_all]
@@ -8521,6 +8637,166 @@ mod tests {
             "{result:?}"
         );
         assert!(http.quotes.lock().unwrap().is_empty());
+    }
+
+    /// USDT on Tron: a $1.15 delivery cost and 10 bp come off, at $74,250 a
+    /// bitcoin, and less than $5 delivered is rejected.
+    const TRON_USDT_EXIT: FakeExit = FakeExit {
+        reserve: 1_150_000,
+        bps: 10,
+        floor: 5_000_000,
+        usd_per_btc: Some(74_250),
+    };
+
+    fn tron_usdt_route() -> CrossChainRoutePair {
+        let mut route = native_route("tron", Some("728126428"), "USDT", 6);
+        route.accepted_assets = vec![CrossChainAcceptedAsset {
+            asset: SparkAsset::Bitcoin,
+            limits: Some(CrossChainRouteLimits {
+                min_amount: Some(1_200),
+                max_amount: None,
+                min_usd_cents: Some(500),
+                max_usd_cents: None,
+            }),
+        }];
+        route
+    }
+
+    async fn send_to_tron_usdt(
+        http: &Arc<FakeNativeQuoting>,
+        amount: u128,
+    ) -> Result<CrossChainSendPrepared, SdkError> {
+        http.quoter(Arc::new(FixedFiat))
+            .quote_send(
+                "Trecipient",
+                &tron_usdt_route(),
+                amount,
+                DeliveryMethod::Lightning,
+                None,
+                100,
+                CrossChainFeeMode::FeesExcluded,
+                None,
+            )
+            .await
+    }
+
+    fn estimated_amounts(http: &FakeNativeQuoting) -> Vec<u128> {
+        http.estimates
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|url| {
+                url.split(['?', '&'])
+                    .find_map(|param| param.strip_prefix("amount="))
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[async_test_all]
+    async fn send_to_a_stablecoin_sizes_past_a_fixed_cost_the_first_probe_misses() {
+        let http = FakeNativeQuoting::exit_to(
+            &tron_usdt_route(),
+            TRON_USDT_EXIT,
+            native_quote("5070000", "6227", "USDC"),
+        );
+        // 6,680 sats is $5.01 at $75,000.
+        let prepared = send_to_tron_usdt(&http, 6_680).await.unwrap();
+
+        // 6,680 sats deliver $3.80 and 13,360 deliver $8.75. $3.73 less at
+        // $75,000 is 8,387 sats, which deliver $5.07 at Orchestra's price.
+        assert_eq!(estimated_amounts(&http), vec![6_680, 13_360, 8_387]);
+        assert_eq!(http.quotes.lock().unwrap()[0]["amount"], "8387");
+        assert_eq!(prepared.amount_in, 8_387);
+        assert_eq!(prepared.estimated_out, 5_070_000);
+    }
+
+    #[async_test_all]
+    async fn send_to_a_stablecoin_below_its_delivery_minimum_fails() {
+        let http = FakeNativeQuoting::exit_to(
+            &tron_usdt_route(),
+            TRON_USDT_EXIT,
+            native_quote("3760000", "4950", "USDC"),
+        );
+        // 5,000 sats is $3.75 at $75,000.
+        let result = send_to_tron_usdt(&http, 5_000).await;
+
+        assert_eq!(estimated_amounts(&http), vec![5_000, 10_000, 6_667]);
+        assert!(
+            matches!(
+                result,
+                Err(SdkError::CrossChainAmountOutOfRange {
+                    too_small: true,
+                    bound_usd_cents: Some(500),
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert!(http.quotes.lock().unwrap().is_empty());
+    }
+
+    #[async_test_all]
+    async fn send_to_a_stablecoin_stops_doubling_a_rejected_probe() {
+        let http = FakeNativeQuoting::exit_to(
+            &tron_usdt_route(),
+            TRON_USDT_EXIT,
+            native_quote("0", "0", "USDC"),
+        );
+        let result = send_to_tron_usdt(&http, 500).await;
+
+        assert_eq!(estimated_amounts(&http), vec![500, 1_000, 2_000, 4_000]);
+        assert!(
+            matches!(
+                result,
+                Err(SdkError::CrossChainAmountOutOfRange {
+                    too_small: true,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
+
+    fn probe(probe_in: u128, probe_out: u128) -> SizedDeposit {
+        SizedDeposit {
+            required_in: probe_in,
+            target: probe_out,
+            probe_in,
+            probe_out,
+        }
+    }
+
+    #[test_all]
+    fn deposit_at_rate_moves_from_the_probe_at_the_rate() {
+        // A probe of 100 delivering 30, at 2 in per 1 out.
+        let accepted = probe(100, 30);
+        assert_eq!(deposit_at_rate(30, &accepted, 2, 1).unwrap(), 100);
+        assert_eq!(deposit_at_rate(10, &accepted, 2, 1).unwrap(), 60);
+        assert_eq!(deposit_at_rate(55, &accepted, 2, 1).unwrap(), 150);
+    }
+
+    #[test_all]
+    fn deposit_at_rate_rounds_toward_the_larger_deposit() {
+        let accepted = probe(100, 30);
+        // 3.33 less in, and 3.33 more in.
+        assert_eq!(deposit_at_rate(29, &accepted, 10, 3).unwrap(), 97);
+        assert_eq!(deposit_at_rate(31, &accepted, 10, 3).unwrap(), 104);
+    }
+
+    #[test_all]
+    fn deposit_at_rate_rejects_a_zero_rate() {
+        assert!(deposit_at_rate(30, &probe(100, 20), 2, 0).is_err());
+    }
+
+    #[test_all]
+    fn one_cent_follows_the_decimals() {
+        assert_eq!(one_cent(6), 10_000);
+        assert_eq!(one_cent(8), 1_000_000);
+        assert_eq!(one_cent(18), 10_000_000_000_000_000);
+        assert_eq!(one_cent(0), 1);
     }
 
     #[test_all]

@@ -243,7 +243,8 @@ pub enum SparkAsset {
 /// `min_amount` / `max_amount` bound the asset that is paid in, so which asset
 /// they are denominated in follows the direction: the Spark-side asset on a
 /// send, the external asset on a receive. The USD band bounds the order's
-/// value and reads the same in both directions.
+/// value. On a send of BTC to a USD stablecoin, it bounds the amount
+/// delivered, so the smallest payment also covers the route's fees.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CrossChainRouteLimits {

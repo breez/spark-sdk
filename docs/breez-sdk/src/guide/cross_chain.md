@@ -72,6 +72,8 @@ Each entry in {{#name CrossChainRoutePair.accepted_assets}} carries an optional 
 
 Bounds are per asset rather than per route, because the same external endpoint can carry a dust floor when moved as sats and none when moved as a token. Either denomination can be absent, and a provider may publish none at all, so treat a missing bound as "no published limit" rather than as zero.
 
+On a send of BTC to USDC or USDT, the USD bounds apply to the amount delivered. With fees excluded, the minimum is the smallest amount the recipient can receive. With fees included, the payment must also cover the route's fees, which on some routes are a dollar or more.
+
 Validate the amount against the bounds before preparing the payment. A route can enforce a tighter bound than it publishes, so an amount inside the published band can still be rejected at prepare.
 
 A rejected amount surfaces as {{#enum SdkError::CrossChainAmountOutOfRange}}, carrying {{#name too_small}} for the direction and the published bound in whichever denominations the provider publishes.
