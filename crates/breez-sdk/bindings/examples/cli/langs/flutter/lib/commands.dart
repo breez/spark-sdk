@@ -464,7 +464,7 @@ Future<void> _handleReceive(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> 
 
   final result = await sdk.receivePayment(request: ReceivePaymentRequest(paymentMethod: paymentMethod));
 
-  if (u128ToBigInt(result.fee) > BigInt.zero) {
+  if (result.fee > BigInt.zero) {
     print('Prepared payment requires fee of ${result.fee} sats/token base units\n');
   }
 
