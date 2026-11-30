@@ -9,7 +9,8 @@ import json
 import re
 import subprocess
 
-CHECKS = ["fmt-check", "cargo-clippy-check", "cargo-test"]
+# One CI job each: both need a full build, and together they are slow and large.
+JOBS = {"lint": ["fmt-check", "cargo-clippy-check"], "test": ["cargo-test"]}
 RUST = re.compile(r"(\.rs|\.proto|\.sql|(^|/)Cargo\.(toml|lock)|(^|/)build\.rs)$")
 # The fixer may not change how PRs are reviewed, built or checked.
 PROTECTED = re.compile(r"^(\.claude/|\.github/|\.cargo/|crates/xtask/|Makefile$|rust-toolchain|CLAUDE\.md$|REVIEW\.md$)")
@@ -37,7 +38,7 @@ def run(sha, check):
     return p.returncode == 0, p.stdout
 
 
-def check(base, tip):
+def check(base, tip, checks):
     files = git("diff", "--name-only", "--no-renames", base, tip).split("\n")[:-1]
     bad = [f for f in files if PROTECTED.match(f)]
     if bad:
@@ -46,7 +47,7 @@ def check(base, tip):
     if len(unchecked) == len(files):
         return {"status": "unchecked", "files": unchecked}
     already = []
-    for c in CHECKS:
+    for c in checks:
         ok, log = run(tip, c)
         if ok:
             continue
@@ -56,13 +57,43 @@ def check(base, tip):
     return {"status": "passed", "already_failing": already, "files": unchecked}
 
 
+def combine(outs, tip):
+    """One outcome from every job's. A job whose outcome is missing, or is about another
+    commit, is an error: it must never read as a pass."""
+    results = []
+    for job in JOBS:
+        r = json.load(open(f"{outs}/{job}.json"))
+        if r["tip"] != tip:
+            raise SystemExit(f"the {job} job checked {r['tip']}, not {tip}")
+        results.append(r)
+    for status in ("protected", "failed"):
+        for r in results:
+            if r["status"] == status:
+                return r
+    if all(r["status"] == "unchecked" for r in results):
+        return results[0]
+    if any(r["status"] != "passed" for r in results):
+        raise SystemExit("unexpected check status")
+    return {**results[0], "already_failing": [c for r in results for c in r["already_failing"]]}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", required=True, help="PR head the fixer started from")
-    ap.add_argument("--tip", required=True, help="last commit of the fixer")
-    ap.add_argument("--out", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--job", choices=JOBS, required=True)
+    r.add_argument("--base", required=True, help="PR head the fixer started from")
+    c = sub.add_parser("combine")
+    c.add_argument("--outs", required=True, help="directory with one <job>.json per job")
+    for x in (r, c):
+        x.add_argument("--tip", required=True, help="last commit of the fixer")
+        x.add_argument("--out", required=True)
     a = ap.parse_args()
-    result = {"tip": git("rev-parse", a.tip).strip(), **check(a.base, a.tip)}
+    tip = git("rev-parse", a.tip).strip()
+    if a.cmd == "run":
+        result = {"tip": tip, **check(a.base, tip, JOBS[a.job])}
+    else:
+        result = combine(a.outs, tip)
     json.dump(result, open(a.out, "w"))
     print(result["status"])
 
