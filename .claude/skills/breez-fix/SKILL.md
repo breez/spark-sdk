@@ -38,11 +38,10 @@ target, grouped by file:
 3. **Fix** with the smallest change that settles the comment, following `CLAUDE.md`
    (every Storage implementation, binding mirrors, comment style, no em-dashes).
 4. **Check** what you touched: `cargo check -p <crate>` for Rust, and the unit tests of
-   the module you changed when they are quick. Docs and snippets need no build. If a
-   Say in the result what you ran and, for a bug, that the new test failed before the
-   fix. If you had to change an existing test, say which and why. If a check fails and
-   you cannot fix it, undo that change (`git checkout -- <paths>`) and
-   skip the target.
+   the module you changed when they are quick. Docs and snippets need no build. Say in
+   the result what you ran and, for a bug, that the new test failed before the fix. If
+   you had to change an existing test, say which and why. If a check fails and you cannot
+   fix it, undo that change (`git checkout -- <paths>`) and skip the target.
 5. **Commit** only the files you changed: `git add <paths>`, then
    `git commit -m "Address review: <short title>" -m "<comment url>"`. One commit per
    comment. When two comments need the same edit, make one commit and name both.
