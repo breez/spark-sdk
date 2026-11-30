@@ -14,6 +14,11 @@ open for them to resolve.
 
 - **Local** (`/breez-verify <pr>`): check out the PR head, then write the targets with
   `python3 .github/scripts/review_threads.py collect --repo breez/spark-sdk --pr <pr> --mode verify --by "$(gh api user --jq .login)" --out verify-targets.json`.
+- **Local, before a push** (`/breez-verify verify-targets.json`, the file `/breez-fix`
+  wrote): run `python3 .github/scripts/review_threads.py check-local --targets <file>` and
+  stop with its message if it fails. Do not read `fix-results.json`. In the session that
+  made the fixes, start one foreground subagent with this file's path and the targets in
+  no group, and take its verdicts: the fixer does not judge its own work.
 - **CI** (`targets=verify-targets.json`): the workflow has written the targets and checked
   out the PR head.
 
@@ -27,7 +32,7 @@ still be merged: never call a fix verified because CI would catch a problem.
 For each group in the targets file's `groups`, start one foreground subagent with the
 group's `model` (none given: the session's model), and give it this file's path and the
 targets of its group. Verify every target that is in no group yourself. Start no other
-agent.
+agent, except as Inputs says.
 
 For each target:
 
@@ -55,6 +60,8 @@ Write `verify-results.json`, one entry per target, with a message of 40 words or
 ```
 
 - **CI:** stop there.
+- **Local, before a push:** show a table and post nothing: the threads have no "Fixed"
+  reply yet. `/breez-verify <pr>` resolves them after the push.
 - **Local:** show a table, and only if the developer says yes, post the verdicts with
   `python3 .github/scripts/review_threads.py publish --targets verify-targets.json --results verify-results.json`.
 
