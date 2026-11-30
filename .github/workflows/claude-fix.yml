@@ -105,7 +105,11 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q protobuf-compiler libudev-dev
-          cargo fetch --locked || true
+
+      - name: Fetch dependency sources
+        # The verifier follows a fix's effects into the dependencies, so it needs them too.
+        if: steps.collect.outputs.run == 'true'
+        run: cargo fetch --locked || true
 
       - name: Run Claude
         id: claude
