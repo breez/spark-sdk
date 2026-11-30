@@ -89,6 +89,12 @@ String _libraryFileName(OS os, String name) {
   return 'lib$name.so';
 }
 
+/// Cargo's dep-info file for a library: its file name with a `.d` extension.
+String _depInfoFileName(OS os, String name) {
+  final library = _libraryFileName(os, name);
+  return '${library.substring(0, library.lastIndexOf('.'))}.d';
+}
+
 // Source builds
 
 const _mobileFeatures = 'db-storage-api,secp-lowmemory,release-max-level-debug';
@@ -129,7 +135,10 @@ Future<Map<String, Uri>> _buildFromSource(
       throw StateError('cargo did not produce ${library.toFilePath()}');
     }
     libraries[asset] = library;
-    final sources = _sourceDependencies(outDir.resolve('lib$name.d'), repoRoot).toList();
+    final sources = _sourceDependencies(
+      outDir.resolve(_depInfoFileName(code.targetOS, name)),
+      repoRoot,
+    ).toList();
     output.dependencies
       ..addAll(sources)
       ..addAll(_manifests(sources, repoRoot));
@@ -220,7 +229,7 @@ Iterable<Uri> _sourceDependencies(Uri depInfo, Uri repoRoot) {
       .substring(colon + 2)
       .split(RegExp(r'(?<!\\) '))
       .map((path) => path.replaceAll(r'\ ', ' ').trim())
-      .where((path) => path.startsWith(root) && !path.contains('/target/'))
+      .where((path) => path.startsWith(root) && !path.replaceAll(r'\', '/').contains('/target/'))
       // Build scripts list whole directories, such as the proto sources.
       .map((path) => FileSystemEntity.isDirectorySync(path) ? Uri.directory(path) : Uri.file(path));
 }
