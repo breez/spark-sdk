@@ -209,7 +209,7 @@ Either way nothing arrives over Spark, so the SDK records a receive {{#name Paym
 
 | Chain family | Asset | Chains |
 | ------------ | ----- | ------ |
-| EVM    | USDC | Arbitrum One, Avalanche, Base, BSC, Codex, Ethereum, HyperEVM, Ink, Linea, Monad, Optimism, Plume, Polygon PoS, Sei, Sonic, Tempo, Unichain, World Chain, XDC |
+| EVM    | USDC | Arbitrum One, Avalanche, Base, BSC, Codex, Ethereum, HyperCore (send only), HyperEVM, Ink, Linea, Monad, Optimism, Plume, Polygon PoS, Sei, Sonic, Tempo, Unichain, World Chain, XDC |
 | EVM    | USDT | Arbitrum One, Berachain, BSC, Conflux eSpace, Corn, Ethereum, Flare, Hedera, HyperEVM, Ink, Mantle, MegaETH, Monad, Morph, Optimism, Plasma, Polygon PoS, Rootstock, Sei, Stable, Tempo, Unichain, XLayer |
 | Solana | USDC | |
 | Solana | USDT | |

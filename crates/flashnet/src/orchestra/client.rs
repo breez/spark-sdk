@@ -473,7 +473,7 @@ fn error_from_body(body: &str, status: u16) -> FlashnetError {
     };
     let reason = field("message").unwrap_or_else(|| body.to_string());
     match field("code").as_deref() {
-        Some("amount_too_small") => FlashnetError::AmountOutOfRange {
+        Some("amount_too_small" | "xchain_amount_too_small") => FlashnetError::AmountOutOfRange {
             reason,
             too_small: true,
         },
@@ -525,6 +525,19 @@ mod error_body_tests {
                 too_small: true,
                 ref reason
             } if reason == "Amount too small"
+        ));
+
+        // As Orchestra rejects an order too small to cover its gas.
+        let gas = error_from_body(
+            r#"{"error":{"code":"xchain_amount_too_small","message":"Order too small to fund execution gas: source gas reserve exceeds 2500 bps of its input; the estimated minimum order size is ~$6.20"}}"#,
+            400,
+        );
+        assert!(matches!(
+            gas,
+            FlashnetError::AmountOutOfRange {
+                too_small: true,
+                ref reason
+            } if reason.ends_with("~$6.20")
         ));
 
         for code in ["amount_too_large", "amount_exceeds_liquidity"] {

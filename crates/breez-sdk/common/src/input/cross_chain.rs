@@ -70,6 +70,20 @@ impl CrossChainAddressFamily {
         }
     }
 
+    /// The address family of a route's chain: the family [`Self::matches_chain`]
+    /// finds, else EVM for a decimal EIP-155 chain id. `hypercore` is EVM by
+    /// its chain id, as its token ids are not EVM addresses.
+    pub fn of_route(
+        chain: &str,
+        chain_id: Option<&str>,
+        contract_address: Option<&str>,
+    ) -> Option<Self> {
+        [Self::Solana, Self::Tron, Self::Xrp, Self::Zcash, Self::Evm]
+            .into_iter()
+            .find(|family| family.matches_chain(chain, contract_address))
+            .or_else(|| chain_id?.parse::<u64>().ok().map(|_| Self::Evm))
+    }
+
     /// Whether two addresses of this family refer to the same account.
     ///
     /// EVM hex is compared case-insensitively so a lowercase address matches
@@ -733,6 +747,40 @@ mod tests {
         assert!(tron.matches_chain("TRON", None));
         assert!(!tron.matches_chain("ethereum", None));
         assert!(!tron.matches_chain("solana", None));
+    }
+
+    #[test]
+    fn of_route_is_named_by_the_chain_its_contract_or_its_chain_id() {
+        use CrossChainAddressFamily::{Evm, Solana, Tron, Xrp, Zcash};
+        for (chain, chain_id, contract, family) in [
+            ("base", Some("8453"), Some(EVM_ADDR), Some(Evm)),
+            ("base", Some("8453"), None, Some(Evm)),
+            ("ethereum", None, None, Some(Evm)),
+            (
+                "hypercore",
+                Some("1337"),
+                Some("0x00000000000000000000000000000000"),
+                Some(Evm),
+            ),
+            // Tron's chain id is decimal too, but its name comes first.
+            ("tron", Some("728126428"), None, Some(Tron)),
+            (
+                "solana",
+                Some("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"),
+                None,
+                Some(Solana),
+            ),
+            ("xrp", Some("xrp:mainnet"), None, Some(Xrp)),
+            ("zcash", Some("zcash:mainnet"), None, Some(Zcash)),
+            ("plasma", None, None, None),
+            ("sui", Some("sui:mainnet"), None, None),
+        ] {
+            assert_eq!(
+                CrossChainAddressFamily::of_route(chain, chain_id, contract),
+                family,
+                "{chain}"
+            );
+        }
     }
 
     // -- try_parse_cross_chain_address ----------------------------------------

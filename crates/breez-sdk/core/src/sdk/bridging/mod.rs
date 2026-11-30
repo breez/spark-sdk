@@ -1051,37 +1051,17 @@ fn is_native_coin(side: &BridgeRoutePairSide) -> bool {
         && !is_usd_stable_asset(&side.asset)
 }
 
-/// The address family of the chain a native coin `side` is on: the family
-/// that names the chain, else EVM for a decimal EIP-155 chain id.
-fn native_coin_family(side: &BridgeRoutePairSide) -> Option<CrossChainAddressFamily> {
-    [
-        CrossChainAddressFamily::Evm,
-        CrossChainAddressFamily::Solana,
-        CrossChainAddressFamily::Tron,
-        CrossChainAddressFamily::Xrp,
-        CrossChainAddressFamily::Zcash,
-    ]
-    .into_iter()
-    .find(|family| family.matches_chain(&side.chain, None))
-    .or_else(|| {
-        side.chain_id
-            .as_deref()?
-            .parse::<u64>()
-            .ok()
-            .map(|_| CrossChainAddressFamily::Evm)
-    })
-}
-
 /// Whether `side` delivers a stablecoin or native coin `recipient` can hold:
 /// on a chain of its address family, and the token and chain it names, if
 /// any.
 fn pays_address(side: &BridgeRoutePairSide, recipient: &CrossChainAddressDetails) -> bool {
     let family: CrossChainAddressFamily = recipient.address_family.into();
-    let on_family = if is_usd_stable_asset(&side.asset) {
-        family.matches_chain(&side.chain, side.contract_address.as_deref())
-    } else {
-        is_native_coin(side) && native_coin_family(side) == Some(family)
-    };
+    let on_family = (is_usd_stable_asset(&side.asset) || is_native_coin(side))
+        && CrossChainAddressFamily::of_route(
+            &side.chain,
+            side.chain_id.as_deref(),
+            side.contract_address.as_deref(),
+        ) == Some(family);
     delivery_method(side).is_none()
         && on_family
         && recipient.contract_address.as_deref().is_none_or(|wanted| {
@@ -1403,7 +1383,7 @@ mod tests {
         LightningInvoice, LightningRefund, accepted_lightning_refund, amount_side,
         bridge_from_cash_app_response, check_lightning_address_accepts, check_refund_outlives,
         deposit_target, external_pair, is_listed, is_order_id, lightning_funded_bridge_response,
-        native_coin_family, route_order, route_pays, route_supports_delivery_method, source_units,
+        route_order, route_pays, route_supports_delivery_method, source_units,
         validate_spark_recipient,
     };
     use crate::cross_chain::{CrossChainProviderContext, CrossChainSendPrepared};
@@ -2098,25 +2078,23 @@ mod tests {
     }
 
     #[test_all]
-    fn native_coin_family_is_named_by_the_chain_or_its_chain_id() {
-        for (side, family) in [
-            (base_eth(), Some(CrossChainAddressFamily::Evm)),
-            (ethereum_eth(), Some(CrossChainAddressFamily::Evm)),
-            (bsc_bnb(), Some(CrossChainAddressFamily::Evm)),
-            // Tron's chain id is decimal too, but its name comes first.
-            (tron_trx(), Some(CrossChainAddressFamily::Tron)),
-            (solana_sol(), Some(CrossChainAddressFamily::Solana)),
-            (xrp_xrp(), Some(CrossChainAddressFamily::Xrp)),
-            (zcash_zec(), Some(CrossChainAddressFamily::Zcash)),
-            (native("plasma", None, "XPL", 18), None),
-            (native("sui", Some("sui:mainnet"), "SUI", 9), None),
-        ] {
-            assert_eq!(
-                native_coin_family(&side),
-                family.map(Into::into),
-                "{side:?}"
-            );
-        }
+    fn route_pays_usdc_on_hypercore_to_an_evm_address() {
+        // HyperCore names a token by index, not by an EVM address.
+        let hypercore_usdc = BridgeRoutePairSide {
+            chain_id: Some("1337".to_string()),
+            ..side(
+                "hypercore",
+                "USDC",
+                Some("0x00000000000000000000000000000000"),
+                8,
+            )
+        };
+        let base = base_recipient();
+        assert!(route_pays(
+            &base,
+            &pair(lightning_btc(), hypercore_usdc.clone())
+        ));
+        assert!(route_pays(&base, &pair(tron_usdt(), hypercore_usdc)));
     }
 
     #[test_all]

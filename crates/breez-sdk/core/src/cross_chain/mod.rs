@@ -410,16 +410,18 @@ impl CrossChainRoutePair {
         self.accepted_assets.iter().any(|a| &a.asset == asset)
     }
 
-    /// Infers the destination address family from the route's
-    /// `contract_address`. Returns `None` for native-asset routes (no
-    /// contract address) or if the address format isn't recognized; callers
-    /// should treat that as "skip the address-family validation".
+    /// The address family of a token route's chain. Returns `None` for
+    /// native-asset routes (no contract address) or a chain it can't place;
+    /// callers should treat that as "skip the address-family validation".
     pub(crate) fn destination_address_family(
         &self,
     ) -> Option<breez_sdk_common::input::CrossChainAddressFamily> {
-        self.contract_address
-            .as_deref()
-            .and_then(breez_sdk_common::input::detect_address_family)
+        let contract = self.contract_address.as_deref()?;
+        breez_sdk_common::input::CrossChainAddressFamily::of_route(
+            &self.chain,
+            self.chain_id.as_deref(),
+            Some(contract),
+        )
     }
 }
 
@@ -606,7 +608,7 @@ pub(crate) struct CrossChainSendPrepared {
     pub amount_in: u128,
     /// `amount_in` expressed in the cross-chain (destination) asset's base
     /// units, via the fiat rate or decimal rescale the SDK used at prepare
-    /// time.
+    /// time. `estimated_out` when that asset isn't a USD stablecoin.
     pub asset_amount_in: u128,
     /// Amount the recipient will receive, in cross-chain asset base units.
     pub estimated_out: u128,
@@ -615,6 +617,7 @@ pub(crate) struct CrossChainSendPrepared {
     /// also rolls in the LN routing budget; on the direct path that budget
     /// lives separately in `source_transfer_fee_sats`. The dispatcher
     /// overrides this on the conversion path to reflect the token-side debit.
+    /// Zero when the cross-chain asset isn't a USD stablecoin.
     pub fee_amount: u128,
     /// Provider service fee, including the partner fee when one is set, in
     /// `service_fee_asset` base units.
