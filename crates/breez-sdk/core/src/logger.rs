@@ -64,12 +64,14 @@ pub fn sdk_log_filter(filter: Option<&str>) -> Targets {
 
 /// The filter of the layer that forwards log entries to the app logger.
 /// Without a logger it enables only instance spans, so that a logger a later
-/// `init_logging` sets still sees the instance of tasks spawned before it.
+/// `init_logging` sets still sees the instance of tasks spawned before it. They
+/// are error spans, so `ERROR` records them without raising the `log` bridge's
+/// level.
 fn app_log_filter(has_logger: bool, filter: Option<&str>) -> Targets {
     if has_logger {
         sdk_log_filter(filter)
     } else {
-        Targets::new().with_target(INSTANCE_SPAN_TARGET, LevelFilter::TRACE)
+        Targets::new().with_target(INSTANCE_SPAN_TARGET, LevelFilter::ERROR)
     }
 }
 
@@ -338,6 +340,9 @@ pub(super) fn init_logging(
         &mut *LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner),
         log_file,
     );
+    // Released first, since the warning reaches the app logger, which may call
+    // `init_logging` again.
+    drop(reload_filters);
     if let Some(e) = log_bridge_error {
         tracing::warn!("Not forwarding `log` records: {e}");
     }

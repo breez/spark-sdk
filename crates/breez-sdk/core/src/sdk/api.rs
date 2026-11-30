@@ -72,8 +72,8 @@ impl BreezSdk {
     ///
     /// When the app releases its last reference to the SDK without calling this,
     /// the SDK stops its background tasks on its own, unless something else still
-    /// references it, such as a registered event listener. It doesn't wait for the
-    /// tasks to stop, so call this before connecting again with the same storage.
+    /// references it, such as an event listener that holds it. It doesn't wait for
+    /// the tasks to stop, so call this before connecting again with the same storage.
     ///
     /// # Returns
     ///

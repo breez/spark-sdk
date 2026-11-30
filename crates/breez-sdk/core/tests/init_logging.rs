@@ -47,6 +47,7 @@ fn a_later_call_replaces_the_logger_filter_and_log_file() {
         Some("brz_init_logging=info".into()),
     )
     .unwrap();
+    assert_eq!(log::max_level(), log::LevelFilter::Info);
     tracing::info!(target: "brz_init_logging", "file one");
     log::debug!(target: "brz_init_logging", "below the first filter");
 
