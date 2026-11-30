@@ -62,6 +62,17 @@ pub fn sdk_log_filter(filter: Option<&str>) -> Targets {
         .with_target(INSTANCE_SPAN_TARGET, LevelFilter::TRACE)
 }
 
+/// The filter of the layer that forwards log entries to the app logger.
+/// Without a logger it enables only instance spans, so that a logger a later
+/// `init_logging` sets still sees the instance of tasks spawned before it.
+fn app_log_filter(has_logger: bool, filter: Option<&str>) -> Targets {
+    if has_logger {
+        sdk_log_filter(filter)
+    } else {
+        Targets::new().with_target(INSTANCE_SPAN_TARGET, LevelFilter::TRACE)
+    }
+}
+
 /// The filter of the log file. Instance spans are left out: the file prints the
 /// spans each line was emitted in, and every line would carry the identity key.
 fn file_log_filter(filter: Option<&str>) -> Targets {
@@ -268,13 +279,8 @@ pub(super) fn init_logging(
         })
         .transpose()
         .map_err(|e| SdkError::Generic(e.to_string()))?;
-    // An empty `Targets` enables nothing, so a missing logger or file costs
-    // no formatting.
-    let app_filter = if app_logger.is_some() {
-        sdk_log_filter(log_filter)
-    } else {
-        Targets::new()
-    };
+    let app_filter = app_log_filter(app_logger.is_some(), log_filter);
+    // An empty `Targets` enables nothing, so a missing file costs no formatting.
     let file_filter = if log_file.is_some() {
         file_log_filter(log_filter)
     } else {
@@ -346,8 +352,8 @@ mod tests {
     use tracing_subscriber::{EnvFilter, Registry, layer::Filter};
 
     use super::{
-        Context, DEFAULT_FILTER, Event, GlobalSdkLogger, Layer, SubscriberExt, file_log_filter,
-        instance_span, parse_log_filter, sdk_log_filter,
+        Context, DEFAULT_FILTER, Event, GlobalSdkLogger, Layer, SubscriberExt, app_log_filter,
+        file_log_filter, instance_span, parse_log_filter, reload, sdk_log_filter,
     };
     use crate::{LogEntry, Logger};
 
@@ -548,6 +554,28 @@ mod tests {
         assert_eq!(recorder.instance_of("outside"), None);
         assert_eq!(recorder.instance_of("in alice").as_deref(), Some("alice"));
         assert_eq!(recorder.instance_of("in bob").as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn logger_set_later_receives_the_instance_of_an_earlier_span() {
+        let recorder = EntryRecorder::default();
+        let (filter, handle) = reload::Layer::new(app_log_filter(false, None));
+        let subscriber = tracing_subscriber::registry().with(
+            GlobalSdkLogger {
+                log_listener: Some(Box::new(recorder.clone())),
+            }
+            .with_filter(filter),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            // Made while no logger is set, as when the SDK connects before
+            // `init_logging` gives it one.
+            let span = instance_span("alice");
+            handle
+                .reload(app_log_filter(true, Some("brz_logtest_later=info")))
+                .unwrap();
+            span.in_scope(|| info!(target: "brz_logtest_later", "later"));
+        });
+        assert_eq!(recorder.instance_of("later").as_deref(), Some("alice"));
     }
 
     #[test]
