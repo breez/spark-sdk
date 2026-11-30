@@ -10,7 +10,24 @@ import re
 import subprocess
 
 # One CI job each: both need a full build, and together they are slow and large.
-JOBS = {"lint": ["fmt-check", "cargo-clippy-check"], "test": ["cargo-test"]}
+JOBS = ("lint", "test")
+# Tests that start a database container take almost all the time of the test suite, and
+# the feature passes almost all of clippy's. Each runs only for the code it covers.
+STORES = r"^crates/spark/src/(tree/(store|tests)|token/(store|tests)|session_store)"
+DATABASE_TESTS = {
+    "spark-mysql": rf"^crates/spark-mysql/|{STORES}",
+    "spark-postgres": rf"^crates/spark-postgres/|{STORES}",
+    "breez-sdk-spark": r"^crates/breez-sdk/core/src/persist/|^crates/spark-(mysql|postgres)/",
+    "sspd": r"^crates/spark-service-provider/.*(postgres|store|migration)",
+    "lnurl": r"^crates/breez-sdk/lnurl/|^crates/spark-postgres/",
+}
+# A change here can break anything, so it gets every check.
+EVERYTHING = re.compile(r"(^|/)(Cargo\.(toml|lock)|build\.rs)$|\.(proto|sql)$"
+                        r"|^crates/(macros|utils|platform-utils)/")
+# `browser-tests` is for wasm, which is not built here, and the workspace builds `uniffi`.
+FEATURE = re.compile(r'feature\s*=\s*"(?!browser-tests"|uniffi")')
+WORKSPACE = "--workspace --exclude breez-sdk-spark-wasm"
+SKIP = "--skip postgres --skip mysql --skip domain_aliases --skip webhooks::background"
 RUST = re.compile(r"(\.rs|\.proto|\.sql|(^|/)Cargo\.(toml|lock)|(^|/)build\.rs)$")
 # The fixer may not change how PRs are reviewed, built or checked.
 PROTECTED = re.compile(r"^(\.claude/|\.github/|\.cargo/|crates/xtask/|Makefile$|rust-toolchain|CLAUDE\.md$|REVIEW\.md$)")
@@ -30,15 +47,35 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
+def plan(job, files, source):
+    """The commands for a job, and what they leave out."""
+    everything = any(EVERYTHING.search(f) for f in files)
+    if job == "lint":
+        if everything or FEATURE.search(source):
+            return ["make fmt-check", "make cargo-clippy-check"], []
+        return (["make fmt-check", f"cargo clippy {WORKSPACE} --all-targets -- -D warnings"],
+                ["clippy on feature combinations"])
+    if everything:
+        return ["make cargo-test"], []
+    cmds = [f"cargo test --no-fail-fast {WORKSPACE} --exclude spark-itest --exclude breez-sdk-itest"
+            f" --exclude spark-mysql --exclude spark-postgres -- {SKIP}"]
+    wanted = [p for p, r in DATABASE_TESTS.items() if any(re.search(r, f) for f in files)]
+    cmds += [f"cargo test --no-fail-fast -p {p}" for p in wanted]
+    if any(f.startswith("crates/spark/") for f in files):
+        cmds.append("cargo test --no-fail-fast -p spark --features test-arbitrary-precision")
+    left = [p for p in DATABASE_TESTS if p not in wanted]
+    return cmds, ["database tests of " + ", ".join(left)] if left else []
+
+
 def run(sha, check):
     git("checkout", "-q", "--force", "--detach", sha)
-    p = subprocess.run(["make", check], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    p = subprocess.run(check.split(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, errors="replace")
-    print(f"make {check} on {sha[:7]}: exit {p.returncode}\n{p.stdout[-4000:]}", flush=True)
+    print(f"{check} on {sha[:7]}: exit {p.returncode}\n{p.stdout[-4000:]}", flush=True)
     return p.returncode == 0, p.stdout
 
 
-def check(base, tip, checks):
+def check(base, tip, job):
     files = git("diff", "--name-only", "--no-renames", base, tip).split("\n")[:-1]
     bad = [f for f in files if PROTECTED.match(f)]
     if bad:
@@ -46,6 +83,9 @@ def check(base, tip, checks):
     unchecked = [f for f in files if not RUST.search(f)]
     if len(unchecked) == len(files):
         return {"status": "unchecked", "files": unchecked}
+    # The changed functions in full, so a feature gate on one of them is seen.
+    source = git("diff", "--no-renames", "--function-context", base, tip, "--", "*.rs")
+    checks, skipped = plan(job, files, source)
     already = []
     for c in checks:
         ok, log = run(tip, c)
@@ -54,7 +94,8 @@ def check(base, tip, checks):
         if run(base, c)[0]:
             return {"status": "failed", "check": c, "log": excerpt(log)}
         already.append(c)
-    return {"status": "passed", "already_failing": already, "files": unchecked}
+    return {"status": "passed", "already_failing": already, "files": unchecked,
+            "ran": checks, "skipped": skipped}
 
 
 def combine(outs, tip):
@@ -74,7 +115,8 @@ def combine(outs, tip):
         return results[0]
     if any(r["status"] != "passed" for r in results):
         raise SystemExit("unexpected check status")
-    return {**results[0], "already_failing": [c for r in results for c in r["already_failing"]]}
+    merged = {k: [x for r in results for x in r[k]] for k in ("already_failing", "ran", "skipped")}
+    return {**results[0], **merged}
 
 
 def main():
@@ -91,7 +133,7 @@ def main():
     a = ap.parse_args()
     tip = git("rev-parse", a.tip).strip()
     if a.cmd == "run":
-        result = {"tip": tip, **check(a.base, tip, JOBS[a.job])}
+        result = {"tip": tip, **check(a.base, tip, a.job)}
     else:
         result = combine(a.outs, tip)
     json.dump(result, open(a.out, "w"))
