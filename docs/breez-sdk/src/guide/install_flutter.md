@@ -15,6 +15,12 @@ The SDK needs network access. On Android, release builds need the `INTERNET` per
 
 Moving from an earlier version of the package? See [Migrating to the uniffi-dart Flutter package](flutter_migration.md).
 
+## Logging
+
+Set up [logging](logging.md) at every app startup. `initLogging` replaces the previous logger, so logging continues after a hot restart, or when Android reopens the app in the same process.
+
+If a second Flutter engine, such as one running a background message handler, calls `initLogging`, its logger receives every entry from then on, including those of the app's own SDK instance. The app's logger receives none until the app calls `initLogging` again.
+
 ## Example App
 
 For a full working example app, see the [Flutter CLI example app](https://github.com/breez/spark-sdk/tree/main/crates/breez-sdk/bindings/examples/cli/langs/flutter).

@@ -10,9 +10,7 @@ The SDK implements detailed logging via a streaming interface you can manage wit
 If your logger can throw, catch errors inside it. The SDK calls {{#name log}} from its own threads and has no way to report an exception that escapes it, so it panics, which can stop the app.
 </div>
 
-Calling {{#name init_logging}} again replaces the logger and the log filter, and the log directory where your language takes one. A Flutter app can call it at every startup, so logging continues after a hot restart, or when Android reopens the app in the same process.
-
-The logger is shared by the whole process. If a second Flutter engine, such as one running a background message handler, calls {{#name init_logging}}, its logger receives every entry from then on, including those of the app's own SDK instance. The app's logger receives none until the app calls {{#name init_logging}} again.
+Calling {{#name init_logging}} again replaces the logger and the log filter, and the log directory where your language takes one. The logger is shared by the whole process: it receives the entries of every SDK instance until the next call replaces it.
 
 In JavaScript, {{#name ConsoleLogger}} is a logger that prints each log entry to the console: errors with `console.error`, warnings with `console.warn`, info entries with `console.info`, and debug and trace entries with `console.debug`.
 
