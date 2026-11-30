@@ -114,6 +114,7 @@ jobs:
           cp .github/scripts/review_threads.py "$RUNNER_TEMP/rules/" || true
           # A PR could commit these, and they would be taken for the review.
           rm -rf review.md findings.json existing-comments.json
+          echo "version=$(git rev-parse --short=9 "origin/${{ steps.pr.outputs.base_ref }}:.claude/skills/breez-review" || true)" >> "$GITHUB_OUTPUT"
           echo "sha=$(git merge-base "origin/${{ steps.pr.outputs.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: List the comments already on the PR
@@ -182,6 +183,7 @@ jobs:
           fi
           cat review.md >> "$GITHUB_STEP_SUMMARY"
           ARGS="--base ${{ steps.base.outputs.sha }} --pr $PR --repo $GITHUB_REPOSITORY --head $(git rev-parse HEAD) --existing $RUNNER_TEMP/rules/existing.json"
+          ARGS="$ARGS --version=${{ steps.base.outputs.version }}"
           ARGS="$ARGS --usage ${{ steps.review.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}"
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.post }}" = "true" ]; then
             python3 "$RUNNER_TEMP/rules/post_review.py" $ARGS
