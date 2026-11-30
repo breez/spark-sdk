@@ -9,6 +9,7 @@ use tracing::{
     field::{Field, Visit},
     span::{Attributes, Id},
 };
+use tracing_log::{AsLog, LogTracer};
 use tracing_subscriber::{
     Layer,
     filter::{LevelFilter, Targets},
@@ -16,7 +17,6 @@ use tracing_subscriber::{
     layer::{Context, SubscriberExt},
     registry::LookupSpan,
     reload,
-    util::SubscriberInitExt,
 };
 
 use crate::{LogEntry, Logger, SdkError};
@@ -284,6 +284,7 @@ pub(super) fn init_logging(
     let mut reload_filters = RELOAD_FILTERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let mut log_bridge_error = None;
     if let Some(reload_filters) = reload_filters.as_ref() {
         reload_filters(app_filter, file_filter).map_err(|e| SdkError::Generic(e.to_string()))?;
     } else {
@@ -299,19 +300,27 @@ pub(super) fn init_logging(
         // which spans actually emit.
         #[cfg(feature = "span-trace")]
         let fmt_layer = fmt_layer.with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE);
-        tracing_subscriber::registry()
+        let subscriber = tracing_subscriber::registry()
             .with(
                 GlobalSdkLogger {
                     log_listener: Some(Box::new(CurrentAppLogger)),
                 }
                 .with_filter(app_filter),
             )
-            .with(fmt_layer.with_filter(file_filter))
-            .try_init()?;
+            .with(fmt_layer.with_filter(file_filter));
+        tracing::subscriber::set_global_default(subscriber).map_err(|_| {
+            SdkError::Generic("Another global tracing subscriber is already installed".to_string())
+        })?;
         *reload_filters = Some(Box::new(move |app_filter, file_filter| {
             app_filter_handle.reload(app_filter)?;
             file_filter_handle.reload(file_filter)
         }));
+        // Forwards records of the `log` crate, which fails when the process
+        // already has a `log` logger. Logging works without it.
+        log_bridge_error = LogTracer::builder()
+            .with_max_level(LevelFilter::current().as_log())
+            .init()
+            .err();
     }
 
     // The replaced logger and file are dropped outside their locks.
@@ -323,6 +332,9 @@ pub(super) fn init_logging(
         &mut *LOG_FILE.lock().unwrap_or_else(PoisonError::into_inner),
         log_file,
     );
+    if let Some(e) = log_bridge_error {
+        tracing::warn!("Not forwarding `log` records: {e}");
+    }
     Ok(())
 }
 

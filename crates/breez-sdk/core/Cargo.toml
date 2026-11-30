@@ -81,6 +81,7 @@ rusqlite_migration = { workspace = true, optional = true }
 spark-wallet.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracing-log.workspace = true
 tracing-subscriber.workspace = true
 # Only for the `release-max-level-debug` feature.
 log = { workspace = true, optional = true }

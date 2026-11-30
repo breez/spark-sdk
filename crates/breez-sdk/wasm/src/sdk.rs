@@ -1,7 +1,11 @@
 use std::rc::Rc;
 
+use tracing_log::{AsLog, LogTracer};
 use tracing_subscriber::{
-    Registry, filter::Targets, layer::SubscriberExt, reload, util::SubscriberInitExt,
+    Registry,
+    filter::{LevelFilter, Targets},
+    layer::SubscriberExt,
+    reload,
 };
 use wasm_bindgen::prelude::*;
 
@@ -31,19 +35,33 @@ thread_local! {
 #[wasm_bindgen(js_name = "initLogging")]
 pub async fn init_logging(logger: Logger, filter: Option<String>) -> WasmResult<()> {
     let filter = breez_sdk_spark::sdk_log_filter(filter.as_deref());
+    let mut log_bridge_error = None;
     if let Some(handle) = LOG_FILTER.with_borrow(Clone::clone) {
         handle
             .reload(filter)
             .map_err(|e| breez_sdk_spark::SdkError::Generic(e.to_string()))?;
     } else {
         let (filter, handle) = reload::Layer::new(filter);
-        tracing_subscriber::registry()
+        let subscriber = tracing_subscriber::registry()
             .with(filter)
-            .with(WasmTracingLayer {})
-            .try_init()?;
+            .with(WasmTracingLayer {});
+        tracing::subscriber::set_global_default(subscriber).map_err(|_| {
+            breez_sdk_spark::SdkError::Generic(
+                "Another global tracing subscriber is already installed".to_string(),
+            )
+        })?;
         LOG_FILTER.set(Some(handle));
+        // Forwards records of the `log` crate, which fails when the module
+        // already has a `log` logger. Logging works without it.
+        log_bridge_error = LogTracer::builder()
+            .with_max_level(LevelFilter::current().as_log())
+            .init()
+            .err();
     }
     crate::logger::WASM_LOGGER.set(Some(logger));
+    if let Some(e) = log_bridge_error {
+        tracing::warn!("Not forwarding `log` records: {e}");
+    }
 
     Ok(())
 }
