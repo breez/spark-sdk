@@ -100,22 +100,24 @@ jobs:
           fi
           echo "sha=$last" >> "$GITHUB_OUTPUT"
 
-      - name: Load the review rules from the base branch
+      - name: Load the review rules from main
         if: steps.since.outputs.same != 'true'
         id: base
         run: |
           git fetch --no-tags origin "${{ steps.pr.outputs.base_ref }}"
-          # The PR must not rewrite the rules it is reviewed by. A PR that adds the
-          # skill for the first time keeps its own copy.
-          git checkout "origin/${{ steps.pr.outputs.base_ref }}" -- .claude/skills/breez-review REVIEW.md CLAUDE.md .github/scripts/post_review.py 2>/dev/null || true
-          git checkout "origin/${{ steps.pr.outputs.base_ref }}" -- .github/scripts/review_threads.py 2>/dev/null || true
+          BASE=$(git merge-base FETCH_HEAD HEAD)
+          # From main, like this workflow: a PR must not rewrite the rules it is reviewed by,
+          # and the base branch of a stacked PR can have older ones.
+          git fetch --no-tags origin main
+          MAIN=$(git rev-parse FETCH_HEAD)
+          git checkout "$MAIN" -- .claude/skills/breez-review REVIEW.md CLAUDE.md .github/scripts/post_review.py .github/scripts/review_threads.py
           # The publish step runs this copy, taken before Claude reads any PR text.
           mkdir -p "$RUNNER_TEMP/rules" && cp .github/scripts/post_review.py "$RUNNER_TEMP/rules/"
-          cp .github/scripts/review_threads.py "$RUNNER_TEMP/rules/" || true
+          cp .github/scripts/review_threads.py "$RUNNER_TEMP/rules/"
           # A PR could commit these, and they would be taken for the review.
           rm -rf review.md findings.json existing-comments.json
-          echo "version=$(git rev-parse --short=9 "origin/${{ steps.pr.outputs.base_ref }}:.claude/skills/breez-review" || true)" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git merge-base "origin/${{ steps.pr.outputs.base_ref }}" HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$(git rev-parse --short=9 "$MAIN:.claude/skills/breez-review")" >> "$GITHUB_OUTPUT"
+          echo "sha=$BASE" >> "$GITHUB_OUTPUT"
 
       - name: List the comments already on the PR
         # Without the list the review repeats some comments, which beats no review.
