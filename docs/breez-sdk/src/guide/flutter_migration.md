@@ -63,7 +63,7 @@ final status = switch (conversionInfo) {
 
 - **Constructors are not `const`.** Remove `const` in front of SDK types, such as `const GetInfoRequest(...)`.
 - **Optional arguments.** Fields of request types that can be null stay optional. Function and method arguments that can be null are required: pass `null` explicitly, for example `initLogging(logDir: null, appLogger: logger, logFilter: null)`. Variants with several fields also take their nullable fields as required arguments.
-- **`SdkBuilder`.** Its `with...` methods are asynchronous and change the builder in place: `await builder.withDefaultStorage(storageDir: dir)`, then `await builder.build()`.
+- **`SdkBuilder`.** Its `with...` methods are asynchronous and change the builder in place: `await builder.withDefaultStorage(storageDir: dir)`, then `await builder.build()`. They return nothing, so `builder = builder.withX(...)` no longer compiles. `withChainService` takes `chainService:` instead of `handle:`.
 
 ## Events and logs
 
@@ -113,7 +113,7 @@ final passkey = PasskeyClient(
 );
 ```
 
-`PasskeyClient.fromCallbacks` and `PasskeyClientBuilder` are gone. For a custom PRF backend, implement `PrfProvider`. Passkey failures are typed: catch `PrfPasskeyException` and check its `v0`, for example `e.v0 is UserCancelledPrfProviderException`.
+`PasskeyClient.fromCallbacks` and `PasskeyClientBuilder` are gone. For a custom PRF backend, implement all four methods of `PrfProvider`, including the new `checkDomainAssociation`. Passkey failures are typed: catch `PrfPasskeyException` and check its `v0`, for example `e.v0 is UserCancelledPrfProviderException`.
 
 ## Interfaces you can implement
 
