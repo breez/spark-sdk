@@ -16,6 +16,7 @@ import re
 import subprocess
 
 BOT_LOGINS = {"github-actions", "github-actions[bot]"}
+WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 FINDING = re.compile(r"^\*\*(Blocking|Should-fix|Nit): ")
 FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped|failed)(?: sha=([0-9a-f]{40}))? -->")
 VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified|cannot_verify) -->")
@@ -31,7 +32,7 @@ THREADS = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
  repository(owner:$owner,name:$name){pullRequest(number:$pr){
   reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}
    nodes{id isResolved isOutdated path line
-    comments(first:100){nodes{databaseId body url author{login}}}}}}}}"""
+    comments(first:100){nodes{databaseId body url authorAssociation author{login __typename}}}}}}}}"""
 
 
 def gh(*args):
@@ -63,8 +64,16 @@ def login(c):
     return (c.get("author") or {}).get("login", "")
 
 
-def is_mark(body):
-    return bool(FIX_MARK.search(body) or VERIFY_MARK.search(body))
+def is_bot(c):
+    a = c.get("author") or {}
+    return a.get("__typename") == "Bot" and a.get("login") in BOT_LOGINS
+
+
+def is_mark(c, by):
+    """A result marker from the workflow, from someone with write access, or from the
+    person running this. Anyone can comment on a public PR, so others' are ignored."""
+    trusted = is_bot(c) or login(c) == by or c.get("authorAssociation") in WRITERS
+    return trusted and bool(FIX_MARK.search(c["body"]) or VERIFY_MARK.search(c["body"]))
 
 
 def is_nit(target):
@@ -103,11 +112,11 @@ def collect(a):
         if t["isResolved"] or not cs:
             continue
         first = cs[0]
-        from_review = login(first) in BOT_LOGINS and bool(FINDING.match(first["body"]))
-        marks = [i for i, c in enumerate(cs) if is_mark(c["body"])]
+        from_review = is_bot(first) and bool(FINDING.match(first["body"]))
+        marks = [i for i, c in enumerate(cs) if is_mark(c, a.by)]
         last_mark = marks[-1] if marks else 0
         replies = [(i, c) for i, c in enumerate(cs[1:], 1)
-                   if login(c) in deciders and not is_mark(c["body"])]
+                   if login(c) in deciders and not is_mark(c, a.by)]
         item = {
             "thread_id": t["id"], "comment_id": first["databaseId"], "url": first["url"],
             "path": t["path"], "line": t["line"], "outdated": t["isOutdated"],
@@ -122,7 +131,7 @@ def collect(a):
             liked = any(u in deciders and r == "+1" for u, r in votes)
             if not (liked or (a.all and from_review)):
                 continue
-            if sum(1 for c in cs if FIX_MARK.search(c["body"])) >= MAX_FIX_ROUNDS:
+            if sum(1 for i in marks if FIX_MARK.search(cs[i]["body"])) >= MAX_FIX_ROUNDS:
                 capped.append(first["url"])
                 continue
             if marks:
