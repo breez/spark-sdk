@@ -77,6 +77,9 @@ In CI, write two files at the repo root instead of the format above.
   last line of the range. `start_line` is optional, for a range of up to 15 lines.
 - Point at the line that has the problem, in the changed code when there is one. Read
   the file to confirm the number; do not copy a number you have not checked.
+- `"duplicate_of": <id>` marks a finding that repeats the comment with that `id` in
+  `existing-comments.json`. Keep the finding in the list: the script checks the mark and
+  lists it as already raised. Leave it out of the counts and the table in `review.md`.
 - Only a finding about the change as a whole, with no line or group of lines to point
   at, stays out of this file.
 
