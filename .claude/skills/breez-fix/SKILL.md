@@ -48,8 +48,8 @@ target, grouped by file:
 
 Never change `.claude/`, `.github/`, `.cargo/`, `crates/xtask/`, `Makefile`,
 `rust-toolchain*`, `CLAUDE.md` or `REVIEW.md`: the workflow refuses to push commits that
-do. It runs `make fmt-check`, `make cargo-clippy-check` and `make cargo-test` on your
-commits and pushes none of them if one fails, so run them on what you touched. Never
+do. It runs the format check, clippy and the tests on your commits and pushes none of
+them if one fails, so run them on what you touched. Never
 commit `fix-targets.json` or `fix-results.json`.
 
 ## Output
@@ -62,7 +62,10 @@ Write `fix-results.json`, one entry per target:
 ```
 
 - **CI:** stop there. The workflow pushes the commits and posts a reply on each thread.
-- **Local:** run the three `make` checks, then
+- **Local:** for the crates you changed, run `cargo fmt --check -p <crate>`,
+  `cargo clippy -p <crate> --all-targets -- -D warnings` and
+  `cargo test -p <crate> -- --skip postgres --skip mysql`. Leave the rest to the PR's CI,
+  which the developer's push starts. Then run
   `python3 .github/scripts/review_threads.py to-verify --targets fix-targets.json --results fix-results.json --out verify-targets.json`.
   Show the result of the checks and a table of what was fixed and skipped. Tell the
   developer to read `git log`, to run `/breez-verify verify-targets.json` (best in a new

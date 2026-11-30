@@ -234,7 +234,7 @@ def check_failure(check):
         return ""
     # The log is untrusted: it must not close the code block or forge a marker.
     log = check["log"].replace("`", "'").replace("<!--", "<! --")
-    return (f"Not pushed: `make {check['check']}` fails with the fixes and passes without them."
+    return (f"Not pushed: `{check['check']}` fails with the fixes and passes without them."
             f"\n\n<details><summary>Output</summary>\n\n```\n{log}\n```\n</details>")
 
 
@@ -243,10 +243,14 @@ def check_note(check):
         return "No Rust files changed, so no checks ran on these fixes."
     if check["status"] != "passed":
         return ""
-    note = "Passed before the push: `fmt-check`, `cargo-clippy-check`, `cargo-test`."
-    if check["already_failing"]:
-        names = ", ".join(f"`{c}`" for c in check["already_failing"])
-        note = f"{names} already failed on the PR without these fixes, so they were not a reason to hold them."
+    already = check["already_failing"]
+    passed = [c for c in check["ran"] if c not in already]
+    note = "Passed before the push: " + ", ".join(f"`{c}`" for c in passed) + "." if passed else ""
+    if already:
+        names = ", ".join(f"`{c}`" for c in already)
+        note += f" Already failed on the PR without these fixes, so not a reason to hold them: {names}."
+    if check["skipped"]:
+        note += " Not run, because the fixes do not touch that code: " + "; ".join(check["skipped"]) + "."
     if check["files"]:
         note += " Not covered by these checks: " + ", ".join(f"`{f}`" for f in check["files"][:20]) + "."
     return note
