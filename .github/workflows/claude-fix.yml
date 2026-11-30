@@ -150,11 +150,20 @@ jobs:
     needs: agent
     if: needs.agent.outputs.run == 'true' && needs.agent.outputs.mode == 'fix'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # A failing check runs a second time on the PR head.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [lint, test]
     permissions:
       contents: read
     env:
       HEAD_SHA: ${{ needs.agent.outputs.head }}
+      JOB: ${{ matrix.job }}
+      # A build with debug info and incremental files does not fit on the runner.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -174,13 +183,14 @@ jobs:
           git fetch -q --no-tags origin main
           git show origin/main:.github/scripts/check_fixes.py > "$RUNNER_TEMP/check_fixes.py"
           git fetch -q "$RUNNER_TEMP/in/fix.bundle" HEAD
-          python3 "$RUNNER_TEMP/check_fixes.py" --base "$HEAD_SHA" --tip "$(git rev-parse FETCH_HEAD)" \
-            --out "$RUNNER_TEMP/check.json"
+          python3 "$RUNNER_TEMP/check_fixes.py" run --job "$JOB" --base "$HEAD_SHA" \
+            --tip "$(git rev-parse FETCH_HEAD)" --out "$RUNNER_TEMP/$JOB.json"
+          df -h . | tail -1
 
       - uses: actions/upload-artifact@v4
         with:
-          name: claude-fix-check
-          path: ${{ runner.temp }}/check.json
+          name: claude-fix-check-${{ matrix.job }}
+          path: ${{ runner.temp }}/${{ matrix.job }}.json
           retention-days: 7
           if-no-files-found: ignore
 
@@ -237,12 +247,13 @@ jobs:
           name: claude-fix
           path: ${{ runner.temp }}/out
 
-      - name: Get the check outcome
+      - name: Get the check outcomes
         if: needs.agent.outputs.run == 'true' && needs.agent.outputs.mode == 'fix'
         continue-on-error: true # There is none when the fixer made no commits.
         uses: actions/download-artifact@v4
         with:
-          name: claude-fix-check
+          pattern: claude-fix-check-*
+          merge-multiple: true
           path: ${{ runner.temp }}/check
 
       - name: Push the fixes
@@ -263,6 +274,10 @@ jobs:
           TIP=$(git rev-parse FETCH_HEAD)
           git merge-base --is-ancestor "$HEAD_SHA" "$TIP"
           # Push only the exact commits the check job passed. A missing outcome fails.
+          git fetch -q --no-tags origin main
+          git show FETCH_HEAD:.github/scripts/check_fixes.py > "$RUNNER_TEMP/check_fixes.py"
+          python3 "$RUNNER_TEMP/check_fixes.py" combine --outs "$RUNNER_TEMP/check" --tip "$TIP" \
+            --out "$RUNNER_TEMP/check/check.json"
           STATUS=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["status"] if d["tip"]==sys.argv[2] else "mismatch")' \
             "$RUNNER_TEMP/check/check.json" "$TIP")
           case "$STATUS" in
