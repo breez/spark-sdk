@@ -89,7 +89,9 @@ jobs:
             --head "${{ steps.pr.outputs.head }}" \
             --version "$(git rev-parse --short=9 "origin/main:.claude/skills/breez-$MODE/SKILL.md")" --out "$MODE-targets.json"
           python3 - "$MODE-targets.json" >> "$GITHUB_OUTPUT" <<'EOF'
-          import json, sys
+          import json, os, sys
+          sys.path.insert(0, os.path.join(os.environ["RUNNER_TEMP"], "rules"))
+          from review_threads import summary_note
           d = json.load(open(sys.argv[1]))
           if not d["targets"] and d["mode"] == "fix":
               note = "Nothing to fix: no open review comment has a thumbs-up from the PR author or from you."
@@ -97,6 +99,8 @@ jobs:
               note = "Nothing to verify: no open thread has a fix reply waiting."
           else:
               note = ""
+          if note and d.get("summary_only"):
+              note += " " + summary_note(d["summary_only"])
           print(f"run={'false' if note else 'true'}")
           print(f"note={note}")
           EOF
