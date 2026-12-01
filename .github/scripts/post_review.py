@@ -3,7 +3,9 @@
 
 Reads review.md (the summary) and findings.json (line-anchored findings). A
 finding is posted inline only when its lines are in the PR diff, because GitHub
-rejects comments elsewhere. The rest are listed in the summary with a link.
+rejects comments elsewhere. One on other lines of a changed file becomes a comment on
+the file. The rest are listed in the summary: they have no thread, so a thumbs-up
+cannot pick one of them.
 """
 import argparse
 import json
@@ -99,6 +101,26 @@ def comment_body(f):
     return body
 
 
+def file_comment_body(f, repo, head):
+    """GitHub gives a file comment no line, so the text and a marker for
+    review_threads.py carry it."""
+    if not f.get("line"):
+        return comment_body(f)
+    url = f"https://github.com/{repo}/blob/{head}/{f['path']}#L{f['line']}"
+    return (f"**{f['severity']}: {f['title']}**\n\nAt [`{f['path']}:{f['line']}`]({url}), outside the diff."
+            f"\n\n{f['body'].strip()}\n\n<!-- breez-review line={f['line']} -->")
+
+
+def post(repo, pr, what, payload):
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/pulls/{pr}/{what}",
+        data=json.dumps(payload).encode(), method="POST",
+        headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                 "Accept": "application/vnd.github+json"},
+    )
+    urllib.request.urlopen(req)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True)
@@ -136,6 +158,22 @@ def main():
 
     general = [f for f in outside if not f.get("path")]
     outside = [f for f in outside if f.get("path")]
+
+    # A review cannot contain comments on files, so each is posted on its own, and
+    # before the summary, which lists the ones GitHub did not take.
+    on_file = [f for f in outside if f["path"] in valid]
+    file_comments = [{"commit_id": a.head, "path": f["path"], "subject_type": "file",
+                      "body": file_comment_body(f, a.repo, a.head)} for f in on_file]
+    posted = 0
+    for f, c in zip(on_file, file_comments):
+        try:
+            if not a.dry_run:
+                post(a.repo, a.pr, "comments", c)
+        except urllib.error.URLError as e:
+            print(f"Comment on {f['path']} failed: {e}", file=sys.stderr)
+            continue
+        outside.remove(f)
+        posted += 1
     if general:
         summary += "\n\n### General findings\n\n" + "".join(
             f"- **{f['severity']}: {f['title']}** {f['body'].strip()}\n" for f in general)
@@ -147,6 +185,9 @@ def main():
                 url = f"https://github.com/{a.repo}/blob/{a.head}/{f['path']}#L{f['line']}"
                 where = f"[`{f['path']}:{f['line']}`]({url})"
             summary += f"- **{f['severity']}: {f['title']}** ({where}). {f['body'].strip()}\n"
+    if general or outside:
+        summary += ("\nThe fixer cannot see the findings in this summary. To have one fixed, copy it into a "
+                    "comment on a changed line or file, give that a thumbs-up and comment `@claude fix`.\n")
 
     if repeated:
         summary += "\n\n### Already raised, not repeated\n\n" + "".join(
@@ -161,19 +202,13 @@ def main():
     version = f" version={a.version}" if a.version else ""
     summary += f"\n\n<!-- breez-review head={a.head}{version} -->"
     payload = {"commit_id": a.head, "event": "COMMENT", "body": summary, "comments": inline}
-    print(f"{len(inline)} inline, {len(outside)} outside the diff, {len(general)} general, {len(repeated)} already raised", file=sys.stderr)
+    print(f"{len(inline)} inline, {posted} on files, {len(outside)} outside the diff, {len(general)} general, {len(repeated)} already raised", file=sys.stderr)
     if a.dry_run:
-        print(json.dumps(payload, indent=1))
+        print(json.dumps({**payload, "file_comments": file_comments}, indent=1))
         return
 
-    req = urllib.request.Request(
-        f"https://api.github.com/repos/{a.repo}/pulls/{a.pr}/reviews",
-        data=json.dumps(payload).encode(), method="POST",
-        headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-                 "Accept": "application/vnd.github+json"},
-    )
     try:
-        urllib.request.urlopen(req)
+        post(a.repo, a.pr, "reviews", payload)
     except urllib.error.HTTPError as e:
         # A rejected anchor fails the whole review; fall back to the summary alone so
         # the PR still gets the review, and list the inline findings in it.

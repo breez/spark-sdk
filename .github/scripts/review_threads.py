@@ -25,6 +25,10 @@ FIX_MARK = re.compile(r"<!-- breez-fix status=(fixed|skipped|failed)(?: sha=([0-
 VERIFY_MARK = re.compile(r"<!-- breez-verify verdict=(verified|not_verified|cannot_verify)(?: version=[0-9a-f]+)? -->")
 VERDICTS = {"verified": "Verified", "not_verified": "Not verified",
             "cannot_verify": "Needs a person to check"}
+# Where a finding on a file is: GitHub reports line 1 for every file comment.
+FILE_LINE = re.compile(r"<!-- breez-review line=(\d+) -->")
+# Findings post_review.py could give no thread.
+SUMMARY_ONLY = re.compile(r"^### (Findings outside the diff|General findings)\s*\n(?!\s*(- )?_?None\b)", re.M | re.I)
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # After this many fix attempts on one thread, a person has to look at it.
 MAX_FIX_ROUNDS = 2
@@ -34,7 +38,7 @@ GROUP_SIZE, MAX_GROUPS, MAX_OWN_NITS = 12, 3, 10
 THREADS = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
  repository(owner:$owner,name:$name){pullRequest(number:$pr){
   reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}
-   nodes{id isResolved isOutdated path line
+   nodes{id isResolved isOutdated path line subjectType
     comments(first:100){nodes{databaseId body url authorAssociation author{login __typename}}}}}}}}"""
 
 
@@ -61,6 +65,25 @@ def reactions(repo, comment_id):
     rows = gh("api", "--paginate", f"repos/{repo}/pulls/comments/{comment_id}/reactions",
               "--jq", '.[] | [.user.login, .content] | @tsv')
     return [tuple(r.split("\t")) for r in rows.splitlines() if r]
+
+
+def line_of(t):
+    if t.get("subjectType") != "FILE":
+        return t["line"]
+    first = t["comments"]["nodes"][0]
+    m = FILE_LINE.search(first["body"]) if is_bot(first) else None
+    return int(m.group(1)) if m else None
+
+
+def where(path, line):
+    return f"{path}:{line}" if line else path
+
+
+def summary_only(repo, pr):
+    """Links to the reviews with findings that have no thread, so no run can handle them."""
+    rows = gh("api", f"repos/{repo}/pulls/{pr}/reviews", "--paginate",
+              "--jq", '.[] | select(.user.login == "github-actions[bot]") | [.html_url, .body] | @json')
+    return [url for url, body in map(json.loads, filter(None, rows.splitlines())) if SUMMARY_ONLY.search(body)]
 
 
 def login(c):
@@ -128,7 +151,7 @@ def collect(a):
                    if login(c) in deciders and not is_mark(c, a.by)]
         item = {
             "thread_id": t["id"], "comment_id": first["databaseId"], "url": first["url"],
-            "path": t["path"], "line": t["line"], "outdated": t["isOutdated"],
+            "path": t["path"], "line": line_of(t), "outdated": t["isOutdated"],
             "from": "breez-review" if from_review else login(first),
             "comment": first["body"],
             "replies": [c["body"] for _, c in replies],
@@ -167,6 +190,8 @@ def collect(a):
            "capped": capped}
     if a.mode == "verify":
         out["groups"] = group(targets)
+    else:
+        out["summary_only"] = summary_only(a.repo, a.pr)
     json.dump(out, open(a.out, "w"), indent=1)
     print(f"{len(targets)} to {a.mode}, {len(capped)} past the fix limit")
 
@@ -179,7 +204,7 @@ def existing(a):
         cs = t["comments"]["nodes"]
         if cs and (is_bot(cs[0]) or cs[0].get("authorAssociation") in WRITERS):
             out.append({"id": cs[0]["databaseId"], "url": cs[0]["url"], "path": t["path"],
-                        "line": t["line"], "resolved": t["isResolved"],
+                        "line": line_of(t), "resolved": t["isResolved"],
                         "comment": cs[0]["body"][:1000]})
     json.dump(out, open(a.out, "w"), indent=1)
     print(f"{len(out)} existing comments")
@@ -263,6 +288,12 @@ def check_note(check):
     return note
 
 
+def summary_note(urls):
+    links = ", ".join(f"[review]({u})" for u in urls)
+    return (f"Not looked at: findings that are only in a review's summary ({links}). To have one fixed, copy it "
+            "into a comment on a changed line or file, give that a thumbs-up and comment `@claude fix`.")
+
+
 def publish(a):
     data = json.load(open(a.targets))
     if data.get("source") == "local":
@@ -276,7 +307,7 @@ def publish(a):
     done, other = [], []
     for t in data["targets"]:
         r = results.get(t["comment_id"])
-        link = f"[{t['path']}:{t['line']}]({t['url']})"
+        link = f"[{where(t['path'], t['line'])}]({t['url']})"
         if data["mode"] == "fix":
             sha = (r or {}).get("commit") or ""
             if r and r.get("status") == "fixed" and failure:
@@ -318,6 +349,8 @@ def publish(a):
     if data.get("capped"):
         lines += ["", f"Past the limit of {MAX_FIX_ROUNDS} fix attempts, needs a person:"]
         lines += [f"- {u}" for u in data["capped"]]
+    if data.get("summary_only"):
+        lines += ["", summary_note(data["summary_only"])]
     if check and done:
         lines += ["", check_note(check)]
     if a.note:
