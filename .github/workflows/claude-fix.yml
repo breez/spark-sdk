@@ -26,7 +26,6 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
     env:
       PR: ${{ github.event.issue.number }}
     outputs:
@@ -84,11 +83,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ steps.mode.outputs.mode }}
         run: |
-          python3 "$RUNNER_TEMP/rules/review_threads.py" collect --repo "$GITHUB_REPOSITORY" --pr "$PR" \
+          python3 -I "$RUNNER_TEMP/rules/review_threads.py" collect --repo "$GITHUB_REPOSITORY" --pr "$PR" \
             --mode "$MODE" ${{ steps.mode.outputs.all }} --by "${{ github.event.comment.user.login }}" \
             --head "${{ steps.pr.outputs.head }}" \
             --version "$(git rev-parse --short=9 "origin/main:.claude/skills/breez-$MODE/SKILL.md")" --out "$MODE-targets.json"
-          python3 - "$MODE-targets.json" >> "$GITHUB_OUTPUT" <<'EOF'
+          python3 -I - "$MODE-targets.json" >> "$GITHUB_OUTPUT" <<'EOF'
           import json, os, sys
           sys.path.insert(0, os.path.join(os.environ["RUNNER_TEMP"], "rules"))
           from review_threads import summary_note
@@ -122,6 +121,9 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Without this the action gets a token of the Claude app that can write to the
+          # repo, whatever this job's permissions are, and gives it to the session.
+          github_token: ${{ github.token }}
           prompt: |
             Run the `breez-${{ steps.mode.outputs.mode }}` skill in CI mode: read
             .claude/skills/breez-${{ steps.mode.outputs.mode }}/SKILL.md and follow it with
@@ -192,7 +194,7 @@ jobs:
           git fetch -q --no-tags origin main
           git show origin/main:.github/scripts/check_fixes.py > "$RUNNER_TEMP/check_fixes.py"
           git fetch -q "$RUNNER_TEMP/in/fix.bundle" HEAD
-          python3 "$RUNNER_TEMP/check_fixes.py" run --job "$JOB" --base "$HEAD_SHA" \
+          python3 -I "$RUNNER_TEMP/check_fixes.py" run --job "$JOB" --base "$HEAD_SHA" \
             --tip "$(git rev-parse FETCH_HEAD)" --out "$RUNNER_TEMP/$JOB.json"
           df -h . | tail -1
 
@@ -285,9 +287,9 @@ jobs:
           # Push only the exact commits the check job passed. A missing outcome fails.
           git fetch -q --no-tags origin main
           git show FETCH_HEAD:.github/scripts/check_fixes.py > "$RUNNER_TEMP/check_fixes.py"
-          python3 "$RUNNER_TEMP/check_fixes.py" combine --outs "$RUNNER_TEMP/check" --tip "$TIP" \
+          python3 -I "$RUNNER_TEMP/check_fixes.py" combine --outs "$RUNNER_TEMP/check" --tip "$TIP" \
             --out "$RUNNER_TEMP/check/check.json"
-          STATUS=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["status"] if d["tip"]==sys.argv[2] else "mismatch")' \
+          STATUS=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["status"] if d["tip"]==sys.argv[2] else "mismatch")' \
             "$RUNNER_TEMP/check/check.json" "$TIP")
           case "$STATUS" in
             passed|unchecked) ;;
@@ -308,6 +310,6 @@ jobs:
           if [ "$NO_CI" = "true" ]; then
             NOTE="CI does not start on commits pushed by this workflow's own token. Push any commit to run CI on the fixes, or set up the FIX_APP_ID app."
           fi
-          python3 "$RUNNER_TEMP/review_threads.py" publish --targets "$RUNNER_TEMP/out/$MODE-targets.json" \
+          python3 -I "$RUNNER_TEMP/review_threads.py" publish --targets "$RUNNER_TEMP/out/$MODE-targets.json" \
             --results "$RUNNER_TEMP/out/$MODE-results.json" --note "$NOTE" \
             --check "$RUNNER_TEMP/check/check.json"
