@@ -72,7 +72,7 @@ Each entry in {{#name CrossChainRoutePair.accepted_assets}} carries an optional 
 
 Bounds are per asset rather than per route, because the same external endpoint can carry a dust floor when moved as sats and none when moved as a token. Either denomination can be absent, and a provider may publish none at all, so treat a missing bound as "no published limit" rather than as zero.
 
-On a send of BTC to USDC or USDT, the USD bounds apply to the amount delivered. With fees excluded, the minimum is the smallest amount the recipient can receive. With fees included, the payment must also cover the route's fees, which on some routes are a dollar or more.
+On a send of BTC to USDC or USDT, {{#name min_usd_cents}} and {{#name max_usd_cents}} bound the amount delivered. With {{#enum FeePolicy::FeesExcluded}}, the minimum is the smallest amount the recipient can receive. With {{#enum FeePolicy::FeesIncluded}}, the payment must also cover the route's fees, which on some routes are a dollar or more.
 
 Validate the amount against the bounds before preparing the payment. A route can enforce a tighter bound than it publishes, so an amount inside the published band can still be rejected at prepare.
 
@@ -96,7 +96,7 @@ Values outside 10 to 500 are rejected at both config validation and per-request 
 
 ## Target overpay
 
-On {{#enum CrossChainFeeMode::FeesExcluded}} sends and receives the SDK pads the user's target amount by {{#name target_overpay_bps}} so the realized delivery lands at or above target despite provider slippage.
+On sends with {{#enum FeePolicy::FeesExcluded}} and receives with {{#enum CrossChainFeeMode::FeesExcluded}}, the SDK pads the user's target amount by {{#name target_overpay_bps}} so the realized delivery lands at or above target despite provider slippage.
 
 Resolution at prepare/receive time:
 
@@ -104,7 +104,7 @@ Resolution at prepare/receive time:
 2. Otherwise, the SDK falls back to {{#name default_target_overpay_bps}} on {{#name CrossChainConfig}}.
 3. Otherwise, the built-in default of 15 bps is used.
 
-Values outside 0 to 500 are rejected at both config validation and per-request validation. {{#enum CrossChainFeeMode::FeesIncluded}} requests ignore this field.
+Values outside 0 to 500 are rejected at both config validation and per-request validation. Sends with {{#enum FeePolicy::FeesIncluded}} and receives with {{#enum CrossChainFeeMode::FeesIncluded}} ignore this field.
 
 ## Partner fees
 
