@@ -481,6 +481,9 @@ pub struct GetSparkStatusRequest {
 ///
 /// This function queries the Spark status API and returns the worst status
 /// across the Spark Operators and SSP services.
+///
+/// Returns an error when the status service cannot be reached or answers with
+/// an error. This means the status is unknown, not that Spark is down.
 #[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
 pub async fn get_spark_status(
     request: GetSparkStatusRequest,
