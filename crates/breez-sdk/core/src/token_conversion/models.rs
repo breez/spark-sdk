@@ -252,8 +252,9 @@ pub enum ConversionInfo {
         status: ConversionStatus,
         /// Best-available total fee, in `asset` base units.
         /// Prepare-time estimate while pending, realized fee when Completed.
-        /// On a send of an `asset` that isn't a USD stablecoin, it counts only
-        /// delivery short of `estimated_out`.
+        /// On a send of an `asset` that isn't a USD stablecoin, it is zero while
+        /// pending and, once Completed, only the amount delivered short of
+        /// `estimated_out`. The provider's fee is in `service_fee_amount`.
         #[serde(default, with = "serde_option_u128_as_string")]
         fee_amount: Option<u128>,
         /// Orchestra service fee, including the partner fee when one is set.
