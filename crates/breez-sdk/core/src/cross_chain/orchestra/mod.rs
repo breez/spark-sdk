@@ -144,9 +144,8 @@ const MAX_LIGHTNING_RECEIVE_RESIZES: u32 = 2;
 /// route rejects as too small, looking for one it accepts.
 const MAX_STABLE_PROBE_DOUBLINGS: u32 = 3;
 
-/// The share of what [`deposit_at_rate`] adds to or removes from a probe
-/// that it moves toward the larger deposit, against a gap between the SDK's
-/// price and the provider's.
+/// Share of a deposit adjustment kept toward the larger deposit, as margin
+/// against a gap between the SDK's BTC price and the provider's.
 const PRICE_GAP_MARGIN_BPS: u128 = 100;
 
 /// Resolves the Orchestra config from Breez server.
