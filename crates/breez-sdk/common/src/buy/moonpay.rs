@@ -1,10 +1,10 @@
 use std::{
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     str::FromStr,
     sync::Arc,
 };
 
-use crate::{breez_server::BreezServer, grpc::SignUrlRequest};
+use crate::{breez_server::BreezServer, grpc::SignUrlRequest, input::CrossChainAddressFamily};
 use anyhow::Result;
 use platform_utils::{HttpClient, time::Duration, tokio::time::timeout};
 use tracing::{debug, warn};
@@ -32,10 +32,28 @@ fn moonpay_config() -> MoonPayConfig {
 }
 
 const CURRENCY_BTC: &str = "btc";
-const CURRENCY_USDC_SOLANA: &str = "usdc_sol";
+pub const CURRENCY_USDC_SOLANA: &str = "usdc_sol";
 
-/// Decimal places `MoonPay` quotes `usdc_sol` amounts in.
-pub const USDC_SOLANA_PRECISION: u32 = 2;
+/// Decimal places `MoonPay` quotes USDC amounts in, on every chain.
+pub const USDC_PRECISION: u32 = 2;
+
+/// Decimal places of USDC on every chain in [`USDC_SELL_CHAINS`].
+const USDC_DECIMALS: u32 = 6;
+
+/// The chains users can sell USDC on through `MoonPay`, with its currency
+/// code and the chain's address family. Stellar is left out: its deposits
+/// need a memo.
+pub const USDC_SELL_CHAINS: [(&str, &str, CrossChainAddressFamily); 5] = [
+    ("ethereum", "usdc", CrossChainAddressFamily::Evm),
+    ("arbitrum", "usdc_arbitrum", CrossChainAddressFamily::Evm),
+    ("base", "usdc_base", CrossChainAddressFamily::Evm),
+    ("polygon", "usdc_polygon", CrossChainAddressFamily::Evm),
+    (
+        "solana",
+        CURRENCY_USDC_SOLANA,
+        CrossChainAddressFamily::Solana,
+    ),
+];
 
 const IPV4_LOOKUP_URL: &str = "https://wimi4.breez.technology";
 const IPV6_LOOKUP_URL: &str = "https://wimi6.breez.technology";
@@ -75,27 +93,33 @@ fn create_moonpay_url(
     Ok(url)
 }
 
-/// Builds a sell widget URL. `MoonPay` returns the crypto to
-/// `refund_wallet_address` if it can't complete the sale, and appends the
-/// deposit details to `redirect_url` once the sale is created. Parameters:
+/// Builds a sell widget URL. `MoonPay` asks the user for each unset value,
+/// returns the crypto to `refund_wallet_address` if it can't complete the
+/// sale, and appends the deposit details to `redirect_url` once the sale is
+/// created. Parameters:
 /// <https://dev.moonpay.com/widget/off-ramp/customization/parameters>
 fn create_moonpay_sell_url(
     currency_code: &str,
-    base_currency_amount: &str,
-    refund_wallet_address: &str,
+    base_currency_amount: Option<&str>,
+    refund_wallet_address: Option<&str>,
+    quote_currency_code: Option<&str>,
     redirect_url: &str,
 ) -> Result<Url> {
     let config = moonpay_config();
     let mut url = Url::parse(&config.sell_base_url)?;
-    url.query_pairs_mut().extend_pairs([
+    let mut params = vec![
         ("apiKey", config.api_key.as_str()),
         ("baseCurrencyCode", currency_code),
-        ("baseCurrencyAmount", base_currency_amount),
-        ("refundWalletAddress", refund_wallet_address),
+    ];
+    params.extend(base_currency_amount.map(|amount| ("baseCurrencyAmount", amount)));
+    params.extend(refund_wallet_address.map(|address| ("refundWalletAddress", address)));
+    params.extend(quote_currency_code.map(|code| ("quoteCurrencyCode", code)));
+    params.extend([
         ("colorCode", config.color_code.as_str()),
         ("theme", config.theme.as_str()),
         ("redirectURL", redirect_url),
     ]);
+    url.query_pairs_mut().extend_pairs(params);
     Ok(url)
 }
 
@@ -177,12 +201,12 @@ impl MoonpayProvider {
                 .as_ref(),
             redirect_url.as_ref(),
         )?;
-        self.sign(&url).await
+        self.sign(&url, None).await
     }
 
     /// Builds a signed URL buying `amount` USDC on Solana, in base units at
     /// `decimals`, delivered to `address`. `amount` must be whole cents
-    /// (see [`USDC_SOLANA_PRECISION`]).
+    /// (see [`USDC_PRECISION`]).
     pub async fn buy_usdc_solana(
         &self,
         address: String,
@@ -193,41 +217,53 @@ impl MoonpayProvider {
         let url = create_moonpay_url(
             CURRENCY_USDC_SOLANA,
             &address,
-            Some(&format_decimal_amount(
-                amount,
-                decimals,
-                USDC_SOLANA_PRECISION,
-            )),
+            Some(&format_decimal_amount(amount, decimals, USDC_PRECISION)),
             redirect_url.as_ref(),
         )?;
-        self.sign(&url).await
+        self.sign(&url, None).await
     }
 
-    /// Builds a signed URL selling `amount` USDC on Solana, in base units at
-    /// `decimals`. `MoonPay` returns the USDC to `refund_address` if it can't
-    /// complete the sale.
-    pub async fn sell_usdc_solana(
+    /// Builds a signed URL selling USDC, where `currency_code` is the
+    /// `MoonPay` code for USDC on the chain it is sent from (see
+    /// [`USDC_SELL_CHAINS`]) and `amount` is in base units at 6 decimals.
+    /// `MoonPay` returns the USDC to `refund_address` if it can't complete
+    /// the sale, and pays the user in `fiat_currency`.
+    pub async fn sell_usdc(
         &self,
-        refund_address: String,
-        amount: u128,
-        decimals: u32,
-        redirect_url: String,
+        currency_code: &str,
+        amount: Option<u128>,
+        refund_address: Option<&str>,
+        fiat_currency: Option<&str>,
+        redirect_url: &str,
+        client_ip: Option<IpAddr>,
     ) -> Result<String> {
+        let amount =
+            amount.map(|amount| format_decimal_amount(amount, USDC_DECIMALS, USDC_PRECISION));
         let url = create_moonpay_sell_url(
-            CURRENCY_USDC_SOLANA,
-            &format_decimal_amount(amount, decimals, USDC_SOLANA_PRECISION),
-            &refund_address,
-            &redirect_url,
+            currency_code,
+            amount.as_deref(),
+            refund_address,
+            fiat_currency,
+            redirect_url,
         )?;
-        self.sign(&url).await
+        self.sign(&url, client_ip).await
     }
 
-    async fn sign(&self, url: &Url) -> Result<String> {
-        let (ipv4, ipv6) = futures::future::join(
-            lookup_ip::<Ipv4Addr>(self.http_client.as_ref(), IPV4_LOOKUP_URL),
-            lookup_ip::<Ipv6Addr>(self.http_client.as_ref(), IPV6_LOOKUP_URL),
-        )
-        .await;
+    /// Signs `url` through the Breez server, which ties it to `client_ip`, or
+    /// to this device's addresses when unset: `MoonPay` opens it only from
+    /// there.
+    async fn sign(&self, url: &Url, client_ip: Option<IpAddr>) -> Result<String> {
+        let (ipv4, ipv6) = match client_ip.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V4(ip)) => (Some(ip), None),
+            Some(IpAddr::V6(ip)) => (None, Some(ip)),
+            None => {
+                futures::future::join(
+                    lookup_ip::<Ipv4Addr>(self.http_client.as_ref(), IPV4_LOOKUP_URL),
+                    lookup_ip::<Ipv6Addr>(self.http_client.as_ref(), IPV6_LOOKUP_URL),
+                )
+                .await
+            }
+        };
         if ipv4.is_none() && ipv6.is_none() {
             warn!("Signing MoonPay URL without a client IP address");
         }
@@ -354,8 +390,9 @@ pub(crate) mod tests {
 
         let url = create_moonpay_sell_url(
             CURRENCY_USDC_SOLANA,
-            "12.34",
-            &refund_address,
+            Some("12.34"),
+            Some(&refund_address),
+            Some("eur"),
             &redirect_url,
         )?;
 
@@ -374,8 +411,27 @@ pub(crate) mod tests {
             query_pairs.get("refundWalletAddress"),
             Some(&refund_address)
         );
+        assert_eq!(
+            query_pairs.get("quoteCurrencyCode").map(String::as_str),
+            Some("eur")
+        );
         assert_eq!(query_pairs.get("redirectURL"), Some(&redirect_url));
         assert!(!query_pairs.contains_key("walletAddress"));
+
+        // MoonPay asks the user for what is left out.
+        let url = create_moonpay_sell_url("usdc_base", None, None, None, &redirect_url)?;
+        let query_pairs = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+        assert_eq!(
+            query_pairs.get("baseCurrencyCode").map(String::as_str),
+            Some("usdc_base")
+        );
+        for key in [
+            "baseCurrencyAmount",
+            "refundWalletAddress",
+            "quoteCurrencyCode",
+        ] {
+            assert!(!query_pairs.contains_key(key), "{key} is set");
+        }
         Ok(())
     }
 
@@ -383,7 +439,7 @@ pub(crate) mod tests {
     #[async_test_all]
     async fn test_moonpay_signed_origins() -> Result<(), Box<dyn std::error::Error>> {
         let buy = create_moonpay_url(CURRENCY_BTC, "address", None, None)?;
-        let sell = create_moonpay_sell_url(CURRENCY_USDC_SOLANA, "1.00", "address", "https://x")?;
+        let sell = create_moonpay_sell_url(CURRENCY_USDC_SOLANA, None, None, None, "https://x")?;
         assert_eq!(buy.origin().ascii_serialization(), "https://buy.moonpay.io");
         assert_eq!(
             sell.origin().ascii_serialization(),

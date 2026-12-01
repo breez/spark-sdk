@@ -23,8 +23,8 @@ mod watchtower_exit;
 pub use bridging::{
     BridgeAmountSide, BridgeRoutePair, BridgeRoutePairSide, BridgeStatus, BridgingClient,
     BridgingConfig, CreateBridgeRequest, CreateBridgeResponse, GetBridgeRoutesRequest,
-    GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse,
-    default_bridging_config, new_bridging_client,
+    GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse, SellUsdcRequest,
+    SellUsdcResponse, default_bridging_config, new_bridging_client,
 };
 pub(crate) use helpers::partner_id;
 pub(crate) use lightning_sender::{LightningSender, PendingLightningSend};

@@ -75,4 +75,27 @@ class Bridging {
         }
         // ANCHOR_END: get-bridge-status
     }
+
+    suspend fun sellUsdc(client: BridgingClient) {
+        // ANCHOR: sell-usdc
+        val response = client.sellUsdc(
+            SellUsdcRequest(
+                // The chain the user's USDC is on.
+                chain = "base",
+                redirectUrl = "https://your-app.com/sold",
+                // Prefill 50 USDC (6 decimals). The user can change it.
+                amount = BigInteger.fromLong(50_000_000L),
+                // Where MoonPay returns the USDC if it can't complete the sale.
+                refundAddress = "<user address on Base>",
+                // Pay the user in euros. Unset pays in US dollars.
+                fiatCurrency = "eur",
+                // On a server, the user's IP address as your server sees it.
+                clientIp = "<user IP address>",
+            )
+        )
+        // Open the URL in a browser. Once the sale is created, MoonPay opens the
+        // redirect URL with the deposit address and the USDC amount to send.
+        // Log.v("Breez", "Sell URL: ${response.url}")
+        // ANCHOR_END: sell-usdc
+    }
 }

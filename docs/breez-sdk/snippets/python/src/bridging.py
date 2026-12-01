@@ -10,6 +10,7 @@ from breez_sdk_spark import (
     GetBridgeRoutesRequest,
     GetBridgeStatusRequest,
     new_bridging_client,
+    SellUsdcRequest,
 )
 
 
@@ -104,3 +105,30 @@ async def get_bridge_status(
     else:
         logging.debug(f"Not final yet: {status}")
     # ANCHOR_END: get-bridge-status
+
+
+async def sell_usdc(client: BridgingClient):
+    # ANCHOR: sell-usdc
+    try:
+        response = await client.sell_usdc(
+            request=SellUsdcRequest(
+                # The chain the user's USDC is on.
+                chain="base",
+                redirect_url="https://your-app.com/sold",
+                # Prefill 50 USDC (6 decimals). The user can change it.
+                amount=50_000_000,
+                # Where MoonPay returns the USDC if it can't complete the sale.
+                refund_address="<user address on Base>",
+                # Pay the user in euros. Unset pays in US dollars.
+                fiat_currency="eur",
+                # On a server, the user's IP address as your server sees it.
+                client_ip="<user IP address>",
+            )
+        )
+        # Open the URL in a browser. Once the sale is created, MoonPay opens the
+        # redirect URL with the deposit address and the USDC amount to send.
+        logging.debug(f"Sell URL: {response.url}")
+    except Exception as error:
+        logging.error(error)
+        raise
+    # ANCHOR_END: sell-usdc
