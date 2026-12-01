@@ -185,8 +185,8 @@ where
 }
 
 pub(crate) struct GlobalSdkLogger {
-    /// Optional external log listener, that can receive a stream of log statements
-    pub(crate) log_listener: Option<Box<dyn Logger>>,
+    /// The logger that receives each log entry.
+    pub(crate) log_listener: Box<dyn Logger>,
 }
 
 impl<S> Layer<S> for GlobalSdkLogger
@@ -198,20 +198,18 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        if let Some(s) = self.log_listener.as_ref() {
-            let mut buf = String::new();
-            let writer = Writer::new(&mut buf);
+        let mut buf = String::new();
+        let writer = Writer::new(&mut buf);
 
-            if tracing_subscriber::fmt::format::DefaultFields::new()
-                .format_fields(writer, event)
-                .is_ok()
-            {
-                s.log(LogEntry {
-                    line: buf,
-                    level: event.metadata().level().to_string(),
-                    instance_id: event_instance_id(event, &ctx),
-                });
-            }
+        if tracing_subscriber::fmt::format::DefaultFields::new()
+            .format_fields(writer, event)
+            .is_ok()
+        {
+            self.log_listener.log(LogEntry {
+                line: buf,
+                level: event.metadata().level().to_string(),
+                instance_id: event_instance_id(event, &ctx),
+            });
         }
     }
 }
@@ -311,7 +309,7 @@ pub(super) fn init_logging(
         let subscriber = tracing_subscriber::registry()
             .with(
                 GlobalSdkLogger {
-                    log_listener: Some(Box::new(CurrentAppLogger)),
+                    log_listener: Box::new(CurrentAppLogger),
                 }
                 .with_filter(app_filter),
             )
@@ -381,9 +379,9 @@ mod tests {
         let levels = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::registry().with(
             GlobalSdkLogger {
-                log_listener: Some(Box::new(CapturingLogger {
+                log_listener: Box::new(CapturingLogger {
                     levels: levels.clone(),
-                })),
+                }),
             }
             .with_filter(parse_log_filter(filter)),
         );
@@ -525,7 +523,7 @@ mod tests {
         fn subscriber(&self, filter: &str) -> impl tracing::Subscriber + Send + Sync {
             tracing_subscriber::registry().with(
                 GlobalSdkLogger {
-                    log_listener: Some(Box::new(self.clone())),
+                    log_listener: Box::new(self.clone()),
                 }
                 .with_filter(sdk_log_filter(Some(filter))),
             )
@@ -567,7 +565,7 @@ mod tests {
         let (filter, handle) = reload::Layer::new(app_log_filter(false, None));
         let subscriber = tracing_subscriber::registry().with(
             GlobalSdkLogger {
-                log_listener: Some(Box::new(recorder.clone())),
+                log_listener: Box::new(recorder.clone()),
             }
             .with_filter(filter),
         );

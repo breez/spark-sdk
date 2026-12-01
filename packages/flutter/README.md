@@ -45,7 +45,8 @@ Future<void> main() async {
 
 Dart programs that don't run on Flutter, such as command line tools, import
 `package:breez_sdk_spark_flutter/breez_sdk_spark_dart.dart` instead. It is the
-same API without the Flutter passkey provider.
+same API without the Flutter passkey provider, so its `PasskeyClient` always takes
+a `prfProvider`.
 
 ## Build options
 
@@ -58,6 +59,10 @@ pubspec:
 | `prebuilt_base_url` | A mirror to download the release's library files from |
 | `build_from_source` | `true` builds the libraries with cargo from a spark-sdk checkout |
 | `cargo_profile` | The cargo profile for source builds, `release` by default |
+
+Source builds for Android also need `cargo-ndk` (`cargo install cargo-ndk`)
+and the Rust targets of the app's ABIs, for example
+`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`.
 
 Behind an HTTP proxy, the download needs Flutter 3.44 or later, the first
 release that passes `HTTPS_PROXY` to build hooks. On earlier releases, use

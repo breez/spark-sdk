@@ -19,6 +19,11 @@ on:
         required: true
         type: boolean
         default: false
+      use-dummy-binaries:
+        description: 'If true, the bindings artifacts hold empty dummy libraries'
+        required: false
+        type: boolean
+        default: false
     secrets:
       REPO_SSH_KEY:
         description: 'SSH key to commit to the breez-sdk-spark-flutter repository'
@@ -61,17 +66,8 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
 
-      - name: Cache uniffi_bindgen_dart
-        id: bindgen-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/uniffi_bindgen_dart
-          key: uniffi-bindgen-dart-${{ runner.os }}-${{ hashFiles('crates/breez-sdk/bindings/Makefile') }}
-
-      # Installs on a miss even when the Rust cache restored another commit's generator.
       - name: Install uniffi_bindgen_dart
-        if: steps.bindgen-cache.outputs.cache-hit != 'true'
-        run: make -C crates/breez-sdk/bindings install-uniffi-bindgen-dart
+        uses: ./.github/actions/install-uniffi-bindgen-dart
 
       # Builds the host library with the mobile feature set, whose metadata
       # matches the shipped libraries.
@@ -127,7 +123,7 @@ jobs:
         run: |
           manifest=generated/native/dispatch/Cargo.toml
           if [[ "${{ matrix.target }}" == *android* ]]; then
-            cargo ndk -t ${{ matrix.target }} -P 24 build --release --manifest-path $manifest --target-dir target
+            cargo ndk -t ${{ matrix.target }} build --release --manifest-path $manifest --target-dir target
           else
             cargo build --release --manifest-path $manifest --target ${{ matrix.target }} --target-dir target
           fi
@@ -276,6 +272,9 @@ jobs:
   verify:
     name: Verify package (${{ matrix.os }})
     needs: build-package
+    # Apps can't be built against empty libraries. Publish, which needs this
+    # job, is skipped with it.
+    if: ${{ !inputs.use-dummy-binaries }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -7,7 +7,7 @@ The SDK implements detailed logging via a streaming interface you can manage wit
 <div class="warning">
 <h4>Developer note</h4>
 
-If your logger can throw, catch errors inside it. The SDK calls {{#name log}} from its own threads and has no way to report an exception that escapes it, so it panics, which can stop the app.
+If your logger can throw, catch errors inside it. The SDK can't recover from an exception that escapes {{#name log}}, which can stop the app or leave the SDK broken.
 </div>
 
 Calling {{#name init_logging}} again replaces the logger and the log filter, and the log directory where your language takes one. The logger is shared by the whole process: it receives the entries of every SDK instance until the next call replaces it.

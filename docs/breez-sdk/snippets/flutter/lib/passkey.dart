@@ -62,11 +62,10 @@ Future<void> checkAvailability() async {
 PasskeyClient setupPasskeyClient() {
   // ANCHOR: setup-client
   final passkey = PasskeyClient(
-    prfProvider: PasskeyProvider(
-      PasskeyProviderOptions(rpId: '<your-rp-domain>', rpName: 'Your App'),
-    ),
     breezApiKey: '<breez api key>',
-    config: null,
+    config: PasskeyConfig(
+      providerOptions: PasskeyProviderOptions(rpId: '<your-rp-domain>', rpName: 'Your App'),
+    ),
   );
   // ANCHOR_END: setup-client
   return passkey;

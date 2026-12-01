@@ -215,6 +215,7 @@ jobs:
       ref: ${{ needs.setup.outputs.ref }}
       package-version: ${{ needs.setup.outputs.flutter-package-version }}
       publish: ${{ needs.setup.outputs.publish == 'true' }}
+      use-dummy-binaries: ${{ needs.setup.outputs.use-dummy-binaries == 'true' }}
     secrets:
       REPO_SSH_KEY: ${{ secrets.REPO_SSH_KEY }}
       FLUTTER_RELEASE_TOKEN: ${{ secrets.FLUTTER_RELEASE_TOKEN }}

@@ -97,8 +97,6 @@ String _depInfoFileName(OS os, String name) {
 
 // Source builds
 
-const _mobileFeatures = 'db-storage-api,secp-lowmemory,release-max-level-debug';
-
 Future<Map<String, Uri>> _buildFromSource(
   HookInput input,
   HookOutputBuilder output,
@@ -122,7 +120,7 @@ Future<Map<String, Uri>> _buildFromSource(
   final relayManifest = input.packageRoot.resolve('native/dispatch/Cargo.toml');
 
   final crates = <String, List<String>>{
-    bindingsAsset: ['-p', 'breez-sdk-spark-bindings', '--no-default-features', '--features', _mobileFeatures],
+    bindingsAsset: ['-p', 'breez-sdk-spark-bindings', '--no-default-features', '--features', 'mobile'],
     if (File.fromUri(relayManifest).existsSync()) relayAsset: ['--manifest-path', relayManifest.toFilePath()],
   };
   final libraries = <String, Uri>{};

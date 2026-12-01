@@ -16,12 +16,13 @@ Method names and request types are unchanged. Most of the migration is renaming 
 |---|---|
 | Enum variants: `SdkEvent_PaymentSucceeded`, `InputType_Bolt11Invoice` | `PaymentSucceededSdkEvent`, `Bolt11InvoiceInputType` |
 | Errors: `SdkError`, `SdkError_InsufficientFunds` | `SdkException`, `InsufficientFundsSdkException` |
+| Error variants with `Error` in their name: `SdkError_NetworkError` | `NetworkExceptionSdkException` |
 | Other error enums: `DepositClaimError_MissingUtxo` | `MissingUtxoDepositClaimException` |
 | Unnamed variant fields: `inputType.field0` | `inputType.v0` |
 | Variant constructors: `Seed.mnemonic(mnemonic: m, passphrase: null)` | `MnemonicSeed(mnemonic: m, passphrase: null)` |
 | Single-field variants: `PaymentRequest.input(input: s)` | `InputPaymentRequest(s)` |
 
-The rules: a variant class is the variant name followed by the enum name, and `Error` becomes `Exception` in the names of error types. A variant with one unnamed field takes it as a positional argument.
+The rules: a variant class is the variant name followed by the enum name. In error types, `Error` becomes `Exception`, both in the type's name and in its variants' names. A variant with one field, named or not, takes it as a positional argument.
 
 ```dart
 // Before
@@ -97,23 +98,19 @@ initLogging(logDir: null, appLogger: logs, logFilter: null);
 logs.stream.listen((entry) { ... });
 ```
 
-Don't let an exception escape `onEvent` or `log`. The SDK calls them from its own threads and has no way to report the error, so it panics, which can stop the app. Forwarding to a `StreamController`, as above, keeps your handlers' errors on the Dart side.
+Don't let an exception escape `onEvent` or `log`. The SDK can't recover from it, and it can stop the app. Forwarding to a `StreamController`, as above, keeps your handlers' errors on the Dart side.
 
 Other packages, such as `logger`, also export a `Logger` class. In a file that imports both, import one of them with a prefix, for example `import 'package:logger/logger.dart' as logging;`.
 
 ## Passkeys
 
-`PasskeyClient` takes its PRF provider as an argument, as in the Kotlin and Swift packages. Pass the built-in `PasskeyProvider`, which takes the provider options that used to go in the config:
+`PasskeyClient(breezApiKey: ..., config: ...)` and `PasskeyClientBuilder` work as before, with the built-in `PasskeyProvider` on the config's `providerOptions`. For a custom PRF backend, pass it to `withPrfProvider` or as `prfProvider`:
 
 ```dart
-final passkey = PasskeyClient(
-  prfProvider: PasskeyProvider(PasskeyProviderOptions(rpId: '<your-rp-domain>')),
-  breezApiKey: '<breez api key>',
-  config: null,
-);
+final passkey = PasskeyClient(prfProvider: MyPrfProvider(), breezApiKey: '<breez api key>');
 ```
 
-`PasskeyClient.fromCallbacks` and `PasskeyClientBuilder` are gone. For a custom PRF backend, implement all four methods of `PrfProvider`, including the new `checkDomainAssociation`. Passkey failures are typed: catch `PrfPasskeyException` and check its `v0`, for example `e.v0 is UserCancelledPrfProviderException`.
+`PasskeyClient.fromCallbacks` is gone: implement `PrfProvider` instead, with all four of its methods, including the new `checkDomainAssociation`. Passkey failures are typed: catch `PrfPasskeyException` and check its `v0`, for example `e.v0 is UserCancelledPrfProviderException`.
 
 ## Interfaces you can implement
 

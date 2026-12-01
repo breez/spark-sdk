@@ -67,6 +67,15 @@ void main() {
     expect(config.apiKey, 'key');
   });
 
+  test('copyWith clears a field given null and keeps the ones not given', () {
+    final config = defaultConfig(network: Network.mainnet);
+    expect(config.maxDepositClaimFee, isNotNull);
+    final cleared = config.copyWith(maxDepositClaimFee: null);
+    expect(cleared.maxDepositClaimFee, isNull);
+    expect(cleared.lnurlDomain, config.lnurlDomain);
+    expect(config.copyWith(apiKey: 'key').maxDepositClaimFee, config.maxDepositClaimFee);
+  });
+
   test('records and variants compare by value', () {
     final config = defaultConfig(network: Network.regtest);
     final same = defaultConfig(network: Network.regtest);

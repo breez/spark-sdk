@@ -514,17 +514,8 @@ jobs:
       - name: Set up just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
 
-      - name: Cache the binding generator
-        id: bindgen-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/uniffi_bindgen_dart
-          key: uniffi-bindgen-dart-${{ runner.os }}-${{ hashFiles('crates/breez-sdk/bindings/Makefile') }}
-
-      # Installs on a miss even when the Rust cache restored another commit's generator.
       - name: Install uniffi_bindgen_dart
-        if: steps.bindgen-cache.outputs.cache-hit != 'true'
-        run: make -C crates/breez-sdk/bindings install-uniffi-bindgen-dart
+        uses: ./.github/actions/install-uniffi-bindgen-dart
 
       - name: Get dependencies
         working-directory: packages/flutter

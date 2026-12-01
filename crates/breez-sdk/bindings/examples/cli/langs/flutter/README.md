@@ -10,11 +10,12 @@ This CLI uses the [breez_sdk_spark_flutter](../../../../../../../packages/flutte
 
 - **Flutter** >= 3.38 (**Dart** >= 3.10), for native asset build hooks
 - **Rust** toolchain: inside this repository the package's build hook builds the SDK's native library from source with cargo
+- **just** and the **uniffi_bindgen_dart** binding generator (`just install-bindgen` in `packages/flutter`), which generate the package's Dart bindings
 
 ## Quick Start
 
 ```bash
-make setup             # dart pub get, then builds the native library
+make setup             # generates the bindings, runs dart pub get, then builds the native library
 make run               # dart run bin/breez_cli.dart (regtest)
 ```
 

@@ -192,7 +192,7 @@ When changing the SDK's public interface, update these files:
 2. **crates/breez-sdk/wasm/src/models.rs** - Update exported structs/enums
 3. **crates/breez-sdk/wasm/src/sdk.rs** - Update WASM interface
 
-Flutter's Dart bindings are generated from the UniFFI annotations by uniffi-dart (`just codegen` in `packages/flutter`), so they need no hand-written changes.
+Flutter's Dart bindings are generated from the UniFFI annotations by uniffi-dart (`just codegen` in `packages/flutter`), so they need no hand-written changes. The exception is a new `Config` field: add it to `copyWith` in `packages/flutter/lib/src/config_extensions.dart`.
 
 ## Adding SdkError Variants
 

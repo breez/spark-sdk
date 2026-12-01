@@ -5,8 +5,8 @@ import 'package:flutter/services.dart';
 import 'generated/breez_sdk_spark.dart';
 
 /// Built-in passkey PRF provider using the platform's passkey APIs (iOS
-/// AuthenticationServices, Android Credential Manager). Pass it to
-/// [PasskeyClient] as its `prfProvider`.
+/// AuthenticationServices, Android Credential Manager). The `PasskeyClient`
+/// default, built from the config's `providerOptions`.
 class PasskeyProvider implements PrfProvider {
   /// Breez's shared `keys.breez.technology` RP. Pass as `rpId` to opt in
   /// (only valid for apps registered with Breez); apps with their own RP

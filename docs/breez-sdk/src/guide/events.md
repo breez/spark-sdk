@@ -46,7 +46,7 @@ what to do next.
 <div class="warning">
 <h4>Developer note</h4>
 
-If your listener can throw, catch errors inside it. The SDK calls {{#name on_event}} from its own threads and has no way to report an exception that escapes it, so it panics, which can stop the app.
+If your listener can throw, catch errors inside it. The SDK can't recover from an exception that escapes {{#name on_event}}, which can stop the app or leave the SDK broken.
 </div>
 
 ## Remove event listener

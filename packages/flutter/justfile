@@ -1,7 +1,6 @@
 export CARGO_TERM_COLOR := "always"
 
 repo_root := justfile_directory() / ".." / ".."
-mobile_features := "db-storage-api,secp-lowmemory,release-max-level-debug"
 
 # Lists available recipes
 default:
@@ -48,6 +47,13 @@ check-deps:
 		MISSING=1
 	fi
 
+	# Android source builds only
+	if cargo ndk --version &> /dev/null; then
+		echo "✅ $(cargo ndk --version)"
+	else
+		echo "⚠️  cargo-ndk not found. Android source builds need it: cargo install cargo-ndk"
+	fi
+
 	if [ "${MISSING:-0}" -eq 1 ]; then
 		echo "Please install the missing dependencies and try again."
 		exit 1
@@ -57,17 +63,19 @@ check-deps:
 
 # Builds the bindings library for this host. The generator reads its metadata.
 build-host:
-	cd {{repo_root}} && cargo build -p breez-sdk-spark-bindings --no-default-features --features {{mobile_features}}
+	cd {{repo_root}} && cargo build -p breez-sdk-spark-bindings --no-default-features --features mobile
 
 # Generates the Dart bindings and the callback relay crate
 codegen: build-host
 	#!/usr/bin/env bash
 	set -euo pipefail
 	root="{{repo_root}}"
-	out="$root/target/dart-gen"
+	# Where build-host put the library, which CARGO_TARGET_DIR can move.
+	target=$(cd "$root" && cargo metadata --format-version 1 --no-deps | sed -E 's/.*"target_directory":"([^"]*)".*/\1/')
+	out="$target/dart-gen"
 	ext=$([ "$(uname)" = Darwin ] && echo dylib || echo so)
 	rm -rf "$out"
-	(cd "$root" && uniffi_bindgen_dart --library "target/debug/libbreez_sdk_spark_bindings.$ext" \
+	(cd "$root" && uniffi_bindgen_dart --library "$target/debug/libbreez_sdk_spark_bindings.$ext" \
 		--crate breez_sdk_spark --out-dir "$out")
 	rm -rf lib/src/generated native/dispatch
 	mkdir -p lib/src/generated native

@@ -6,7 +6,6 @@ version.workspace = true
 
 [features]
 browser-tests = [] # Enable browser wasm-pack tests
-# flutter = ["dep:flutter_rust_bridge"]
 test-utils = []
 
 [lib]
@@ -23,7 +22,6 @@ base64.workspace = true
 bech32.workspace = true
 bitcoin.workspace = true
 cbc = { workspace = true, features = ["std"] }
-# flutter_rust_bridge = { workspace = true, optional = true}
 hex.workspace = true
 lightning.workspace = true
 macros.workspace = true
