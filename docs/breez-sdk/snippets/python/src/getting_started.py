@@ -174,8 +174,7 @@ async def getting_started_spark_status():
 
         logging.debug(f"Last updated: {spark_status.last_updated}")
     except Exception as error:
-        logging.error(error)
-        raise
+        logging.debug(f"Could not check the Spark status: {error}")
 
 
 # ANCHOR_END: spark-status

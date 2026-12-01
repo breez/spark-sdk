@@ -160,30 +160,37 @@ namespace BreezSdkSnippets
         // ANCHOR: spark-status
         async Task GetSparkStatus()
         {
-            var sparkStatus = await BreezSdkSparkMethods.GetSparkStatus(
-                request: new GetSparkStatusRequest()
-            );
-
-            switch (sparkStatus.status)
+            try
             {
-                case ServiceStatus.Operational:
-                    Console.WriteLine("Spark is fully operational");
-                    break;
-                case ServiceStatus.Degraded:
-                    Console.WriteLine("Spark is experiencing degraded performance");
-                    break;
-                case ServiceStatus.Partial:
-                    Console.WriteLine("Spark is partially unavailable");
-                    break;
-                case ServiceStatus.Major:
-                    Console.WriteLine("Spark is experiencing a major outage");
-                    break;
-                case ServiceStatus.Unknown:
-                    Console.WriteLine("Spark status is unknown");
-                    break;
-            }
+                var sparkStatus = await BreezSdkSparkMethods.GetSparkStatus(
+                    request: new GetSparkStatusRequest()
+                );
 
-            Console.WriteLine($"Last updated: {sparkStatus.lastUpdated}");
+                switch (sparkStatus.status)
+                {
+                    case ServiceStatus.Operational:
+                        Console.WriteLine("Spark is fully operational");
+                        break;
+                    case ServiceStatus.Degraded:
+                        Console.WriteLine("Spark is experiencing degraded performance");
+                        break;
+                    case ServiceStatus.Partial:
+                        Console.WriteLine("Spark is partially unavailable");
+                        break;
+                    case ServiceStatus.Major:
+                        Console.WriteLine("Spark is experiencing a major outage");
+                        break;
+                    case ServiceStatus.Unknown:
+                        Console.WriteLine("Spark status is unknown");
+                        break;
+                }
+
+                Console.WriteLine($"Last updated: {sparkStatus.lastUpdated}");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"Could not check the Spark status: {e.Message}");
+            }
         }
         // ANCHOR_END: spark-status
 

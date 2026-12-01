@@ -164,7 +164,8 @@ func GetSparkStatus() error {
 	request := breez_sdk_spark.GetSparkStatusRequest{}
 	sparkStatus, err := breez_sdk_spark.GetSparkStatus(request)
 	if err != nil {
-		return err
+		log.Printf("Could not check the Spark status: %v", err)
+		return nil
 	}
 
 	switch sparkStatus.Status {

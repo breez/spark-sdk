@@ -33,8 +33,8 @@ pub(crate) use sync_coordinator::SyncCoordinator;
 
 use bitflags::bitflags;
 use breez_sdk_common::{buy::moonpay::MoonpayProvider, fiat::FiatService};
-use platform_utils::HttpClient;
 use platform_utils::tokio;
+use platform_utils::{HttpClient, HttpResponse};
 use spark_wallet::SparkWallet;
 use std::sync::Arc;
 use tokio::sync::{Mutex, OnceCell, oneshot, watch};
@@ -52,6 +52,8 @@ const BREEZ_SYNC_SERVICE_URL: &str = "https://datasync.breez.technology";
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 const BREEZ_SYNC_SERVICE_URL: &str = "https://datasync.breez.technology:442";
+
+const SPARK_STATUS_URL: &str = "https://status.spark.money/api/v1/status";
 
 pub(crate) const CLAIM_TX_SIZE_VBYTES: u64 = 99;
 pub(crate) const SYNC_PAGING_LIMIT: u32 = 100;
@@ -483,6 +485,17 @@ pub struct GetSparkStatusRequest {
 pub async fn get_spark_status(
     request: GetSparkStatusRequest,
 ) -> Result<crate::SparkStatus, SdkError> {
+    let http_client = crate::ProxyConfig::http_client(request.proxy.as_ref(), None)?;
+
+    let response = http_client
+        .get(SPARK_STATUS_URL.to_string(), None)
+        .await
+        .map_err(|e| SdkError::NetworkError(e.to_string()))?;
+
+    parse_spark_status(&response)
+}
+
+fn parse_spark_status(response: &HttpResponse) -> Result<crate::SparkStatus, SdkError> {
     use chrono::DateTime;
 
     #[derive(serde::Deserialize)]
@@ -511,12 +524,12 @@ pub async fn get_spark_status(
         }
     }
 
-    let http_client = crate::ProxyConfig::http_client(request.proxy.as_ref(), None)?;
-
-    let response = http_client
-        .get("https://spark.money/api/v1/status".to_string(), None)
-        .await
-        .map_err(|e| SdkError::NetworkError(e.to_string()))?;
+    if !response.is_success() {
+        return Err(SdkError::NetworkError(format!(
+            "Spark status request failed with HTTP status {}",
+            response.status
+        )));
+    }
 
     let api_response: StatusApiResponse = response
         .json()
@@ -599,6 +612,46 @@ mod tests {
     #[test]
     fn parse_spark_config_rejects_what_is_not_one() {
         assert!(parse_spark_config("{}".to_string()).is_err());
+    }
+
+    fn status_response(status: u16, body: &str) -> HttpResponse {
+        HttpResponse {
+            status,
+            body: body.to_string(),
+            headers: std::collections::HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn spark_status_error_response_is_a_network_error() {
+        let response = status_response(500, r#"{"message":"Error reading status data"}"#);
+
+        let err = parse_spark_status(&response).unwrap_err();
+
+        assert!(
+            matches!(&err, SdkError::NetworkError(m) if m.contains("500")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn spark_status_is_the_worst_of_the_operators_and_ssp() {
+        let response = status_response(
+            200,
+            r#"{
+              "services": [
+                {"name": "Spark Operators", "status": "operational"},
+                {"name": "SSP", "status": "degraded"},
+                {"name": "Website", "status": "major"}
+              ],
+              "lastUpdated": "2026-06-18T00:35:17.229Z"
+            }"#,
+        );
+
+        let status = parse_spark_status(&response).unwrap();
+
+        assert_eq!(status.status, crate::ServiceStatus::Degraded);
+        assert_eq!(status.last_updated, 1_781_742_917);
     }
 
     /// Whether an impl block's body declares a public method taking `self`.

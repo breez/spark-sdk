@@ -12,4 +12,6 @@ The returned `ServiceStatus` has the following values:
 - **Major** - Services are experiencing a major outage.
 - **Unknown** - Service status is unknown.
 
+The status comes from Spark's status service, which can be unavailable while the Spark network is running normally. An error from this call means that the status could not be checked. Show an outage only for {{#enum ServiceStatus::Degraded}}, {{#enum ServiceStatus::Partial}} or {{#enum ServiceStatus::Major}}, not for an error or {{#enum ServiceStatus::Unknown}}.
+
 {{#tabs getting_started:spark-status}}
