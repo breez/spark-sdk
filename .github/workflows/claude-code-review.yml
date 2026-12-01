@@ -68,6 +68,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     outputs:
       same: ${{ steps.since.outputs.same }}
+      packed: ${{ steps.pack.outputs.packed }}
       base: ${{ steps.base.outputs.sha }}
       head: ${{ steps.base.outputs.head }}
       main: ${{ steps.base.outputs.main }}
@@ -143,7 +144,7 @@ jobs:
         if: steps.since.outputs.same != 'true'
         continue-on-error: true
         run: |
-          # -I everywhere: without it Python imports from the folder it runs in, which is the PR's.
+          # -I everywhere: otherwise Python can import a file of the PR, from the folder it runs in.
           python3 -I "$RUNNER_TEMP/rules/review_threads.py" existing --repo "$GITHUB_REPOSITORY" \
             --pr "$PR" --out existing-comments.json
 
@@ -189,6 +190,8 @@ jobs:
           if [ -s "$LOG" ] && ! grep -qF -e "$OAUTH" -e "$GH_TOKEN" "$LOG" \
              && ! grep -qE 'sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}' "$LOG"; then
             echo "clean=true" >> "$GITHUB_OUTPUT"
+          elif [ -s "$LOG" ]; then
+            echo "The transcript contained a token, so it was not kept." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Keep the transcript when no report came out
@@ -201,10 +204,13 @@ jobs:
           if-no-files-found: ignore
 
       - name: Pack the report
+        id: pack
         if: always() && steps.since.outputs.same != 'true'
         env:
           OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
+          # The session can have left files here.
+          rm -rf "$RUNNER_TEMP/report"
           mkdir -p "$RUNNER_TEMP/report"
           if [ ! -s review.md ]; then
             echo "The review produced no report." >> "$GITHUB_STEP_SUMMARY"
@@ -219,6 +225,7 @@ jobs:
             exit 1
           fi
           cp review.md findings.json "$RUNNER_TEMP/report/"
+          echo "packed=true" >> "$GITHUB_OUTPUT"
 
       - name: Keep the numbers of the run
         # Only those: the log itself holds everything that was read.
@@ -237,13 +244,19 @@ jobs:
           last = [r for r in (rows if isinstance(rows, list) else [rows]) if r.get("type") == "result"][-1]
           json.dump({k: last.get(k) for k in ("type", "modelUsage", "usage", "total_cost_usd", "duration_ms")}, open(sys.argv[2], "w"))
           EOF
+          if grep -sqE 'sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}' "$RUNNER_TEMP/report/usage.json"; then
+            rm "$RUNNER_TEMP/report/usage.json"
+          fi
 
       - name: Keep the report
-        if: always() && steps.since.outputs.same != 'true'
+        if: always() && steps.pack.outputs.packed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: claude-review
-          path: ${{ runner.temp }}/report/
+          path: |
+            ${{ runner.temp }}/report/review.md
+            ${{ runner.temp }}/report/findings.json
+            ${{ runner.temp }}/report/usage.json
           retention-days: 7
           if-no-files-found: ignore
 
@@ -271,7 +284,7 @@ jobs:
         run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "No new commits since the last breez-review."
 
       - name: Checkout the PR head
-        if: needs.claude-review.outputs.same != 'true' && needs.claude-review.result == 'success'
+        if: needs.claude-review.outputs.packed == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.claude-review.outputs.head }}
@@ -279,14 +292,14 @@ jobs:
           persist-credentials: false
 
       - name: Get the report
-        if: needs.claude-review.outputs.same != 'true' && needs.claude-review.result == 'success'
+        if: needs.claude-review.outputs.packed == 'true'
         uses: actions/download-artifact@v4
         with:
           name: claude-review
           path: ${{ runner.temp }}/report
 
       - name: Publish the review
-        if: needs.claude-review.outputs.same != 'true' && needs.claude-review.result == 'success'
+        if: needs.claude-review.outputs.packed == 'true'
         run: |
           case "$BASE$HEAD$MAIN$VERSION" in *[!0-9a-f]*) echo "not commits: $BASE $HEAD $MAIN $VERSION"; exit 1 ;; esac
           git fetch --no-tags origin main
@@ -312,7 +325,9 @@ jobs:
           fi
 
       - name: Tell the commenter it failed
-        if: always() && (failure() || needs.claude-review.result == 'failure') && github.event_name == 'issue_comment'
+        if: >-
+          always() && github.event_name == 'issue_comment' &&
+          (failure() || (needs.claude-review.result == 'failure' && needs.claude-review.outputs.packed != 'true'))
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
             --body "breez-review failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
