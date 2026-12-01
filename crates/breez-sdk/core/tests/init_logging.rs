@@ -40,7 +40,7 @@ fn a_later_call_replaces_the_logger_filter_and_log_file() {
     let (dir1, dir2) = (log_dir("1"), log_dir("2"));
     let (first, second) = (Recorder::default(), Recorder::default());
 
-    // A file and no logger, so the `log` bridge starts at `info`.
+    // The `log` bridge follows the filter's level, with a logger or without.
     init_logging(
         Some(dir1.to_string_lossy().into()),
         None,
@@ -57,6 +57,7 @@ fn a_later_call_replaces_the_logger_filter_and_log_file() {
         Some("brz_init_logging=info".into()),
     )
     .unwrap();
+    assert_eq!(log::max_level(), log::LevelFilter::Info);
     tracing::info!(target: "brz_init_logging", "logger one");
     tracing::debug!(target: "brz_init_logging", "below the filter");
 

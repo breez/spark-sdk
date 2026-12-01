@@ -30,6 +30,7 @@ impl Logger for Recorder {
 #[test]
 fn logging_works_when_the_app_already_has_a_log_logger() {
     log::set_logger(&AppLogLogger).unwrap();
+    log::set_max_level(log::LevelFilter::Debug);
     let (first, second) = (Recorder::default(), Recorder::default());
 
     init_logging(
@@ -47,6 +48,8 @@ fn logging_works_when_the_app_already_has_a_log_logger() {
     )
     .unwrap();
     tracing::info!(target: "brz_log_logger", "second");
+    // The app's `log` logger keeps its level across calls.
+    assert_eq!(log::max_level(), log::LevelFilter::Debug);
 
     assert_eq!(*first.0.lock().unwrap(), ["first"]);
     assert_eq!(*second.0.lock().unwrap(), ["second"]);

@@ -55,18 +55,18 @@ const INSTANCE_FIELD: &str = "instance";
 
 /// The filter of the layers that forward log entries to the app: `filter` in
 /// `RUST_LOG` syntax, or [`DEFAULT_FILTER`], with instance spans always enabled
-/// so that every entry that passes it can be attributed to its instance.
+/// so that every entry that passes it can be attributed to its instance. They
+/// are error spans, so `ERROR` enables them without raising the `log` bridge's
+/// level.
 #[doc(hidden)]
 pub fn sdk_log_filter(filter: Option<&str>) -> Targets {
     parse_log_filter(filter.unwrap_or(DEFAULT_FILTER))
-        .with_target(INSTANCE_SPAN_TARGET, LevelFilter::TRACE)
+        .with_target(INSTANCE_SPAN_TARGET, LevelFilter::ERROR)
 }
 
 /// The filter of the layer that forwards log entries to the app logger.
 /// Without a logger it enables only instance spans, so that a logger a later
-/// `init_logging` sets still sees the instance of tasks spawned before it. They
-/// are error spans, so `ERROR` records them without raising the `log` bridge's
-/// level.
+/// `init_logging` sets still sees the instance of tasks spawned before it.
 fn app_log_filter(has_logger: bool, filter: Option<&str>) -> Targets {
     if has_logger {
         sdk_log_filter(filter)
@@ -317,16 +317,24 @@ pub(super) fn init_logging(
         tracing::subscriber::set_global_default(subscriber).map_err(|_| {
             SdkError::Generic("Another global tracing subscriber is already installed".to_string())
         })?;
-        *reload_filters = Some(Box::new(move |app_filter, file_filter| {
-            app_filter_handle.reload(app_filter)?;
-            file_filter_handle.reload(file_filter)
-        }));
         // Forwards records of the `log` crate, which fails when the process
         // already has a `log` logger. Logging works without it.
         log_bridge_error = LogTracer::builder()
             .with_max_level(LevelFilter::current().as_log())
             .init()
             .err();
+        let has_log_bridge = log_bridge_error.is_none();
+        *reload_filters = Some(Box::new(move |app_filter, file_filter| {
+            // A reload sets `log`'s max level to the filters' level, which only
+            // the bridge should follow: the app's own `log` logger keeps its own.
+            let log_level = tracing_log::log::max_level();
+            app_filter_handle.reload(app_filter)?;
+            file_filter_handle.reload(file_filter)?;
+            if !has_log_bridge {
+                tracing_log::log::set_max_level(log_level);
+            }
+            Ok(())
+        }));
     }
 
     // The replaced logger and file are dropped outside their locks.
