@@ -1319,3 +1319,40 @@ fn bridging_status() {
     assert_eq!(bridge_id, "q_1");
     assert_eq!(status_token.as_deref(), Some("rt_1"));
 }
+
+#[test]
+fn bridging_sell_usdc() {
+    let Command::Bridging(BridgingCommand::SellUsdc {
+        chain,
+        redirect_url,
+        amount,
+        refund_address,
+        fiat_currency,
+    }) = parse_ok(
+        "bridging sell-usdc base --redirect-url https://x.com --amount 25000000 \
+         --refund-address 0xabc --fiat-currency eur",
+    )
+    else {
+        panic!("expected bridging sell-usdc");
+    };
+    assert_eq!(chain, "base");
+    assert_eq!(redirect_url, "https://x.com");
+    assert_eq!(amount, Some(25_000_000));
+    assert_eq!(refund_address.as_deref(), Some("0xabc"));
+    assert_eq!(fiat_currency.as_deref(), Some("eur"));
+
+    let Command::Bridging(BridgingCommand::SellUsdc {
+        amount,
+        refund_address,
+        fiat_currency,
+        ..
+    }) = parse_ok("bridging sell-usdc solana --redirect-url https://x.com")
+    else {
+        panic!("expected bridging sell-usdc");
+    };
+    assert_eq!(amount, None);
+    assert_eq!(refund_address, None);
+    assert_eq!(fiat_currency, None);
+
+    assert!(parse_err("bridging sell-usdc base").contains("--redirect-url"));
+}

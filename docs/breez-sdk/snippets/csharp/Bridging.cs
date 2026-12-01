@@ -85,5 +85,29 @@ namespace BreezSdkSnippets
             }
             // ANCHOR_END: get-bridge-status
         }
+
+        async Task SellUsdc(BridgingClient client)
+        {
+            // ANCHOR: sell-usdc
+            var response = await client.SellUsdc(
+                request: new SellUsdcRequest(
+                    // The chain the user's USDC is on.
+                    chain: "base",
+                    redirectUrl: "https://your-app.com/sold",
+                    // Prefill 50 USDC (6 decimals). The user can change it.
+                    amount: new BigInteger(50_000_000),
+                    // Where MoonPay returns the USDC if it can't complete the sale.
+                    refundAddress: "<user address on Base>",
+                    // Pay the user in euros. Unset pays in US dollars.
+                    fiatCurrency: "eur",
+                    // On a server, the user's IP address as your server sees it.
+                    clientIp: "<user IP address>"
+                )
+            );
+            // Open the URL in a browser. Once the sale is created, MoonPay opens the
+            // redirect URL with the deposit address and the USDC amount to send.
+            Console.WriteLine($"Sell URL: {response.url}");
+            // ANCHOR_END: sell-usdc
+        }
     }
 }

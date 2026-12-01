@@ -109,3 +109,32 @@ func GetBridgeStatus(
 	// ANCHOR_END: get-bridge-status
 	return nil
 }
+
+func SellUsdc(client *breez_sdk_spark.BridgingClient) error {
+	// ANCHOR: sell-usdc
+	// Prefill 50 USDC (6 decimals). The user can change it.
+	amount := new(big.Int).SetInt64(50_000_000)
+	// Where MoonPay returns the USDC if it can't complete the sale.
+	refundAddress := "<user address on Base>"
+	// Pay the user in euros. Unset pays in US dollars.
+	fiatCurrency := "eur"
+	// On a server, the user's IP address as your server sees it.
+	clientIp := "<user IP address>"
+	response, err := client.SellUsdc(breez_sdk_spark.SellUsdcRequest{
+		// The chain the user's USDC is on.
+		Chain:         "base",
+		RedirectUrl:   "https://your-app.com/sold",
+		Amount:        &amount,
+		RefundAddress: &refundAddress,
+		FiatCurrency:  &fiatCurrency,
+		ClientIp:      &clientIp,
+	})
+	if err != nil {
+		return err
+	}
+	// Open the URL in a browser. Once the sale is created, MoonPay opens the
+	// redirect URL with the deposit address and the USDC amount to send.
+	log.Printf("Sell URL: %s", response.Url)
+	// ANCHOR_END: sell-usdc
+	return nil
+}

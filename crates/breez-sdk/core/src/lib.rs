@@ -65,8 +65,9 @@ pub use sdk::{
     BreezSdk, BridgeAmountSide, BridgeRoutePair, BridgeRoutePairSide, BridgeStatus, BridgingClient,
     BridgingConfig, CreateBridgeRequest, CreateBridgeResponse, GetBridgeRoutesRequest,
     GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse,
-    GetSparkStatusRequest, default_bridging_config, default_config, default_server_config,
-    get_spark_status, init_logging, new_bridging_client, parse_spark_config,
+    GetSparkStatusRequest, SellUsdcRequest, SellUsdcResponse, default_bridging_config,
+    default_config, default_server_config, get_spark_status, init_logging, new_bridging_client,
+    parse_spark_config,
 };
 pub use sdk_builder::SdkBuilder;
 pub use sdk_context::{SdkContext, SdkContextConfig, new_shared_sdk_context};

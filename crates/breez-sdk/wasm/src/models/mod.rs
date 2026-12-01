@@ -2659,6 +2659,21 @@ pub struct GetBridgeStatusResponse {
     pub error_code: Option<String>,
 }
 
+#[macros::extern_wasm_bindgen(breez_sdk_spark::SellUsdcRequest)]
+pub struct SellUsdcRequest {
+    pub chain: String,
+    pub redirect_url: String,
+    pub amount: Option<u128>,
+    pub refund_address: Option<String>,
+    pub fiat_currency: Option<String>,
+    pub client_ip: Option<String>,
+}
+
+#[macros::extern_wasm_bindgen(breez_sdk_spark::SellUsdcResponse)]
+pub struct SellUsdcResponse {
+    pub url: String,
+}
+
 #[macros::extern_wasm_bindgen(breez_sdk_spark::Contact)]
 pub struct Contact {
     pub id: String,

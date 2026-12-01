@@ -200,3 +200,41 @@ pub struct GetBridgeStatusResponse {
     /// The provider's error code when the bridge failed.
     pub error_code: Option<String>,
 }
+
+/// A sale of USDC from the user's own wallet for fiat, through `MoonPay`.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SellUsdcRequest {
+    /// The chain the user's USDC is on: `"ethereum"`, `"arbitrum"`, `"base"`,
+    /// `"polygon"` or `"solana"`.
+    pub chain: String,
+    /// HTTPS URL, universal link or app link that `MoonPay` opens once the
+    /// sale is created. `MoonPay` adds the deposit address and the USDC
+    /// amount the user's wallet must send to complete the sale.
+    pub redirect_url: String,
+    /// USDC to sell, in 6-decimal base units (`1_000_000` is 1 USDC). It
+    /// prefills the sale, and the user can change it. Unset, the user enters
+    /// it in `MoonPay`.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub amount: Option<u128>,
+    /// The user's address on `chain`, where `MoonPay` returns the USDC if it
+    /// can't complete the sale. Unset, `MoonPay` asks the user for one.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub refund_address: Option<String>,
+    /// The currency to pay the user in, as a three-letter code such as
+    /// `"eur"`. Unset, it is `"usd"`.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub fiat_currency: Option<String>,
+    /// The user's public IP address, the only one the URL opens from. Set it
+    /// when the client runs on a server, to the address the server sees for
+    /// the user. Unset, it is the address of the device the client runs on.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub client_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SellUsdcResponse {
+    /// The URL to open in a browser to set up the sale.
+    pub url: String,
+}

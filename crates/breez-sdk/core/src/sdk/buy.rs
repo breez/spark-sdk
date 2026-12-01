@@ -1,4 +1,7 @@
-use breez_sdk_common::buy::{cashapp::CashAppProvider, moonpay::USDC_SOLANA_PRECISION};
+use breez_sdk_common::buy::{
+    cashapp::CashAppProvider,
+    moonpay::{CURRENCY_USDC_SOLANA, USDC_PRECISION},
+};
 use tracing::warn;
 
 use crate::{
@@ -116,11 +119,7 @@ impl BreezSdk {
             amount,
             redirect_url,
         } = request;
-        if !url::Url::parse(&redirect_url).is_ok_and(|url| url.scheme() == "https") {
-            return Err(SdkError::InvalidInput(
-                "MoonPay requires an https redirect URL".to_string(),
-            ));
-        }
+        check_moonpay_redirect_url(&redirect_url)?;
         // `MoonPay` returns the USDC here when it can't complete the sale,
         // and it arrives like a USDC purchase.
         let (refund, _) = self
@@ -128,11 +127,13 @@ impl BreezSdk {
             .await?;
         let url = self
             .buy_bitcoin_provider
-            .sell_usdc_solana(
-                refund.deposit_address,
-                amount,
-                USD_AMOUNT_DECIMALS,
-                redirect_url,
+            .sell_usdc(
+                CURRENCY_USDC_SOLANA,
+                Some(amount),
+                Some(&refund.deposit_address),
+                None,
+                &redirect_url,
+                None,
             )
             .await
             .map_err(|e| SdkError::Generic(format!("Failed to create sell bitcoin URL: {e}")))?;
@@ -220,7 +221,7 @@ impl BreezSdk {
         // be whole cents already.
         let amount = match fee_mode {
             CrossChainFeeMode::FeesIncluded => {
-                round_up_to_precision(amount, USD_AMOUNT_DECIMALS, USDC_SOLANA_PRECISION)
+                round_up_to_precision(amount, USD_AMOUNT_DECIMALS, USDC_PRECISION)
             }
             CrossChainFeeMode::FeesExcluded => amount,
         };
@@ -242,12 +243,21 @@ impl BreezSdk {
             SdkError::Generic("Cross-chain receive returned no quote".to_string())
         })?;
         // MoonPay buys whole cents. The quote can call for a fraction of one.
-        info.deposit_amount = round_up_to_precision(
-            info.deposit_amount,
-            u32::from(decimals),
-            USDC_SOLANA_PRECISION,
-        );
+        info.deposit_amount =
+            round_up_to_precision(info.deposit_amount, u32::from(decimals), USDC_PRECISION);
         Ok((info, decimals))
+    }
+}
+
+/// `MoonPay` opens only HTTPS redirect URLs, universal links and app links
+/// included, not custom schemes such as `myapp://`.
+pub(super) fn check_moonpay_redirect_url(redirect_url: &str) -> Result<(), SdkError> {
+    if url::Url::parse(redirect_url).is_ok_and(|url| url.scheme() == "https") {
+        Ok(())
+    } else {
+        Err(SdkError::InvalidInput(
+            "MoonPay requires an https redirect URL".to_string(),
+        ))
     }
 }
 

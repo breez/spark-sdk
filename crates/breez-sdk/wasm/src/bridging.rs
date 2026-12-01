@@ -6,7 +6,8 @@ use crate::{
     error::WasmResult,
     models::{
         BridgingConfig, CreateBridgeRequest, CreateBridgeResponse, GetBridgeRoutesRequest,
-        GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse,
+        GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse, SellUsdcRequest,
+        SellUsdcResponse,
     },
 };
 
@@ -75,5 +76,10 @@ impl BridgingClient {
         request: CreateBridgeRequest,
     ) -> WasmResult<CreateBridgeResponse> {
         Ok(self.inner.bridge_to_cash_app(request.into()).await?.into())
+    }
+
+    #[wasm_bindgen(js_name = "sellUsdc")]
+    pub async fn sell_usdc(&self, request: SellUsdcRequest) -> WasmResult<SellUsdcResponse> {
+        Ok(self.inner.sell_usdc(request.into()).await?.into())
     }
 }

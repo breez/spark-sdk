@@ -78,3 +78,26 @@ Future<void> getBridgeStatus(
   }
   // ANCHOR_END: get-bridge-status
 }
+
+Future<void> sellUsdc(BridgingClient client) async {
+  // ANCHOR: sell-usdc
+  final response = await client.sellUsdc(
+    request: SellUsdcRequest(
+      // The chain the user's USDC is on.
+      chain: "base",
+      redirectUrl: "https://your-app.com/sold",
+      // Prefill 50 USDC (6 decimals). The user can change it.
+      amount: BigInt.from(50000000),
+      // Where MoonPay returns the USDC if it can't complete the sale.
+      refundAddress: "<user address on Base>",
+      // Pay the user in euros. Unset pays in US dollars.
+      fiatCurrency: "eur",
+      // On a server, the user's IP address as your server sees it.
+      clientIp: "<user IP address>",
+    ),
+  );
+  // Open the URL in a browser. Once the sale is created, MoonPay opens the
+  // redirect URL with the deposit address and the USDC amount to send.
+  print("Sell URL: ${response.url}");
+  // ANCHOR_END: sell-usdc
+}

@@ -7,11 +7,15 @@ mod orchestra;
 pub use models::*;
 
 use std::collections::HashSet;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use breez_sdk_common::{
     breez_server::{BreezServer, PRODUCTION_BREEZSERVER_URL},
-    buy::cashapp::{CashAppProvider, cash_app_lightning_address},
+    buy::{
+        cashapp::{CashAppProvider, cash_app_lightning_address},
+        moonpay::{MoonpayProvider, USDC_SELL_CHAINS},
+    },
     fiat::FiatService,
     input::{CrossChainAddressFamily, detect_address_family, validate_lightning_address_format},
     lnurl::pay::validate_user_input,
@@ -37,6 +41,7 @@ use crate::{
 
 use self::orchestra::{bridge_status_response, is_unpaid_onramp_order, to_bridge_route_pair};
 use super::SdkInputParser;
+use super::buy::check_moonpay_redirect_url;
 use super::helpers::{partner_id, validate_breez_api_key};
 use super::payments::receive::{
     quote_cross_chain_receive, resolve_cross_chain_receive_params, validate_receive_destination,
@@ -57,6 +62,7 @@ pub struct BridgingClient {
     cross_chain_context: CrossChainContext,
     quoter: Arc<OrchestraQuoter>,
     input_parser: Arc<SdkInputParser>,
+    moonpay: Arc<MoonpayProvider>,
 }
 
 /// Builds a [`BridgingClient`] from an API key, with no seed or storage.
@@ -105,6 +111,12 @@ pub async fn new_bridging_client(config: BridgingConfig) -> Result<Arc<BridgingC
         Arc::clone(&breez_server) as Arc<dyn FiatService>,
         DEFAULT_FIAT_CACHE_TTL,
     ));
+    // With no wallet pubkey, the API key alone attributes a sale.
+    let moonpay = Arc::new(MoonpayProvider::new(
+        Arc::clone(&breez_server),
+        Arc::clone(&http_client),
+        String::new(),
+    ));
     let quoter = Arc::new(OrchestraQuoter::new(
         Arc::new(BreezServerOrchestraConfigResolver::new(breez_server)),
         partner_id(&config.api_key),
@@ -116,6 +128,7 @@ pub async fn new_bridging_client(config: BridgingConfig) -> Result<Arc<BridgingC
         quoter,
         fiat_service,
         input_parser,
+        moonpay,
     )))
 }
 
@@ -135,6 +148,7 @@ impl BridgingClient {
         quoter: Arc<OrchestraQuoter>,
         fiat_service: Arc<dyn FiatService>,
         input_parser: Arc<SdkInputParser>,
+        moonpay: Arc<MoonpayProvider>,
     ) -> Self {
         let mut cross_chain_context = CrossChainContext::new(fiat_service);
         cross_chain_context.insert(
@@ -146,6 +160,7 @@ impl BridgingClient {
             cross_chain_context,
             quoter,
             input_parser,
+            moonpay,
         }
     }
 }
@@ -261,6 +276,68 @@ impl BridgingClient {
         })
         .await
     }
+
+    /// Builds a `MoonPay` URL where the user sells USDC from their own wallet
+    /// for fiat. Once the sale is created, `MoonPay` opens `redirect_url` with
+    /// the deposit address and amount, and the user's wallet completes the
+    /// sale by sending the USDC there.
+    pub async fn sell_usdc(&self, request: SellUsdcRequest) -> Result<SellUsdcResponse, SdkError> {
+        let chain = request.chain.trim();
+        let Some((_, currency_code, address_family)) = USDC_SELL_CHAINS
+            .iter()
+            .find(|(name, ..)| name.eq_ignore_ascii_case(chain))
+        else {
+            return Err(SdkError::InvalidInput(format!(
+                "MoonPay doesn't sell USDC on {chain}. It does on: {}",
+                USDC_SELL_CHAINS.map(|(name, ..)| name).join(", ")
+            )));
+        };
+        check_moonpay_redirect_url(&request.redirect_url)?;
+        if request.amount == Some(0) {
+            return Err(SdkError::InvalidInput(
+                "MoonPay requires a non-zero amount".to_string(),
+            ));
+        }
+        let refund_address = unless_blank(request.refund_address.as_deref());
+        if refund_address
+            .is_some_and(|address| detect_address_family(address) != Some(*address_family))
+        {
+            return Err(SdkError::InvalidInput(format!(
+                "The refund address is not an address on {chain}"
+            )));
+        }
+        let fiat_currency = unless_blank(request.fiat_currency.as_deref())
+            .unwrap_or("usd")
+            .to_ascii_lowercase();
+        if fiat_currency.len() != 3 || !fiat_currency.bytes().all(|b| b.is_ascii_lowercase()) {
+            return Err(SdkError::InvalidInput(format!(
+                "{fiat_currency} is not a currency code such as eur"
+            )));
+        }
+        let client_ip = unless_blank(request.client_ip.as_deref())
+            .map(|ip| {
+                ip.parse::<IpAddr>()
+                    .map_err(|_| SdkError::InvalidInput(format!("{ip} is not an IP address")))
+            })
+            .transpose()?;
+        let url = self
+            .moonpay
+            .sell_usdc(
+                currency_code,
+                request.amount,
+                refund_address,
+                Some(&fiat_currency),
+                &request.redirect_url,
+                client_ip,
+            )
+            .await
+            .map_err(|e| SdkError::Generic(format!("Failed to create sell USDC URL: {e}")))?;
+        Ok(SellUsdcResponse { url })
+    }
+}
+
+fn unless_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
 }
 
 impl BridgingClient {
@@ -1435,7 +1512,7 @@ mod tests {
     use super::{
         BridgeAmountSide, BridgeRecipient, BridgeRoutePair, BridgeRoutePairSide, BridgeStatus,
         BridgingClient, CreateBridgeRequest, GetBridgeStatusRequest, LightningFunded,
-        LightningInvoice, LightningRefund, accepted_lightning_refund, amount_side,
+        LightningInvoice, LightningRefund, SellUsdcRequest, accepted_lightning_refund, amount_side,
         bridge_from_cash_app_response, check_lightning_address_accepts, check_refund_outlives,
         deposit_target, external_pair, is_listed, is_order_id, lightning_funded_bridge_response,
         requested_amount, resolve_amount, route_order, route_pays, route_supports_delivery_method,
@@ -1716,12 +1793,25 @@ mod tests {
             Arc::clone(&fiat),
             Arc::clone(&http),
         ));
+        let moonpay = Arc::new(breez_sdk_common::buy::moonpay::MoonpayProvider::new(
+            Arc::new(
+                breez_sdk_common::breez_server::BreezServer::new(
+                    breez_sdk_common::breez_server::PRODUCTION_BREEZSERVER_URL,
+                    None,
+                    "test",
+                    None,
+                )
+                .unwrap(),
+            ),
+            Arc::clone(&http),
+            String::new(),
+        ));
         let input_parser = Arc::new(crate::sdk::SdkInputParser::new(
             breez_sdk_common::dns::Resolver::with_proxy(None).unwrap(),
             http,
             None,
         ));
-        BridgingClient::new(None, quoter, fiat, input_parser)
+        BridgingClient::new(None, quoter, fiat, input_parser, moonpay)
     }
 
     #[test_all]
@@ -2636,6 +2726,61 @@ mod tests {
                 .await,
             "Lightning refund address",
         );
+    }
+
+    #[async_test_all]
+    async fn sell_usdc_rejects_bad_input_before_any_lookup() {
+        // The offline client fails the test on the IP address lookup.
+        let client = offline_client();
+        let request = |chain: &str| SellUsdcRequest {
+            chain: chain.to_string(),
+            redirect_url: "https://example.com/sold".to_string(),
+            amount: None,
+            refund_address: None,
+            fiat_currency: None,
+            client_ip: None,
+        };
+        let solana_address = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+        for (request, contains) in [
+            (request("optimism"), "doesn't sell USDC on optimism"),
+            (
+                SellUsdcRequest {
+                    redirect_url: "myapp://sold".to_string(),
+                    ..request("base")
+                },
+                "https redirect URL",
+            ),
+            (
+                SellUsdcRequest {
+                    amount: Some(0),
+                    ..request("base")
+                },
+                "non-zero amount",
+            ),
+            (
+                SellUsdcRequest {
+                    refund_address: Some(solana_address.to_string()),
+                    ..request("Base")
+                },
+                "not an address on Base",
+            ),
+            (
+                SellUsdcRequest {
+                    fiat_currency: Some("euro".to_string()),
+                    ..request("solana")
+                },
+                "not a currency code",
+            ),
+            (
+                SellUsdcRequest {
+                    client_ip: Some("localhost".to_string()),
+                    ..request("solana")
+                },
+                "not an IP address",
+            ),
+        ] {
+            assert_invalid_input(client.sell_usdc(request).await, contains);
+        }
     }
 
     #[test_all]
