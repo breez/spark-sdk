@@ -156,6 +156,7 @@ async def remove_event_listener(sdk: BreezSdk, listener_id: str):
 # ANCHOR_END: remove-event-listener
 
 
+# pylint: disable=broad-exception-caught
 # ANCHOR: spark-status
 async def getting_started_spark_status():
     try:
@@ -178,6 +179,7 @@ async def getting_started_spark_status():
 
 
 # ANCHOR_END: spark-status
+# pylint: enable=broad-exception-caught
 
 
 # ANCHOR: disconnect
