@@ -1,7 +1,7 @@
 # Plan
 
 Read the diff stat, the PR description, `CLAUDE.md` and `REVIEW.md`, then the files
-that carry the change. Produce four things and keep them for the passes and the report.
+that carry the change. Produce five things and keep them for the passes and the report.
 
 1. **Overview** (8 lines at most): what the change lets the app or user do, why,
    and 3 to 5 one-line bullets on how, naming the real components.
@@ -27,3 +27,6 @@ that carry the change. Produce four things and keep them for the passes and the 
      submit. Local failures there need one consistent policy.
    - **Refactor leftovers:** fields never set or read, derives nothing uses, tests of
      removed behaviour, helpers the refactor meant to merge.
+5. **Need.** When the change guards against a state or input, find what can produce it:
+   a caller, a stored value, a server, a user, an existing test or scenario. If nothing
+   can, the report asks about it in its "Is it needed?" line. It is never a finding.

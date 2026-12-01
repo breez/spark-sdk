@@ -86,5 +86,6 @@ reviewed: score it Required whatever the rubric says, and say why.
   says. The workflow posts one review: the summary, plus every line-tied finding as an
   inline comment. Do not post anything yourself, approve, request changes or push.
 
-Plain English everywhere: sentences of 20 words or fewer, the real function and
-file names, no em-dashes.
+Plain English everywhere: sentences of 20 words or fewer, no em-dashes. Findings follow
+"How to write a finding" in `references/report.md`, and the plain words of the summary
+name no functions either.

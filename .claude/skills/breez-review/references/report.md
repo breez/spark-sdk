@@ -26,12 +26,14 @@ Tools rarely judge those well.
 ## Format
 
 Write the report in this order. Keep it short: the overview is 120 words at most,
-each finding block 70 words at most, each one-line item 25 words at most.
+each finding block 90 words at most, each one-line item 25 words at most.
 
 ```
 ## Review: <PR title>
 
 **Human review (advisory): <Level> (<score>/5).** <One sentence on why.> Check: <the design or API choices and risk areas a human should look at>.
+
+**Is it needed?** <Only when the plan found the change is for a case nothing can produce: one sentence that asks, names the case and says where you looked.>
 
 **In plain words:** <1 to 2 sentences.>
 **How it works:** <3 to 5 one-line bullets.>
@@ -43,12 +45,13 @@ each finding block 70 words at most, each one-line item 25 words at most.
 
 | # | Severity | Finding | Where |
 |---|---|---|---|
-| 1 | Blocking | <one-line title> | `file:line` |
+| 1 | Blocking | <title> | `file:line` |
 
-### 1. <Severity>: <one-line title>
+### 1. <Severity>: <title>
 - **Where:** `file:line`
-- **Problem:** <at most 2 sentences.>
-- **Fix:** <at most 3 sentences, or a short code block headed by the file and lines.>
+- **Problem:** <plain words.>
+- **Cause:** <...>
+- **Fix (code|comment|docs):** <...>
 
 **More Should-fix:** one line each: the title, `file:line`, the fix.
 
@@ -62,6 +65,36 @@ each finding block 70 words at most, each one-line item 25 words at most.
   collapsed `<details><summary>N more nits</summary>...</details>` block.
 - With no findings, say so in one line after the counts.
 
+## How to write a finding
+
+The reader is a teammate who knows the SDK and has not opened this file. Write it the way
+you would explain it to them in person. The passes return short technical findings: the
+merge, which reads the code behind them, puts them in this form. A finding is 90 words at
+most, wherever it is written, and has four parts:
+
+1. **Title**, 12 words at most: what goes wrong, in everyday words.
+2. **Plain words**, 2 to 4 short sentences, 60 words at most: what the code is meant to do
+   for the app, what goes wrong instead, and an example of when. For a Nit, 1 or 2 sentences.
+3. **Cause**, one sentence of 25 words at most: the code that does it, by its real names. A
+   Nit that is about wording or style has no cause.
+4. **Fix**, 1 or 2 sentences or a short code block, saying whether it is in code, a
+   comment or docs.
+
+Names of functions, types, fields and files appear only in the cause and the fix. Every
+term is one that is in the code, the docs or the PR description. Describe anything else
+in words: "a payment the server has not confirmed yet", not "an orphan payment".
+
+> **Should-fix: A payment can look pending for days after it was paid**
+>
+> Opening the app should show which payments went through. One that completed while the
+> app was closed keeps showing as pending, so the user may pay again. For example: they
+> pay an invoice, close the app a second later, and the payment completes after that.
+>
+> **Cause:** `sync_payments` asks only for payments newer than the last sync.
+>
+> **Fix (code):** also ask for payments stored as `Pending`, and add a test that completes
+> one between two syncs.
+
 ## CI output
 
 In CI, write two files at the repo root instead of the format above.
@@ -70,7 +103,7 @@ In CI, write two files at the repo root instead of the format above.
 
 ```json
 [{"severity": "Should-fix", "title": "<one line>", "path": "crates/x/src/y.rs",
-  "line": 120, "start_line": 112, "body": "<problem, at most 2 sentences>\n\n**Fix:** <at most 3 sentences or a short code block>"}]
+  "line": 120, "start_line": 112, "body": "<plain words>\n\n**Cause:** <...>\n\n**Fix (code|comment|docs):** <...>"}]
 ```
 
 - `path` is repo-relative. `line` is a line in the PR head version of the file, the
@@ -83,7 +116,7 @@ In CI, write two files at the repo root instead of the format above.
 - Only a finding about the change as a whole, with no line or group of lines to point
   at, stays out of this file.
 
-`review.md`: the human review line, the overview, risk areas and diagram, the counts
+`review.md`: the human review line, the "Is it needed?" line when it applies, the overview, risk areas and diagram, the counts
 line, a table of every finding (severity, title, `file:line`), and under
 `### General findings` the findings that are not tied to lines, in full. No nit list:
 nits are inline like everything else.
