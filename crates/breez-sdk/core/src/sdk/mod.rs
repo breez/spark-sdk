@@ -483,6 +483,24 @@ pub struct GetSparkStatusRequest {
 pub async fn get_spark_status(
     request: GetSparkStatusRequest,
 ) -> Result<crate::SparkStatus, SdkError> {
+    let http_client = crate::ProxyConfig::http_client(request.proxy.as_ref(), None)?;
+
+    let response = http_client
+        .get("https://spark.money/api/v1/status".to_string(), None)
+        .await
+        .map_err(|e| SdkError::NetworkError(e.to_string()))?;
+
+    spark_status_from_response(&response)
+}
+
+/// Turns the Spark status API's response into a [`crate::SparkStatus`].
+///
+/// A non-2xx response is reported as a network error naming the HTTP status.
+/// Its body is an error payload, so parsing it would only surface a misleading
+/// parse failure.
+fn spark_status_from_response(
+    response: &platform_utils::HttpResponse,
+) -> Result<crate::SparkStatus, SdkError> {
     use chrono::DateTime;
 
     #[derive(serde::Deserialize)]
@@ -511,12 +529,12 @@ pub async fn get_spark_status(
         }
     }
 
-    let http_client = crate::ProxyConfig::http_client(request.proxy.as_ref(), None)?;
-
-    let response = http_client
-        .get("https://spark.money/api/v1/status".to_string(), None)
-        .await
-        .map_err(|e| SdkError::NetworkError(e.to_string()))?;
+    if !response.is_success() {
+        return Err(SdkError::NetworkError(format!(
+            "Spark status API returned HTTP {}",
+            response.status
+        )));
+    }
 
     let api_response: StatusApiResponse = response
         .json()
@@ -543,6 +561,42 @@ pub async fn get_spark_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status_response(status: u16, body: &str) -> platform_utils::HttpResponse {
+        platform_utils::HttpResponse {
+            status,
+            body: body.to_string(),
+            headers: std::collections::HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn spark_status_reports_the_worst_relevant_service() {
+        let response = status_response(
+            200,
+            r#"{"services":[
+                {"name":"Spark Operators","status":"operational"},
+                {"name":"SSP","status":"degraded"},
+                {"name":"Website","status":"major"}
+            ],"lastUpdated":"2026-12-01T07:00:00Z"}"#,
+        );
+
+        let status = spark_status_from_response(&response).unwrap();
+        assert_eq!(status.status, crate::ServiceStatus::Degraded);
+        assert_eq!(status.last_updated, 1_796_108_400);
+    }
+
+    #[test]
+    fn spark_status_http_error_names_the_status_code() {
+        let response = status_response(500, r#"{"message":"Error reading status data"}"#);
+
+        match spark_status_from_response(&response) {
+            Err(SdkError::NetworkError(msg)) => {
+                assert_eq!(msg, "Spark status API returned HTTP 500");
+            }
+            other => panic!("expected a network error, got {other:?}"),
+        }
+    }
 
     #[test]
     fn default_server_config_disables_background_tasks() {
