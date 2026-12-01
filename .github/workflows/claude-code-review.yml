@@ -153,10 +153,13 @@ jobs:
             This is a non-interactive run: it ends when you end your turn. Run every
             subagent in the foreground (never run_in_background) and wait for all the
             passes to return. Do not end your turn until review.md is written.
+          # dontAsk makes the list a limit: in the action's default mode a command that is
+          # not on it can still run. A ./ rule stops matching when Claude changes folder.
           claude_args: >-
             --model claude-opus-5-5
-            --allowedTools "Agent,Skill,Read,Grep,Glob,Edit(./review.md),Edit(./findings.json),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git merge-base:*),Bash(git rev-parse:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
-            --disallowedTools "Bash(git push:*)"
+            --permission-mode dontAsk
+            --allowedTools "Agent,Skill,Read,Grep,Glob,Edit(./review.md),Edit(./findings.json),Edit(/${{ github.workspace }}/review.md),Edit(/${{ github.workspace }}/findings.json),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git merge-base:*),Bash(git rev-parse:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
+            --disallowedTools "Bash(git push:*),Bash(*--output*),Bash(*--ext-diff*)"
 
       - name: Keep the transcript when no report came out
         if: always() && steps.review.outcome != 'skipped' && hashFiles('review.md') == ''
