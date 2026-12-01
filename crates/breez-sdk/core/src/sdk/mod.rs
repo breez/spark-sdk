@@ -527,6 +527,16 @@ fn parse_spark_status(response: &HttpResponse) -> Result<crate::SparkStatus, Sdk
         }
     }
 
+    fn severity(status: crate::ServiceStatus) -> u8 {
+        match status {
+            crate::ServiceStatus::Operational => 0,
+            crate::ServiceStatus::Unknown => 1,
+            crate::ServiceStatus::Degraded => 2,
+            crate::ServiceStatus::Partial => 3,
+            crate::ServiceStatus::Major => 4,
+        }
+    }
+
     if !response.is_success() {
         return Err(SdkError::NetworkError(format!(
             "Spark status request failed with HTTP status {}",
@@ -543,7 +553,7 @@ fn parse_spark_status(response: &HttpResponse) -> Result<crate::SparkStatus, Sdk
         .iter()
         .filter(|s| s.name == "Spark Operators" || s.name == "SSP")
         .map(|s| parse_service_status(&s.status))
-        .max()
+        .max_by_key(|status| severity(*status))
         .unwrap_or(crate::ServiceStatus::Unknown);
 
     let last_updated = DateTime::parse_from_rfc3339(&api_response.last_updated)
@@ -655,6 +665,50 @@ mod tests {
 
         assert_eq!(status.status, crate::ServiceStatus::Degraded);
         assert_eq!(status.last_updated, 1_781_742_917);
+    }
+
+    #[test]
+    fn spark_status_is_unknown_only_when_no_service_reports_a_problem() {
+        use crate::ServiceStatus;
+
+        let overall = |operators: &str, ssp: &str| {
+            let body = serde_json::json!({
+                "services": [
+                    {"name": "Spark Operators", "status": operators},
+                    {"name": "SSP", "status": ssp},
+                ],
+                "lastUpdated": "2026-06-18T00:35:17.229Z",
+            });
+            parse_spark_status(&status_response(200, &body.to_string()))
+                .unwrap()
+                .status
+        };
+
+        for (other, expected) in [
+            ("operational", ServiceStatus::Unknown),
+            ("degraded", ServiceStatus::Degraded),
+            ("partial", ServiceStatus::Partial),
+            ("major", ServiceStatus::Major),
+            ("maintenance", ServiceStatus::Unknown),
+        ] {
+            assert_eq!(overall(other, "maintenance"), expected, "{other} operators");
+            assert_eq!(overall("maintenance", other), expected, "{other} SSP");
+        }
+    }
+
+    #[test]
+    fn spark_status_is_unknown_when_neither_service_is_listed() {
+        let response = status_response(
+            200,
+            r#"{
+              "services": [{"name": "Website", "status": "operational"}],
+              "lastUpdated": "2026-06-18T00:35:17.229Z"
+            }"#,
+        );
+
+        let status = parse_spark_status(&response).unwrap();
+
+        assert_eq!(status.status, crate::ServiceStatus::Unknown);
     }
 
     /// Whether an impl block's body declares a public method taking `self`.
