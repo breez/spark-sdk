@@ -125,7 +125,7 @@ func removeEventListener(sdk: BreezSdk, listenerId: String) async {
 // ANCHOR_END: remove-event-listener
 
 // ANCHOR: spark-status
-func gettingStartedSparkStatus() async throws {
+func gettingStartedSparkStatus() async {
     do {
         let sparkStatus = try await getSparkStatus(request: GetSparkStatusRequest())
 
