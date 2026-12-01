@@ -2,6 +2,8 @@
 
 The Breez SDK lets users sell their balance for fiat through **MoonPay**. The wallet pays MoonPay in USDC on Solana, and MoonPay pays the user in fiat, for example to their bank account. Selling is only available on mainnet. It requires [USDC/USDT payments](./config.md#usdc-usdt) to be enabled with {{#name cross_chain_config}}.
 
+To let users sell USDC held in another wallet, see [Selling USDC for fiat](./bridging.md#selling-usdc-for-fiat).
+
 ## How it works
 
 1. Call {{#name sell_bitcoin}} with the amount to sell and a redirect URL, then open the returned URL in a browser.

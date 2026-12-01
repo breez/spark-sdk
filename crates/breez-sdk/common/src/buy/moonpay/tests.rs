@@ -101,8 +101,9 @@ async fn test_moonpay_sell_url() -> Result<(), Box<dyn std::error::Error>> {
 
     let url = create_moonpay_sell_url(
         CURRENCY_USDC_SOLANA,
-        "12.34",
-        &refund_address,
+        Some("12.34"),
+        Some(&refund_address),
+        Some("eur"),
         &redirect_url,
     )?;
 
@@ -121,8 +122,27 @@ async fn test_moonpay_sell_url() -> Result<(), Box<dyn std::error::Error>> {
         query_pairs.get("refundWalletAddress"),
         Some(&refund_address)
     );
+    assert_eq!(
+        query_pairs.get("quoteCurrencyCode").map(String::as_str),
+        Some("eur")
+    );
     assert_eq!(query_pairs.get("redirectURL"), Some(&redirect_url));
     assert!(!query_pairs.contains_key("walletAddress"));
+
+    // MoonPay asks the user for what is left out.
+    let url = create_moonpay_sell_url("usdc_base", None, None, None, &redirect_url)?;
+    let query_pairs = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+    assert_eq!(
+        query_pairs.get("baseCurrencyCode").map(String::as_str),
+        Some("usdc_base")
+    );
+    for key in [
+        "baseCurrencyAmount",
+        "refundWalletAddress",
+        "quoteCurrencyCode",
+    ] {
+        assert!(!query_pairs.contains_key(key), "{key} is set");
+    }
     Ok(())
 }
 
@@ -130,7 +150,7 @@ async fn test_moonpay_sell_url() -> Result<(), Box<dyn std::error::Error>> {
 #[async_test_all]
 async fn test_moonpay_signed_origins() -> Result<(), Box<dyn std::error::Error>> {
     let buy = create_moonpay_url(CURRENCY_BTC, "address", None, None)?;
-    let sell = create_moonpay_sell_url(CURRENCY_USDC_SOLANA, "1.00", "address", "https://x")?;
+    let sell = create_moonpay_sell_url(CURRENCY_USDC_SOLANA, None, None, None, "https://x")?;
     assert_eq!(buy.origin().ascii_serialization(), "https://buy.moonpay.io");
     assert_eq!(
         sell.origin().ascii_serialization(),

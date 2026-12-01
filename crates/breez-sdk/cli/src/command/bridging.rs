@@ -1,6 +1,7 @@
 use breez_sdk_spark::{
     BreezSdk, BridgeAmountSide, BridgeRoutePair, BridgeRoutePairSide, CreateBridgeRequest,
     CreateBridgeResponse, FeePolicy, GetBridgeRoutesRequest, GetBridgeStatusRequest,
+    SellUsdcRequest,
 };
 use clap::Subcommand;
 use rustyline::{Editor, history::DefaultHistory};
@@ -96,6 +97,31 @@ pub enum BridgingCommand {
         /// The status token `bridging create` returned
         #[arg(long)]
         status_token: Option<String>,
+    },
+    /// Build a `MoonPay` URL where the user sells USDC from their own wallet
+    /// for fiat
+    SellUsdc {
+        /// The chain the USDC is on: ethereum, arbitrum, base, polygon or
+        /// solana
+        chain: String,
+
+        /// HTTPS URL `MoonPay` opens with the deposit details once the sale
+        /// is created
+        #[arg(long)]
+        redirect_url: String,
+
+        /// USDC to sell in 6-decimal base units, so `1000000` = 1 USDC
+        #[arg(long)]
+        amount: Option<u128>,
+
+        /// The user's address on the chain, where `MoonPay` returns the USDC
+        /// if it can't complete the sale
+        #[arg(long)]
+        refund_address: Option<String>,
+
+        /// The currency to pay the user in, such as `eur`. Defaults to `usd`
+        #[arg(long)]
+        fiat_currency: Option<String>,
     },
 }
 
@@ -249,6 +275,31 @@ pub async fn handle_command(
                 })
                 .await?;
             print_value(&response)?;
+            Ok(true)
+        }
+        BridgingCommand::SellUsdc {
+            chain,
+            redirect_url,
+            amount,
+            refund_address,
+            fiat_currency,
+        } => {
+            let response = client
+                .sell_usdc(SellUsdcRequest {
+                    chain,
+                    redirect_url,
+                    amount,
+                    refund_address,
+                    fiat_currency,
+                    client_ip: None,
+                })
+                .await?;
+            println!("Open this URL in a browser to set up the sale:");
+            println!("{}", response.url);
+            println!(
+                "Then send the redirect's baseCurrencyAmount of USDC to its \
+                 depositWalletAddress."
+            );
             Ok(true)
         }
     }

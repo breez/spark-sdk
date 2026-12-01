@@ -6,11 +6,11 @@ use macros::{async_test_all, test_all};
 use super::{
     BridgeAmountSide, BridgeRecipient, BridgeRoutePair, BridgeRoutePairSide, BridgeStatus,
     BridgingClient, CreateBridgeRequest, GetBridgeStatusRequest, LightningFunded, LightningInvoice,
-    LightningRefund, accepted_lightning_refund, amount_side, bridge_from_cash_app_response,
-    check_lightning_address_accepts, check_refund_outlives, deposit_target, external_pair,
-    is_listed, is_order_id, lightning_funded_bridge_response, requested_amount, resolve_amount,
-    route_order, route_pays, route_supports_delivery_method, source_units,
-    validate_spark_recipient,
+    LightningRefund, SellUsdcRequest, accepted_lightning_refund, amount_side,
+    bridge_from_cash_app_response, check_lightning_address_accepts, check_refund_outlives,
+    deposit_target, external_pair, is_listed, is_order_id, lightning_funded_bridge_response,
+    requested_amount, resolve_amount, route_order, route_pays, route_supports_delivery_method,
+    source_units, validate_spark_recipient,
 };
 use crate::cross_chain::{CrossChainProviderContext, CrossChainSendPrepared};
 use crate::{
@@ -291,12 +291,25 @@ fn client_with_fiat(
         Arc::clone(&fiat),
         Arc::clone(&http),
     ));
+    let moonpay = Arc::new(breez_sdk_common::buy::moonpay::MoonpayProvider::new(
+        Arc::new(
+            breez_sdk_common::breez_server::BreezServer::new(
+                breez_sdk_common::breez_server::PRODUCTION_BREEZSERVER_URL,
+                None,
+                "test",
+                None,
+            )
+            .unwrap(),
+        ),
+        Arc::clone(&http),
+        String::new(),
+    ));
     let input_parser = Arc::new(crate::sdk::SdkInputParser::new(
         breez_sdk_common::dns::Resolver::with_proxy(None).unwrap(),
         http,
         None,
     ));
-    BridgingClient::new(None, quoter, fiat, input_parser)
+    BridgingClient::new(None, quoter, fiat, input_parser, moonpay)
 }
 
 #[test_all]
@@ -1565,6 +1578,61 @@ async fn a_lightning_bridge_rejects_a_refund_address_it_cannot_refund() {
             .await,
         "Lightning refund address",
     );
+}
+
+#[async_test_all]
+async fn sell_usdc_rejects_bad_input_before_any_lookup() {
+    // The offline client fails the test on the IP address lookup.
+    let client = offline_client();
+    let request = |chain: &str| SellUsdcRequest {
+        chain: chain.to_string(),
+        redirect_url: "https://example.com/sold".to_string(),
+        amount: None,
+        refund_address: None,
+        fiat_currency: None,
+        client_ip: None,
+    };
+    let solana_address = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    for (request, contains) in [
+        (request("optimism"), "doesn't sell USDC on optimism"),
+        (
+            SellUsdcRequest {
+                redirect_url: "myapp://sold".to_string(),
+                ..request("base")
+            },
+            "https redirect URL",
+        ),
+        (
+            SellUsdcRequest {
+                amount: Some(0),
+                ..request("base")
+            },
+            "non-zero amount",
+        ),
+        (
+            SellUsdcRequest {
+                refund_address: Some(solana_address.to_string()),
+                ..request("Base")
+            },
+            "not an address on Base",
+        ),
+        (
+            SellUsdcRequest {
+                fiat_currency: Some("euro".to_string()),
+                ..request("solana")
+            },
+            "not a currency code",
+        ),
+        (
+            SellUsdcRequest {
+                client_ip: Some("localhost".to_string()),
+                ..request("solana")
+            },
+            "not an IP address",
+        ),
+    ] {
+        assert_invalid_input(client.sell_usdc(request).await, contains);
+    }
 }
 
 #[test_all]

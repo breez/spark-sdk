@@ -468,6 +468,7 @@ impl BreezSdk {
             Arc::clone(quoter),
             Arc::clone(self.cross_chain_context.fiat_service()),
             Arc::clone(&self.input_parser),
+            Arc::clone(&self.buy_bitcoin_provider),
         )))
     }
 }

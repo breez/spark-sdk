@@ -151,6 +151,36 @@ Once the payment arrives, the response also carries {{#name order_id}}, the prov
 
 Store the response once the bridge reaches a final status: {{#enum BridgeStatus::Completed}}, {{#enum BridgeStatus::Refunded}}, {{#enum BridgeStatus::Failed}} or {{#enum BridgeStatus::Expired}}. If a completed bridge paid over Lightning has {{#name delivery_payment_hash}} unset, look it up again later. If it's still unset after a few tries, the hash isn't available for that bridge.
 
+## Selling USDC for fiat
+
+{{#name sell_usdc}} lets a user sell USDC from their own wallet for fiat through **MoonPay**. It creates no bridge. It returns a MoonPay URL, and MoonPay pays the user, for example to their bank account.
+
+1. Call {{#name sell_usdc}} with the {{#name chain}} the user's USDC is on and a {{#name redirect_url}}, then open the returned URL in a browser.
+2. In MoonPay, the user verifies their identity, chooses how to be paid and confirms the sale.
+3. MoonPay opens the redirect URL with `baseCurrencyAmount`, the USDC to send, and `depositWalletAddress`, where to send it, added as query parameters.
+4. The user's wallet sends that USDC to the deposit address, on the same chain.
+
+{{#tabs bridging:sell-usdc}}
+
+| Field | Meaning |
+| ----- | ------- |
+| {{#name chain}} | The chain the USDC is on: `ethereum`, `arbitrum`, `base`, `polygon` or `solana`. |
+| {{#name redirect_url}} | An HTTPS URL, universal link or app link. MoonPay doesn't open custom schemes such as `myapp://`. |
+| {{#name amount}} | The USDC to sell, at 6 decimals, so `1_000_000` is 1 USDC. It prefills the sale, and the user can change it. Unset, the user enters it in MoonPay. |
+| {{#name refund_address}} | The user's address on the chain, where MoonPay returns the USDC if it can't complete the sale. Unset, MoonPay asks the user for one. |
+| {{#name fiat_currency}} | The currency to pay the user in, such as `eur`. Unset, it is `usd`. |
+| {{#name client_ip}} | The user's public IP address. See the note below. |
+
+MoonPay enforces its own minimum and maximum, which the user sees in the checkout.
+
+<div class="warning">
+<h4>Developer note</h4>
+
+- The URL is tied to the user's IP address, and MoonPay doesn't open it from another one. On a server, set {{#name client_ip}} to the address your server sees for the user. Unset, the SDK uses the address of the device it runs on, which suits an app.
+- Send the deposit from the user's own wallet, once, for the amount MoonPay asks for. MoonPay returns a deposit it can't accept, for example one with the wrong amount, to the address it came from.
+- The deposit must reach MoonPay within 48 hours, or MoonPay cancels the sale.
+</div>
+
 ## Limitations
 
 - **Mainnet only.** The cross-chain provider operates against live networks.
