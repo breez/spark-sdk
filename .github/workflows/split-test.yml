@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     concurrency:
-      group: claude-review-${{ github.event.pull_request.number || github.event.issue.number || github.event.pull_request.number }}
+      group: split-test-${{ github.event.pull_request.number || github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -275,7 +275,7 @@ jobs:
           cat review.md >> "$GITHUB_STEP_SUMMARY"
           ARGS="--base $BASE --pr $PR --repo $GITHUB_REPOSITORY --head $HEAD --existing $RUNNER_TEMP/rules/existing.json"
           ARGS="$ARGS --version=$VERSION --usage $RUNNER_TEMP/report/usage.json"
-          if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.post }}" = "true" ]; then
+          if false; then
             python3 -I "$RUNNER_TEMP/rules/post_review.py" $ARGS
           else
             python3 -I "$RUNNER_TEMP/rules/post_review.py" $ARGS --dry-run > review-payload.json
