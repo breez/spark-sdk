@@ -71,7 +71,7 @@ jobs:
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
-          flutter-version: 3.47.4
+          flutter-version: 3.50.1
 
       - name: Fetch Flutter iOS artifacts
         run: flutter precache --ios
@@ -488,7 +488,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        flutter: ['3.47.4']
+        flutter: ['3.50.1']
         include:
           # The oldest Flutter that packages/flutter/pubspec.yaml allows.
           - os: ubuntu-latest

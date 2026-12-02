@@ -173,7 +173,7 @@ jobs:
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
-          flutter-version: 3.47.4
+          flutter-version: 3.50.1
 
       - name: Set up build environment
         if: (matrix.lang == 'swift' || matrix.lang == 'golang' || matrix.lang == 'csharp' || matrix.lang == 'kotlin-multiplatform') && inputs.approve-run == ''

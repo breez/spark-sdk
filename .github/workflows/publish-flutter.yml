@@ -38,7 +38,7 @@ on:
 # workflow. The callback relay library is generated with the Dart bindings, so
 # it is built here.
 env:
-  FLUTTER_VERSION: '3.47.4'
+  FLUTTER_VERSION: '3.50.1'
   FLUTTER_PACKAGE_REPO: 'breez/breez-sdk-spark-flutter'
 
 jobs:
