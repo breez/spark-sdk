@@ -72,6 +72,8 @@ Each entry in {{#name CrossChainRoutePair.accepted_assets}} carries an optional 
 
 Bounds are per asset rather than per route, because the same external endpoint can carry a dust floor when moved as sats and none when moved as a token. Either denomination can be absent, and a provider may publish none at all, so treat a missing bound as "no published limit" rather than as zero.
 
+On a send of BTC to USDC or USDT, {{#name min_usd_cents}} and {{#name max_usd_cents}} bound the amount delivered. With {{#enum FeePolicy::FeesExcluded}}, the minimum is the smallest amount the recipient can receive. With {{#enum FeePolicy::FeesIncluded}}, the payment must also cover the route's fees, which on some routes are a dollar or more.
+
 Validate the amount against the bounds before preparing the payment. A route can enforce a tighter bound than it publishes, so an amount inside the published band can still be rejected at prepare.
 
 A rejected amount surfaces as {{#enum SdkError::CrossChainAmountOutOfRange}}, carrying {{#name too_small}} for the direction and the published bound in whichever denominations the provider publishes.
@@ -94,7 +96,7 @@ Values outside 10 to 500 are rejected at both config validation and per-request 
 
 ## Target overpay
 
-On {{#enum CrossChainFeeMode::FeesExcluded}} sends and receives the SDK pads the user's target amount by {{#name target_overpay_bps}} so the realized delivery lands at or above target despite provider slippage.
+On sends with {{#enum FeePolicy::FeesExcluded}} and receives with {{#enum CrossChainFeeMode::FeesExcluded}}, the SDK pads the user's target amount by {{#name target_overpay_bps}} so the realized delivery lands at or above target despite provider slippage.
 
 Resolution at prepare/receive time:
 
@@ -102,7 +104,7 @@ Resolution at prepare/receive time:
 2. Otherwise, the SDK falls back to {{#name default_target_overpay_bps}} on {{#name CrossChainConfig}}.
 3. Otherwise, the built-in default of 15 bps is used.
 
-Values outside 0 to 500 are rejected at both config validation and per-request validation. {{#enum CrossChainFeeMode::FeesIncluded}} requests ignore this field.
+Values outside 0 to 500 are rejected at both config validation and per-request validation. Sends with {{#enum FeePolicy::FeesIncluded}} and receives with {{#enum CrossChainFeeMode::FeesIncluded}} ignore this field.
 
 ## Partner fees
 
@@ -207,7 +209,7 @@ Either way nothing arrives over Spark, so the SDK records a receive {{#name Paym
 
 | Chain family | Asset | Chains |
 | ------------ | ----- | ------ |
-| EVM    | USDC | Arbitrum One, Avalanche, Base, BSC, Codex, Ethereum, HyperEVM, Ink, Linea, Monad, Optimism, Plume, Polygon PoS, Sei, Sonic, Tempo, Unichain, World Chain, XDC |
+| EVM    | USDC | Arbitrum One, Avalanche, Base, BSC, Codex, Ethereum, HyperCore (send only), HyperEVM, Ink, Linea, Monad, Optimism, Plume, Polygon PoS, Sei, Sonic, Tempo, Unichain, World Chain, XDC |
 | EVM    | USDT | Arbitrum One, Berachain, BSC, Conflux eSpace, Corn, Ethereum, Flare, Hedera, HyperEVM, Ink, Mantle, MegaETH, Monad, Morph, Optimism, Plasma, Polygon PoS, Rootstock, Sei, Stable, Tempo, Unichain, XLayer |
 | Solana | USDC | |
 | Solana | USDT | |

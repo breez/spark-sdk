@@ -224,7 +224,9 @@ pub enum ConversionInfo {
         recipient_address: String,
         /// Amount paid in, in `asset` base units. On a send it is the Spark
         /// amount expressed in `asset` via the rate the SDK used at prepare
-        /// time. On a receive it is the deposit the sender made on `chain`.
+        /// time, or `estimated_out` when `asset` isn't a USD stablecoin, which
+        /// the SDK has no rate for. On a receive it is the deposit the sender
+        /// made on `chain`.
         #[serde(default, with = "serde_option_u128_as_string")]
         asset_amount_in: Option<u128>,
         /// Estimated amount delivered to the receiving end, frozen at prepare
@@ -250,6 +252,9 @@ pub enum ConversionInfo {
         status: ConversionStatus,
         /// Best-available total fee, in `asset` base units.
         /// Prepare-time estimate while pending, realized fee when Completed.
+        /// On a send of an `asset` that isn't a USD stablecoin, it is zero while
+        /// pending and, once Completed, only the amount delivered short of
+        /// `estimated_out`. The provider's fee is in `service_fee_amount`.
         #[serde(default, with = "serde_option_u128_as_string")]
         fee_amount: Option<u128>,
         /// Orchestra service fee, including the partner fee when one is set.

@@ -2278,7 +2278,9 @@ pub enum SendPaymentMethod {
         /// when the source token and destination asset form a USD-stable pair.
         amount_in: u128,
         /// `amount_in` expressed in the cross-chain (destination) asset's
-        /// base units, via the same rate the SDK used at prepare time.
+        /// base units, via the same rate the SDK used at prepare time. When
+        /// that asset isn't a USD stablecoin the SDK has no rate for it, and
+        /// this equals `estimated_out`.
         asset_amount_in: u128,
         /// Estimated recipient amount in cross-chain asset base units.
         estimated_out: u128,
@@ -2286,7 +2288,8 @@ pub enum SendPaymentMethod {
         /// Covers provider spread + bridge/gas + DEX slippage. On the
         /// token-conversion path it also rolls in the LN routing budget; on
         /// the direct path that budget lives separately in
-        /// `source_transfer_fee_sats`.
+        /// `source_transfer_fee_sats`. Zero when the cross-chain asset isn't
+        /// a USD stablecoin.
         fee_amount: u128,
         /// Provider service fee, including the partner fee when one is set, in
         /// `service_fee_asset` base units.
