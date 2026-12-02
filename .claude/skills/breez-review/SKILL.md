@@ -20,6 +20,9 @@ Work out the change first:
 - **CI** (`pr=<number> base=<sha> mode=quick|full`, optionally `since=<sha>`): the workflow
   has checked out the PR head. The change is `git diff <base>...HEAD`. Read the title and
   description with `gh pr view <number> --json title,body`. Post the report (see Output).
+- **PR given locally** (a PR number or URL): `git fetch origin pull/<number>/head`, then
+  `git worktree add --detach <scratch>/pr FETCH_HEAD`. Review it as in CI, report as a
+  local run, and remove the worktree at the end.
 - **Mode:** `quick` unless `mode=full` is given, locally too.
 - **Re-review** (`since=<sha>`, the head of the last review): review only what changed
   since then, `git diff <since> HEAD -- $(git diff --name-only <base>...HEAD)`. The
@@ -57,10 +60,17 @@ the intent catch code that does something else.
 4. **Merge.** Merge findings with the same root cause into one, keeping the clearest
    wording and the best fix. Read the code behind every Blocking and Should-fix
    finding and drop what does not hold. Do not run a separate verifier per finding.
-   In CI, only now read `existing-comments.json` when it is there, and do not give it to
-   the passes. Mark a finding as a duplicate only when an existing comment on the same
+   When the change is a PR, only now read `existing-comments.json`, and do not give it to
+   the passes. CI writes it. Locally, write it with main's copy of the script, never the
+   PR's: `git show origin/main:.github/scripts/review_threads.py > <scratch>/rt.py`, then
+   `python3 -I <scratch>/rt.py existing --repo breez/spark-sdk --pr <number> --out <scratch>/existing-comments.json`.
+   Mark a finding as a duplicate only when an existing comment on the same
    file names the same problem with the same cause, so that fixing one settles the other.
    The same area, the same theme or a nearby line is not enough. When in doubt it is new.
+   Read each comment's `replies` and `author_votes` too. When the PR author rejected a
+   comment, with a reply or a `-1`, a finding with the same cause is a duplicate even
+   with another fix. It is new only when it shows a concrete case the reply does not
+   cover, and then it names that case in one sentence. When unsure, it is a duplicate.
 5. **Rank.**
    - **Blocking:** can lose or strand funds, corrupt or strand state, or break an
      integrator's build or behaviour.
@@ -81,7 +91,9 @@ reviewed: score it Required whatever the rubric says, and say why.
 
 ## Output
 
-- Local or base given: the report goes in the reply. Post nothing.
+- Local or base given: the report goes in the reply. Post nothing. Leave duplicates out
+  of the counts and the table, and list them in one line each under "Already on the PR",
+  with the comment's link and the reply's answer when there is one.
 - CI: write `review.md` and `findings.json` as `references/report.md` "CI output"
   says. The workflow posts one review: the summary, plus every line-tied finding as an
   inline comment. Do not post anything yourself, approve, request changes or push.
