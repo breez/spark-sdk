@@ -261,6 +261,11 @@ The **Sync CLI Languages** workflow (`sync-cli.yml`) automatically propagates Ru
 
 The **Rust CLI** (`crates/breez-sdk/cli/`) can be modified freely as it is the source of truth that the sync workflow reads from.
 
+## Planning and Implementing
+
+To plan a change, use the `breez-plan` skill and ask for the issue if there is none. To
+implement a plan, use `breez-implement` with the plan's PR.
+
 ## Workspace Configuration
 
 - Rust edition 2024
