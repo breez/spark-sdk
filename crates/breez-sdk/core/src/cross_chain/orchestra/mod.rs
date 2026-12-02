@@ -3536,8 +3536,6 @@ impl CrossChainService for OrchestraService {
             spark_tx_hash.clone()
         });
 
-        self.trigger_monitor();
-
         match &submit_res {
             Ok(r) => debug!("Orchestra: submit accepted, response: {r:?}"),
             Err(e) => warn!(
@@ -3600,6 +3598,9 @@ impl CrossChainService for OrchestraService {
                 payment.id
             );
         }
+        // The monitor finds sends by their payment row, so it is woken once
+        // the row is written.
+        self.trigger_monitor();
 
         Ok(payment)
     }
