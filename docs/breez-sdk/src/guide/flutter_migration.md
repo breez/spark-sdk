@@ -63,6 +63,7 @@ final status = switch (conversionInfo) {
 
 - **Constructors are not `const`.** Remove `const` in front of SDK types, such as `const GetInfoRequest(...)`.
 - **Optional arguments.** Fields of request types that can be null stay optional. Function and method arguments that can be null are required: pass `null` explicitly, for example `initLogging(logDir: null, appLogger: logger, logFilter: null)`. Variants with several fields also take their nullable fields as required arguments.
+- **`Config.copyWith` and `null`.** Passing `null` for a field that can be null now clears it instead of keeping its current value: leave the argument out to keep it. For example, `copyWith(apiKey: key, lnurlDomain: maybeDomain)` with a null `maybeDomain` drops the default lnurl domain. These arguments are typed `Object?`, so a value of the wrong type fails at run time instead of at compile time.
 - **`SdkBuilder`.** Its `with...` methods are asynchronous and change the builder in place: `await builder.withDefaultStorage(storageDir: dir)`, then `await builder.build()`. They return nothing, so `builder = builder.withX(...)` no longer compiles. `withChainService` takes `chainService:` instead of `handle:`.
 
 ## Events and logs
