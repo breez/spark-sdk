@@ -134,6 +134,7 @@ jobs:
             --model claude-opus-5-5
             --allowedTools "${{ steps.mode.outputs.mode == 'fix' && env.FIX_TOOLS || env.VERIFY_TOOLS }}"
         env:
+          CLAUDE_CODE_EFFORT_LEVEL: xhigh
           FIX_TOOLS: Agent,Read,Grep,Glob,Edit,Write,Bash(cargo check:*),Bash(cargo test:*),Bash(cargo clippy:*),Bash(cargo fmt:*),Bash(make fmt-check),Bash(make cargo-clippy-check),Bash(make cargo-test),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout --:*)
           VERIFY_TOOLS: Agent,Read,Grep,Glob,Write,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*)
 
