@@ -156,6 +156,7 @@ async def remove_event_listener(sdk: BreezSdk, listener_id: str):
 # ANCHOR_END: remove-event-listener
 
 
+# pylint: disable=broad-exception-caught
 # ANCHOR: spark-status
 async def getting_started_spark_status():
     try:
@@ -174,11 +175,11 @@ async def getting_started_spark_status():
 
         logging.debug(f"Last updated: {spark_status.last_updated}")
     except Exception as error:
-        logging.error(error)
-        raise
+        logging.debug(f"Could not check the Spark status: {error}")
 
 
 # ANCHOR_END: spark-status
+# pylint: enable=broad-exception-caught
 
 
 # ANCHOR: disconnect

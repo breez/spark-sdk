@@ -176,7 +176,7 @@ class GettingStarted {
 
             // Log.v("Breez", "Last updated: ${sparkStatus.lastUpdated}")
         } catch (e: Exception) {
-            // handle error
+            // Log.v("Breez", "Could not check the Spark status: ${e.message}")
         }
     }
     // ANCHOR_END: spark-status
