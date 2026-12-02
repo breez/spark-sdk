@@ -112,6 +112,21 @@ final passkey = PasskeyClient(prfProvider: MyPrfProvider(), breezApiKey: '<breez
 
 `PasskeyClient.fromCallbacks` is gone: implement `PrfProvider` instead, with all four of its methods, including the new `checkDomainAssociation`. Passkey failures are typed: catch `PrfPasskeyException` and check its `v0`, for example `e.v0 is UserCancelledPrfProviderException`.
 
+`PasskeyPrfException` and the `DomainAssociation...` classes are replaced by generated variants. A custom `PrfProvider` throws the `...PrfProviderException` variants and returns the new `DomainAssociation` variants:
+
+| Before | After |
+|---|---|
+| `PasskeyPrfException` with `code: 'userCancelled'` | `UserCancelledPrfProviderException` |
+| `code: 'userTimedOut'` | `UserTimedOutPrfProviderException` |
+| `code: 'prfNotSupported'` | `PrfNotSupportedPrfProviderException` |
+| `code: 'noCredential'` | `CredentialNotFoundPrfProviderException` |
+| `code: 'configuration'` | `ConfigurationPrfProviderException` |
+| `code: 'credentialAlreadyExists'` | `CredentialAlreadyExistsPrfProviderException` |
+| `code: 'unknown'` | `GenericPrfProviderException` |
+| `DomainAssociationAssociated` | `AssociatedDomainAssociation` |
+| `DomainAssociationNotAssociated` | `NotAssociatedDomainAssociation` |
+| `DomainAssociationSkipped` | `SkippedDomainAssociation` |
+
 ## Interfaces you can implement
 
 Flutter apps can now implement the SDK's interfaces in Dart, as the other bindings do: `EventListener`, `Logger`, `PrfProvider`, `CpfpSigner`, `BitcoinChainService`, `Storage`, `SessionStore`, `RestClient`, `FiatService`, `PaymentObserver` and the external signer interfaces. This replaces these Flutter-only calls:
