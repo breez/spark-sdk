@@ -720,6 +720,12 @@ pub struct LeafPedigree {
     pub ancestors: Vec<TreeNode>,
 }
 
+/// Whether `incoming` is a different copy of the leaf `stored` holds, which is
+/// the case when either transaction changed.
+pub fn copies_differ(stored: &TreeNode, incoming: &TreeNode) -> bool {
+    stored.node_tx != incoming.node_tx || stored.refund_tx != incoming.refund_tx
+}
+
 /// A low-level storage interface for managing tree nodes and leaf reservations.
 ///
 /// `TreeStore` provides the fundamental storage operations for tree nodes, including
@@ -739,6 +745,15 @@ pub trait TreeStore: Send + Sync {
     /// `value` and the verifying key. Chains are written by
     /// [`Self::store_ancestors`].
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError>;
+
+    /// Adds leaves that just arrived in a transfer or deposit. A leaf that sits in
+    /// a reservation and whose copy changed leaves that reservation and joins the
+    /// pool, because the changed copy is a new holding that the reservation's
+    /// finalization must not delete. Any other leaf is added as by
+    /// [`Self::add_leaves`].
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        self.add_leaves(leaves).await
+    }
 
     /// Stores the ancestors of `pedigrees`, leaving the leaf pool untouched.
     ///

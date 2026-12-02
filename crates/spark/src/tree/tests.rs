@@ -3173,3 +3173,191 @@ pub async fn test_set_leaves_replaces_fully(store: &dyn TreeStore) {
     assert!(!available.iter().any(|l| l.id.to_string() == "node1"));
     assert!(!available.iter().any(|l| l.id.to_string() == "node2"));
 }
+
+/// The same leaf with a refund tx that differs from `leaf.refund_tx`.
+pub fn returned_copy(leaf: &TreeNode) -> TreeNode {
+    let mut returned = leaf.clone();
+    let mut refund_tx = leaf.node_tx.clone();
+    refund_tx.input[0].sequence = bitcoin::Sequence::from_consensus(1_900);
+    returned.refund_tx = Some(refund_tx);
+    returned
+}
+
+fn sorted_ids(leaves: &[TreeNode]) -> Vec<String> {
+    let mut ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+    ids.sort();
+    ids
+}
+
+pub async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+    store: &dyn TreeStore,
+) {
+    let l = create_test_tree_node("l", 4);
+    let x = create_test_tree_node("x", 4);
+    store.add_leaves(&[l.clone(), x]).await.unwrap();
+    let reservation = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4, 4])),
+        true,
+        ReservationPurpose::Swap,
+    )
+    .await
+    .unwrap();
+
+    let one = create_test_tree_node("one", 1);
+    store
+        .add_received_leaves(&[returned_copy(&l), one])
+        .await
+        .unwrap();
+
+    let leaves = get_all(store).await;
+    assert_eq!(sorted_ids(&leaves.available), vec!["l", "one"]);
+    assert_eq!(sorted_ids(&leaves.reserved_for_swap), vec!["x"]);
+    assert_eq!(store.get_available_balance().await.unwrap(), 9);
+
+    store
+        .finalize_reservation(&reservation.id, Some(&[create_test_tree_node("m", 8)]))
+        .await
+        .unwrap();
+
+    let leaves = get_all(store).await;
+    assert_eq!(sorted_ids(&leaves.available), vec!["l", "m", "one"]);
+    assert!(leaves.reserved_for_swap.is_empty());
+    assert_eq!(store.get_available_balance().await.unwrap(), 13);
+}
+
+pub async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation(
+    store: &dyn TreeStore,
+) {
+    let l = create_test_tree_node("l", 4);
+    store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
+    let reservation = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4])),
+        true,
+        ReservationPurpose::Payment,
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.get_available_balance().await.unwrap(), 0);
+
+    store
+        .add_received_leaves(&[returned_copy(&l)])
+        .await
+        .unwrap();
+
+    assert_eq!(store.get_available_balance().await.unwrap(), 4);
+    assert_eq!(sorted_ids(&get_available(store).await), vec!["l"]);
+
+    store
+        .finalize_reservation(&reservation.id, None)
+        .await
+        .unwrap();
+    assert_eq!(store.get_available_balance().await.unwrap(), 4);
+}
+
+pub async fn test_add_received_leaves_keeps_reservation_of_identical_copy(store: &dyn TreeStore) {
+    let l = create_test_tree_node("l", 4);
+    store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
+    let reservation = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4])),
+        true,
+        ReservationPurpose::Swap,
+    )
+    .await
+    .unwrap();
+
+    store
+        .add_received_leaves(std::slice::from_ref(&l))
+        .await
+        .unwrap();
+
+    let leaves = get_all(store).await;
+    assert!(leaves.available.is_empty());
+    assert_eq!(leaves.reserved_for_swap, vec![l]);
+
+    store
+        .finalize_reservation(&reservation.id, None)
+        .await
+        .unwrap();
+    assert!(get_available(store).await.is_empty());
+    assert_eq!(store.get_available_balance().await.unwrap(), 0);
+}
+
+pub async fn test_add_received_leaves_clears_spent_marker(store: &dyn TreeStore) {
+    let l = create_test_tree_node("l", 4);
+    store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
+    let reservation = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4])),
+        true,
+        ReservationPurpose::Payment,
+    )
+    .await
+    .unwrap();
+    store
+        .finalize_reservation(&reservation.id, None)
+        .await
+        .unwrap();
+
+    store
+        .add_received_leaves(&[returned_copy(&l)])
+        .await
+        .unwrap();
+
+    assert_eq!(sorted_ids(&get_available(store).await), vec!["l"]);
+    assert_eq!(store.get_available_balance().await.unwrap(), 4);
+}
+
+pub async fn test_add_received_leaves_handles_a_mixed_batch(store: &dyn TreeStore) {
+    let a = create_test_tree_node("a", 4);
+    let b = create_test_tree_node("b", 4);
+    store.add_leaves(&[a.clone(), b.clone()]).await.unwrap();
+    let reservation = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4, 4])),
+        true,
+        ReservationPurpose::Swap,
+    )
+    .await
+    .unwrap();
+
+    store
+        .add_received_leaves(&[returned_copy(&a), b.clone(), create_test_tree_node("c", 2)])
+        .await
+        .unwrap();
+
+    let leaves = get_all(store).await;
+    assert_eq!(sorted_ids(&leaves.available), vec!["a", "c"]);
+    assert_eq!(sorted_ids(&leaves.reserved_for_swap), vec!["b"]);
+
+    store
+        .cancel_reservation(&reservation.id, std::slice::from_ref(&b))
+        .await
+        .unwrap();
+
+    let leaves = get_all(store).await;
+    assert_eq!(sorted_ids(&leaves.available), vec!["a", "b", "c"]);
+    assert!(leaves.reserved_for_swap.is_empty());
+    assert!(leaves.reserved_for_payment.is_empty());
+}
+
+pub async fn test_add_leaves_keeps_reservation_of_changed_copy(store: &dyn TreeStore) {
+    let l = create_test_tree_node("l", 4);
+    store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
+    reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4])),
+        true,
+        ReservationPurpose::Payment,
+    )
+    .await
+    .unwrap();
+
+    store.add_leaves(&[returned_copy(&l)]).await.unwrap();
+
+    let leaves = get_all(store).await;
+    assert!(leaves.available.is_empty());
+    assert_eq!(leaves.reserved_for_payment, vec![returned_copy(&l)]);
+}

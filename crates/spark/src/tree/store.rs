@@ -11,7 +11,8 @@ use uuid::Uuid;
 use crate::tree::{
     LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
     ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
-    TreeServiceError, TreeStore, assemble_exit_chains, chain_backs_exit, select_helper,
+    TreeServiceError, TreeStore, assemble_exit_chains, chain_backs_exit, copies_differ,
+    select_helper,
 };
 
 /// Default maximum number of concurrent reservations allowed.
@@ -115,6 +116,10 @@ impl LeavesState {
 /// Commands sent to the store processor.
 enum StoreCommand {
     AddLeaves {
+        leaves: Vec<TreeNode>,
+        response_tx: oneshot::Sender<Result<(), TreeServiceError>>,
+    },
+    AddReceivedLeaves {
         leaves: Vec<TreeNode>,
         response_tx: oneshot::Sender<Result<(), TreeServiceError>>,
     },
@@ -263,6 +268,13 @@ impl InMemoryTreeStore {
                     response_tx,
                 } => {
                     let result = Self::process_add_leaves(&mut state, &leaves);
+                    let _ = response_tx.send(result);
+                }
+                StoreCommand::AddReceivedLeaves {
+                    leaves,
+                    response_tx,
+                } => {
+                    let result = Self::process_add_received_leaves(&mut state, &leaves);
                     let _ = response_tx.send(result);
                 }
                 StoreCommand::StoreAncestors {
@@ -425,6 +437,36 @@ impl InMemoryTreeStore {
             state
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
+        }
+        Ok(())
+    }
+
+    fn process_add_received_leaves(
+        state: &mut LeavesState,
+        leaves: &[TreeNode],
+    ) -> Result<(), TreeServiceError> {
+        let now = SystemTime::now();
+        for leaf in leaves {
+            let mut detached = false;
+            for entry in state.leaves_reservations.values_mut() {
+                if let Some(pos) = entry
+                    .leaves
+                    .iter()
+                    .position(|s| s.node.id == leaf.id && copies_differ(&s.node, leaf))
+                {
+                    entry.leaves.remove(pos);
+                    detached = true;
+                    break;
+                }
+            }
+            if detached {
+                state.spent_leaf_ids.remove(&leaf.id);
+                state
+                    .leaves
+                    .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
+            } else {
+                Self::process_add_leaves(state, std::slice::from_ref(leaf))?;
+            }
         }
         Ok(())
     }
@@ -1069,6 +1111,15 @@ impl TreeStore for InMemoryTreeStore {
         .await
     }
 
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        let leaves = leaves.to_vec();
+        self.send_command(|tx| StoreCommand::AddReceivedLeaves {
+            leaves,
+            response_tx: tx,
+        })
+        .await
+    }
+
     async fn store_ancestors(&self, pedigrees: &[LeafPedigree]) -> Result<(), TreeServiceError> {
         let pedigrees = pedigrees.to_vec();
         self.send_command(|tx| StoreCommand::StoreAncestors {
@@ -1636,6 +1687,47 @@ mod tests {
     #[async_test_all]
     async fn test_add_leaves_clears_spent_status() {
         shared_tests::test_add_leaves_clears_spent_status(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation() {
+        shared_tests::test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation() {
+        shared_tests::test_add_received_leaves_counts_returned_copy_under_payment_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_keeps_reservation_of_identical_copy() {
+        shared_tests::test_add_received_leaves_keeps_reservation_of_identical_copy(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_clears_spent_marker() {
+        shared_tests::test_add_received_leaves_clears_spent_marker(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_handles_a_mixed_batch() {
+        shared_tests::test_add_received_leaves_handles_a_mixed_batch(&InMemoryTreeStore::new())
+            .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_leaves_keeps_reservation_of_changed_copy() {
+        shared_tests::test_add_leaves_keeps_reservation_of_changed_copy(&InMemoryTreeStore::new())
+            .await;
     }
 
     #[async_test_all]
