@@ -17,7 +17,7 @@ use macros::async_trait;
 use spark_wallet::{
     LeafLike, LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
     ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
-    TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
+    TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains, copies_differ,
     select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
 use tokio::sync::watch;
@@ -293,6 +293,62 @@ impl TreeStore for PostgresTreeStore {
             "PostgresTreeStore::add_leaves: committed {} leaves",
             leaves.len()
         );
+        self.notify_balance_change();
+        Ok(())
+    }
+
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        if leaves.is_empty() {
+            return Ok(());
+        }
+
+        let mut client = self.pool.get().await.map_err(map_err)?;
+        let tx = client.transaction().await.map_err(map_err)?;
+
+        let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+        let reserved = tx
+            .query(
+                r"
+                SELECT id, data FROM brz_tree_leaves
+                WHERE user_id = $2 AND id = ANY($1) AND reservation_id IS NOT NULL
+                FOR UPDATE
+                ",
+                &[&leaf_ids, &self.identity],
+            )
+            .await
+            .map_err(map_err)?;
+        let mut stored_by_id: HashMap<String, TreeNode> = HashMap::with_capacity(reserved.len());
+        for row in reserved {
+            let node = Self::deserialize_node(row.get("data"))?;
+            stored_by_id.insert(row.get("id"), node);
+        }
+        let detach_ids: Vec<String> = leaves
+            .iter()
+            .filter(|leaf| {
+                stored_by_id
+                    .get(&leaf.id.to_string())
+                    .is_some_and(|stored| copies_differ(stored, leaf))
+            })
+            .map(|leaf| leaf.id.to_string())
+            .collect();
+
+        self.batch_remove_spent_leaves(&tx, &leaf_ids).await?;
+        self.batch_upsert_leaves(&tx, leaves.iter(), false, None)
+            .await?;
+
+        if !detach_ids.is_empty() {
+            tx.execute(
+                r"
+                UPDATE brz_tree_leaves SET reservation_id = NULL
+                WHERE user_id = $2 AND id = ANY($1)
+                ",
+                &[&detach_ids, &self.identity],
+            )
+            .await
+            .map_err(map_err)?;
+        }
+
+        tx.commit().await.map_err(map_err)?;
         self.notify_balance_change();
         Ok(())
     }
@@ -2416,6 +2472,49 @@ mod tests {
     async fn test_add_leaves_clears_spent_status() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         shared_tests::test_add_leaves_clears_spent_status(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_counts_returned_copy_under_payment_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_keeps_reservation_of_identical_copy() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_keeps_reservation_of_identical_copy(&fixture.store)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_clears_spent_marker() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_clears_spent_marker(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_handles_a_mixed_batch() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_handles_a_mixed_batch(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_leaves_keeps_reservation_of_changed_copy() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_add_leaves_keeps_reservation_of_changed_copy(&fixture.store).await;
     }
 
     #[tokio::test]
