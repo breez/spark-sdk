@@ -30,7 +30,7 @@ use spark_wallet::{
     LeafLike, LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
     PublicKey, ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId,
     TreeNodeStatus, TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
-    select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
+    copies_differ, select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
 use uuid::Uuid;
 
@@ -766,6 +766,51 @@ impl TreeStore for SqliteTreeStore {
         Ok(())
     }
 
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        if leaves.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.get_connection()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| generic("begin add_received_leaves", e))?;
+        let ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+        let mut detach = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT data FROM brz_tree_leaves WHERE id = ?1 AND reservation_id IS NOT NULL",
+                )
+                .map_err(|e| generic("prepare reserved copy", e))?;
+            for (leaf, id) in leaves.iter().zip(&ids) {
+                let stored: Option<String> = stmt
+                    .query_row(params![id], |row| row.get(0))
+                    .optional()
+                    .map_err(|e| generic("read reserved copy", e))?;
+                if let Some(data) = stored {
+                    let stored: TreeNode = serde_json::from_str(&data)
+                        .map_err(|e| generic("deserialize reserved copy", e))?;
+                    if copies_differ(&stored, leaf) {
+                        detach.push(id);
+                    }
+                }
+            }
+        }
+        Self::remove_spent(&tx, &ids)?;
+        Self::upsert_leaves(&tx, leaves.iter(), false, None)?;
+        for id in detach {
+            tx.execute(
+                "UPDATE brz_tree_leaves SET reservation_id = NULL WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| generic("detach returned leaf", e))?;
+        }
+        tx.commit()
+            .map_err(|e| generic("commit add_received_leaves", e))?;
+        self.notify();
+        Ok(())
+    }
+
     async fn get_leaves(&self) -> Result<Leaves, TreeServiceError> {
         let conn = self.get_connection()?;
         let mut stmt = conn
@@ -1337,6 +1382,12 @@ mod tests {
         test_set_leaves_skips_chains_of_spent_leaves,
         test_spent_ids_cleaned_up_when_no_longer_in_refresh,
         test_add_leaves_clears_spent_status,
+        test_add_received_leaves_detaches_returned_copy_from_swap_reservation,
+        test_add_received_leaves_counts_returned_copy_under_payment_reservation,
+        test_add_received_leaves_keeps_reservation_of_identical_copy,
+        test_add_received_leaves_clears_spent_marker,
+        test_add_received_leaves_handles_a_mixed_batch,
+        test_add_leaves_keeps_reservation_of_changed_copy,
         test_change_leaves_from_swap_protected,
         test_finalize_with_new_leaves_protected,
         // missing operators
