@@ -1,6 +1,6 @@
 # A received leaf must not join an old reservation: design
 
-Status: draft, 2026-12-02. Issue: #1352.
+Status: approved, 2026-12-02. Issue: #1352.
 
 ## Why
 
