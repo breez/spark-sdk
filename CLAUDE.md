@@ -222,7 +222,7 @@ In mdbook docs under `docs/breez-sdk/src/`, reference every Rust identifier — 
 - `{{#enum Type::Variant}}` — enum variants
   - Rust: `SdkEvent::Synced`
   - Python: `SdkEvent.SYNCED`
-  - Swift: `SdkEvent.synced`
+  - Swift/Flutter: `SdkEvent.synced`
   - Go: `SdkEventSynced`
   - Others: `SdkEvent.Synced`
 

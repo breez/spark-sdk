@@ -10,7 +10,7 @@ Future<List<CrossChainRoutePair>> getCrossChainRoutes(BreezSdk sdk) async {
   CrossChainAddressDetails addressDetails = parsed.v0;
 
   List<CrossChainRoutePair> routes = await sdk.getCrossChainRoutes(
-    filter: SendCrossChainRouteFilter(
+    filter: CrossChainRouteFilter.send(
       addressDetails: addressDetails,
       deliveryMethod: null,
     ),
@@ -45,7 +45,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentCrossChain(
   int? optionalMaxSlippageBps = 100;
 
   final request = PrepareSendPaymentRequest(
-    paymentRequest: CrossChainPaymentRequest(
+    paymentRequest: PaymentRequest.crossChain(
       address: addressDetails.address,
       route: route,
       maxSlippageBps: optionalMaxSlippageBps,
@@ -90,7 +90,7 @@ Future<SendPaymentResponse> sendPaymentCrossChain(
 Future<List<CrossChainRoutePair>> getCrossChainReceiveRoutes(BreezSdk sdk) async {
   // ANCHOR: cross-chain-get-receive-routes
   List<CrossChainRoutePair> routes = await sdk.getCrossChainRoutes(
-    filter: ReceiveCrossChainRouteFilter(
+    filter: CrossChainRouteFilter.receive(
       contractAddress: null,
       deliveryMethod: null,
     ),
@@ -121,7 +121,7 @@ Future<ReceivePaymentResponse> receivePaymentCrossChain(
   String? optionalRefundAddress;
 
   final request = ReceivePaymentRequest(
-    paymentMethod: CrossChainReceivePaymentMethod(
+    paymentMethod: ReceivePaymentMethod.crossChain(
       route: route,
       amount: amount,
       destination: optionalDestination,

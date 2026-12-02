@@ -5,7 +5,7 @@ Future<void> initSdk() async {
   // ANCHOR: init-sdk
   // Construct the seed using a mnemonic, entropy or passkey
   String mnemonic = "<mnemonic words>";
-  final seed = MnemonicSeed(mnemonic: mnemonic, passphrase: null);
+  final seed = Seed.mnemonic(mnemonic: mnemonic, passphrase: null);
 
   // Create the default config
   final config = defaultConfig(network: Network.mainnet)

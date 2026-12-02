@@ -19,10 +19,9 @@ Method names and request types are unchanged. Most of the migration is renaming 
 | Error variants with `Error` in their name: `SdkError_NetworkError` | `NetworkExceptionSdkException` |
 | Other error enums: `DepositClaimError_MissingUtxo` | `MissingUtxoDepositClaimException` |
 | Unnamed variant fields: `inputType.field0` | `inputType.v0` |
-| Variant constructors: `Seed.mnemonic(mnemonic: m, passphrase: null)` | `MnemonicSeed(mnemonic: m, passphrase: null)` |
-| Single-field variants: `PaymentRequest.input(input: s)` | `InputPaymentRequest(s)` |
+| Single-field variants: `PaymentRequest.input(input: s)` | `PaymentRequest.input(s)` |
 
-The rules: a variant class is the variant name followed by the enum name. In error types, `Error` becomes `Exception`, both in the type's name and in its variants' names. A variant with one field, named or not, takes it as a positional argument.
+The rules: a variant class is the variant name followed by the enum name. In error types, `Error` becomes `Exception`, both in the type's name and in its variants' names. Variant constructors such as `Seed.mnemonic(...)` are unchanged, except that a variant with one field, named or not, takes it as a positional argument.
 
 ```dart
 // Before

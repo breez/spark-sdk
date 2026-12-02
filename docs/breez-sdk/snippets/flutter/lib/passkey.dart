@@ -31,7 +31,7 @@ class CustomPrfProvider implements PrfProvider {
 
   @override
   Future<DomainAssociation> checkDomainAssociation() async {
-    return SkippedDomainAssociation(
+    return DomainAssociation.skipped(
         'CustomPrfProvider does not verify domain association');
   }
 }

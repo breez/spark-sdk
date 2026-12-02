@@ -48,7 +48,7 @@ Future<ReceivePaymentResponse> receiveTokenPaymentSparkInvoice(BreezSdk sdk) asy
   String optionalSenderPublicKey = "<sender public key>"; 
 
   ReceivePaymentRequest request =
-      ReceivePaymentRequest(paymentMethod: SparkInvoiceReceivePaymentMethod(
+      ReceivePaymentRequest(paymentMethod: ReceivePaymentMethod.sparkInvoice(
         tokenIdentifier: tokenIdentifier,
         description: optionalDescription,
         amount: optionalAmount,
@@ -77,7 +77,7 @@ Future<void> sendTokenPayment(BreezSdk sdk) async {
 
   final prepareResponse = await sdk.prepareSendPayment(
     request: PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amount,
       tokenIdentifier: tokenIdentifier,
       conversionOptions: null,
@@ -154,7 +154,7 @@ Future<void> fetchConversionLimits(BreezSdk sdk) async {
   // Fetch limits for converting Bitcoin to a token
   final fromBitcoinResponse = await sdk.fetchConversionLimits(
     request: FetchConversionLimitsRequest(
-      conversionType: FromBitcoinConversionType(),
+      conversionType: ConversionType.fromBitcoin(),
       tokenIdentifier: '<token identifier>',
     ),
   );
@@ -169,7 +169,7 @@ Future<void> fetchConversionLimits(BreezSdk sdk) async {
   // Fetch limits for converting a token to Bitcoin
   final toBitcoinResponse = await sdk.fetchConversionLimits(
     request: FetchConversionLimitsRequest(
-      conversionType: ToBitcoinConversionType('<token identifier>'),
+      conversionType: ConversionType.toBitcoin('<token identifier>'),
       tokenIdentifier: null,
     ),
   );
@@ -194,14 +194,14 @@ Future<void> prepareSendPaymentTokenConversion(BreezSdk sdk) async {
   int optionalMaxSlippageBps = 50;
   int optionalCompletionTimeoutSecs = 30;
   final conversionOptions = ConversionOptions(
-    conversionType: FromBitcoinConversionType(),
+    conversionType: ConversionType.fromBitcoin(),
     maxSlippageBps: optionalMaxSlippageBps,
     completionTimeoutSecs: optionalCompletionTimeoutSecs,
   );
 
   final prepareResponse = await sdk.prepareSendPayment(
     request: PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amount,
       tokenIdentifier: tokenIdentifier,
       conversionOptions: conversionOptions,

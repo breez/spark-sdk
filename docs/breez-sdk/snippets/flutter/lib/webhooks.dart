@@ -6,8 +6,8 @@ Future<RegisterWebhookResponse> registerWebhook(BreezSdk sdk) async {
     url: "https://example.com/webhook",
     secret: "your-webhook-secret",
     eventTypes: [
-      LightningReceiveFinishedWebhookEventType(),
-      LightningSendFinishedWebhookEventType(),
+      WebhookEventType.lightningReceiveFinished(),
+      WebhookEventType.lightningSendFinished(),
     ],
   );
   RegisterWebhookResponse response = await sdk.registerWebhook(request: request);

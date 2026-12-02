@@ -8,7 +8,7 @@ Future<Payment> sendHtlcPayment(BreezSdk sdk) async {
   // Set the amount you wish the pay the receiver
   BigInt? amountSats = BigInt.from(50000);
   final prepareRequest = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amountSats,
       tokenIdentifier: null,
       conversionOptions: null,
@@ -30,7 +30,7 @@ Future<Payment> sendHtlcPayment(BreezSdk sdk) async {
   // Set the HTLC options
   final htlcOptions = SparkHtlcOptions(
       paymentHash: paymentHash, expiryDurationSecs: BigInt.from(1000));
-  final options = SparkAddressSendPaymentOptions(htlcOptions);
+  final options = SendPaymentOptions.sparkAddress(htlcOptions);
 
   final request =
       SendPaymentRequest(prepareResponse: prepareResponse, options: options);
@@ -49,7 +49,7 @@ Future<void> receiveHodlInvoicePayment(BreezSdk sdk) async {
 
   final response = await sdk.receivePayment(
       request: ReceivePaymentRequest(
-          paymentMethod: Bolt11InvoiceReceivePaymentMethod(
+          paymentMethod: ReceivePaymentMethod.bolt11Invoice(
               description: "HODL invoice",
               amountSats: BigInt.from(50000),
               expirySecs: null,
@@ -68,11 +68,11 @@ Future<List<Payment>> listClaimableHtlcPayments(BreezSdk sdk) async {
     typeFilter: [PaymentType.receive],
     statusFilter: [PaymentStatus.pending],
     paymentDetailsFilter: [
-      SparkPaymentDetailsFilter(
+      PaymentDetailsFilter.spark(
         htlcStatus: [SparkHtlcStatus.waitingForPreimage],
         conversionRefundNeeded: null,
       ),
-      LightningPaymentDetailsFilter([SparkHtlcStatus.waitingForPreimage]),
+      PaymentDetailsFilter.lightning([SparkHtlcStatus.waitingForPreimage]),
     ],
   );
 

@@ -51,11 +51,12 @@ install-uniffi-bindgen-golang:
 # Pinned to a commit of the v0.29.4-with-fixes branch, which still moves. Override
 # UNIFFI_DART_GIT with a file:// URL to install from a local checkout. --force
 # replaces a generator from another commit that cargo doesn't track, such as one
-# a CI cache restored.
+# a CI cache restored. It builds in a throwaway target directory: in a shared one,
+# cargo reuses the previous commit's build after the pin moves.
 UNIFFI_DART_GIT ?= https://github.com/breez/uniffi-dart
-UNIFFI_DART_REV ?= 10af9532471d07010ee9e5a7d09992f868cc171b
+UNIFFI_DART_REV ?= da31cf57be5ebaa6545dc2dc7653764fc3461758
 install-uniffi-bindgen-dart:
-	$(INSTALL_PREFIX) cargo install --force uniffi-dart --git $(UNIFFI_DART_GIT) --rev $(UNIFFI_DART_REV) --features binary --bin uniffi_bindgen_dart
+	env -u CARGO_TARGET_DIR cargo install --force uniffi-dart --git $(UNIFFI_DART_GIT) --rev $(UNIFFI_DART_REV) --features binary --bin uniffi_bindgen_dart
 
 install-target-%:
 	$(CLANG_PREFIX) rustup target add $*

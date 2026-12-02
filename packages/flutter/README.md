@@ -36,7 +36,7 @@ Future<void> main() async {
   final sdk = await connect(
     request: ConnectRequest(
       config: config,
-      seed: MnemonicSeed(mnemonic: '<mnemonic words>', passphrase: null),
+      seed: Seed.mnemonic(mnemonic: '<mnemonic words>', passphrase: null),
       storageDir: '<app data directory>',
     ),
   );

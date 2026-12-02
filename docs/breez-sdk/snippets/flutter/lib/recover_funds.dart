@@ -17,10 +17,10 @@ Future<PrepareRecoverFundsResponse> prepareRecovery(BreezSdk sdk) async {
   // ANCHOR: prepare-recover-funds
   PrepareRecoverFundsRequest request = PrepareRecoverFundsRequest(
     feeRateSatPerVbyte: BigInt.from(2),
-    fundingKind: P2wpkhCpfpFundingKind(),
+    fundingKind: CpfpFundingKind.p2wpkh(),
     fundingStrategy: null,
     destination: "bc1q...your-destination-address",
-    selection: RecoverableOnlyExitLeafSelection(),
+    selection: ExitLeafSelection.recoverableOnly(),
   );
 
   PrepareRecoverFundsResponse quote = await sdk.prepareRecoverFunds(request: request);
@@ -61,7 +61,7 @@ Future<void> recoverCooperatively(BreezSdk sdk, PrepareRecoverFundsResponse quot
         fundingKind: null,
         fundingStrategy: null,
         destination: quote.destination,
-        selection: SpecificExitLeafSelection(leafIds),
+        selection: ExitLeafSelection.specific(leafIds),
       ),
     );
   }
@@ -93,7 +93,7 @@ Future<RecoverFundsResponse> recoverWithFunding(
     request: RecoverFundsRequest(
       prepared: quote,
       fundingInputs: [
-        P2wpkhCpfpInput(
+        CpfpInput.p2wpkh(
           txid: "your-utxo-txid",
           vout: 0,
           valueSats: BigInt.from(50000),

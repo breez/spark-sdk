@@ -55,7 +55,7 @@ Future<void> handleFeeExceeded(BreezSdk sdk, DepositInfo deposit) async {
         txid: deposit.txid,
         vout: deposit.vout,
         maxFee: MaxFee(
-          onchain: FixedMaxOnchainFee(requiredFee),
+          onchain: MaxOnchainFee.fixed(requiredFee),
           proportionalPpm: null,
         ),
       );
@@ -99,9 +99,9 @@ Future<void> refundDeposit(BreezSdk sdk) async {
 
   // Set the fee for the refund transaction using the half-hour feerate
   final recommendedFees = await sdk.recommendedFees();
-  Fee fee = RateFee(recommendedFees.halfHourFee);
+  Fee fee = Fee.rate(recommendedFees.halfHourFee);
   // or using a fixed amount
-  //Fee fee = FixedFee(BigInt.from(500));
+  //Fee fee = Fee.fixed(BigInt.from(500));
   //
 
   final request = RefundDepositRequest(
@@ -128,7 +128,7 @@ Future<void> setMaxFeeToRecommendedFees() async {
   // with a leeway of 1 sats/vbyte, plus 0.1% of the deposit amount
   config = config.copyWith(
       maxDepositClaimFee: MaxFee(
-          onchain: NetworkRecommendedMaxOnchainFee(BigInt.from(1)),
+          onchain: MaxOnchainFee.networkRecommended(BigInt.from(1)),
           proportionalPpm: 1000));
   // ANCHOR_END: set-max-fee-to-recommended-fees
   print("Config: $config");
@@ -149,7 +149,7 @@ Future<void> customClaimLogic(BreezSdk sdk, DepositInfo deposit) async {
         txid: deposit.txid,
         vout: deposit.vout,
         maxFee: MaxFee(
-          onchain: FixedMaxOnchainFee(requiredFee),
+          onchain: MaxOnchainFee.fixed(requiredFee),
           proportionalPpm: null,
         ),
       );

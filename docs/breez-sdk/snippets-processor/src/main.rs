@@ -75,7 +75,7 @@ fn check_mdbook_version(version: &str) {
 const CASING_FOOTER: &str = "\n\n---\n\nIdentifier casing: `get_info` here is `getInfo` \
 in Swift, Kotlin, JavaScript, React Native and Flutter, and `GetInfo` in Go and C#. \
 Enum variants: `SdkEvent::Synced` is `SdkEvent.SYNCED` in Python, `SdkEvent.synced` in \
-Swift, `SdkEventSynced` in Go, and `SdkEvent.Synced` elsewhere.\n";
+Swift and Flutter, `SdkEventSynced` in Go, and `SdkEvent.Synced` elsewhere.\n";
 
 /// A single-language edition: which snippet tab to keep, and how that
 /// language writes identifiers.
@@ -157,7 +157,9 @@ impl Edition {
                 "{type_name}.{}",
                 SnippetsProcessor::to_screaming_snake(variant)
             ),
-            "swift" => format!("{type_name}.{}", SnippetsProcessor::to_lower_camel(variant)),
+            "swift" | "flutter" => {
+                format!("{type_name}.{}", SnippetsProcessor::to_lower_camel(variant))
+            }
             "go" => format!("{type_name}{variant}"),
             _ => format!("{type_name}.{variant}"),
         }
@@ -303,7 +305,7 @@ impl SnippetsProcessor {
             ("kotlin", format!("{}.{}", type_name, variant)),
             ("javascript", format!("{}.{}", type_name, variant)),
             ("react-native", format!("{}.{}", type_name, variant)),
-            ("flutter", format!("{}.{}", type_name, variant)),
+            ("flutter", format!("{}.{}", type_name, Self::to_lower_camel(variant))),
             ("go", format!("{}{}", type_name, variant)),
             ("csharp", format!("{}.{}", type_name, variant)),
         ];

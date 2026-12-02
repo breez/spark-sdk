@@ -17,12 +17,12 @@ Future<SignedTransferPackage> signPackage(
     }
     print("Approve sending ${unsigned.amountSat} sats"
         " (fee ${unsigned.feeSat} sats) to $destination");
-    signature = TransferTransferSignature(
+    signature = TransferSignature.transfer(
         await signer.prepareTransfer(unsigned.prepareTransfer));
   } else if (unsigned is SwapUnsignedTransferPackage) {
     print("Approve re-shaping funds for a ${unsigned.amountSat} sat send"
         " (fee ${unsigned.feeSat} sats)");
-    signature = TransferTransferSignature(
+    signature = TransferSignature.transfer(
         await signer.prepareTransfer(unsigned.prepareTransfer));
   } else if (unsigned is TokenUnsignedTransferPackage) {
     if (unsigned.isSwap) {
@@ -31,7 +31,7 @@ Future<SignedTransferPackage> signPackage(
       print("Approve sending ${unsigned.amount} of token"
           " ${unsigned.tokenIdentifier} (fee ${unsigned.fee})");
     }
-    signature = TokenTransferSignature(
+    signature = TransferSignature.token(
         await signer.prepareTokenTransaction(unsigned.prepareTokenTransaction));
   } else if (unsigned is TokenBatchUnsignedTransferPackage) {
     if (unsigned.isSwap) {
@@ -42,7 +42,7 @@ Future<SignedTransferPackage> signPackage(
             " ${total.tokenIdentifier}");
       }
     }
-    signature = TokenTransferSignature(
+    signature = TransferSignature.token(
         await signer.prepareTokenTransaction(unsigned.prepareTokenTransaction));
   } else if (unsigned is TokenPullUnsignedTransferPackage) {
     print("Approve pulling ${unsigned.amount} of token"
@@ -51,7 +51,7 @@ Future<SignedTransferPackage> signPackage(
       print("  ${receiver.amount} to ${receiver.receiverAddress}");
     }
     print("Expires at ${unsigned.expiryTime}");
-    signature = TokenTransferSignature(
+    signature = TransferSignature.token(
         await signer.prepareTokenTransaction(unsigned.prepareTokenTransaction));
   } else {
     throw Exception("Unknown transfer package variant");
@@ -68,7 +68,7 @@ Future<Payment> sendWithClientSigning(
   // ANCHOR: client-signing-send
   final prepareResponse = await sdk.prepareSendPayment(
       request: PrepareSendPaymentRequest(
-          paymentRequest: InputPaymentRequest("<spark address or invoice>"),
+          paymentRequest: PaymentRequest.input("<spark address or invoice>"),
           amount: BigInt.from(5000),
           tokenIdentifier: null,
           conversionOptions: null,
@@ -108,7 +108,7 @@ Future<void> buildOnchainPackage(
   final unsigned = await sdk.buildUnsignedTransferPackage(
       request: BuildUnsignedTransferPackageRequest(
           prepareResponse: prepareResponse,
-          options: BitcoinAddressBuildTransferPackageOptions(
+          options: BuildTransferPackageOptions.bitcoinAddress(
               OnchainConfirmationSpeed.medium)));
   // ANCHOR_END: client-signing-build-onchain-options
   print("Unsigned package: $unsigned");
@@ -120,7 +120,7 @@ Future<void> buildBolt11Package(
   final unsigned = await sdk.buildUnsignedTransferPackage(
       request: BuildUnsignedTransferPackageRequest(
           prepareResponse: prepareResponse,
-          options: Bolt11InvoiceBuildTransferPackageOptions(
+          options: BuildTransferPackageOptions.bolt11Invoice(
               preferSpark: true, completionTimeoutSecs: 10)));
   // ANCHOR_END: client-signing-build-bolt11-options
   print("Unsigned package: $unsigned");

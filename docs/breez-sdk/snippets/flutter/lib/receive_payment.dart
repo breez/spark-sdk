@@ -13,7 +13,7 @@ Future<ReceivePaymentResponse> receivePaymentLightning(
 
   // Create an invoice and set the amount you wish the payer to send
   ReceivePaymentRequest request = ReceivePaymentRequest(
-      paymentMethod: Bolt11InvoiceReceivePaymentMethod(
+      paymentMethod: ReceivePaymentMethod.bolt11Invoice(
           description: description,
           amountSats: optionalAmountSats,
           expirySecs: optionalExpirySecs,
@@ -37,7 +37,7 @@ Future<ReceivePaymentResponse> receivePaymentOnchain(
   // ANCHOR: receive-payment-onchain
   bool? newAddress; // Set to true to get a new address
   ReceivePaymentRequest request = ReceivePaymentRequest(
-      paymentMethod: BitcoinAddressReceivePaymentMethod(newAddress));
+      paymentMethod: ReceivePaymentMethod.bitcoinAddress(newAddress));
   ReceivePaymentResponse response = await sdk.receivePayment(
     request: request,
   );
@@ -53,7 +53,7 @@ Future<ReceivePaymentResponse> receivePaymentOnchain(
 Future<ReceivePaymentResponse> receivePaymentSparkAddress(BreezSdk sdk) async {
   // ANCHOR: receive-payment-spark-address
   ReceivePaymentRequest request =
-      ReceivePaymentRequest(paymentMethod: SparkAddressReceivePaymentMethod());
+      ReceivePaymentRequest(paymentMethod: ReceivePaymentMethod.sparkAddress());
   ReceivePaymentResponse response = await sdk.receivePayment(
     request: request,
   );
@@ -75,7 +75,7 @@ Future<ReceivePaymentResponse> receivePaymentSparkInvoice(BreezSdk sdk) async {
   String optionalSenderPublicKey = "<sender public key>";
 
   ReceivePaymentRequest request =
-      ReceivePaymentRequest(paymentMethod: SparkInvoiceReceivePaymentMethod(
+      ReceivePaymentRequest(paymentMethod: ReceivePaymentMethod.sparkInvoice(
         description: optionalDescription,
         amount: optionalAmountSats,
         tokenIdentifier: null,

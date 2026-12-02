@@ -8,7 +8,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentLightningBolt11(
   BigInt? optionalAmountSats = BigInt.from(5000);
 
   final request = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: optionalAmountSats,
       tokenIdentifier: null,
       conversionOptions: null,
@@ -37,7 +37,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentOnchain(
   BigInt? amountSats = BigInt.from(50000);
 
   final request = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amountSats,
       tokenIdentifier: null,
       conversionOptions: null,
@@ -67,7 +67,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentSparkAddress(
   BigInt? amountSats = BigInt.from(50000);
 
   final request = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amountSats,
       tokenIdentifier: null,
       conversionOptions: null,
@@ -92,7 +92,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentSparkInvoice(
   BigInt? optionalAmountSats = BigInt.from(50000);
 
   final request = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: optionalAmountSats,
       tokenIdentifier: null,
       conversionOptions: null,
@@ -117,13 +117,13 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentTokenConversion(
   int optionalMaxSlippageBps = 50;
   int optionalCompletionTimeoutSecs = 30;
   final conversionOptions = ConversionOptions(
-    conversionType: ToBitcoinConversionType("<token identifier>"),
+    conversionType: ConversionType.toBitcoin("<token identifier>"),
     maxSlippageBps: optionalMaxSlippageBps,
     completionTimeoutSecs: optionalCompletionTimeoutSecs,
   );
 
   final request = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: null,
       tokenIdentifier: null,
       conversionOptions: conversionOptions,
@@ -145,7 +145,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentTokenConversion(
 Future<SendPaymentResponse> sendPaymentLightningBolt11(
     BreezSdk sdk, PrepareSendPaymentResponse prepareResponse) async {
   // ANCHOR: send-payment-lightning-bolt11
-  final options = Bolt11InvoiceSendPaymentOptions(
+  final options = SendPaymentOptions.bolt11Invoice(
       preferSpark: false, completionTimeoutSecs: 10);
   String? optionalIdempotencyKey = "<idempotency key uuid>";
   final request = SendPaymentRequest(
@@ -178,7 +178,7 @@ Future<SendPaymentResponse> sendPaymentOnchain(
   // ANCHOR: send-payment-onchain
   // Select the confirmation speed for the on-chain transaction
   final options =
-      BitcoinAddressSendPaymentOptions(OnchainConfirmationSpeed.medium);
+      SendPaymentOptions.bitcoinAddress(OnchainConfirmationSpeed.medium);
   String? optionalIdempotencyKey = "<idempotency key uuid>";
   final request = SendPaymentRequest(
       prepareResponse: prepareResponse,
@@ -236,7 +236,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentFeesIncluded(
   BigInt? amountSats = BigInt.from(50000);
 
   final request = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amountSats,
       tokenIdentifier: null,
       conversionOptions: null,
@@ -264,11 +264,11 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentSendAll(
   }
 
   final conversionOptions = ConversionOptions(
-    conversionType: ToBitcoinConversionType(tokenIdentifier),
+    conversionType: ConversionType.toBitcoin(tokenIdentifier),
   );
 
   final request = PrepareSendPaymentRequest(
-      paymentRequest: InputPaymentRequest(paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: tokenBalance.balance,
       tokenIdentifier: tokenIdentifier,
       conversionOptions: conversionOptions,

@@ -14,7 +14,7 @@ Future<void> updateUserSettings(BreezSdk sdk) async {
           sparkPrivateModeEnabled: true,
           stableBalanceActiveLabel: null,
           sparkMasterIdentityPublicKey:
-              SetSparkMasterIdentityPublicKey("<hex encoded public key>")));
+              SparkMasterIdentityPublicKey.set("<hex encoded public key>")));
   // ANCHOR_END: update-user-settings
 }
 
@@ -22,7 +22,7 @@ Future<void> activateStableBalance(BreezSdk sdk) async {
   // ANCHOR: activate-stable-balance
   await sdk.updateUserSettings(
       request: UpdateUserSettingsRequest(
-          stableBalanceActiveLabel: SetStableBalanceActiveLabel("USDB")));
+          stableBalanceActiveLabel: StableBalanceActiveLabel.set("USDB")));
   // ANCHOR_END: activate-stable-balance
 }
 
@@ -30,6 +30,6 @@ Future<void> deactivateStableBalance(BreezSdk sdk) async {
   // ANCHOR: deactivate-stable-balance
   await sdk.updateUserSettings(
       request: UpdateUserSettingsRequest(
-          stableBalanceActiveLabel: UnsetStableBalanceActiveLabel()));
+          stableBalanceActiveLabel: StableBalanceActiveLabel.unset()));
   // ANCHOR_END: deactivate-stable-balance
 }

@@ -28,7 +28,7 @@ Future<BreezSdk> createTokenWithCustomAccountNumber() async {
   var accountNumber = 21;
 
   String mnemonic = "<mnemonic words>";
-  final seed = MnemonicSeed(mnemonic: mnemonic, passphrase: null);
+  final seed = Seed.mnemonic(mnemonic: mnemonic, passphrase: null);
   final config = defaultConfig(network: Network.mainnet)
       .copyWith(apiKey: "<breez api key>");
   final builder = SdkBuilder(config: config, seed: seed);
@@ -66,15 +66,15 @@ Future<List<PaymentDetailsFilter>> listMintBurnPayments(BreezSdk sdk) async {
   // ANCHOR: list-mint-burn-payments
   // Provide one or multiple of the following filters to
   // the `paymentDetailsFilter` field when listing payments
-  PaymentDetailsFilter paymentDetailsTransferFilter = TokenPaymentDetailsFilter(
+  PaymentDetailsFilter paymentDetailsTransferFilter = PaymentDetailsFilter.token(
       conversionRefundNeeded: null,
       txHash: null,
       txType: TokenTransactionType.transfer);
-  PaymentDetailsFilter paymentDetailsMintFilter = TokenPaymentDetailsFilter(
+  PaymentDetailsFilter paymentDetailsMintFilter = PaymentDetailsFilter.token(
       conversionRefundNeeded: null,
       txHash: null,
       txType: TokenTransactionType.mint);
-  PaymentDetailsFilter paymentDetailsBurnFilter = TokenPaymentDetailsFilter(
+  PaymentDetailsFilter paymentDetailsBurnFilter = PaymentDetailsFilter.token(
       conversionRefundNeeded: null,
       txHash: null,
       txType: TokenTransactionType.burn);
