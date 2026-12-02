@@ -30,7 +30,7 @@ use platform_utils::time::{Instant, SystemTime};
 use spark_wallet::{
     LeafLike, LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
     ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
-    TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
+    TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains, copies_differ,
     select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
 use tokio::sync::watch;
@@ -388,6 +388,17 @@ impl TreeStore for MysqlTreeStore {
         // are enough.
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
         self.add_leaves_inner(&mut conn, leaves).await?;
+        self.notify_balance_change();
+        Ok(())
+    }
+
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        if leaves.is_empty() {
+            return Ok(());
+        }
+
+        let mut conn = self.pool.get_conn().await.map_err(map_err)?;
+        self.add_received_leaves_inner(&mut conn, leaves).await?;
         self.notify_balance_change();
         Ok(())
     }
@@ -1154,6 +1165,65 @@ impl MysqlTreeStore {
             "MysqlTreeStore::add_leaves: committed {} leaves",
             leaves.len()
         );
+        Ok(())
+    }
+
+    async fn add_received_leaves_inner(
+        &self,
+        conn: &mut Conn,
+        leaves: &[TreeNode],
+    ) -> Result<(), TreeServiceError> {
+        let mut tx = conn.start_transaction(tx_opts()).await.map_err(map_err)?;
+
+        let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+        let mut stored_by_id: HashMap<String, TreeNode> = HashMap::new();
+        for chunk in leaf_ids.chunks(IDS_PER_STATEMENT) {
+            let placeholders = build_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT id, data FROM brz_tree_leaves \
+                 WHERE user_id = ? AND id IN ({placeholders}) AND reservation_id IS NOT NULL \
+                 FOR UPDATE"
+            );
+            let mut params: Vec<Value> = Vec::with_capacity(chunk.len().saturating_add(1));
+            params.push(Value::from(self.identity.clone()));
+            params.extend(chunk.iter().cloned().map(Value::from));
+            let rows: Vec<(String, String)> = tx
+                .exec(&sql, Params::Positional(params))
+                .await
+                .map_err(map_err)?;
+            for (id, data) in rows {
+                stored_by_id.insert(id, Self::deserialize_node(&data)?);
+            }
+        }
+        let detach_ids: Vec<String> = leaves
+            .iter()
+            .filter(|leaf| {
+                stored_by_id
+                    .get(&leaf.id.to_string())
+                    .is_some_and(|stored| copies_differ(stored, leaf))
+            })
+            .map(|leaf| leaf.id.to_string())
+            .collect();
+
+        self.batch_remove_spent_leaves(&mut tx, &leaf_ids).await?;
+        self.batch_upsert_leaves(&mut tx, leaves.iter(), false, None)
+            .await?;
+
+        for chunk in detach_ids.chunks(IDS_PER_STATEMENT) {
+            let placeholders = build_placeholders(chunk.len());
+            let sql = format!(
+                "UPDATE brz_tree_leaves SET reservation_id = NULL \
+                 WHERE user_id = ? AND id IN ({placeholders})"
+            );
+            let mut params: Vec<Value> = Vec::with_capacity(chunk.len().saturating_add(1));
+            params.push(Value::from(self.identity.clone()));
+            params.extend(chunk.iter().cloned().map(Value::from));
+            tx.exec_drop(&sql, Params::Positional(params))
+                .await
+                .map_err(map_err)?;
+        }
+
+        tx.commit().await.map_err(map_err)?;
         Ok(())
     }
 
@@ -2655,6 +2725,49 @@ mod tests {
     async fn test_add_leaves_clears_spent_status() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
         shared_tests::test_add_leaves_clears_spent_status(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_counts_returned_copy_under_payment_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_keeps_reservation_of_identical_copy() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_keeps_reservation_of_identical_copy(&fixture.store)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_clears_spent_marker() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_clears_spent_marker(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_handles_a_mixed_batch() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_handles_a_mixed_batch(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_leaves_keeps_reservation_of_changed_copy() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_leaves_keeps_reservation_of_changed_copy(&fixture.store).await;
     }
 
     #[tokio::test]
