@@ -225,6 +225,7 @@ impl PrfProvider for Fido2PrfProvider {
         Ok(DeriveSeedsOutput {
             seeds,
             credential_id: None,
+            user_id: None,
         })
     }
 
