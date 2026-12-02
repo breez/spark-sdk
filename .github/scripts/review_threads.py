@@ -10,7 +10,8 @@ publish: replies on each thread, resolves verified breez-review threads, and pos
 one summary comment on the PR.
 
 Reactions and replies count only from the PR author and the person who started
-the run. Uses the gh CLI, so it works the same locally and in GitHub Actions.
+the run, and for existing only from the bot and people with write access. Uses the
+gh CLI, so it works the same locally and in GitHub Actions.
 """
 import argparse
 import json
@@ -197,15 +198,25 @@ def collect(a):
 
 
 def existing(a):
-    """The comments a review must not repeat. Only from the bot and people with write
-    access: anyone else could post one to keep a real finding from being reported."""
+    """The comments a review must not repeat, with the answers to them. Only from the bot
+    and people with write access: anyone else could post one to keep a real finding from
+    being reported."""
+    pr = json.loads(gh("api", f"repos/{a.repo}/pulls/{a.pr}"))
+    author = pr["user"]["login"] if pr.get("author_association") in WRITERS else None
     out = []
     for t in threads(a.repo, a.pr):
         cs = t["comments"]["nodes"]
-        if cs and (is_bot(cs[0]) or cs[0].get("authorAssociation") in WRITERS):
-            out.append({"id": cs[0]["databaseId"], "url": cs[0]["url"], "path": t["path"],
-                        "line": line_of(t), "resolved": t["isResolved"],
-                        "comment": cs[0]["body"][:1000]})
+        if not cs or not (is_bot(cs[0]) or cs[0].get("authorAssociation") in WRITERS):
+            continue
+        item = {"id": cs[0]["databaseId"], "url": cs[0]["url"], "path": t["path"],
+                "line": line_of(t), "resolved": t["isResolved"],
+                "comment": cs[0]["body"][:1000],
+                "replies": [{"by": login(c), "body": c["body"][:1000]} for c in cs[1:]
+                            if is_bot(c) or c.get("authorAssociation") in WRITERS]}
+        if author:
+            item["author_votes"] = sorted({r for u, r in reactions(a.repo, cs[0]["databaseId"])
+                                           if u == author and r in ("+1", "-1")})
+        out.append(item)
     json.dump(out, open(a.out, "w"), indent=1)
     print(f"{len(out)} existing comments")
 
