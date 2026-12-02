@@ -1,6 +1,6 @@
 ---
 name: breez-review
-description: Use when reviewing a change in the Breez SDK repo before or during code review, when asked to "review", "pre-review", "self-review" or "is this ready for review", or when the Claude Code Review workflow runs on a pull request. Produces one short report with findings ranked Blocking, Should-fix and Nit, an overview with risk areas, and a "human review needed" score.
+description: Use when reviewing a change in the Breez SDK repo before or during code review, when asked to "review", "pre-review", "self-review" or "is this ready for review", or when the Claude Code Review workflow runs on a pull request. Produces one short report with findings ranked Blocking and Should-fix, an overview with risk areas, and a "human review needed" score.
 ---
 
 # Review
@@ -68,8 +68,8 @@ the intent catch code that does something else.
    - **Nit:** wording, naming, comment or doc style, small cleanups. A broken
      `CLAUDE.md` comment or doc rule is a Nit, never Blocking.
 
-   Order each group by impact. Do not drop real findings to shorten the report;
-   shorten how they are shown instead (see `references/report.md`).
+   Order each group by impact. Nits are not reported. Do not drop real findings to
+   shorten the report; shorten how they are shown instead (see `references/report.md`).
 6. **Score the need for human review** with the rubric in `references/report.md`.
 7. **Write the report** in the format in `references/report.md`.
 

@@ -41,7 +41,7 @@ each finding block 90 words at most, each one-line item 25 words at most.
 
 <sequence diagram, medium and large changes only>
 
-**Blocking: N · Should-fix: N · Nits: N**
+**Blocking: N · Should-fix: N**
 
 | # | Severity | Finding | Where |
 |---|---|---|---|
@@ -54,15 +54,11 @@ each finding block 90 words at most, each one-line item 25 words at most.
 - **Fix (code|comment|docs):** <...>
 
 **More Should-fix:** one line each: the title, `file:line`, the fix.
-
-**Nits:** the 5 most worth fixing, one line each.
 ```
 
 - Give a full block to every Blocking finding and to the top 5 Should-fix findings.
   The remaining Should-fix findings go under "More Should-fix", one line each. They
   are still in the table.
-- Remaining nits: locally, end with `N more nits. Ask to see them.` In CI, put them in a
-  collapsed `<details><summary>N more nits</summary>...</details>` block.
 - With no findings, say so in one line after the counts.
 
 ## How to write a finding
@@ -74,9 +70,8 @@ most, wherever it is written, and has four parts:
 
 1. **Title**, 12 words at most: what goes wrong, in everyday words.
 2. **Plain words**, 2 to 4 short sentences, 60 words at most: what the code is meant to do
-   for the app, what goes wrong instead, and an example of when. For a Nit, 1 or 2 sentences.
-3. **Cause**, one sentence of 25 words at most: the code that does it, by its real names. A
-   Nit that is about wording or style has no cause.
+   for the app, what goes wrong instead, and an example of when.
+3. **Cause**, one sentence of 25 words at most: the code that does it, by its real names.
 4. **Fix**, 1 or 2 sentences or a short code block, saying whether it is in code, a
    comment or docs.
 
@@ -99,7 +94,7 @@ in words: "a payment the server has not confirmed yet", not "an orphan payment".
 
 In CI, write two files at the repo root instead of the format above.
 
-`findings.json`: every finding tied to specific lines, Blocking, Should-fix and Nit alike, as a JSON array:
+`findings.json`: every finding tied to specific lines, as a JSON array:
 
 ```json
 [{"severity": "Should-fix", "title": "<one line>", "path": "crates/x/src/y.rs",
@@ -118,5 +113,4 @@ In CI, write two files at the repo root instead of the format above.
 
 `review.md`: the human review line, the "Is it needed?" line when it applies, the overview, risk areas and diagram, the counts
 line, a table of every finding (severity, title, `file:line`), and under
-`### General findings` the findings that are not tied to lines, in full. No nit list:
-nits are inline like everything else.
+`### General findings` the findings that are not tied to lines, in full.

@@ -137,6 +137,7 @@ def main():
     findings = []
     if os.path.exists("findings.json") and os.path.getsize("findings.json"):
         findings = json.load(open("findings.json"))
+    findings = [f for f in findings if f.get("severity") != "Nit"]
     existing = []
     if a.existing and os.path.exists(a.existing):
         existing = json.load(open(a.existing))
