@@ -22,7 +22,7 @@ Future<List<Payment>> listPayments(BreezSdk sdk) async {
 Future<List<Payment>> listPaymentsFiltered(BreezSdk sdk) async {
   // ANCHOR: list-payments-filtered
   // Filter by asset (Bitcoin or Token)
-  AssetFilter assetFilter = AssetFilter.token(tokenIdentifier: "token_identifier_here");
+  AssetFilter assetFilter = AssetFilter.token("token_identifier_here");
   // To filter by Bitcoin instead:
   // AssetFilter assetFilter = AssetFilter.bitcoin();
 

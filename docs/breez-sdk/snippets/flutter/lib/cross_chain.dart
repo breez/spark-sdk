@@ -4,10 +4,10 @@ Future<List<CrossChainRoutePair>> getCrossChainRoutes(BreezSdk sdk) async {
   // ANCHOR: cross-chain-get-routes
   String input = "<recipient address>";
   InputType parsed = await sdk.parse(input: input);
-  if (parsed is! InputType_CrossChainAddress) {
+  if (parsed is! CrossChainAddressInputType) {
     throw Exception("Not a cross-chain address");
   }
-  CrossChainAddressDetails addressDetails = parsed.field0;
+  CrossChainAddressDetails addressDetails = parsed.v0;
 
   List<CrossChainRoutePair> routes = await sdk.getCrossChainRoutes(
     filter: CrossChainRouteFilter.send(
@@ -59,7 +59,7 @@ Future<PrepareSendPaymentResponse> prepareSendPaymentCrossChain(
   final response = await sdk.prepareSendPayment(request: request);
 
   final paymentMethod = response.paymentMethod;
-  if (paymentMethod is SendPaymentMethod_CrossChainAddress) {
+  if (paymentMethod is CrossChainAddressSendPaymentMethod) {
     print("Amount in: ${paymentMethod.amountIn}");
     print("Estimated out: ${paymentMethod.estimatedOut}");
     print("Provider fee: ${paymentMethod.feeAmount}");

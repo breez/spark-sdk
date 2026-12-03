@@ -81,6 +81,7 @@ rusqlite_migration = { workspace = true, optional = true }
 spark-wallet.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracing-log.workspace = true
 tracing-subscriber.workspace = true
 # Only for the `release-max-level-debug` feature.
 log = { workspace = true, optional = true }
@@ -108,6 +109,7 @@ tokio-tungstenite-wasm = { workspace = true, optional = true }
 [dev-dependencies]
 breez-sdk-common = { workspace = true, features = ["test-utils"] }
 breez-sdk-spark = { workspace = true, features = ["boltz", "test-utils"] }
+log.workspace = true
 # Tests compare the SDK's log filter against `EnvFilter`.
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 

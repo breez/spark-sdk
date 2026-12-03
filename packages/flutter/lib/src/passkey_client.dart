@@ -1,109 +1,49 @@
-import 'dart:async';
-import 'dart:typed_data';
+import 'generated/breez_sdk_spark.dart' hide PasskeyClient;
+import 'generated/breez_sdk_spark.dart' as generated show PasskeyClient;
+import 'passkey_prf_provider.dart';
 
-import 'rust/models.dart'
-    show
-        ConnectWithPasskeyRequest,
-        ConnectWithPasskeyResponse,
-        CreatePasskeyOutput,
-        DeriveSeedsOutput,
-        DeriveSeedsRequest,
-        PasskeyAvailability,
-        PasskeyConfig,
-        PasskeyProviderOptions,
-        RegisterRequest,
-        RegisterResponse,
-        SignInRequest,
-        SignInResponse;
-import 'rust/passkey.dart' as rust;
-import 'passkey_prf_provider.dart' show PasskeyProvider, PrfProvider;
+// An extension type adds this constructor to the generated client without
+// wrapping it: at runtime the object is the generated client, and every
+// generated method comes through `implements` as is.
 
-/// Passkey-based wallet client. The default constructor wires the built-in
-/// [PasskeyProvider] on the Breez shared RP, so a Breez-registered app needs
-/// only its relay key.
-class PasskeyClient {
-  final rust.PasskeyClient _inner;
-
-  /// Zero-config client on the Breez shared RP (`keys.breez.technology`); set
-  /// `providerOptions` on the [config] to use your own RP.
-  PasskeyClient({String? breezApiKey, PasskeyConfig? config})
-    : this._fromProvider(
-        PasskeyProvider(config?.providerOptions ?? const PasskeyProviderOptions()),
+/// Passkey client. Without a `prfProvider` it uses the built-in
+/// [PasskeyProvider] on the config's `providerOptions`, which default to the
+/// Breez shared RP (`keys.breez.technology`), so a Breez-registered app needs
+/// only its Breez API key. A `prfProvider` you pass, such as a custom PRF
+/// backend, supersedes `providerOptions`.
+extension type PasskeyClient._(generated.PasskeyClient _client) implements generated.PasskeyClient {
+  /// `breezApiKey` gives authenticated access to the Breez relay that stores
+  /// labels. Without it the client uses public relays only. Throws when
+  /// `config` carries a proxy the relay transport can't use.
+  PasskeyClient({PrfProvider? prfProvider, String? breezApiKey, PasskeyConfig? config})
+    : _client = generated.PasskeyClient(
+        prfProvider: prfProvider ?? PasskeyProvider(config?.providerOptions),
         breezApiKey: breezApiKey,
         config: config,
       );
-
-  /// Shared wiring that adapts a [PrfProvider] to the underlying client's
-  /// callbacks. Public provider injection goes through
-  /// [PasskeyClientBuilder.withPrfProvider].
-  PasskeyClient._fromProvider(PrfProvider provider, {String? breezApiKey, PasskeyConfig? config})
-    : _inner = rust.PasskeyClient(
-        deriveSeeds: provider.deriveSeeds,
-        isSupported: provider.isSupported,
-        createPasskey: provider.createPasskey,
-        breezApiKey: breezApiKey,
-        config: config,
-      );
-
-  /// Construct from raw PRF callbacks. Use this when the built-in
-  /// [PasskeyProvider] doesn't fit (hardware key, FIDO2 transport,
-  /// air-gapped backup file, etc.).
-  PasskeyClient.fromCallbacks({
-    required FutureOr<DeriveSeedsOutput> Function(DeriveSeedsRequest) deriveSeeds,
-    required FutureOr<bool> Function() isSupported,
-    required FutureOr<CreatePasskeyOutput> Function(List<Uint8List>, List<String>) createPasskey,
-    String? breezApiKey,
-    PasskeyConfig? config,
-  }) : _inner = rust.PasskeyClient(
-         deriveSeeds: deriveSeeds,
-         isSupported: isSupported,
-         createPasskey: createPasskey,
-         breezApiKey: breezApiKey,
-         config: config,
-       );
-
-  Future<PasskeyAvailability> checkAvailability() => _inner.checkAvailability();
-
-  Future<ConnectWithPasskeyResponse> connectWithPasskey({required ConnectWithPasskeyRequest request}) =>
-      _inner.connectWithPasskey(request: request);
-
-  rust.PasskeyLabels labels() => _inner.labels();
-
-  Future<RegisterResponse> register({required RegisterRequest request}) => _inner.register(request: request);
-
-  Future<SignInResponse> signIn({required SignInRequest request}) => _inner.signIn(request: request);
 }
 
-/// Builds a [PasskeyClient] backed by a caller-supplied [PrfProvider]. Use
-/// this for a custom PRF backend (hardware key, FIDO2, file-backed); set
-/// `providerOptions` on the [config] for the built-in provider instead.
+/// Builds a [PasskeyClient] on a [PrfProvider] you supply, such as a custom
+/// PRF backend. Without one, [build] uses the built-in [PasskeyProvider] on
+/// the config's `providerOptions`, as [PasskeyClient] does.
 class PasskeyClientBuilder {
   PasskeyClientBuilder({this.breezApiKey, this.config});
 
-  /// Breez relay key for authenticated (NIP-42) label storage. Pass
-  /// `null` for public relays only.
+  /// Gives authenticated access to the Breez relay that stores labels.
+  /// Without it the client uses public relays only.
   final String? breezApiKey;
 
-  /// Passkey client config. `providerOptions` configures the default
-  /// provider (ignored when a provider is injected via [withPrfProvider]);
-  /// `defaultLabel` is the label-store default.
   final PasskeyConfig? config;
 
   PrfProvider? _provider;
 
-  /// Inject the [PrfProvider] the client derives seeds through: the
-  /// built-in [PasskeyProvider] or any custom PRF backend. Supersedes the
+  /// Sets the provider the client derives seeds through. It supersedes the
   /// config's `providerOptions`.
   PasskeyClientBuilder withPrfProvider(PrfProvider provider) {
     _provider = provider;
     return this;
   }
 
-  /// Construct the client. Falls back to a default [PasskeyProvider] on
-  /// the config's `providerOptions` (default: the Breez RP) when no
-  /// provider was injected.
-  PasskeyClient build() {
-    final provider = _provider ?? PasskeyProvider(config?.providerOptions ?? const PasskeyProviderOptions());
-    return PasskeyClient._fromProvider(provider, breezApiKey: breezApiKey, config: config);
-  }
+  /// Throws when `config` carries a proxy the relay transport can't use.
+  PasskeyClient build() => PasskeyClient(prfProvider: _provider, breezApiKey: breezApiKey, config: config);
 }

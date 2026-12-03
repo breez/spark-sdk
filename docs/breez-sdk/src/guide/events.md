@@ -43,6 +43,12 @@ what to do next.
 
 {{#tabs getting_started:add-event-listener}}
 
+<div class="warning">
+<h4>Developer note</h4>
+
+If your listener can throw, catch errors inside it. The SDK can't recover from an exception that escapes {{#name on_event}}, which can stop the app or leave the SDK broken.
+</div>
+
 ## Remove event listener
 
 When you no longer need to listen to events, you can remove the listener.

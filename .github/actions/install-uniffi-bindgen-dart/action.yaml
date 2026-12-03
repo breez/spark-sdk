@@ -1,0 +1,18 @@
+name: 'Install uniffi_bindgen_dart'
+description: 'Installs the Dart binding generator at the commit crates/breez-sdk/bindings/Makefile pins, from the cache when it holds that commit'
+runs:
+  using: 'composite'
+  steps:
+    - name: Cache uniffi_bindgen_dart
+      id: bindgen-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/uniffi_bindgen_dart
+        # The Makefile pins the generator's commit.
+        key: uniffi-bindgen-dart-${{ runner.os }}-${{ hashFiles('crates/breez-sdk/bindings/Makefile') }}
+
+    # Installs on a miss even when the Rust cache restored another commit's generator.
+    - name: Install uniffi_bindgen_dart
+      if: steps.bindgen-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: make -C crates/breez-sdk/bindings install-uniffi-bindgen-dart

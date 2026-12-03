@@ -77,7 +77,7 @@ Future<void> sendTokenPayment(BreezSdk sdk) async {
 
   final prepareResponse = await sdk.prepareSendPayment(
     request: PrepareSendPaymentRequest(
-      paymentRequest: PaymentRequest.input(input: paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amount,
       tokenIdentifier: tokenIdentifier,
       conversionOptions: null,
@@ -86,13 +86,13 @@ Future<void> sendTokenPayment(BreezSdk sdk) async {
   );
   
   // If the fees are acceptable, continue to send the token payment
-  if (prepareResponse.paymentMethod is SendPaymentMethod_SparkAddress) {
-    final method = prepareResponse.paymentMethod as SendPaymentMethod_SparkAddress;
+  if (prepareResponse.paymentMethod is SparkAddressSendPaymentMethod) {
+    final method = prepareResponse.paymentMethod as SparkAddressSendPaymentMethod;
     print('Token ID: ${method.tokenIdentifier}');
     print('Fees: ${method.fee} token base units');
   }
-  if (prepareResponse.paymentMethod is SendPaymentMethod_SparkInvoice) {
-    final method = prepareResponse.paymentMethod as SendPaymentMethod_SparkInvoice;
+  if (prepareResponse.paymentMethod is SparkInvoiceSendPaymentMethod) {
+    final method = prepareResponse.paymentMethod as SparkInvoiceSendPaymentMethod;
     print('Token ID: ${method.tokenIdentifier}');
     print('Fees: ${method.fee} token base units');
   }
@@ -169,9 +169,7 @@ Future<void> fetchConversionLimits(BreezSdk sdk) async {
   // Fetch limits for converting a token to Bitcoin
   final toBitcoinResponse = await sdk.fetchConversionLimits(
     request: FetchConversionLimitsRequest(
-      conversionType: ConversionType.toBitcoin(
-        fromTokenIdentifier: '<token identifier>',
-      ),
+      conversionType: ConversionType.toBitcoin('<token identifier>'),
       tokenIdentifier: null,
     ),
   );
@@ -203,7 +201,7 @@ Future<void> prepareSendPaymentTokenConversion(BreezSdk sdk) async {
 
   final prepareResponse = await sdk.prepareSendPayment(
     request: PrepareSendPaymentRequest(
-      paymentRequest: PaymentRequest.input(input: paymentRequest),
+      paymentRequest: PaymentRequest.input(paymentRequest),
       amount: amount,
       tokenIdentifier: tokenIdentifier,
       conversionOptions: conversionOptions,

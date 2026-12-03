@@ -20,6 +20,8 @@ span-trace = ["breez-sdk-spark/span-trace"]
 secp-lowmemory = ["breez-sdk-spark/secp-lowmemory"]
 # See breez-sdk-spark's `release-max-level-debug` feature.
 release-max-level-debug = ["breez-sdk-spark/release-max-level-debug"]
+# The feature set of the Android and iOS libraries.
+mobile = ["db-storage-api", "secp-lowmemory", "release-max-level-debug"]
 
 [lib]
 # Must match the package name: with no `lib` crate type, the React Native build (ubrn) derives the library file name from the package name.

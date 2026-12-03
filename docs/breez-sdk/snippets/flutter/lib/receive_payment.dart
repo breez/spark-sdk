@@ -37,8 +37,7 @@ Future<ReceivePaymentResponse> receivePaymentOnchain(
   // ANCHOR: receive-payment-onchain
   bool? newAddress; // Set to true to get a new address
   ReceivePaymentRequest request = ReceivePaymentRequest(
-      paymentMethod: ReceivePaymentMethod.bitcoinAddress(
-          newAddress: newAddress));
+      paymentMethod: ReceivePaymentMethod.bitcoinAddress(newAddress));
   ReceivePaymentResponse response = await sdk.receivePayment(
     request: request,
   );
@@ -79,6 +78,7 @@ Future<ReceivePaymentResponse> receivePaymentSparkInvoice(BreezSdk sdk) async {
       ReceivePaymentRequest(paymentMethod: ReceivePaymentMethod.sparkInvoice(
         description: optionalDescription,
         amount: optionalAmountSats,
+        tokenIdentifier: null,
         expiryTime: optionalExpiryTimeSeconds,
         senderPublicKey: optionalSenderPublicKey,
       ));

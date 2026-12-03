@@ -2233,6 +2233,27 @@ mod tests {
         assert_sdk_graph_freed(event_emitter, spark_wallet).await;
     }
 
+    /// An SDK the app releases without calling `disconnect` stops its
+    /// background tasks, which then release the object graph.
+    #[tokio::test]
+    async fn client_mode_sdk_graph_is_freed_when_dropped_without_disconnect() {
+        let mut config = default_config(Network::Regtest);
+        config.real_time_sync_server_url = None;
+        config.private_enabled_default = false;
+
+        let sdk = SdkBuilder::new(config, test_seed())
+            .with_default_storage(unique_storage_dir("drop-client"))
+            .build()
+            .await
+            .expect("client-mode build should succeed");
+
+        let event_emitter = std::sync::Arc::downgrade(&sdk.event_emitter);
+        let spark_wallet = std::sync::Arc::downgrade(&sdk.spark_wallet);
+        drop(sdk);
+
+        assert_sdk_graph_freed(event_emitter, spark_wallet).await;
+    }
+
     /// Variant of the client-mode leak regression test with real-time sync
     /// and stable balance enabled: the sync record handler and the conversion
     /// worker hold the emitter strongly, so their tasks must release it on
@@ -2272,6 +2293,39 @@ mod tests {
             .await
             .expect("disconnect should not hang")
             .expect("disconnect should succeed");
+        drop(sdk);
+
+        assert_sdk_graph_freed(event_emitter, spark_wallet).await;
+    }
+
+    /// Variant of the drop-without-disconnect test with real-time sync, stable
+    /// balance and private mode on, whose tasks must also stop when the app
+    /// releases the SDK.
+    #[tokio::test]
+    async fn client_mode_sdk_graph_is_freed_when_dropped_with_real_time_sync() {
+        use crate::{StableBalanceConfig, StableBalanceToken};
+
+        let mut config = default_config(Network::Regtest);
+        // Unreachable sync server, as in the variant above.
+        config.real_time_sync_server_url = Some("http://127.0.0.1:9".to_string());
+        config.stable_balance_config = Some(StableBalanceConfig {
+            tokens: vec![StableBalanceToken {
+                label: "USDB".to_string(),
+                token_identifier: REGTEST_TOKEN.to_string(),
+            }],
+            default_active_label: None,
+            threshold_sats: None,
+            max_slippage_bps: None,
+        });
+
+        let sdk = SdkBuilder::new(config, test_seed())
+            .with_default_storage(unique_storage_dir("drop-client-rtsync"))
+            .build()
+            .await
+            .expect("client-mode build with real-time sync should succeed");
+
+        let event_emitter = std::sync::Arc::downgrade(&sdk.event_emitter);
+        let spark_wallet = std::sync::Arc::downgrade(&sdk.spark_wallet);
         drop(sdk);
 
         assert_sdk_graph_freed(event_emitter, spark_wallet).await;
