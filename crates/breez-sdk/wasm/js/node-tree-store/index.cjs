@@ -35,6 +35,36 @@ function idChunks(ids) {
   return chunks;
 }
 
+/** Key-order-independent structural equality of parsed JSON values. */
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  return keysA.every(
+    (k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k])
+  );
+}
+
+/** Whether the incoming leaf's `node_tx` or `refund_tx` differs from the
+ *  stored copy's. The incoming leaf goes through the same JSON round trip the
+ *  store applies on write, so the two compare as stored values. */
+function copiesDiffer(stored, incoming) {
+  const normalized = JSON.parse(JSON.stringify(incoming));
+  return (
+    !deepEqual(stored.node_tx, normalized.node_tx) ||
+    !deepEqual(stored.refund_tx, normalized.refund_tx)
+  );
+}
+
 // Resolve better-sqlite3 from the calling module's context, same as node-storage.
 let Database;
 try {
@@ -199,6 +229,57 @@ class NodeTreeStore {
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(`Failed to add leaves: ${error.message}`, error);
+    }
+  }
+
+  /**
+   * Add leaves that arrived from outside the wallet. As `addLeaves`, and a
+   * reserved leaf whose stored `node_tx` or `refund_tx` differs from the
+   * incoming copy leaves its reservation.
+   * @param {Array} leaves - Array of TreeNode
+   */
+  async addReceivedLeaves(leaves) {
+    try {
+      if (!leaves || leaves.length === 0) {
+        return;
+      }
+      this.db.transaction(() => {
+        const storedById = new Map();
+        for (const chunk of idChunks(leaves.map((l) => l.id))) {
+          const placeholders = chunk.map(() => "?").join(",");
+          for (const row of this.db
+            .prepare(
+              `SELECT id, data FROM brz_tree_leaves
+               WHERE id IN (${placeholders}) AND reservation_id IS NOT NULL`
+            )
+            .all(...chunk)) {
+            storedById.set(row.id, JSON.parse(row.data));
+          }
+        }
+        const detachIds = leaves
+          .filter(
+            (leaf) =>
+              storedById.has(leaf.id) &&
+              copiesDiffer(storedById.get(leaf.id), leaf)
+          )
+          .map((leaf) => leaf.id);
+
+        this._removeSpent(leaves.map((l) => l.id));
+        this._upsertLeaves(leaves, false, null);
+
+        const detach = this.db.prepare(
+          "UPDATE brz_tree_leaves SET reservation_id = NULL WHERE id = ?"
+        );
+        for (const id of detachIds) {
+          detach.run(id);
+        }
+      })();
+    } catch (error) {
+      if (error instanceof TreeStoreError) throw error;
+      throw new TreeStoreError(
+        `Failed to add received leaves: ${error.message}`,
+        error
+      );
     }
   }
 

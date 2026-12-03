@@ -751,9 +751,7 @@ pub trait TreeStore: Send + Sync {
     /// pool, because the changed copy is a new holding that the reservation's
     /// finalization must not delete. Any other leaf is added as by
     /// [`Self::add_leaves`].
-    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
-        self.add_leaves(leaves).await
-    }
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError>;
 
     /// Stores the ancestors of `pedigrees`, leaving the leaf pool untouched.
     ///
