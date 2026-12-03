@@ -46,6 +46,13 @@ Edits for the Breez workflow:
   reads `breez/finish.md` after the final review.
 - `references/final-review.md`: `finishing-a-development-branch presents the
   options` becomes `` `breez/finish.md` shows the results ``.
+- `references/final-review.md`: after `not one fixer per finding.`, a new
+  sentence says the fix brief names the plan's test commands, and no `make`
+  target or unfiltered `cargo xtask wasm-test`.
+- `implementer-prompt.md`: `run the full suite once before committing`
+  becomes `run the test commands your task names once before committing`,
+  followed by a sentence that rules out `make` targets and unfiltered
+  `cargo xtask wasm-test` runs.
 
 Replaced punctuation and formats:
 
