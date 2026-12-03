@@ -387,7 +387,7 @@ impl TreeStore for MysqlTreeStore {
         // rows and writes no ancestor rows, so row-level locks and InnoDB MVCC
         // are enough.
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
-        self.add_leaves_inner(&mut conn, leaves).await?;
+        self.add_leaves_inner(&mut conn, leaves, false).await?;
         self.notify_balance_change();
         Ok(())
     }
@@ -398,9 +398,8 @@ impl TreeStore for MysqlTreeStore {
         }
 
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
-        // finalize_reservation reads its leaf ids without row locks, so a detach must not interleave with it.
         self.acquire_write_lock(&mut conn).await?;
-        let result = self.add_received_leaves_inner(&mut conn, leaves).await;
+        let result = self.add_leaves_inner(&mut conn, leaves, true).await;
         self.release_write_lock_quiet(&mut conn).await;
         result?;
         self.notify_balance_change();
@@ -1156,8 +1155,13 @@ impl MysqlTreeStore {
         &self,
         conn: &mut Conn,
         leaves: &[TreeNode],
+        unreserve_changed_copies: bool,
     ) -> Result<(), TreeServiceError> {
         let mut tx = conn.start_transaction(tx_opts()).await.map_err(map_err)?;
+
+        if unreserve_changed_copies {
+            self.unreserve_changed_copies(&mut tx, leaves).await?;
+        }
 
         let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
         self.batch_remove_spent_leaves(&mut tx, &leaf_ids).await?;
@@ -1172,13 +1176,11 @@ impl MysqlTreeStore {
         Ok(())
     }
 
-    async fn add_received_leaves_inner(
+    async fn unreserve_changed_copies(
         &self,
-        conn: &mut Conn,
+        tx: &mut mysql_async::Transaction<'_>,
         leaves: &[TreeNode],
     ) -> Result<(), TreeServiceError> {
-        let mut tx = conn.start_transaction(tx_opts()).await.map_err(map_err)?;
-
         let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
         let mut stored_by_id: HashMap<String, (TreeNode, String)> = HashMap::new();
         for chunk in leaf_ids.chunks(IDS_PER_STATEMENT) {
@@ -1199,24 +1201,20 @@ impl MysqlTreeStore {
                 stored_by_id.insert(id, (Self::deserialize_node(&data)?, reservation_id));
             }
         }
-        let mut detach_ids: Vec<String> = Vec::new();
+        let mut changed_ids: Vec<String> = Vec::new();
         for leaf in leaves {
             let id = leaf.id.to_string();
             if let Some((stored, reservation_id)) = stored_by_id.get(&id)
                 && copies_differ(stored, leaf)
             {
                 info!(
-                    "leaf_lifecycle add_received_leaves: leaf={id} detached from reservation={reservation_id}"
+                    "leaf_lifecycle add_received_leaves: leaf={id} unreserved from reservation={reservation_id}"
                 );
-                detach_ids.push(id);
+                changed_ids.push(id);
             }
         }
 
-        self.batch_remove_spent_leaves(&mut tx, &leaf_ids).await?;
-        self.batch_upsert_leaves(&mut tx, leaves.iter(), false, None)
-            .await?;
-
-        for chunk in detach_ids.chunks(IDS_PER_STATEMENT) {
+        for chunk in changed_ids.chunks(IDS_PER_STATEMENT) {
             let placeholders = build_placeholders(chunk.len());
             let sql = format!(
                 "UPDATE brz_tree_leaves SET reservation_id = NULL \
@@ -1229,8 +1227,6 @@ impl MysqlTreeStore {
                 .await
                 .map_err(map_err)?;
         }
-
-        tx.commit().await.map_err(map_err)?;
         Ok(())
     }
 
@@ -2735,9 +2731,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation() {
+    async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
-        shared_tests::test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+        shared_tests::test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(
             &fixture.store,
         )
         .await;

@@ -218,14 +218,7 @@ class NodeTreeStore {
    */
   async addLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) {
-        return;
-      }
-      const leafNodes = leaves;
-      this.db.transaction(() => {
-        this._removeSpent(leafNodes.map((l) => l.id));
-        this._upsertLeaves(leafNodes, false, null);
-      })();
+      this._addLeaves(leaves, false);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(`Failed to add leaves: ${error.message}`, error);
@@ -240,46 +233,55 @@ class NodeTreeStore {
    */
   async addReceivedLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) {
-        return;
-      }
-      this.db.transaction(() => {
-        const storedById = new Map();
-        for (const chunk of idChunks(leaves.map((l) => l.id))) {
-          const placeholders = chunk.map(() => "?").join(",");
-          for (const row of this.db
-            .prepare(
-              `SELECT id, data FROM brz_tree_leaves
-               WHERE id IN (${placeholders}) AND reservation_id IS NOT NULL`
-            )
-            .all(...chunk)) {
-            storedById.set(row.id, JSON.parse(row.data));
-          }
-        }
-        const detachIds = leaves
-          .filter(
-            (leaf) =>
-              storedById.has(leaf.id) &&
-              copiesDiffer(storedById.get(leaf.id), leaf)
-          )
-          .map((leaf) => leaf.id);
-
-        this._removeSpent(leaves.map((l) => l.id));
-        this._upsertLeaves(leaves, false, null);
-
-        const detach = this.db.prepare(
-          "UPDATE brz_tree_leaves SET reservation_id = NULL WHERE id = ?"
-        );
-        for (const id of detachIds) {
-          detach.run(id);
-        }
-      })();
+      this._addLeaves(leaves, true);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(
         `Failed to add received leaves: ${error.message}`,
         error
       );
+    }
+  }
+
+  _addLeaves(leaves, unreserveChangedCopies) {
+    if (!leaves || leaves.length === 0) {
+      return;
+    }
+    this.db.transaction(() => {
+      if (unreserveChangedCopies) {
+        this._unreserveChangedCopies(leaves);
+      }
+      this._removeSpent(leaves.map((l) => l.id));
+      this._upsertLeaves(leaves, false, null);
+    })();
+  }
+
+  _unreserveChangedCopies(leaves) {
+    const storedById = new Map();
+    for (const chunk of idChunks(leaves.map((l) => l.id))) {
+      const placeholders = chunk.map(() => "?").join(",");
+      for (const row of this.db
+        .prepare(
+          `SELECT id, data FROM brz_tree_leaves
+           WHERE id IN (${placeholders}) AND reservation_id IS NOT NULL`
+        )
+        .all(...chunk)) {
+        storedById.set(row.id, JSON.parse(row.data));
+      }
+    }
+    const changedIds = leaves
+      .filter(
+        (leaf) =>
+          storedById.has(leaf.id) &&
+          copiesDiffer(storedById.get(leaf.id), leaf)
+      )
+      .map((leaf) => leaf.id);
+
+    const unreserve = this.db.prepare(
+      "UPDATE brz_tree_leaves SET reservation_id = NULL WHERE id = ?"
+    );
+    for (const id of changedIds) {
+      unreserve.run(id);
     }
   }
 

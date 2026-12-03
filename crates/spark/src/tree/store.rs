@@ -445,6 +445,11 @@ impl InMemoryTreeStore {
         state: &mut LeavesState,
         leaves: &[TreeNode],
     ) -> Result<(), TreeServiceError> {
+        Self::unreserve_changed_copies(state, leaves);
+        Self::process_add_leaves(state, leaves)
+    }
+
+    fn unreserve_changed_copies(state: &mut LeavesState, leaves: &[TreeNode]) {
         for leaf in leaves {
             for (res_id, entry) in &mut state.leaves_reservations {
                 if let Some(pos) = entry
@@ -454,15 +459,13 @@ impl InMemoryTreeStore {
                 {
                     entry.leaves.remove(pos);
                     info!(
-                        "leaf_lifecycle add_received_leaves: leaf={} detached from reservation={}",
+                        "leaf_lifecycle add_received_leaves: leaf={} unreserved from reservation={}",
                         leaf.id, res_id
                     );
                     break;
                 }
             }
-            Self::process_add_leaves(state, std::slice::from_ref(leaf))?;
         }
-        Ok(())
     }
 
     fn process_get_leaves(state: &LeavesState) -> Result<Leaves, TreeServiceError> {
@@ -1684,8 +1687,8 @@ mod tests {
     }
 
     #[async_test_all]
-    async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation() {
-        shared_tests::test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+    async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation() {
+        shared_tests::test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(
             &InMemoryTreeStore::new(),
         )
         .await;

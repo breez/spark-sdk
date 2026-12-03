@@ -626,10 +626,7 @@ class WebTreeStore {
     }
   }
 
-  /** Upserts `leaves`. When `detachChanged`, a reserved leaf whose stored
-   *  `node_tx` or `refund_tx` differs from the incoming one leaves its
-   *  reservation. */
-  async _addLeaves(leaves, detachChanged) {
+  async _addLeaves(leaves, unreserveChangedCopies) {
     if (!leaves || leaves.length === 0) return;
     const leafIds = leaves.map((l) => l.id);
 
@@ -650,7 +647,7 @@ class WebTreeStore {
           const prior = leafMap.get(leaf.id);
           const row = this._leafRow(leaf, false, prior);
           if (
-            detachChanged &&
+            unreserveChangedCopies &&
             prior?.reservation_id != null &&
             (!deepEqual(prior.data.node_tx, leaf.node_tx) ||
               !deepEqual(prior.data.refund_tx, leaf.refund_tx))

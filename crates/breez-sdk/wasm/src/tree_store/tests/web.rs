@@ -41,9 +41,9 @@ async fn test_add_leaves_clears_spent_status() {
 }
 
 #[wasm_bindgen_test]
-async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation() {
-    let store = create_test_tree_store("wtree_arl_detach").await;
-    breez_sdk_spark::tree_store_tests::test_add_received_leaves_detaches_returned_copy_from_swap_reservation(&store).await;
+async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation() {
+    let store = create_test_tree_store("wtree_arl_unreserve").await;
+    breez_sdk_spark::tree_store_tests::test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(&store).await;
 }
 
 #[wasm_bindgen_test]

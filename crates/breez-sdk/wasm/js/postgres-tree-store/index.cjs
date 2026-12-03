@@ -255,19 +255,7 @@ class PostgresTreeStore {
    */
   async addLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) {
-        return;
-      }
-
-      const leafNodes = leaves;
-      await this._withTransaction(async (client) => {
-        // Remove these leaves from spent_leaves table
-        const leafIds = leafNodes.map((l) => l.id);
-        await this._batchRemoveSpentLeaves(client, leafIds);
-
-        // Batch upsert all leaves
-        await this._batchUpsertLeaves(client, leafNodes, false, null);
-      });
+      await this._addLeaves(leaves, false);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(
@@ -285,44 +273,61 @@ class PostgresTreeStore {
    */
   async addReceivedLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) {
-        return;
-      }
-
-      // finalizeReservation reads its leaf ids without row locks, so a detach must not interleave with it.
-      await this._withWriteTransaction(async (client) => {
-        const leafIds = leaves.map((l) => l.id);
-        const reserved = await client.query(
-          `SELECT id, data FROM brz_tree_leaves
-           WHERE user_id = $1 AND id = ANY($2) AND reservation_id IS NOT NULL
-           FOR UPDATE`,
-          [this.identity, leafIds]
-        );
-        const storedById = new Map(reserved.rows.map((r) => [r.id, r.data]));
-        const detachIds = leaves
-          .filter(
-            (leaf) =>
-              storedById.has(leaf.id) &&
-              copiesDiffer(storedById.get(leaf.id), leaf)
-          )
-          .map((leaf) => leaf.id);
-
-        await this._batchRemoveSpentLeaves(client, leafIds);
-        await this._batchUpsertLeaves(client, leaves, false, null);
-
-        if (detachIds.length > 0) {
-          await client.query(
-            `UPDATE brz_tree_leaves SET reservation_id = NULL
-             WHERE user_id = $1 AND id = ANY($2)`,
-            [this.identity, detachIds]
-          );
-        }
-      });
+      await this._addLeaves(leaves, true);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(
         `Failed to add received leaves: ${error.message}`,
         error
+      );
+    }
+  }
+
+  async _addLeaves(leaves, unreserveChangedCopies) {
+    if (!leaves || leaves.length === 0) {
+      return;
+    }
+
+    const write = async (client) => {
+      if (unreserveChangedCopies) {
+        await this._unreserveChangedCopies(client, leaves);
+      }
+
+      // Remove these leaves from spent_leaves table
+      const leafIds = leaves.map((l) => l.id);
+      await this._batchRemoveSpentLeaves(client, leafIds);
+
+      // Batch upsert all leaves
+      await this._batchUpsertLeaves(client, leaves, false, null);
+    };
+    if (unreserveChangedCopies) {
+      await this._withWriteTransaction(write);
+    } else {
+      await this._withTransaction(write);
+    }
+  }
+
+  async _unreserveChangedCopies(client, leaves) {
+    const reserved = await client.query(
+      `SELECT id, data FROM brz_tree_leaves
+       WHERE user_id = $1 AND id = ANY($2) AND reservation_id IS NOT NULL
+       FOR UPDATE`,
+      [this.identity, leaves.map((l) => l.id)]
+    );
+    const storedById = new Map(reserved.rows.map((r) => [r.id, r.data]));
+    const changedIds = leaves
+      .filter(
+        (leaf) =>
+          storedById.has(leaf.id) &&
+          copiesDiffer(storedById.get(leaf.id), leaf)
+      )
+      .map((leaf) => leaf.id);
+
+    if (changedIds.length > 0) {
+      await client.query(
+        `UPDATE brz_tree_leaves SET reservation_id = NULL
+         WHERE user_id = $1 AND id = ANY($2)`,
+        [this.identity, changedIds]
       );
     }
   }

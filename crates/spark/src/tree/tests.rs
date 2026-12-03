@@ -3200,7 +3200,7 @@ fn sorted_ids(leaves: &[TreeNode]) -> Vec<String> {
     ids
 }
 
-pub async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+pub async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(
     store: &dyn TreeStore,
 ) {
     let l = leaf_with_refund("l", 4);

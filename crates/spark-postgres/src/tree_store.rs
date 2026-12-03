@@ -262,101 +262,11 @@ fn tree_store_multi_tenant_migration(identity: &[u8]) -> Vec<String> {
 #[async_trait]
 impl TreeStore for PostgresTreeStore {
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
-        if leaves.is_empty() {
-            return Ok(());
-        }
-
-        for leaf in leaves {
-            trace!(
-                "leaf_lifecycle add_leaves: leaf={} value={}",
-                leaf.id, leaf.value
-            );
-        }
-
-        let mut client = self.pool.get().await.map_err(map_err)?;
-        let tx = client.transaction().await.map_err(map_err)?;
-
-        // Remove these leaves from spent_leaves table - when we receive a leaf through
-        // add_leaves (e.g., from a claimed transfer), it's no longer "spent" from
-        // our perspective. This handles the case where the same leaf returns to us
-        // after we sent it to someone else.
-        let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
-        self.batch_remove_spent_leaves(&tx, &leaf_ids).await?;
-
-        // Batch insert all leaves (no filtering needed since we just removed any
-        // that were in spent_leaves)
-        self.batch_upsert_leaves(&tx, leaves.iter(), false, None)
-            .await?;
-
-        tx.commit().await.map_err(map_err)?;
-        tracing::trace!(
-            "PostgresTreeStore::add_leaves: committed {} leaves",
-            leaves.len()
-        );
-        self.notify_balance_change();
-        Ok(())
+        self.add_leaves_inner(leaves, false).await
     }
 
     async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
-        if leaves.is_empty() {
-            return Ok(());
-        }
-
-        let mut client = self.pool.get().await.map_err(map_err)?;
-        let tx = client.transaction().await.map_err(map_err)?;
-        // finalize_reservation reads its leaf ids without row locks, so a detach must not interleave with it.
-        self.acquire_write_lock(&tx).await?;
-
-        let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
-        let reserved = tx
-            .query(
-                r"
-                SELECT id, data, reservation_id FROM brz_tree_leaves
-                WHERE user_id = $2 AND id = ANY($1) AND reservation_id IS NOT NULL
-                FOR UPDATE
-                ",
-                &[&leaf_ids, &self.identity],
-            )
-            .await
-            .map_err(map_err)?;
-        let mut stored_by_id: HashMap<String, (TreeNode, String)> =
-            HashMap::with_capacity(reserved.len());
-        for row in reserved {
-            let node = Self::deserialize_node(row.get("data"))?;
-            stored_by_id.insert(row.get("id"), (node, row.get("reservation_id")));
-        }
-        let mut detach_ids: Vec<String> = Vec::new();
-        for leaf in leaves {
-            let id = leaf.id.to_string();
-            if let Some((stored, reservation_id)) = stored_by_id.get(&id)
-                && copies_differ(stored, leaf)
-            {
-                info!(
-                    "leaf_lifecycle add_received_leaves: leaf={id} detached from reservation={reservation_id}"
-                );
-                detach_ids.push(id);
-            }
-        }
-
-        self.batch_remove_spent_leaves(&tx, &leaf_ids).await?;
-        self.batch_upsert_leaves(&tx, leaves.iter(), false, None)
-            .await?;
-
-        if !detach_ids.is_empty() {
-            tx.execute(
-                r"
-                UPDATE brz_tree_leaves SET reservation_id = NULL
-                WHERE user_id = $2 AND id = ANY($1)
-                ",
-                &[&detach_ids, &self.identity],
-            )
-            .await
-            .map_err(map_err)?;
-        }
-
-        tx.commit().await.map_err(map_err)?;
-        self.notify_balance_change();
-        Ok(())
+        self.add_leaves_inner(leaves, true).await
     }
 
     async fn store_ancestors(&self, pedigrees: &[LeafPedigree]) -> Result<(), TreeServiceError> {
@@ -1474,6 +1384,101 @@ impl PostgresTreeStore {
             .map_err(|e| TreeServiceError::Generic(format!("Failed to deserialize TreeNode: {e}")))
     }
 
+    async fn add_leaves_inner(
+        &self,
+        leaves: &[TreeNode],
+        unreserve_changed_copies: bool,
+    ) -> Result<(), TreeServiceError> {
+        if leaves.is_empty() {
+            return Ok(());
+        }
+
+        for leaf in leaves {
+            trace!(
+                "leaf_lifecycle add_leaves: leaf={} value={}",
+                leaf.id, leaf.value
+            );
+        }
+
+        let mut client = self.pool.get().await.map_err(map_err)?;
+        let tx = client.transaction().await.map_err(map_err)?;
+
+        if unreserve_changed_copies {
+            self.acquire_write_lock(&tx).await?;
+            self.unreserve_changed_copies(&tx, leaves).await?;
+        }
+
+        // Remove these leaves from spent_leaves table - when we receive a leaf through
+        // add_leaves (e.g., from a claimed transfer), it's no longer "spent" from
+        // our perspective. This handles the case where the same leaf returns to us
+        // after we sent it to someone else.
+        let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+        self.batch_remove_spent_leaves(&tx, &leaf_ids).await?;
+
+        // Batch insert all leaves (no filtering needed since we just removed any
+        // that were in spent_leaves)
+        self.batch_upsert_leaves(&tx, leaves.iter(), false, None)
+            .await?;
+
+        tx.commit().await.map_err(map_err)?;
+        tracing::trace!(
+            "PostgresTreeStore::add_leaves: committed {} leaves",
+            leaves.len()
+        );
+        self.notify_balance_change();
+        Ok(())
+    }
+
+    async fn unreserve_changed_copies(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        leaves: &[TreeNode],
+    ) -> Result<(), TreeServiceError> {
+        let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+        let reserved = tx
+            .query(
+                r"
+                SELECT id, data, reservation_id FROM brz_tree_leaves
+                WHERE user_id = $2 AND id = ANY($1) AND reservation_id IS NOT NULL
+                FOR UPDATE
+                ",
+                &[&leaf_ids, &self.identity],
+            )
+            .await
+            .map_err(map_err)?;
+        let mut stored_by_id: HashMap<String, (TreeNode, String)> =
+            HashMap::with_capacity(reserved.len());
+        for row in reserved {
+            let node = Self::deserialize_node(row.get("data"))?;
+            stored_by_id.insert(row.get("id"), (node, row.get("reservation_id")));
+        }
+        let mut changed_ids: Vec<String> = Vec::new();
+        for leaf in leaves {
+            let id = leaf.id.to_string();
+            if let Some((stored, reservation_id)) = stored_by_id.get(&id)
+                && copies_differ(stored, leaf)
+            {
+                info!(
+                    "leaf_lifecycle add_received_leaves: leaf={id} unreserved from reservation={reservation_id}"
+                );
+                changed_ids.push(id);
+            }
+        }
+        if changed_ids.is_empty() {
+            return Ok(());
+        }
+        tx.execute(
+            r"
+            UPDATE brz_tree_leaves SET reservation_id = NULL
+            WHERE user_id = $2 AND id = ANY($1)
+            ",
+            &[&changed_ids, &self.identity],
+        )
+        .await
+        .map_err(map_err)?;
+        Ok(())
+    }
+
     /// Batch upserts leaves into `brz_tree_leaves` table using UNNEST.
     /// Optionally skips leaves whose IDs are in the `skip_ids` set.
     /// Uses ON CONFLICT DO UPDATE to replace existing leaves (matching `InMemoryTreeStore` behavior).
@@ -2481,9 +2486,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation() {
+    async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
-        shared_tests::test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
+        shared_tests::test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(
             &fixture.store,
         )
         .await;
