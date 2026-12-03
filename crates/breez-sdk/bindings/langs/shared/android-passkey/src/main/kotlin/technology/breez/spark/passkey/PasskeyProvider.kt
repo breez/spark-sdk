@@ -94,9 +94,9 @@ public class PasskeyProvider(
                 preferImmediatelyAvailableCredentials =
                     request.preferImmediatelyAvailableCredentials ?: true,
             )
-            // The core observes the asserted credential ID inline and
-            // returns it alongside the seeds.
-            DeriveSeedsOutput(derivation.seeds, derivation.credentialId)
+            // The core observes the asserted credential ID and user handle
+            // inline and returns them alongside the seeds.
+            DeriveSeedsOutput(derivation.seeds, derivation.credentialId, derivation.userId)
         } catch (e: CredentialManagerPrfCoreException) {
             throw e.toPrfProviderException()
         }

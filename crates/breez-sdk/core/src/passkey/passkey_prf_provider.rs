@@ -67,8 +67,9 @@ pub trait PrfProvider: Send + Sync {
     /// `request.allow_credentials` and
     /// `request.prefer_immediately_available_credentials` shape this single
     /// ceremony; providers that don't model them (file-backed, `YubiKey`)
-    /// ignore them. Returns the seeds plus the credential ID observed in the
-    /// same assertion, absent when the provider does not surface it.
+    /// ignore them. Returns the seeds plus the credential ID and user handle
+    /// observed in the same assertion, each absent when the provider does
+    /// not surface it.
     async fn derive_seeds(
         &self,
         request: DeriveSeedsRequest,

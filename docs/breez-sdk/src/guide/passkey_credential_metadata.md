@@ -11,7 +11,7 @@ Every passkey flow returns the credential it created or signed in with. Its IDs 
 | Field | Available | Use it for |
 |---|---|---|
 | {{#name credential_id}} | always | [Pinning a returning user](#pin-a-returning-user-to-the-same-wallet) and [preventing duplicate registrations](#prevent-duplicate-registrations). |
-| {{#name user_id}} | registration | [Correlating with your backend](#correlate-the-credential-with-your-backend). |
+| {{#name user_id}} | registration, and sign-in when the authenticator returns it | [Correlating with your backend](#correlate-the-credential-with-your-backend). |
 | {{#name aaguid}} | registration | [Showing the authenticator](#show-the-authenticator-and-sync-status). Unverified. |
 | {{#name backup_eligible}} | registration | [Showing the sync status](#show-the-authenticator-and-sync-status). |
 
@@ -35,7 +35,9 @@ Pass the user's already-registered credential IDs as {{#name exclude_credentials
 
 ### Correlate the credential with your backend
 
-If your backend ties passkeys to your own user accounts, {{#name user_id}} is a stable identifier set at registration that links the two. The SDK surfaces it locally and never transmits it. Persist it with your user record, then match it on later sign-ins to tell which user is signing in.
+If your backend ties passkeys to your own user accounts, {{#name user_id}} is a stable identifier set at registration that links the two. The SDK surfaces it locally and never transmits it. Persist it with your user record at registration, then match the {{#name user_id}} a sign-in returns against it to tell which user is signing in. A sign-in can come back without one: an authenticator may leave it out when {{#name allow_credentials}} is set, and a custom provider may not return it. Then match the {{#name credential_id}} against the credentials stored for each user instead.
+
+{{#name user_id}} is also the WebAuthn user handle, which the WebAuthn Signal API uses to name the passkey, for example to rename it in the user's password manager.
 
 This enables account-level controls the passkey layer can't enforce on its own:
 
@@ -51,6 +53,6 @@ This enables account-level controls the passkey layer can't enforce on its own:
 
 ## Persisting the values
 
-The use cases above require these values to be persisted across app launches. {{#name credential_id}} is returned on every authentication response, while {{#name aaguid}}, {{#name backup_eligible}}, and {{#name user_id}} are only returned during registration and should be stored at that time.
+The use cases above require these values to be persisted across app launches. {{#name credential_id}} is returned on every authentication response. {{#name user_id}} is returned at registration and only on sign-ins where the authenticator provides it, so store it at registration. {{#name aaguid}} and {{#name backup_eligible}} are only returned during registration and should be stored at that time.
 
 Use synced storage such as iCloud Keychain (iOS), Block Store (Android), or your own synced backend. Local-only storage is insufficient because it is lost on app reinstall and cannot be accessed from another device.

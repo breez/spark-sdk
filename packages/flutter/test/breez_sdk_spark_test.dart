@@ -33,6 +33,31 @@ class FakePrfProvider implements PrfProvider {
       throw PrfNotSupportedPrfProviderException();
 }
 
+/// Answers every derive with the salt bytes as seeds, from the given credential.
+class AssertingPrfProvider implements PrfProvider {
+  AssertingPrfProvider({required this.credentialId, required this.userId});
+
+  final Uint8List credentialId;
+  final Uint8List userId;
+
+  @override
+  Future<bool> isSupported() async => true;
+
+  @override
+  Future<DomainAssociation> checkDomainAssociation() async => AssociatedDomainAssociation();
+
+  @override
+  Future<DeriveSeedsOutput> deriveSeeds(DeriveSeedsRequest request) async => DeriveSeedsOutput(
+    seeds: [for (final salt in request.salts) Uint8List(32)..setAll(0, salt.codeUnits.take(32))],
+    credentialId: credentialId,
+    userId: userId,
+  );
+
+  @override
+  Future<CreatePasskeyOutput> createPasskey(List<Uint8List> excludeCredentials, List<String> salts) =>
+      throw PrfNotSupportedPrfProviderException();
+}
+
 class TestLogger implements Logger {
   final lines = <String>[];
 
@@ -128,6 +153,20 @@ void main() {
     availability as NotAssociatedPasskeyAvailability;
     expect(availability.source, 'aasa');
     expect(availability.reason, 'missing entry');
+  });
+
+  test('a sign-in returns the user ID a Dart PrfProvider asserts', () async {
+    final credentialId = Uint8List.fromList([1, 2, 3, 4]);
+    final userId = Uint8List.fromList(List.filled(16, 10));
+    final client = PasskeyClient(
+      prfProvider: AssertingPrfProvider(credentialId: credentialId, userId: userId),
+      breezApiKey: null,
+      config: null,
+    );
+    // A sign-in with a label derives offline and never reaches the label relays.
+    final response = await client.signIn(request: SignInRequest(label: 'personal'));
+    expect(response.credential?.credentialId, credentialId);
+    expect(response.credential?.userId, userId);
   });
 
   test('an undeclared exception from a Dart callback reaches the caller as an SDK error', () async {

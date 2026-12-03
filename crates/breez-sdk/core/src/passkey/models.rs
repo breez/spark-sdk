@@ -40,6 +40,10 @@ pub struct WalletSetup {
     /// Credential that derived this wallet. Absent when the provider
     /// does not surface it.
     pub credential_id: Option<Vec<u8>>,
+    /// `WebAuthn` user handle of that credential. Absent when the
+    /// provider does not surface it.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub user_id: Option<Vec<u8>>,
 }
 
 /// Derived seeds plus the credential observed in the same assertion.
@@ -49,6 +53,10 @@ pub struct DeriveSeedsOutput {
     pub seeds: Vec<Vec<u8>>,
     /// Absent when the provider does not surface it.
     pub credential_id: Option<Vec<u8>>,
+    /// `WebAuthn` user handle of the asserted credential. Absent when
+    /// the provider does not surface it.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub user_id: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for DeriveSeedsOutput {
@@ -56,6 +64,7 @@ impl std::fmt::Debug for DeriveSeedsOutput {
         f.debug_struct("DeriveSeedsOutput")
             .field("seeds", &"<redacted>")
             .field("credential_id", &self.credential_id)
+            .field("user_id", &self.user_id)
             .finish()
     }
 }
@@ -86,8 +95,9 @@ impl std::fmt::Debug for CreatePasskeyOutput {
 }
 
 /// A passkey credential from a register or sign-in ceremony.
-/// `credential_id` is always set; the attestation fields are
-/// populated on registration and absent on sign-in (an assertion
+/// `credential_id` is always set. `user_id` is set on registration, and
+/// on sign-in when the provider surfaces it. The attestation fields
+/// are populated on registration and absent on sign-in (an assertion
 /// carries no attestation). Persist `credential_id` to drive
 /// `exclude_credentials` / `allow_credentials` on later calls.
 #[derive(Debug, Clone)]
@@ -95,8 +105,8 @@ impl std::fmt::Debug for CreatePasskeyOutput {
 pub struct PasskeyCredential {
     /// The credential used on sign-in or created on registration.
     pub credential_id: Vec<u8>,
-    /// `WebAuthn` user handle, provider-minted at registration.
-    /// Absent on sign-in.
+    /// `WebAuthn` user handle, provider-minted at registration. Absent
+    /// on sign-in when the provider does not surface it.
     pub user_id: Option<Vec<u8>>,
     /// Authenticator AAGUID. A display hint only: the attestation is
     /// unverified. Absent on sign-in.
@@ -107,12 +117,12 @@ pub struct PasskeyCredential {
 }
 
 impl PasskeyCredential {
-    /// Build from a bare credential ID observed during a sign-in
-    /// assertion, where no attestation is available.
-    pub(crate) fn from_credential_id(credential_id: Vec<u8>) -> Self {
+    /// Build from the credential ID and user handle observed during a
+    /// sign-in assertion, where no attestation is available.
+    pub(crate) fn from_assertion(credential_id: Vec<u8>, user_id: Option<Vec<u8>>) -> Self {
         Self {
             credential_id,
-            user_id: None,
+            user_id,
             aaguid: None,
             backup_eligible: None,
         }
@@ -205,9 +215,10 @@ mod tests {
         let derived = DeriveSeedsOutput {
             seeds: vec![secret.clone()],
             credential_id: None,
+            user_id: None,
         };
         let created = CreatePasskeyOutput {
-            credential: PasskeyCredential::from_credential_id(vec![1]),
+            credential: PasskeyCredential::from_assertion(vec![1], None),
             seeds: Some(vec![secret]),
         };
         for rendered in [

@@ -132,9 +132,13 @@ public class PasskeyProvider: PrfProvider {
                 preferImmediatelyAvailableCredentials:
                     request.preferImmediatelyAvailableCredentials ?? true
             )
-            // The core observes the asserted credential ID inline and
-            // returns it alongside the seeds.
-            return DeriveSeedsOutput(seeds: derivation.seeds, credentialId: derivation.credentialId)
+            // The core observes the asserted credential ID and user handle
+            // inline and returns them alongside the seeds.
+            return DeriveSeedsOutput(
+                seeds: derivation.seeds,
+                credentialId: derivation.credentialId,
+                userId: derivation.userId
+            )
         } catch let err as PasskeyAssertionError {
             throw Self.toPrfProviderError(err)
         }

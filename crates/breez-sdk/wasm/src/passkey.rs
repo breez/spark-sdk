@@ -60,7 +60,8 @@ pub struct Wallet {
 }
 
 /// A passkey credential from `register` or `signIn`. `credentialId` is
-/// always set. The attestation fields (`userId`, `aaguid`,
+/// always set. `userId` is set on registration, and on sign-in when the
+/// provider surfaces it. The attestation fields (`aaguid`,
 /// `backupEligible`) are populated on registration and null on sign-in
 /// (an assertion carries no attestation). AAGUID is unverified: a
 /// display hint only, never a trust signal.

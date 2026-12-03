@@ -184,6 +184,13 @@ export class PasskeyProvider {
          * @private
          */
         this._lastObservedCredentialId = null;
+
+        /**
+         * User handle of the credential asserted in {@link deriveSeeds}.
+         * Reset at the start of that call, read into its return value.
+         * @private
+         */
+        this._lastObservedUserId = null;
     }
 
     /**
@@ -204,22 +211,27 @@ export class PasskeyProvider {
      *
      * @param {string[]} salts - Caller-ordered.
      * @param {DeriveSeedOptions} [options]
-     * @returns {Promise<{ seeds: Uint8Array[], credentialId: Uint8Array | null }>}
-     *   One output per salt plus the credential ID observed in the same
-     *   assertion (null when none was seen).
+     * @returns {Promise<{ seeds: Uint8Array[], credentialId: Uint8Array | null, userId: Uint8Array | null }>}
+     *   One output per salt plus the credential ID and user handle observed
+     *   in the same assertion (null when none was seen).
      */
     async deriveSeeds(salts, options = {}) {
         if (!Array.isArray(salts) || salts.length === 0) {
-            return { seeds: [], credentialId: null };
+            return { seeds: [], credentialId: null, userId: null };
         }
 
         // Reset so the result reflects only this call's ceremonies.
         this._lastObservedCredentialId = null;
+        this._lastObservedUserId = null;
 
         const seeds = [];
         if (salts.length === 1) {
             seeds.push(await this._deriveSeed(salts[0], options));
-            return { seeds, credentialId: this._lastObservedCredentialId };
+            return {
+                seeds,
+                credentialId: this._lastObservedCredentialId,
+                userId: this._lastObservedUserId,
+            };
         }
 
         // After the first assertion, pin the rest of this call to the
@@ -250,7 +262,11 @@ export class PasskeyProvider {
                 idx += 1;
             }
         }
-        return { seeds, credentialId: this._lastObservedCredentialId };
+        return {
+            seeds,
+            credentialId: this._lastObservedCredentialId,
+            userId: this._lastObservedUserId,
+        };
     }
 
     /**
@@ -504,7 +520,33 @@ export class PasskeyProvider {
         }
 
         this._lastObservedCredentialId = new Uint8Array(credential.rawId);
+        // A pinned later assertion may omit the handle, so an absent one
+        // never replaces a handle already seen.
+        const userId = PasskeyProvider._readUserHandle(credential);
+        if (userId != null) {
+            this._lastObservedUserId = userId;
+        }
         return credential;
+    }
+
+    /**
+     * Copy of the assertion's user handle, or null when it is absent,
+     * empty or not a byte buffer. Never throws.
+     * @private
+     */
+    static _readUserHandle(credential) {
+        try {
+            const handle = credential.response && credential.response.userHandle;
+            if (handle == null || typeof handle !== 'object') {
+                return null;
+            }
+            const bytes = ArrayBuffer.isView(handle)
+                ? new Uint8Array(handle.buffer, handle.byteOffset, handle.byteLength)
+                : new Uint8Array(handle);
+            return bytes.byteLength > 0 ? bytes.slice() : null;
+        } catch {
+            return null;
+        }
     }
 
     /**

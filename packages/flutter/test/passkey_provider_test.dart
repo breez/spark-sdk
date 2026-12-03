@@ -89,6 +89,33 @@ void main() {
     expect(output, DeriveSeedsOutput(seeds: [seed], credentialId: credentialId));
   });
 
+  test('deriveSeeds decodes the user ID and reads an unusable one as absent', () async {
+    final seed = Uint8List.fromList(List.filled(32, 7));
+    final credentialId = Uint8List.fromList([1, 2, 3]);
+    final userId = Uint8List.fromList([4, 5]);
+    for (final (sent, expected) in <(Object?, Uint8List?)>[
+      (base64Encode(userId), userId),
+      (null, null),
+      ('', null),
+      ('not base64!', null),
+      (16, null),
+    ]) {
+      respond(
+        (call) async => {
+          'seeds': [base64Encode(seed)],
+          'credentialId': base64Encode(credentialId),
+          'userId': sent,
+        },
+      );
+      final output = await provider.deriveSeeds(DeriveSeedsRequest(salts: ['salt']));
+      expect(
+        output,
+        DeriveSeedsOutput(seeds: [seed], credentialId: credentialId, userId: expected),
+        reason: 'userId $sent',
+      );
+    }
+  });
+
   test('createPasskey sends the request and decodes the credential', () async {
     final excluded = Uint8List.fromList([9, 9]);
     final credentialId = Uint8List.fromList([1, 2, 3]);
