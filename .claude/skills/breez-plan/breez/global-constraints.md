@@ -9,6 +9,7 @@ Copy the rules that apply into the plan's Global Constraints section.
 - Add no attribution line to commits or PRs: no `Co-Authored-By`, no "Generated with".
 - Describe operator behavior only as a client sees it. Never copy private operator code, paths, identifiers or comments (`CLAUDE.md`, "Itest Operator").
 - List every file a task changes in its `**Files:**` block. That includes `Cargo.lock` beside a `Cargo.toml` and every snippet language.
+- Every `Run:` line in a task names one package, such as `cargo test -p <crate> --lib [<filter>]`. Wasm, Postgres and MySQL runs also name a filter that matches only the tests the task adds or changes, such as `add_received_leaves`, never a module such as `tree_store`: `cargo xtask wasm-test -p <package> -- <filter>` in the browser, `cargo xtask wasm-test --node -p <package> -- -- <filter>` in Node. No `make` target and no unfiltered `cargo xtask wasm-test`: CI runs the whole suites. Postgres and MySQL tests run only in the task that changes those stores.
 - Never edit the plan or the spec once implement starts, not even to tick a checkbox.
 
 ## When the file map touches these files

@@ -45,7 +45,9 @@ Subagent (general-purpose):
     It's always OK to pause and clarify. Don't guess or make assumptions.
 
     While iterating, run the focused test for what you're changing; run the
-    full suite once before committing, not after every edit.
+    test commands your task names once before committing, not after every edit.
+    Run no `make` target and no unfiltered `cargo xtask wasm-test`, whatever
+    CLAUDE.md says about `make check`: CI runs the whole suites.
 
     ## You Do Not Dispatch Subagents
 
