@@ -727,18 +727,18 @@ class MysqlTreeStore {
           "SELECT id FROM brz_tree_leaves WHERE user_id = ? AND reservation_id = ?",
           [this.identity, id]
         );
-        const droppedIds = reservedRows
-          .map((r) => r.id)
-          .filter((rid) => !keepIds.has(rid));
+        const priorIds = new Set(reservedRows.map((r) => r.id));
+        const droppedIds = [...priorIds].filter((rid) => !keepIds.has(rid));
 
         await conn.query(
           "DELETE FROM brz_tree_leaves WHERE user_id = ? AND reservation_id = ?",
           [this.identity, id]
         );
-        await conn.query(
+        const [deletedReservation] = await conn.query(
           "DELETE FROM brz_tree_reservations WHERE user_id = ? AND id = ?",
           [this.identity, id]
         );
+        const reservationExisted = deletedReservation.affectedRows > 0;
         if (droppedIds.length > 0) {
           const placeholders = buildPlaceholders(droppedIds.length);
           await conn.query(
@@ -747,8 +747,11 @@ class MysqlTreeStore {
           );
         }
 
-        if (leavesToKeep && leavesToKeep.length > 0) {
-          await this._batchUpsertLeaves(conn, leavesToKeep, false, null);
+        const returned = (leavesToKeep || []).filter(
+          (l) => !reservationExisted || priorIds.has(l.id)
+        );
+        if (returned.length > 0) {
+          await this._batchUpsertLeaves(conn, returned, false, null);
         }
       });
     } catch (error) {

@@ -904,6 +904,7 @@ class WebTreeStore {
               // refresh released and another reservation then took is not this
               // cancellation's to free.
               const prior = priorRows.get(leaf.id);
+              if (res.res && prior?.reservation_id !== id) continue;
               const held = prior?.reservation_id === id ? undefined : prior;
               const chainComplete = this._chainComplete(leaf, undefined, prior);
               leavesStore.put(this._leafRow(leaf, false, held, chainComplete));

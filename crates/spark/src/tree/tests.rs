@@ -3373,3 +3373,68 @@ pub async fn test_add_leaves_keeps_reservation_of_changed_copy(store: &dyn TreeS
     assert!(leaves.available.is_empty());
     assert_eq!(leaves.reserved_for_payment, vec![returned_copy(&l)]);
 }
+
+async fn reserve_leaf_and_receive_it_back(store: &dyn TreeStore) -> (LeavesReservation, TreeNode) {
+    let l = leaf_with_refund("l", 4);
+    store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
+    let reservation = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4])),
+        true,
+        ReservationPurpose::Payment,
+    )
+    .await
+    .unwrap();
+    let returned = returned_copy(&l);
+    store
+        .add_received_leaves(std::slice::from_ref(&returned))
+        .await
+        .unwrap();
+    (reservation, returned)
+}
+
+pub async fn test_cancel_reservation_keeps_returned_leaf_in_new_reservation(store: &dyn TreeStore) {
+    let (first, returned) = reserve_leaf_and_receive_it_back(store).await;
+    reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4])),
+        true,
+        ReservationPurpose::Payment,
+    )
+    .await
+    .unwrap();
+
+    store
+        .cancel_reservation(&first.id, std::slice::from_ref(&returned))
+        .await
+        .unwrap();
+
+    let leaves = get_all(store).await;
+    assert!(leaves.available.is_empty());
+    assert_eq!(leaves.reserved_for_payment, vec![returned]);
+}
+
+pub async fn test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation(
+    store: &dyn TreeStore,
+) {
+    let (first, returned) = reserve_leaf_and_receive_it_back(store).await;
+    let second = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_exact_denominations(vec![4])),
+        true,
+        ReservationPurpose::Payment,
+    )
+    .await
+    .unwrap();
+    store.finalize_reservation(&second.id, None).await.unwrap();
+
+    store
+        .cancel_reservation(&first.id, std::slice::from_ref(&returned))
+        .await
+        .unwrap();
+
+    let leaves = get_all(store).await;
+    assert!(leaves.available.is_empty());
+    assert!(leaves.reserved_for_payment.is_empty());
+    assert_eq!(store.get_available_balance().await.unwrap(), 0);
+}

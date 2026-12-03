@@ -863,8 +863,9 @@ impl InMemoryTreeStore {
 
     /// Cancel a reservation. The reservation entry and all of its currently-held leaves
     /// are removed; the supplied `leaves_to_keep` are inserted into the available pool
-    /// with a fresh `added_at`. To release the original leaves unchanged, callers pass
-    /// them as `leaves_to_keep`.
+    /// with a fresh `added_at`. When the reservation exists, a kept leaf it no longer
+    /// holds is skipped. To release the original leaves unchanged, callers pass them as
+    /// `leaves_to_keep`.
     fn process_cancel_reservation(
         state: &mut LeavesState,
         id: &LeavesReservationId,
@@ -892,7 +893,10 @@ impl InMemoryTreeStore {
         }
 
         let now = SystemTime::now();
-        for leaf in leaves_to_keep {
+        for leaf in leaves_to_keep
+            .iter()
+            .filter(|leaf| removed.is_none() || prior_ids.contains(&leaf.id))
+        {
             state
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
@@ -1725,6 +1729,22 @@ mod tests {
     async fn test_add_leaves_keeps_reservation_of_changed_copy() {
         shared_tests::test_add_leaves_keeps_reservation_of_changed_copy(&InMemoryTreeStore::new())
             .await;
+    }
+
+    #[async_test_all]
+    async fn test_cancel_reservation_keeps_returned_leaf_in_new_reservation() {
+        shared_tests::test_cancel_reservation_keeps_returned_leaf_in_new_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation() {
+        shared_tests::test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
     }
 
     #[async_test_all]

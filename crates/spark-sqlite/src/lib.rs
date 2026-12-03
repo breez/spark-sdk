@@ -1020,19 +1020,25 @@ impl TreeStore for SqliteTreeStore {
         let prior_ids = Self::reserved_leaf_ids(&tx, id)?;
         let keep_ids: HashSet<String> = leaves_to_keep.iter().map(|l| l.id.to_string()).collect();
         let dropped_ids: Vec<String> = prior_ids
-            .into_iter()
-            .filter(|pid| !keep_ids.contains(pid))
+            .iter()
+            .filter(|pid| !keep_ids.contains(*pid))
+            .cloned()
             .collect();
         Self::delete_reserved(&tx, id)?;
-        tx.execute(
-            "DELETE FROM brz_tree_reservations WHERE id = ?1",
-            params![id],
-        )
-        .map_err(|e| generic("delete reservation", e))?;
+        let reservation_existed = tx
+            .execute(
+                "DELETE FROM brz_tree_reservations WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| generic("delete reservation", e))?
+            > 0;
         // A kept leaf's ancestor rows are untouched here; only a dropped leaf's
         // chain goes with it. The kept leaf rows are re-inserted below.
         Self::delete_ancestors_for_leaves(&tx, &dropped_ids)?;
-        Self::upsert_leaves(&tx, leaves_to_keep, false, None)?;
+        let returned = leaves_to_keep
+            .iter()
+            .filter(|leaf| !reservation_existed || prior_ids.contains(&leaf.id.to_string()));
+        Self::upsert_leaves(&tx, returned, false, None)?;
         tx.commit().map_err(|e| generic("commit cancel", e))?;
         self.notify();
         Ok(())
@@ -1394,6 +1400,8 @@ mod tests {
         test_add_received_leaves_clears_spent_marker,
         test_add_received_leaves_handles_a_mixed_batch,
         test_add_leaves_keeps_reservation_of_changed_copy,
+        test_cancel_reservation_keeps_returned_leaf_in_new_reservation,
+        test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation,
         test_change_leaves_from_swap_protected,
         test_finalize_with_new_leaves_protected,
         // missing operators

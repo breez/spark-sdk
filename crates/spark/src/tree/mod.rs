@@ -867,7 +867,8 @@ pub trait TreeStore: Send + Sync {
     ///
     /// All leaves currently attached to this reservation are removed from the store.
     /// The reservation row is dropped. The supplied `leaves_to_keep` are then upserted
-    /// into the available pool with no reservation.
+    /// into the available pool with no reservation. When the reservation exists, a kept
+    /// leaf it no longer holds is skipped.
     ///
     /// To preserve today's "release everything back to the pool" behavior, callers
     /// pass the original reservation leaves as `leaves_to_keep`. To drop part of the

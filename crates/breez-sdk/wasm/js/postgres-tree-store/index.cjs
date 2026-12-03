@@ -673,7 +673,8 @@ class PostgresTreeStore {
   /**
    * Cancel a reservation. All leaves currently attached to the reservation are
    * deleted from the store. The reservation row is dropped. The supplied
-   * `leavesToKeep` are inserted into the available pool.
+   * `leavesToKeep` are inserted into the available pool. When the reservation
+   * exists, a kept leaf it no longer holds is skipped.
    *
    * Callers pass the original reservation leaves to preserve the legacy
    * "release everything back to the pool" behavior. Callers that have
@@ -696,19 +697,19 @@ class PostgresTreeStore {
           "SELECT id FROM brz_tree_leaves WHERE user_id = $1 AND reservation_id = $2",
           [this.identity, id]
         );
-        const droppedIds = reservedResult.rows
-          .map((r) => r.id)
-          .filter((rid) => !keepIds.has(rid));
+        const priorIds = new Set(reservedResult.rows.map((r) => r.id));
+        const droppedIds = [...priorIds].filter((rid) => !keepIds.has(rid));
 
         await client.query(
           "DELETE FROM brz_tree_leaves WHERE user_id = $1 AND reservation_id = $2",
           [this.identity, id]
         );
 
-        await client.query(
+        const deletedReservation = await client.query(
           "DELETE FROM brz_tree_reservations WHERE user_id = $1 AND id = $2",
           [this.identity, id]
         );
+        const reservationExisted = deletedReservation.rowCount > 0;
 
         if (droppedIds.length > 0) {
           await client.query(
@@ -717,8 +718,11 @@ class PostgresTreeStore {
           );
         }
 
-        if (leavesToKeep && leavesToKeep.length > 0) {
-          await this._batchUpsertLeaves(client, leavesToKeep, false, null);
+        const returned = (leavesToKeep || []).filter(
+          (l) => !reservationExisted || priorIds.has(l.id)
+        );
+        if (returned.length > 0) {
+          await this._batchUpsertLeaves(client, returned, false, null);
         }
       });
     } catch (error) {

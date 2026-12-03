@@ -78,6 +78,18 @@ async fn test_add_leaves_keeps_reservation_of_changed_copy() {
 }
 
 #[wasm_bindgen_test]
+async fn test_cancel_reservation_keeps_returned_leaf_in_new_reservation() {
+    let store = create_test_tree_store("wtree_cancel_returned_held").await;
+    breez_sdk_spark::tree_store_tests::test_cancel_reservation_keeps_returned_leaf_in_new_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation() {
+    let store = create_test_tree_store("wtree_cancel_returned_spent").await;
+    breez_sdk_spark::tree_store_tests::test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_add_leaves_duplicate_ids() {
     let store = create_test_tree_store("wtree_test_add_leaves_duplicate_ids").await;
     breez_sdk_spark::tree_store_tests::test_add_leaves_duplicate_ids(&store).await;

@@ -702,17 +702,21 @@ impl TreeStore for PostgresTreeStore {
         .await
         .map_err(map_err)?;
 
-        tx.execute(
-            "DELETE FROM brz_tree_reservations WHERE user_id = $1 AND id = $2",
-            &[&self.identity, id],
-        )
-        .await
-        .map_err(map_err)?;
+        let reservation_existed = tx
+            .execute(
+                "DELETE FROM brz_tree_reservations WHERE user_id = $1 AND id = $2",
+                &[&self.identity, id],
+            )
+            .await
+            .map_err(map_err)?
+            > 0;
 
         // Only the leaves are re-inserted: their ancestors stayed in the ancestor
         // table the whole time they were reserved.
-        self.batch_upsert_leaves(&tx, leaves_to_keep, false, None)
-            .await?;
+        let returned = leaves_to_keep
+            .iter()
+            .filter(|leaf| !reservation_existed || prior_leaf_ids.contains(&leaf.id.to_string()));
+        self.batch_upsert_leaves(&tx, returned, false, None).await?;
 
         tx.commit().await.map_err(map_err)?;
         self.notify_balance_change();
@@ -2526,6 +2530,24 @@ mod tests {
     async fn test_add_leaves_keeps_reservation_of_changed_copy() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         shared_tests::test_add_leaves_keeps_reservation_of_changed_copy(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_cancel_reservation_keeps_returned_leaf_in_new_reservation() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_cancel_reservation_keeps_returned_leaf_in_new_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation(
+            &fixture.store,
+        )
+        .await;
     }
 
     #[tokio::test]
