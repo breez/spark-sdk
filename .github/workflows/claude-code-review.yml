@@ -180,7 +180,7 @@ jobs:
             --allowedTools "Agent,Skill,Read,Grep,Glob,Edit(./review.md),Edit(./findings.json),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git merge-base:*),Bash(git rev-parse:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
             --disallowedTools "Bash(git push:*)"
         env:
-          CLAUDE_CODE_EFFORT_LEVEL: xhigh
+          CLAUDE_CODE_EFFORT_LEVEL: max
 
       - name: Look for tokens in the transcript
         id: log
