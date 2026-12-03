@@ -49,9 +49,9 @@ each finding block 90 words at most, each one-line item 25 words at most.
 
 ### 1. <Severity>: <title>
 - **Where:** `file:line`
-- **Problem:** <plain words.>
-- **Cause:** <...>
-- **Fix (code|comment|docs):** <...>
+- **Issue:** <...>
+- **Why:** <...>
+- **Fix:** <...>
 
 **More Should-fix:** one line each: the title, `file:line`, the fix.
 ```
@@ -69,26 +69,27 @@ merge, which reads the code behind them, puts them in this form. A finding is 90
 most, wherever it is written, and has four parts:
 
 1. **Title**, 12 words at most: what goes wrong, in everyday words.
-2. **Plain words**, 2 to 4 short sentences, 60 words at most: what the code is meant to do
-   for the app, what goes wrong instead, and an example of when.
-3. **Cause**, one sentence of 25 words at most: the code that does it, by its real names.
-4. **Fix**, 1 or 2 sentences or a short code block, saying whether it is in code, a
-   comment or docs.
+2. **Issue**, one sentence of 25 words at most: what the code does wrong, by its real names.
+3. **Why**, 1 to 3 short sentences, 50 words at most: what goes wrong for the app or the
+   user, and an example of when. Start with what goes wrong, not with what the code
+   should do.
+4. **Fix**, 1 or 2 sentences or a short code block. With no fix to propose, say why in
+   one sentence, such as the choice the author has to make.
 
-Names of functions, types, fields and files appear only in the cause and the fix. Every
+Names of functions, types, fields and files appear only in the issue and the fix. Every
 term is one that is in the code, the docs or the PR description. Describe anything else
 in words: "a payment the server has not confirmed yet", not "an orphan payment".
 
 > **Should-fix: A payment can look pending for days after it was paid**
 >
-> Opening the app should show which payments went through. One that completed while the
-> app was closed keeps showing as pending, so the user may pay again. For example: they
-> pay an invoice, close the app a second later, and the payment completes after that.
+> **Issue:** `sync_payments` asks only for payments newer than the last sync.
 >
-> **Cause:** `sync_payments` asks only for payments newer than the last sync.
+> **Why:** a payment that completes while the app is closed keeps showing as pending, so
+> the user may pay again. For example: they pay an invoice, close the app a second later,
+> and the payment completes after that.
 >
-> **Fix (code):** also ask for payments stored as `Pending`, and add a test that completes
-> one between two syncs.
+> **Fix:** also ask for payments stored as `Pending`, and add a test that completes one
+> between two syncs.
 
 ## CI output
 
@@ -98,7 +99,7 @@ In CI, write two files at the repo root instead of the format above.
 
 ```json
 [{"severity": "Should-fix", "title": "<one line>", "path": "crates/x/src/y.rs",
-  "line": 120, "start_line": 112, "body": "<plain words>\n\n**Cause:** <...>\n\n**Fix (code|comment|docs):** <...>"}]
+  "line": 120, "start_line": 112, "body": "**Issue:** <...>\n\n**Why:** <...>\n\n**Fix:** <...>"}]
 ```
 
 - `path` is repo-relative. `line` is a line in the PR head version of the file, the
