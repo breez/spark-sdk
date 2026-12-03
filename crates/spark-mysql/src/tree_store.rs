@@ -3260,6 +3260,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_add_received_leaves_blocked_by_write_lock() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        let leaf = create_test_tree_node("locked_leaf", 100);
+
+        let lock_name = fixture.store.lock_name.clone();
+        let mut holder = fixture.store.pool.get_conn().await.unwrap();
+        let acquired: Option<i64> = holder
+            .exec_first(
+                "SELECT GET_LOCK(?, ?)",
+                (lock_name.as_str(), WRITE_LOCK_TIMEOUT_SECS),
+            )
+            .await
+            .unwrap();
+        assert_eq!(acquired, Some(1), "holder failed to acquire the lock");
+
+        let store = Arc::new(fixture.store);
+        let store_for_task = store.clone();
+        let add_task = tokio::spawn(async move {
+            store_for_task
+                .add_received_leaves(std::slice::from_ref(&leaf))
+                .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            !add_task.is_finished(),
+            "add_received_leaves completed while the named lock was held"
+        );
+
+        holder
+            .exec_drop("SELECT RELEASE_LOCK(?)", (lock_name.as_str(),))
+            .await
+            .unwrap();
+        drop(holder);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), add_task)
+            .await
+            .expect("add_received_leaves did not complete after the lock was released")
+            .unwrap()
+            .unwrap();
+
+        let leaves = store.get_leaves().await.unwrap();
+        assert!(
+            leaves
+                .available
+                .iter()
+                .any(|l| l.id.to_string() == "locked_leaf")
+        );
+    }
+
+    #[tokio::test]
     async fn test_cancel_reservation_blocked_by_write_lock() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
         let leaf = create_test_tree_node("locked_leaf", 100);

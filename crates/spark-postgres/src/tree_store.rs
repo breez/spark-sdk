@@ -3268,6 +3268,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_add_received_leaves_blocked_by_write_lock() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        let leaf = create_test_tree_node("locked_leaf", 100);
+
+        let lock_key = fixture.store.lock_key;
+        let mut holder = fixture.store.pool.get().await.unwrap();
+        let holder_tx = holder.transaction().await.unwrap();
+        holder_tx
+            .execute("SELECT pg_advisory_xact_lock($1)", &[&lock_key])
+            .await
+            .unwrap();
+
+        let store = Arc::new(fixture.store);
+        let store_for_task = store.clone();
+        let add_task = tokio::spawn(async move {
+            store_for_task
+                .add_received_leaves(std::slice::from_ref(&leaf))
+                .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            !add_task.is_finished(),
+            "add_received_leaves completed while the advisory lock was held"
+        );
+
+        holder_tx.commit().await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), add_task)
+            .await
+            .expect("add_received_leaves did not complete after the lock was released")
+            .unwrap()
+            .unwrap();
+
+        let leaves = store.get_leaves().await.unwrap();
+        assert!(
+            leaves
+                .available
+                .iter()
+                .any(|l| l.id.to_string() == "locked_leaf")
+        );
+    }
+
+    #[tokio::test]
     async fn test_cancel_reservation_blocked_by_write_lock() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         let leaf = create_test_tree_node("locked_leaf", 100);
