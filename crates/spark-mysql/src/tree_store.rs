@@ -398,7 +398,11 @@ impl TreeStore for MysqlTreeStore {
         }
 
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
-        self.add_received_leaves_inner(&mut conn, leaves).await?;
+        // finalize_reservation reads its leaf ids without row locks, so a detach must not interleave with it.
+        self.acquire_write_lock(&mut conn).await?;
+        let result = self.add_received_leaves_inner(&mut conn, leaves).await;
+        self.release_write_lock_quiet(&mut conn).await;
+        result?;
         self.notify_balance_change();
         Ok(())
     }
@@ -1176,34 +1180,37 @@ impl MysqlTreeStore {
         let mut tx = conn.start_transaction(tx_opts()).await.map_err(map_err)?;
 
         let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
-        let mut stored_by_id: HashMap<String, TreeNode> = HashMap::new();
+        let mut stored_by_id: HashMap<String, (TreeNode, String)> = HashMap::new();
         for chunk in leaf_ids.chunks(IDS_PER_STATEMENT) {
             let placeholders = build_placeholders(chunk.len());
             let sql = format!(
-                "SELECT id, data FROM brz_tree_leaves \
+                "SELECT id, data, reservation_id FROM brz_tree_leaves \
                  WHERE user_id = ? AND id IN ({placeholders}) AND reservation_id IS NOT NULL \
                  FOR UPDATE"
             );
             let mut params: Vec<Value> = Vec::with_capacity(chunk.len().saturating_add(1));
             params.push(Value::from(self.identity.clone()));
             params.extend(chunk.iter().cloned().map(Value::from));
-            let rows: Vec<(String, String)> = tx
+            let rows: Vec<(String, String, String)> = tx
                 .exec(&sql, Params::Positional(params))
                 .await
                 .map_err(map_err)?;
-            for (id, data) in rows {
-                stored_by_id.insert(id, Self::deserialize_node(&data)?);
+            for (id, data, reservation_id) in rows {
+                stored_by_id.insert(id, (Self::deserialize_node(&data)?, reservation_id));
             }
         }
-        let detach_ids: Vec<String> = leaves
-            .iter()
-            .filter(|leaf| {
-                stored_by_id
-                    .get(&leaf.id.to_string())
-                    .is_some_and(|stored| copies_differ(stored, leaf))
-            })
-            .map(|leaf| leaf.id.to_string())
-            .collect();
+        let mut detach_ids: Vec<String> = Vec::new();
+        for leaf in leaves {
+            let id = leaf.id.to_string();
+            if let Some((stored, reservation_id)) = stored_by_id.get(&id)
+                && copies_differ(stored, leaf)
+            {
+                info!(
+                    "leaf_lifecycle add_received_leaves: leaf={id} detached from reservation={reservation_id}"
+                );
+                detach_ids.push(id);
+            }
+        }
 
         self.batch_remove_spent_leaves(&mut tx, &leaf_ids).await?;
         self.batch_upsert_leaves(&mut tx, leaves.iter(), false, None)

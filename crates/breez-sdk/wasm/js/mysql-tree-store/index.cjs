@@ -337,7 +337,8 @@ class MysqlTreeStore {
         return;
       }
 
-      await this._withTransaction(async (conn) => {
+      // finalizeReservation reads its leaf ids without row locks, so a detach must not interleave with it.
+      await this._withWriteTransaction(async (conn) => {
         const leafIds = leaves.map((l) => l.id);
         const storedById = new Map();
         for (let i = 0; i < leafIds.length; i += LEAF_UPSERT_CHUNK_SIZE) {

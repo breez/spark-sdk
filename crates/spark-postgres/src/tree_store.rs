@@ -304,12 +304,14 @@ impl TreeStore for PostgresTreeStore {
 
         let mut client = self.pool.get().await.map_err(map_err)?;
         let tx = client.transaction().await.map_err(map_err)?;
+        // finalize_reservation reads its leaf ids without row locks, so a detach must not interleave with it.
+        self.acquire_write_lock(&tx).await?;
 
         let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
         let reserved = tx
             .query(
                 r"
-                SELECT id, data FROM brz_tree_leaves
+                SELECT id, data, reservation_id FROM brz_tree_leaves
                 WHERE user_id = $2 AND id = ANY($1) AND reservation_id IS NOT NULL
                 FOR UPDATE
                 ",
@@ -317,20 +319,24 @@ impl TreeStore for PostgresTreeStore {
             )
             .await
             .map_err(map_err)?;
-        let mut stored_by_id: HashMap<String, TreeNode> = HashMap::with_capacity(reserved.len());
+        let mut stored_by_id: HashMap<String, (TreeNode, String)> =
+            HashMap::with_capacity(reserved.len());
         for row in reserved {
             let node = Self::deserialize_node(row.get("data"))?;
-            stored_by_id.insert(row.get("id"), node);
+            stored_by_id.insert(row.get("id"), (node, row.get("reservation_id")));
         }
-        let detach_ids: Vec<String> = leaves
-            .iter()
-            .filter(|leaf| {
-                stored_by_id
-                    .get(&leaf.id.to_string())
-                    .is_some_and(|stored| copies_differ(stored, leaf))
-            })
-            .map(|leaf| leaf.id.to_string())
-            .collect();
+        let mut detach_ids: Vec<String> = Vec::new();
+        for leaf in leaves {
+            let id = leaf.id.to_string();
+            if let Some((stored, reservation_id)) = stored_by_id.get(&id)
+                && copies_differ(stored, leaf)
+            {
+                info!(
+                    "leaf_lifecycle add_received_leaves: leaf={id} detached from reservation={reservation_id}"
+                );
+                detach_ids.push(id);
+            }
+        }
 
         self.batch_remove_spent_leaves(&tx, &leaf_ids).await?;
         self.batch_upsert_leaves(&tx, leaves.iter(), false, None)

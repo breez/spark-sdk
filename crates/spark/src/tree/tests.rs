@@ -3174,13 +3174,24 @@ pub async fn test_set_leaves_replaces_fully(store: &dyn TreeStore) {
     assert!(!available.iter().any(|l| l.id.to_string() == "node2"));
 }
 
+/// A test leaf whose refund tx is populated.
+pub fn leaf_with_refund(id: &str, value: u64) -> TreeNode {
+    let mut leaf = create_test_tree_node(id, value);
+    leaf.refund_tx = Some(refund_tx_with_sequence(&leaf, 2_000));
+    leaf
+}
+
 /// The same leaf with a refund tx that differs from `leaf.refund_tx`.
 pub fn returned_copy(leaf: &TreeNode) -> TreeNode {
     let mut returned = leaf.clone();
-    let mut refund_tx = leaf.node_tx.clone();
-    refund_tx.input[0].sequence = bitcoin::Sequence::from_consensus(1_900);
-    returned.refund_tx = Some(refund_tx);
+    returned.refund_tx = Some(refund_tx_with_sequence(leaf, 1_900));
     returned
+}
+
+fn refund_tx_with_sequence(leaf: &TreeNode, sequence: u32) -> Transaction {
+    let mut refund_tx = leaf.node_tx.clone();
+    refund_tx.input[0].sequence = bitcoin::Sequence::from_consensus(sequence);
+    refund_tx
 }
 
 fn sorted_ids(leaves: &[TreeNode]) -> Vec<String> {
@@ -3192,8 +3203,8 @@ fn sorted_ids(leaves: &[TreeNode]) -> Vec<String> {
 pub async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservation(
     store: &dyn TreeStore,
 ) {
-    let l = create_test_tree_node("l", 4);
-    let x = create_test_tree_node("x", 4);
+    let l = leaf_with_refund("l", 4);
+    let x = leaf_with_refund("x", 4);
     store.add_leaves(&[l.clone(), x]).await.unwrap();
     let reservation = reserve_leaves(
         store,
@@ -3212,6 +3223,7 @@ pub async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservati
 
     let leaves = get_all(store).await;
     assert_eq!(sorted_ids(&leaves.available), vec!["l", "one"]);
+    assert!(leaves.available.contains(&returned_copy(&l)));
     assert_eq!(sorted_ids(&leaves.reserved_for_swap), vec!["x"]);
     assert_eq!(store.get_available_balance().await.unwrap(), 9);
 
@@ -3229,7 +3241,7 @@ pub async fn test_add_received_leaves_detaches_returned_copy_from_swap_reservati
 pub async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation(
     store: &dyn TreeStore,
 ) {
-    let l = create_test_tree_node("l", 4);
+    let l = leaf_with_refund("l", 4);
     store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
     let reservation = reserve_leaves(
         store,
@@ -3257,7 +3269,7 @@ pub async fn test_add_received_leaves_counts_returned_copy_under_payment_reserva
 }
 
 pub async fn test_add_received_leaves_keeps_reservation_of_identical_copy(store: &dyn TreeStore) {
-    let l = create_test_tree_node("l", 4);
+    let l = leaf_with_refund("l", 4);
     store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
     let reservation = reserve_leaves(
         store,
@@ -3286,7 +3298,7 @@ pub async fn test_add_received_leaves_keeps_reservation_of_identical_copy(store:
 }
 
 pub async fn test_add_received_leaves_clears_spent_marker(store: &dyn TreeStore) {
-    let l = create_test_tree_node("l", 4);
+    let l = leaf_with_refund("l", 4);
     store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
     let reservation = reserve_leaves(
         store,
@@ -3311,8 +3323,8 @@ pub async fn test_add_received_leaves_clears_spent_marker(store: &dyn TreeStore)
 }
 
 pub async fn test_add_received_leaves_handles_a_mixed_batch(store: &dyn TreeStore) {
-    let a = create_test_tree_node("a", 4);
-    let b = create_test_tree_node("b", 4);
+    let a = leaf_with_refund("a", 4);
+    let b = leaf_with_refund("b", 4);
     store.add_leaves(&[a.clone(), b.clone()]).await.unwrap();
     let reservation = reserve_leaves(
         store,
@@ -3344,7 +3356,7 @@ pub async fn test_add_received_leaves_handles_a_mixed_batch(store: &dyn TreeStor
 }
 
 pub async fn test_add_leaves_keeps_reservation_of_changed_copy(store: &dyn TreeStore) {
-    let l = create_test_tree_node("l", 4);
+    let l = leaf_with_refund("l", 4);
     store.add_leaves(std::slice::from_ref(&l)).await.unwrap();
     reserve_leaves(
         store,

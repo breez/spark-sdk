@@ -445,28 +445,22 @@ impl InMemoryTreeStore {
         state: &mut LeavesState,
         leaves: &[TreeNode],
     ) -> Result<(), TreeServiceError> {
-        let now = SystemTime::now();
         for leaf in leaves {
-            let mut detached = false;
-            for entry in state.leaves_reservations.values_mut() {
+            for (res_id, entry) in &mut state.leaves_reservations {
                 if let Some(pos) = entry
                     .leaves
                     .iter()
                     .position(|s| s.node.id == leaf.id && copies_differ(&s.node, leaf))
                 {
                     entry.leaves.remove(pos);
-                    detached = true;
+                    info!(
+                        "leaf_lifecycle add_received_leaves: leaf={} detached from reservation={}",
+                        leaf.id, res_id
+                    );
                     break;
                 }
             }
-            if detached {
-                state.spent_leaf_ids.remove(&leaf.id);
-                state
-                    .leaves
-                    .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
-            } else {
-                Self::process_add_leaves(state, std::slice::from_ref(leaf))?;
-            }
+            Self::process_add_leaves(state, std::slice::from_ref(leaf))?;
         }
         Ok(())
     }

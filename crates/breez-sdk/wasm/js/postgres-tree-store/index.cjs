@@ -289,7 +289,8 @@ class PostgresTreeStore {
         return;
       }
 
-      await this._withTransaction(async (client) => {
+      // finalizeReservation reads its leaf ids without row locks, so a detach must not interleave with it.
+      await this._withWriteTransaction(async (client) => {
         const leafIds = leaves.map((l) => l.id);
         const reserved = await client.query(
           `SELECT id, data FROM brz_tree_leaves

@@ -32,6 +32,7 @@ use spark_wallet::{
     TreeNodeStatus, TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
     copies_differ, select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
+use tracing::info;
 use uuid::Uuid;
 
 /// Reservations idle longer than this are treated as abandoned by a crashed
@@ -779,18 +780,22 @@ impl TreeStore for SqliteTreeStore {
         {
             let mut stmt = tx
                 .prepare(
-                    "SELECT data FROM brz_tree_leaves WHERE id = ?1 AND reservation_id IS NOT NULL",
+                    "SELECT data, reservation_id FROM brz_tree_leaves \
+                     WHERE id = ?1 AND reservation_id IS NOT NULL",
                 )
                 .map_err(|e| generic("prepare reserved copy", e))?;
             for (leaf, id) in leaves.iter().zip(&ids) {
-                let stored: Option<String> = stmt
-                    .query_row(params![id], |row| row.get(0))
+                let stored: Option<(String, String)> = stmt
+                    .query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
                     .optional()
                     .map_err(|e| generic("read reserved copy", e))?;
-                if let Some(data) = stored {
+                if let Some((data, reservation_id)) = stored {
                     let stored: TreeNode = serde_json::from_str(&data)
                         .map_err(|e| generic("deserialize reserved copy", e))?;
                     if copies_differ(&stored, leaf) {
+                        info!(
+                            "leaf_lifecycle add_received_leaves: leaf={id} detached from reservation={reservation_id}"
+                        );
                         detach.push(id);
                     }
                 }

@@ -747,7 +747,7 @@ pub trait TreeStore: Send + Sync {
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError>;
 
     /// Adds leaves that just arrived in a transfer or deposit. A leaf that sits in
-    /// a reservation and whose copy changed leaves that reservation and joins the
+    /// a reservation and whose copy differs ([`copies_differ`]) leaves that reservation and joins the
     /// pool, because the changed copy is a new holding that the reservation's
     /// finalization must not delete. Any other leaf is added as by
     /// [`Self::add_leaves`].
