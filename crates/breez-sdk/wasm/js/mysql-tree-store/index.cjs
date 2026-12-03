@@ -716,7 +716,7 @@ class MysqlTreeStore {
 
   async cancelReservation(id, leavesToKeep) {
     try {
-      await this._withTransaction(async (conn) => {
+      await this._withWriteTransaction(async (conn) => {
         // Return leavesToKeep to the pool even when the reservation is already
         // gone (e.g. released by stale cleanup): dropping them here would lose
         // the leaves until the next refresh. The deletes no-op in that case.
@@ -1041,7 +1041,7 @@ class MysqlTreeStore {
 
   async updateReservation(reservationId, reservedLeaves, changeLeaves) {
     try {
-      return await this._withTransaction(async (conn) => {
+      return await this._withWriteTransaction(async (conn) => {
         const [existsRows] = await conn.query(
           "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND id = ?",
           [this.identity, reservationId]
