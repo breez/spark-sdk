@@ -667,7 +667,7 @@ where
 
     /// Answers whether the wallet that owns the address signed `message`.
     /// The answer names the owner's key only when it did.
-    pub async fn verify_ownership(
+    pub async fn handle_ownership(
         Host(host): Host,
         Path(identifier): Path<String>,
         Query(params): Query<OwnershipParams>,
@@ -715,7 +715,7 @@ where
         params: Query<OwnershipParams>,
         state: Extension<State<DB>>,
     ) -> Result<Json<OwnershipResponse>, (StatusCode, Json<Value>)> {
-        Self::verify_ownership(host, Path("verify".to_string()), params, state).await
+        Self::handle_ownership(host, Path("verify".to_string()), params, state).await
     }
 
     #[allow(clippy::too_many_lines)]

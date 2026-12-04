@@ -591,7 +591,7 @@ where
         )
         .route(
             "/lnurlp/{identifier}/ownership",
-            get(LnurlServer::<DB>::verify_ownership),
+            get(LnurlServer::<DB>::handle_ownership),
         )
         .route(
             "/lnurlp/verify/{payment_hash}",
