@@ -4324,7 +4324,7 @@ mod tests {
 
     // -- Ownership -------------------------------------------------------------
 
-    const OWNERSHIP_MESSAGE: &str = "MtPelerin-1234";
+    const OWNERSHIP_MESSAGE: &str = "example-service-1234";
 
     /// A server for `tips.example`, where the user `name` is registered to the
     /// key of `transfer_key(1)`, and `cash.example` is an alias of it.
@@ -4434,7 +4434,7 @@ mod tests {
         let not_proven = json!({ "valid": false });
         let by_another_key = sign(&other_secret, OWNERSHIP_MESSAGE).serialize_der();
         assert_eq!(check(hex::encode(by_another_key)).await, not_proven);
-        let of_another_message = sign(&owner_secret, "MtPelerin-5678").serialize_der();
+        let of_another_message = sign(&owner_secret, "example-service-5678").serialize_der();
         assert_eq!(check(hex::encode(of_another_message)).await, not_proven);
         assert_eq!(check("not hex".to_string()).await, not_proven);
         assert_eq!(check(hex::encode([1u8; 10])).await, not_proven);
