@@ -8,6 +8,7 @@ to-verify: turns a local fix run into a file breez-verify can check before a pus
 check-local: checks that such a file is about the current branch.
 publish: replies on each thread, resolves verified breez-review threads, and posts
 one summary comment on the PR.
+usage: writes the usage numbers of a Claude Code run to a file, and prints its cost.
 
 Reactions and replies count only from the PR author and the person who started
 the run, and for existing only from the bot and people with write access. Uses the
@@ -18,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 BOT_LOGINS = {"github-actions", "github-actions[bot]"}
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -369,6 +371,51 @@ def publish(a):
     gh("pr", "comment", str(pr), "--repo", repo, "--body", "\n".join(lines))
 
 
+def rows_of(text):
+    """The rows of a Claude Code execution file: a JSON array, or one JSON object per line."""
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    return rows if isinstance(rows, list) else [rows]
+
+
+def usage_of(text):
+    """The numbers of the run's last result row, or None. Only those: the log holds
+    everything the run read."""
+    # Deep nesting raises RecursionError, not ValueError.
+    try:
+        rows = rows_of(text)
+    except (ValueError, RecursionError):
+        return None
+    results = [r for r in rows if isinstance(r, dict) and r.get("type") == "result"]
+    if not results:
+        return None
+    return {k: results[-1].get(k) for k in ("type", "modelUsage", "usage", "total_cost_usd", "duration_ms")}
+
+
+def cost_of(numbers):
+    """The run's cost in dollars, when the log gives a finite, non-negative number."""
+    cost = (numbers or {}).get("total_cost_usd")
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        return None
+    # Also false for NaN, and for an int too large to format as a float.
+    return cost if 0 <= cost <= sys.float_info.max else None
+
+
+def usage(a):
+    try:
+        with open(a.log) as f:
+            found = usage_of(f.read())
+    except (OSError, UnicodeDecodeError):
+        found = None
+    if found:
+        with open(a.out, "w") as f:
+            json.dump(found, f)
+    cost = cost_of(found)
+    print("cost=" if cost is None else f"cost={cost:.2f}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -396,9 +443,12 @@ def main():
     p.add_argument("--results")
     p.add_argument("--note", default="")
     p.add_argument("--check", help="outcome written by check_fixes.py")
+    u = sub.add_parser("usage")
+    u.add_argument("--log", required=True, help="execution file of a Claude Code run")
+    u.add_argument("--out", required=True)
     a = ap.parse_args()
     {"collect": collect, "existing": existing, "to-verify": to_verify, "check-local": check_file,
-     "publish": publish}[a.cmd](a)
+     "publish": publish, "usage": usage}[a.cmd](a)
 
 
 if __name__ == "__main__":
