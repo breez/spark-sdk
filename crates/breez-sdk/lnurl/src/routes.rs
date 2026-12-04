@@ -672,7 +672,7 @@ where
         Path(identifier): Path<String>,
         Query(params): Query<OwnershipParams>,
         Extension(state): Extension<State<DB>>,
-    ) -> Result<Json<OwnershipResponse>, (StatusCode, Json<Value>)> {
+    ) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
         let username = sanitize_username(&identifier);
         let user = state
             .db
@@ -686,10 +686,15 @@ where
                 )
             })?;
 
-        let not_owner = Json(OwnershipResponse {
-            valid: false,
-            pubkey: None,
-        });
+        // The answer follows the address's current owner, which changes when
+        // the name is transferred or unregistered, so no cache may keep it.
+        let not_owner = (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(OwnershipResponse {
+                valid: false,
+                pubkey: None,
+            }),
+        );
         let Some(user) = user else {
             return Ok(not_owner);
         };
@@ -702,10 +707,13 @@ where
             return Ok(not_owner);
         }
 
-        Ok(Json(OwnershipResponse {
-            valid: true,
-            pubkey: Some(owner.to_string()),
-        }))
+        Ok((
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(OwnershipResponse {
+                valid: true,
+                pubkey: Some(owner.to_string()),
+            }),
+        ))
     }
 
     /// The ownership check of the user named `verify`. Its path is static, so
@@ -714,7 +722,7 @@ where
         host: Host,
         params: Query<OwnershipParams>,
         state: Extension<State<DB>>,
-    ) -> Result<Json<OwnershipResponse>, (StatusCode, Json<Value>)> {
+    ) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
         Self::handle_ownership(host, Path("verify".to_string()), params, state).await
     }
 
@@ -4494,5 +4502,25 @@ mod tests {
             proven,
             json!({ "valid": true, "pubkey": owner.to_string() })
         );
+    }
+
+    /// An answer follows the address's current owner, so no cache may keep it.
+    #[tokio::test]
+    async fn ownership_answers_are_not_cached() {
+        let (_pg, server) = ownership_server("alice").await;
+        let (owner_secret, _) = transfer_key(1);
+        let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
+
+        // The owner, and a name nobody owns.
+        for path in ["/lnurlp/alice/ownership", "/lnurlp/bob/ownership"] {
+            let response = server
+                .request(axum::http::Method::GET, "tips.example", path)
+                .query(&[("message", OWNERSHIP_MESSAGE), ("signature", &signature)])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
     }
 }
