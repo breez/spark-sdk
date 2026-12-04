@@ -114,8 +114,7 @@ pub struct PayResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nostr_pubkey: Option<XOnlyPublicKey>,
 
-    /// URL that answers whether the wallet owning the address signed a
-    /// message, for services that ask a payee to prove it owns the address.
+    /// URL that checks whether a message was signed by the key that owns the address.
     #[serde(rename = "ownershipVerify")]
     pub ownership_verify: String,
 }
