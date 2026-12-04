@@ -1,6 +1,9 @@
 import importlib
+import json
 import os
+import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 SCRIPTS = os.path.join(ROOT, ".github", "scripts")
@@ -10,6 +13,56 @@ def load(name):
     """Import one of the workflow scripts."""
     sys.path.insert(0, SCRIPTS)
     return importlib.import_module(name)
+
+
+def step(workflow, job, name):
+    """The step named `name` of `job` in .github/workflows/<workflow>."""
+    import yaml
+    with open(os.path.join(ROOT, ".github", "workflows", workflow), encoding="utf-8") as f:
+        steps = yaml.safe_load(f)["jobs"][job]["steps"]
+    found = [s for s in steps if s.get("name") == name]
+    if len(found) != 1:
+        raise KeyError(f"{workflow}: {len(found)} steps named {name!r} in {job}")
+    return found[0]
+
+
+# Calls go to a file, so that a script the step runs, which calls gh itself, records too.
+FAKE_GH = """#!{python} -I
+import json, sys
+args = sys.argv[1:]
+out = {out!r}
+if isinstance(out, dict):
+    joined = " ".join(args)
+    out = next((v for k, v in out.items() if k in joined), "")
+with open({calls!r}, "a") as f:
+    f.write(json.dumps(args) + "\\n")
+sys.stdout.write(out)
+"""
+
+
+def run_step(script, env, cwd=None, gh_out="", calls=None):
+    """Run a step's script as GitHub does, with `env` only and a fake `gh`.
+    Returns the exit code and what the script wrote to GITHUB_OUTPUT."""
+    with tempfile.TemporaryDirectory() as d:
+        bin_dir, output, log = os.path.join(d, "bin"), os.path.join(d, "output"), os.path.join(d, "calls")
+        os.mkdir(bin_dir)
+        gh = os.path.join(bin_dir, "gh")
+        with open(gh, "w", encoding="utf-8") as f:
+            f.write(FAKE_GH.format(python=sys.executable, out=gh_out, calls=log))
+        os.chmod(gh, 0o755)
+        path = os.path.join(d, "step.sh")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(script)
+        open(output, "w").close()
+        open(log, "w").close()
+        full = {**env, "PATH": bin_dir + os.pathsep + os.environ["PATH"], "GITHUB_OUTPUT": output}
+        code = subprocess.run(["bash", "-e", path], env=full, cwd=cwd, capture_output=True).returncode
+        with open(output, encoding="utf-8") as f:
+            lines = [line.rstrip("\n") for line in f if "=" in line]
+        if calls is not None:
+            with open(log, encoding="utf-8") as f:
+                calls.extend(json.loads(line) for line in f)
+    return code, dict(line.split("=", 1) for line in lines)
 
 
 FINDING = "**Should-fix: A title**\n\nbody"
