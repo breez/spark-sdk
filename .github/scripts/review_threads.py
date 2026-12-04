@@ -9,6 +9,7 @@ check-local: checks that such a file is about the current branch.
 publish: replies on each thread, resolves verified breez-review threads, and posts
 one summary comment on the PR.
 usage: writes the usage numbers of a Claude Code run to a file, and prints its cost.
+loop-summary: writes the closing comment of a review loop, and prints its marker.
 
 Reactions and replies count only from the PR author and the person who started
 the run, and for existing only from the bot and people with write access. Uses the
@@ -20,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 BOT_LOGINS = {"github-actions", "github-actions[bot]"}
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -473,6 +475,162 @@ def usage(a):
     print("cost=" if cost is None else f"cost={cost:.2f}")
 
 
+# The jobs of a review loop that run a stage, in order.
+LOOP_STAGES = ("review-1", "fix-1", "verify-1", "review-2", "fix-2", "verify-2", "review-3")
+# The states that stop a loop, and how the summary says so.
+STOPS = {"failed": "{} failed", "moved": "the branch moved while {} ran",
+         "cancelled": "{} was cancelled"}
+CI_NOTES = {"success": "CI was started on the branch.",
+            "failure": "CI could not be started on the branch. Start it by hand."}
+REVIEW_HEAD = re.compile(r"breez-review head=([0-9a-f]{40})")
+MAX_LINKS, MAX_NAMES = 20, 5
+
+
+def stage_states(needs):
+    """What each stage reported, from GitHub's needs context. A stage that ran and reported
+    nothing reads as failed, never as a stage that did not run."""
+    states = {}
+    for job in LOOP_STAGES:
+        need = needs.get(job) or {}
+        result = need.get("result", "skipped")
+        outcome = (need.get("outputs") or {}).get("outcome")
+        if result == "cancelled":
+            states[job] = "cancelled"
+        elif outcome:
+            states[job] = outcome
+        else:
+            states[job] = "" if result == "skipped" else "failed"
+    return states
+
+
+def loop_end(states, left):
+    """How the loop ended, and why when a stage stopped it."""
+    for job in LOOP_STAGES:
+        stop = STOPS.get(states.get(job))
+        if stop:
+            return "stopped", stop.format(job.replace("-", " "))
+    return ("left" if left > 0 else "clean"), ""
+
+
+def no_thread_reviews(reviews, since, start_head):
+    """Links to the reviews with findings that have no thread, of those the loop posted or
+    started from. Older ones are left out: they would keep a PR from ever ending clean."""
+    return [r["html_url"] for r in reviews
+            if SUMMARY_ONLY.search(r["body"] or "")
+            and ((r["submitted_at"] or "") >= since or start_head in REVIEW_HEAD.findall(r["body"]))]
+
+
+def stage_cost(text):
+    """A stage's cost output in dollars, when it is a finite, non-negative number. The fix
+    stage's comes from a job that runs the PR's code."""
+    try:
+        return cost_of({"total_cost_usd": float(text)})
+    except (TypeError, ValueError):
+        return None
+
+
+def loop_cost(needs):
+    """What the stages cost together, or None when none of them recorded a cost."""
+    costs = [stage_cost(((needs.get(job) or {}).get("outputs") or {}).get("cost")) for job in LOOP_STAGES]
+    costs = [c for c in costs if c is not None]
+    # A sum of finite costs can still overflow.
+    return cost_of({"total_cost_usd": sum(costs)}) if costs else None
+
+
+def minutes_between(since, now):
+    """Whole minutes between two GitHub timestamps, and 0 when now is the earlier one."""
+    start, end = (datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (since, now))
+    return max(0, int((end - start).total_seconds() // 60))
+
+
+def cut(items, limit):
+    return ", ".join(items[:limit]) + (f" and {len(items) - limit} more" if len(items) > limit else "")
+
+
+def left_list(kinds, loose):
+    """One line for each kind of thread that is left, then one for the reviews with
+    findings that have no thread."""
+    lines = []
+    for key, label in LEFT_KINDS:
+        links = [f"[{where(t['path'], line_of(t))}]({t['comments']['nodes'][0]['url']})"
+                 for t, k in kinds if k == key]
+        if links:
+            lines.append(f"- {label} ({len(links)}): {cut(links, MAX_LINKS)}")
+    if loose:
+        links = [f"[review]({u})" for u in loose]
+        lines.append(f"- Findings with no thread ({len(loose)}): {cut(links, MAX_LINKS)}")
+    return lines
+
+
+def code_name(name):
+    """An untrusted file name as inline code: it must not close its code span or forge a
+    marker."""
+    for c in "`\n\r":
+        name = name.replace(c, "")
+    # Replaced after the removal: removing a character can join a new `<!--`.
+    return "`" + name.replace("<!--", "<! --") + "`"
+
+
+def protected_note(names):
+    if not names:
+        return ""
+    listed = cut([code_name(n) for n in names], MAX_NAMES)
+    return (f"Fix did not run: this PR changes review, CI or build files ({listed}). "
+            "A thumbs-up and `@claude fix` still work.")
+
+
+def loop_report(threads, reviews, needs, pr_author, votes_of, since, now, run_url):
+    """The loop's summary comment and its numbers. What is left counts the PR as it stands,
+    the rest only this loop, from since on."""
+    start = needs["start"]["outputs"]
+    by, states = start["by"], stage_states(needs)
+    kinds = [(t, left_kind(t, by, {pr_author, by}, votes_of)) for t in threads]
+    loose = no_thread_reviews(reviews, since, start["head"])
+    left = sum(1 for _, k in kinds if k) + len(loose)
+    end, reason = loop_end(states, left)
+    rounds = sum(1 for job in LOOP_STAGES if job.startswith("fix-") and states[job])
+    fixed = verified_since(threads, by, since)
+    total, minutes = loop_cost(needs), minutes_between(since, now)
+    cost = "na" if total is None else f"{total:.2f}"
+    spent = "cost not recorded" if total is None else f"about ${cost} at API prices"
+    headline = {"clean": "done. Nothing is left for a person.",
+                "left": f"done. {left} left for a person.",
+                "stopped": f"stopped: {reason}. Comment `@claude loop` to run it again."}[end]
+    blocks = [f"**breez-loop:** {headline}",
+              f"This loop: {rounds} fix round{'' if rounds == 1 else 's'}, "
+              f"{fixed} fix{'' if fixed == 1 else 'es'} verified, {spent}, {minutes} min. [Run]({run_url})."]
+    if left:
+        blocks.append("\n".join(["Left for a person:", *left_list(kinds, loose)]))
+    notes = [protected_note(json.loads(start.get("protected") or "[]")),
+             CI_NOTES.get((needs.get("ci") or {}).get("result"))]
+    blocks += [n for n in notes if n]
+    blocks.append(f"<!-- breez-loop rounds={rounds} fixed={fixed} left={left} cost={cost} "
+                  f"minutes={minutes} end={end} -->")
+    return "\n\n".join(blocks), {"rounds": rounds, "fixed": fixed, "left": left, "cost": cost,
+                                 "minutes": minutes, "end": end}
+
+
+def bot_reviews(repo, pr):
+    rows = gh("api", f"repos/{repo}/pulls/{pr}/reviews", "--paginate", "--jq",
+              '.[] | select(.user.login == "github-actions[bot]") | [.html_url, .body, .submitted_at] | @json')
+    return [dict(zip(("html_url", "body", "submitted_at"), json.loads(r))) for r in rows.splitlines() if r]
+
+
+def loop_summary(a):
+    with open(a.needs) as f:
+        needs = json.load(f)
+    start = needs["start"]["outputs"]
+    pr = start["pr"]
+    pr_author = json.loads(gh("api", f"repos/{a.repo}/pulls/{pr}"))["user"]["login"]
+    since = gh("api", f"repos/{a.repo}/issues/comments/{start['comment']}", "--jq", ".created_at").strip()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text, _ = loop_report(threads(a.repo, pr), bot_reviews(a.repo, pr), needs, pr_author,
+                          lambda comment_id: reactions(a.repo, comment_id), since, now, a.run_url)
+    with open(a.out, "w") as f:
+        f.write(text)
+    print(text.splitlines()[-1])
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -503,9 +661,14 @@ def main():
     u = sub.add_parser("usage")
     u.add_argument("--log", required=True, help="execution file of a Claude Code run")
     u.add_argument("--out", required=True)
+    s = sub.add_parser("loop-summary")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--needs", required=True, help="the loop's needs context, as JSON")
+    s.add_argument("--run-url", required=True)
+    s.add_argument("--out", required=True)
     a = ap.parse_args()
     {"collect": collect, "existing": existing, "to-verify": to_verify, "check-local": check_file,
-     "publish": publish, "usage": usage}[a.cmd](a)
+     "publish": publish, "usage": usage, "loop-summary": loop_summary}[a.cmd](a)
 
 
 if __name__ == "__main__":
