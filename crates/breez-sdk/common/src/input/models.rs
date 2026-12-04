@@ -172,7 +172,7 @@ pub struct CrossChainAddressDetails {
     /// EIP-681 chain ID parsed from `@<chain_id>` suffix.
     pub chain_id: Option<u64>,
     /// The amount the URI requests. To pay it, leave the amount unset when
-    /// preparing the payment.
+    /// preparing the payment or creating the bridge.
     pub amount: Option<CrossChainAmount>,
 }
 

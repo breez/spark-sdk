@@ -34,7 +34,7 @@ When a Cash App user pays, use [{{#name bridge_from_cash_app}}](#from-cash-app) 
 | Address on another chain | Lightning | That chain's [native coin](#native-coins-and-bitcoin) |
 | Bitcoin address | Lightning | Bitcoin on-chain |
 
-Pass the recipient as you have it: a Spark address, a Lightning address or `$cashtag`, a Bitcoin address or BIP21 URI, or an address or EIP-681 URI on another chain. A recipient that can't be bridged fails with {{#enum SdkError::InvalidInput}}.
+Pass the recipient as you have it: a Spark address, a Lightning address or `$cashtag`, a Bitcoin address or BIP21 URI, or an address or [payment URI](./cross_chain.md) (EIP-681, Solana Pay or Tron) on another chain. A recipient that can't be bridged fails with {{#enum SdkError::InvalidInput}}.
 
 Routes move USD stablecoins and Bitcoin. A payer on Lightning can also pay a [native coin](#native-coins-and-bitcoin). For a recipient on another chain, the address decides which routes apply: an EVM address is paid on any EVM chain, unless it names a chain or token (as an EIP-681 URI does). That can be hundreds of routes, so filter them by the sources you accept and by the {{#name destination}} {{#name asset}}.
 
@@ -46,6 +46,8 @@ The {{#name amount}} is in the base units of the side the route's {{#name amount
 - {{#enum BridgeAmountSide::Source}}: what the payer pays. That's the stablecoin they deposit when the recipient receives Bitcoin on Spark or Lightning, and sats when they pay over Lightning for a native coin or Bitcoin on-chain.
 
 A stablecoin amount at parity is the USD value: `1_000_000` is 1 USDC (6 decimals), about $1. USDC and USDT on BNB Chain have 18 decimals.
+
+When the recipient's URI requests an amount of a stablecoin, each route paying that stablecoin carries it in {{#name BridgeRoutePair.requested_amount}}, in the {{#name destination}} base units. Leave the {{#name amount}} unset to pay it, with fees on top. {{#enum FeePolicy::FeesIncluded}} is not compatible with a requested amount, and setting an amount pays that instead. A native-coin amount, such as SOL or ETH, sets none, since those routes take the amount in sats.
 
 {{#name fee_policy}} decides who absorbs the provider fee. {{#enum FeePolicy::FeesExcluded}} (the default) adds it on top of what the payer pays, and {{#enum FeePolicy::FeesIncluded}} takes it out of the amount. The fee includes your [partner fee](./cross_chain_partner_fees.md) if you set one.
 

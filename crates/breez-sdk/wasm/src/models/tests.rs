@@ -6,11 +6,11 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use super::{
-    CheckRecoverFundsRequest, CrossChainAcceptedAsset, CrossChainAddressDetails,
-    CrossChainAddressFamily, CrossChainAmount, CrossChainProvider, CrossChainRouteFilter,
-    CrossChainRouteLimits, CrossChainRoutePair, DeliveryMethod, DepositInfo, MaxFee, MaxOnchainFee,
-    PaymentRequest, ReceivePaymentMethod, RecoverFundsLeaf, RecoverFundsResponse, RecoveryMethod,
-    SparkAsset,
+    BridgeAmountSide, BridgeRoutePair, BridgeRoutePairSide, CheckRecoverFundsRequest,
+    CrossChainAcceptedAsset, CrossChainAddressDetails, CrossChainAddressFamily, CrossChainAmount,
+    CrossChainProvider, CrossChainRouteFilter, CrossChainRouteLimits, CrossChainRoutePair,
+    DeliveryMethod, DepositInfo, MaxFee, MaxOnchainFee, PaymentRequest, ReceivePaymentMethod,
+    RecoverFundsLeaf, RecoverFundsResponse, RecoveryMethod, SparkAsset,
 };
 
 // Values the SDK returns must be accepted back, BigInts included, inside the
@@ -121,6 +121,27 @@ fn payment_request_keeps_the_routes_requested_amount() {
     let PaymentRequest::CrossChain { route, .. } = PaymentRequest::from_js(js).unwrap() else {
         panic!("expected a cross-chain request");
     };
+    assert_eq!(route.requested_amount, Some(5_500_000));
+}
+
+#[wasm_bindgen_test]
+fn bridge_route_keeps_its_requested_amount() {
+    let side = |chain: &str, asset: &str| BridgeRoutePairSide {
+        chain: chain.to_string(),
+        chain_id: None,
+        asset: asset.to_string(),
+        contract_address: None,
+        decimals: 6,
+    };
+    let route = BridgeRoutePair {
+        provider: CrossChainProvider::Orchestra,
+        source: side("lightning", "BTC"),
+        destination: side("solana", "USDC"),
+        limits: None,
+        amount_side: BridgeAmountSide::Destination,
+        requested_amount: Some(5_500_000),
+    };
+    let route = BridgeRoutePair::from_js(route.into_js().unwrap()).unwrap();
     assert_eq!(route.requested_amount, Some(5_500_000));
 }
 

@@ -840,23 +840,37 @@ fn requested_amount(
     route: &CrossChainRoutePair,
     details: &CrossChainAddressDetails,
 ) -> Option<u128> {
+    requested_token_amount(
+        details,
+        route.contract_address.as_deref(),
+        route.chain_id.as_deref(),
+        route.decimals,
+    )
+}
+
+/// The amount `details` requests in the base units of the token at
+/// `contract_address` (with `decimals`, on `chain_id`), rounded up to them.
+/// Unset unless the URI names that token.
+pub(crate) fn requested_token_amount(
+    details: &CrossChainAddressDetails,
+    contract_address: Option<&str>,
+    chain_id: Option<&str>,
+    decimals: u8,
+) -> Option<u128> {
     let amount = details.amount.as_ref()?;
     let family: breez_sdk_common::input::CrossChainAddressFamily = details.address_family.into();
-    if !family.addresses_equal(
-        details.contract_address.as_deref()?,
-        route.contract_address.as_deref()?,
-    ) {
+    if !family.addresses_equal(details.contract_address.as_deref()?, contract_address?) {
         return None;
     }
-    if let (Some(uri_chain_id), Some(route_chain_id)) = (details.chain_id, &route.chain_id)
-        && route_chain_id.parse::<u64>().ok() != Some(uri_chain_id)
+    if let (Some(uri_chain_id), Some(chain_id)) = (details.chain_id, chain_id)
+        && chain_id.parse::<u64>().ok() != Some(uri_chain_id)
     {
         return None;
     }
     match amount {
         CrossChainAmount::BaseUnits { amount } => Some(*amount),
         CrossChainAmount::Decimal { amount } => {
-            breez_sdk_common::input::decimal_to_base_units(amount, route.decimals.into())
+            breez_sdk_common::input::decimal_to_base_units(amount, decimals.into())
         }
     }
 }

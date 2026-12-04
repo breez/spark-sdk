@@ -45,7 +45,7 @@ async fn create_bridge(client: &BridgingClient) -> Result<()> {
         .create_bridge(CreateBridgeRequest {
             recipient,
             route,
-            amount: 10_000_000,
+            amount: Some(10_000_000),
             // Required to pay a Lightning address.
             refund_address: Some("<payer address on Base>".to_string()),
             fee_policy: None,

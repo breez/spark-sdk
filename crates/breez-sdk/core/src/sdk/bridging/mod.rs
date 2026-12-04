@@ -27,9 +27,9 @@ use crate::{
         BreezServerOrchestraConfigResolver, CachedFiatService, CrossChainContext,
         CrossChainFeeMode, CrossChainProviderContext, CrossChainReceivePrepared,
         CrossChainSendPrepared, CrossChainService, DEFAULT_FIAT_CACHE_TTL, DepositDestination,
-        OrchestraQuoter, convert_destination_amount_to_sats, delivery_method_from_wire,
+        OrchestraQuoter, convert_destination_amount_to_sats_rounded_up, delivery_method_from_wire,
         delivery_method_to_wire, fetch_btc_usd_rate, is_usd_stable_asset,
-        parse_rfc3339_to_unix_seconds, rescale_decimals,
+        parse_rfc3339_to_unix_seconds, requested_token_amount, rescale_decimals,
     },
     error::SdkError,
     utils::time::now_secs,
@@ -175,6 +175,11 @@ impl BridgingClient {
         let mut seen = HashSet::new();
         routes.retain(|route| seen.insert((route.source.clone(), route.destination.clone())));
         routes.sort_by(|a, b| route_order(a).cmp(&route_order(b)));
+        if let BridgeRecipient::CrossChain(details) = &recipient {
+            for route in &mut routes {
+                route.requested_amount = requested_amount(route, details);
+            }
+        }
         Ok(GetBridgeRoutesResponse { routes })
     }
 
@@ -435,7 +440,7 @@ impl BridgingClient {
         request: CreateBridgeRequest,
         invoice: LightningInvoice,
     ) -> Result<CreateBridgeResponse, SdkError> {
-        validate_amount(Some(request.amount))?;
+        validate_amount(request.amount)?;
         if !matches!(request.route.provider, CrossChainProvider::Orchestra) {
             return Err(SdkError::InvalidInput(
                 "Bridging is only supported on Orchestra routes".to_string(),
@@ -465,6 +470,7 @@ impl BridgingClient {
                 "The route doesn't pay this recipient".to_string(),
             ));
         }
+        let amount = resolve_amount(recipient, &route, amount, fee_policy)?;
         self.validate_recipient(recipient, &route, refund_address.as_deref())
             .await?;
         // The payment request is built from the route's sides, so they must be
@@ -641,11 +647,11 @@ impl BridgingClient {
 
         // A stablecoin `amount` is in the destination's base units (the
         // route's `decimals`), the USD value at parity, and goes to sats at the
-        // live rate. Any other `amount` is already in sats.
+        // live rate, rounded up. Any other `amount` is already in sats.
         let source_sats = if amount_side(&route.asset) == BridgeAmountSide::Destination {
             let btc_usd =
                 fetch_btc_usd_rate(self.cross_chain_context.fiat_service().as_ref()).await?;
-            convert_destination_amount_to_sats(amount, btc_usd, route.decimals.into())?
+            convert_destination_amount_to_sats_rounded_up(amount, btc_usd, route.decimals.into())?
         } else {
             amount
         };
@@ -1022,6 +1028,54 @@ fn is_listed(listed: &[BridgeRoutePair], route: &BridgeRoutePair) -> bool {
         .any(|r| r.source == route.source && r.destination == route.destination)
 }
 
+/// The amount `recipient`'s URI requests in `route`'s amount units, when the
+/// route pays the stablecoin the URI names. A native coin is paid in source
+/// units, which a requested amount can't be converted to.
+fn requested_amount(route: &BridgeRoutePair, recipient: &CrossChainAddressDetails) -> Option<u128> {
+    if route.amount_side != BridgeAmountSide::Destination {
+        return None;
+    }
+    let destination = &route.destination;
+    requested_token_amount(
+        recipient,
+        destination.contract_address.as_deref(),
+        destination.chain_id.as_deref(),
+        destination.decimals,
+    )
+}
+
+/// The amount a bridge pays: `amount`, or else the amount `recipient`'s URI
+/// requests on `route`, which fees are added on top of.
+fn resolve_amount(
+    recipient: &BridgeRecipient,
+    route: &BridgeRoutePair,
+    amount: Option<u128>,
+    fee_policy: Option<FeePolicy>,
+) -> Result<u128, SdkError> {
+    if let Some(amount) = amount {
+        return Ok(amount);
+    }
+    let requested = if let BridgeRecipient::CrossChain(details) = recipient {
+        requested_amount(route, details)
+    } else {
+        None
+    };
+    let Some(requested) = requested else {
+        return Err(SdkError::InvalidInput(
+            "Amount is required: the recipient requests none on this route".to_string(),
+        ));
+    };
+    if matches!(fee_policy, Some(FeePolicy::FeesIncluded)) {
+        return Err(SdkError::InvalidInput(
+            "FeesIncluded is not compatible with the amount the recipient requests. \
+             Set an amount to include the fees."
+                .to_string(),
+        ));
+    }
+    validate_amount(Some(requested))?;
+    Ok(requested)
+}
+
 /// The delivery method `side` is on, or `None` for another chain. Lightning
 /// only carries Bitcoin, while Spark also carries tokens.
 fn delivery_method(side: &BridgeRoutePairSide) -> Option<DeliveryMethod> {
@@ -1384,15 +1438,15 @@ mod tests {
         LightningInvoice, LightningRefund, accepted_lightning_refund, amount_side,
         bridge_from_cash_app_response, check_lightning_address_accepts, check_refund_outlives,
         deposit_target, external_pair, is_listed, is_order_id, lightning_funded_bridge_response,
-        route_order, route_pays, route_supports_delivery_method, source_units,
-        validate_spark_recipient,
+        requested_amount, resolve_amount, route_order, route_pays, route_supports_delivery_method,
+        source_units, validate_spark_recipient,
     };
     use crate::cross_chain::{CrossChainProviderContext, CrossChainSendPrepared};
     use crate::{
         BitcoinAddressDetails, BitcoinNetwork, Bolt11Invoice, Bolt11InvoiceDetails,
-        CrossChainAddressDetails, CrossChainAddressFamily, CrossChainFeeMode, CrossChainProvider,
-        CrossChainRouteLimits, CrossChainRoutePair, DeliveryMethod, InputType,
-        LightningAddressDetails, LnurlPayRequestDetails, PaymentRequestSource, SdkError,
+        CrossChainAddressDetails, CrossChainAddressFamily, CrossChainAmount, CrossChainFeeMode,
+        CrossChainProvider, CrossChainRouteLimits, CrossChainRoutePair, DeliveryMethod, FeePolicy,
+        InputType, LightningAddressDetails, LnurlPayRequestDetails, PaymentRequestSource, SdkError,
         SparkAddressDetails, SparkAsset,
     };
 
@@ -1839,7 +1893,7 @@ mod tests {
         CreateBridgeRequest {
             recipient: recipient.to_string(),
             route,
-            amount: 10_000_000,
+            amount: Some(10_000_000),
             refund_address: None,
             fee_policy: None,
             max_slippage_bps: None,
@@ -1991,6 +2045,7 @@ mod tests {
             source,
             destination,
             limits: None,
+            requested_amount: None,
         }
     }
 
@@ -2078,6 +2133,130 @@ mod tests {
             ..base_address()
         });
         assert!(!route_pays(&on_arbitrum, &pair(tron_usdt(), base_usdc())));
+    }
+
+    fn solana_uri(
+        contract: Option<&str>,
+        amount: Option<CrossChainAmount>,
+    ) -> CrossChainAddressDetails {
+        CrossChainAddressDetails {
+            address: "DGSmPaqHiXo1urAjzRnENxVTymUPmocafcnJZMxybw9v".to_string(),
+            address_family: CrossChainAddressFamily::Solana,
+            contract_address: contract.map(str::to_string),
+            chain_id: None,
+            amount,
+        }
+    }
+
+    #[test_all]
+    fn requested_amount_is_in_the_destination_stablecoins_units() {
+        let usdc = solana_usdc().contract_address;
+        let details = solana_uri(
+            usdc.as_deref(),
+            Some(CrossChainAmount::Decimal {
+                amount: "5.50".to_string(),
+            }),
+        );
+        assert_eq!(
+            requested_amount(&pair(lightning_btc(), solana_usdc()), &details),
+            Some(5_500_000)
+        );
+        assert_eq!(
+            requested_amount(&pair(tron_usdt(), solana_usdc()), &details),
+            Some(5_500_000)
+        );
+
+        let eip681 = CrossChainAddressDetails {
+            contract_address: Some(BASE_USDC.to_lowercase()),
+            chain_id: Some(8453),
+            amount: Some(CrossChainAmount::BaseUnits { amount: 5_000_000 }),
+            ..base_address()
+        };
+        assert_eq!(
+            requested_amount(&pair(lightning_btc(), base_usdc()), &eip681),
+            Some(5_000_000)
+        );
+    }
+
+    #[test_all]
+    fn an_unset_amount_pays_the_requested_amount_with_fees_on_top() {
+        let usdc = solana_usdc().contract_address;
+        let uri = |amount: &str| {
+            BridgeRecipient::CrossChain(solana_uri(
+                usdc.as_deref(),
+                Some(CrossChainAmount::Decimal {
+                    amount: amount.to_string(),
+                }),
+            ))
+        };
+        let route = pair(lightning_btc(), solana_usdc());
+
+        assert_eq!(
+            resolve_amount(&uri("5.50"), &route, None, None).unwrap(),
+            5_500_000
+        );
+        assert_eq!(
+            resolve_amount(&uri("5.50"), &route, Some(1_000_000), None).unwrap(),
+            1_000_000
+        );
+        assert_invalid_input(
+            resolve_amount(&uri("5.50"), &route, None, Some(FeePolicy::FeesIncluded)),
+            "FeesIncluded",
+        );
+        assert_invalid_input(
+            resolve_amount(&uri("0"), &route, None, None),
+            "greater than 0",
+        );
+        let no_amount = BridgeRecipient::CrossChain(solana_uri(usdc.as_deref(), None));
+        assert_invalid_input(
+            resolve_amount(&no_amount, &route, None, None),
+            "Amount is required",
+        );
+        assert_invalid_input(
+            resolve_amount(
+                &lightning_recipient(),
+                &pair(base_usdc(), lightning_btc()),
+                None,
+                None,
+            ),
+            "Amount is required",
+        );
+    }
+
+    #[test_all]
+    fn requested_amount_needs_the_named_stablecoin() {
+        let decimal = || {
+            Some(CrossChainAmount::Decimal {
+                amount: "5.50".to_string(),
+            })
+        };
+        let usdc = solana_usdc().contract_address;
+        // A native SOL amount: SOL is paid in sats, not SOL.
+        assert_eq!(
+            requested_amount(
+                &pair(lightning_btc(), solana_sol()),
+                &solana_uri(None, decimal())
+            ),
+            None
+        );
+        // Another token, and a URI requesting no amount.
+        assert_eq!(
+            requested_amount(
+                &pair(lightning_btc(), solana_usdc()),
+                &solana_uri(
+                    Some("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"),
+                    decimal()
+                )
+            ),
+            None
+        );
+        assert_eq!(
+            requested_amount(
+                &pair(lightning_btc(), solana_usdc()),
+                &solana_uri(usdc.as_deref(), None)
+            ),
+            None
+        );
     }
 
     #[test_all]
@@ -2386,7 +2565,7 @@ mod tests {
         let route = pair(base_usdc(), lightning_btc());
 
         let mut request = create_request("alice@example.com", route.clone());
-        request.amount = 0;
+        request.amount = Some(0);
         assert_invalid_input(client.create_bridge(request).await, "greater than 0");
 
         let mut route = route;
@@ -2429,7 +2608,7 @@ mod tests {
         // A Cash App user, however written, is bridged as any other recipient.
         for recipient in ["alice", "$alice", "alice@cash.app"] {
             let mut request = create_request(recipient, pair(base_usdc(), lightning_btc()));
-            request.amount = 0;
+            request.amount = Some(0);
             assert_invalid_input(client.bridge_to_cash_app(request).await, "greater than 0");
         }
     }
