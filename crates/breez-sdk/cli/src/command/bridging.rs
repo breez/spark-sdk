@@ -20,9 +20,9 @@ pub enum BridgingCommand {
         /// Amount in the base units the chosen route names: the recipient's
         /// stablecoin when they are paid in one, otherwise what the payer
         /// pays (sats over Lightning). `1000000` = 1 USDC at 6 decimals,
-        /// about $1
+        /// about $1. Omit it to pay the amount the recipient's URI requests
         #[arg(long)]
-        amount: u128,
+        amount: Option<u128>,
 
         /// The payer's address on the source chain, refunded if delivery
         /// fails. Required to pay a Lightning address
@@ -47,9 +47,10 @@ pub enum BridgingCommand {
 
         /// Amount in the base units the chosen route names: the recipient's
         /// stablecoin when they are paid in one, sats otherwise. `1000000` = 1
-        /// USDC at 6 decimals, about $1
+        /// USDC at 6 decimals, about $1. Omit it to pay the amount the
+        /// recipient's URI requests
         #[arg(long)]
-        amount: u128,
+        amount: Option<u128>,
 
         /// Lightning address, `$cashtag` or amountless BOLT11 invoice refunded
         /// if the payment fails before the swap
@@ -210,7 +211,7 @@ pub async fn handle_command(
                 .bridge_to_cash_app(CreateBridgeRequest {
                     recipient,
                     route: route.clone(),
-                    amount,
+                    amount: Some(amount),
                     refund_address: Some(refund_address),
                     fee_policy,
                     max_slippage_bps,
@@ -303,10 +304,14 @@ fn amount_label(route: &BridgeRoutePair) -> String {
         BridgeAmountSide::Source => &route.source,
         BridgeAmountSide::Destination => &route.destination,
     };
-    if side.asset.eq_ignore_ascii_case("BTC") {
+    let unit = if side.asset.eq_ignore_ascii_case("BTC") {
         "amount in sats".to_string()
     } else {
         format!("amount in {}, {} decimals", side.asset, side.decimals)
+    };
+    match route.requested_amount {
+        Some(requested) => format!("{unit}, requests {requested}"),
+        None => unit,
     }
 }
 

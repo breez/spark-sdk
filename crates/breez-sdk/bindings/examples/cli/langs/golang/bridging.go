@@ -98,7 +98,7 @@ func handleBridgingCreate(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, 
 	req := breez_sdk_spark.CreateBridgeRequest{
 		Recipient: recipient,
 		Route:     route,
-		Amount:    amount,
+		Amount:    &amount,
 	}
 	if *refundAddress != "" {
 		req.RefundAddress = refundAddress
@@ -185,7 +185,7 @@ func handleBridgingFromCashApp(sdk *breez_sdk_spark.BreezSdk, rl *readline.Insta
 	req := breez_sdk_spark.CreateBridgeRequest{
 		Recipient: recipient,
 		Route:     route,
-		Amount:    amount,
+		Amount:    &amount,
 		FeePolicy: feePolicy,
 	}
 	if *refundAddress != "" {
@@ -266,7 +266,7 @@ func handleBridgingToCashApp(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instanc
 	req := breez_sdk_spark.CreateBridgeRequest{
 		Recipient:     recipient,
 		Route:         route,
-		Amount:        amount,
+		Amount:        &amount,
 		RefundAddress: refundAddress,
 		FeePolicy:     feePolicy,
 	}

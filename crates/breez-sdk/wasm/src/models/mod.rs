@@ -2582,6 +2582,7 @@ pub struct BridgeRoutePair {
     pub destination: BridgeRoutePairSide,
     pub limits: Option<CrossChainRouteLimits>,
     pub amount_side: BridgeAmountSide,
+    pub requested_amount: Option<u128>,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::BridgeAmountSide)]
@@ -2603,7 +2604,7 @@ pub struct BridgeRoutePairSide {
 pub struct CreateBridgeRequest {
     pub recipient: String,
     pub route: BridgeRoutePair,
-    pub amount: u128,
+    pub amount: Option<u128>,
     pub refund_address: Option<String>,
     pub fee_policy: Option<FeePolicy>,
     pub max_slippage_bps: Option<u32>,
