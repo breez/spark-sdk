@@ -25,12 +25,16 @@ class Usage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             log, out = os.path.join(d, "log.json"), os.path.join(d, "usage.json")
             if text is not None:
-                open(log, "w").write(text)
+                with open(log, "w") as f:
+                    f.write(text)
             printed = io.StringIO()
             with mock.patch("sys.argv", ["review_threads.py", "usage", "--log", log, "--out", out]), \
                  redirect_stdout(printed):
                 rt.main()
-            return printed.getvalue(), json.load(open(out)) if os.path.exists(out) else None
+            if not os.path.exists(out):
+                return printed.getvalue(), None
+            with open(out) as f:
+                return printed.getvalue(), json.load(f)
 
     def test_command(self):
         printed, written = self.run_command(json.dumps([RESULT]))

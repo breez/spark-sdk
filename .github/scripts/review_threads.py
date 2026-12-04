@@ -410,8 +410,15 @@ def usage(a):
     except (OSError, UnicodeDecodeError):
         found = None
     if found:
-        with open(a.out, "w") as f:
-            json.dump(found, f)
+        # dumps, not dump: dump streams through the pure-Python encoder, which hits the
+        # recursion limit on nesting the decoder accepted and leaves the file half written.
+        try:
+            text = json.dumps(found)
+        except (ValueError, RecursionError):
+            text = None
+        if text is not None:
+            with open(a.out, "w") as f:
+                f.write(text)
     cost = cost_of(found)
     print("cost=" if cost is None else f"cost={cost:.2f}")
 
