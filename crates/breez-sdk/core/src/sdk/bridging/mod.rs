@@ -1128,6 +1128,7 @@ fn external_pair(
         exact_out_eligible: false,
         accepted_assets,
         delivery_methods,
+        requested_amount: None,
     }
 }
 
@@ -1417,6 +1418,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: vec![],
             delivery_methods: methods,
+            requested_amount: None,
         }
     }
 
@@ -1471,6 +1473,7 @@ mod tests {
                 exact_out_eligible: false,
                 accepted_assets: vec![],
                 delivery_methods: vec![],
+                requested_amount: None,
             },
             recipient_address: "0xabc".to_string(),
             token_identifier: None,

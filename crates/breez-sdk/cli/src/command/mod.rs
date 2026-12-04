@@ -296,6 +296,7 @@ pub enum Command {
 
         /// Optional amount to pay. By default is denominated in sats.
         /// If a token identifier is provided, the amount will be denominated in the token base units.
+        /// Omit it to pay the amount a cross-chain URI requests.
         #[arg(short = 'a', long)]
         amount: Option<u128>,
 
@@ -1506,11 +1507,12 @@ async fn select_cross_chain_route(
     if routes.len() == 1 {
         let route = routes.into_iter().next().unwrap();
         println!(
-            "Auto-selected route: {} on {}{} [{:?}]",
+            "Auto-selected route: {} on {}{} [{:?}]{}",
             route.asset,
             route.chain,
             maybe_truncate_address(route.contract_address.as_deref()),
-            route.provider
+            route.provider,
+            requested_amount_label(&route),
         );
         return Ok(route);
     }
@@ -1519,11 +1521,12 @@ async fn select_cross_chain_route(
     for (i, route) in routes.iter().enumerate() {
         let idx = i.saturating_add(1);
         println!(
-            "  {idx}. {} on {}{} [{:?}]",
+            "  {idx}. {} on {}{} [{:?}]{}",
             route.asset,
             route.chain,
             maybe_truncate_address(route.contract_address.as_deref()),
             route.provider,
+            requested_amount_label(route),
         );
     }
 
@@ -1541,6 +1544,13 @@ async fn select_cross_chain_route(
         .ok_or_else(|| anyhow::anyhow!("Selection out of range"))?;
 
     Ok(route)
+}
+
+fn requested_amount_label(route: &CrossChainRoutePair) -> String {
+    route
+        .requested_amount
+        .map(|amount| format!(", requests {amount} base units"))
+        .unwrap_or_default()
 }
 
 fn maybe_truncate_address(addr: Option<&str>) -> String {

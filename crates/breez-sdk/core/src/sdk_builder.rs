@@ -2400,6 +2400,7 @@ mod tests {
                     exact_out_eligible: false,
                     accepted_assets: vec![],
                     delivery_methods: vec![],
+                    requested_amount: None,
                 },
                 amount: 1_000_000,
                 fee_policy: None,
