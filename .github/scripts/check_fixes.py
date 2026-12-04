@@ -3,11 +3,15 @@
 
 Run from a checkout that has both commits. A check that fails on the fixes is run
 again on the PR head: when it fails there too, the fixes are not to blame.
+
+protected: names the protected files among a PR's files, read from stdin. It needs
+no checkout.
 """
 import argparse
 import json
 import re
 import subprocess
+import sys
 
 # One CI job each: both need a full build, and together they are slow and large.
 JOBS = ("lint", "test")
@@ -31,6 +35,7 @@ SKIP = "--skip postgres --skip mysql --skip domain_aliases --skip webhooks::back
 RUST = re.compile(r"(\.rs|\.proto|\.sql|(^|/)Cargo\.(toml|lock)|(^|/)build\.rs)$")
 # The fixer may not change how PRs are reviewed, built or checked.
 PROTECTED = re.compile(r"^(\.claude/|\.github/|\.cargo/|crates/xtask/|Makefile$|rust-toolchain|CLAUDE\.md$|REVIEW\.md$)")
+INCOMPLETE = "more files than GitHub lists"
 
 
 # Cargo prints these between the errors, and they push the errors out of a short log.
@@ -98,6 +103,15 @@ def check(base, tip, job):
             "ran": checks, "skipped": skipped}
 
 
+def protected_files(rows, total=None, limit=20):
+    """The protected names among `[name, previous name]` rows, at most `limit`. A list
+    shorter than the PR's `total` counts as protected: a file it leaves out may be."""
+    names = sorted({n for row in rows for n in row if n and PROTECTED.match(n)})
+    if total is not None and total > len(rows):
+        names.insert(0, INCOMPLETE)
+    return names[:limit]
+
+
 def combine(outs, tip):
     """One outcome from every job's. A job whose outcome is missing, or is about another
     commit, is an error: it must never read as a pass."""
@@ -130,7 +144,13 @@ def main():
     for x in (r, c):
         x.add_argument("--tip", required=True, help="last commit of the fixer")
         x.add_argument("--out", required=True)
+    p = sub.add_parser("protected", help="reads one JSON [name, previous name] per line")
+    p.add_argument("--total", type=int, help="number of files the PR changes")
     a = ap.parse_args()
+    if a.cmd == "protected":
+        rows = [json.loads(line) for line in sys.stdin if line.strip()]
+        print(json.dumps(protected_files(rows, a.total)))
+        return
     tip = git("rev-parse", a.tip).strip()
     if a.cmd == "run":
         result = {"tip": tip, **check(a.base, tip, a.job)}
