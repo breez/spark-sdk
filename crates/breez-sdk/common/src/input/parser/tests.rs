@@ -868,6 +868,42 @@ async fn test_xrp_and_zcash_addresses() {
 }
 
 #[async_test_all]
+async fn test_unpayable_cross_chain_uri_names_the_reason() {
+    use crate::input::CrossChainUriError;
+
+    let input_parser = InputParser::new(MockDnsResolver::new(), MockRestClient::new(), None);
+    let address = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+
+    let result = input_parser
+        .parse(&format!("solana:{address}?amount=1&reference={address}"))
+        .await;
+    assert!(
+        matches!(
+            &result,
+            Err(ParseError::CrossChainUriError(CrossChainUriError::UnsupportedParameter(p)))
+                if p == "reference"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Cross-chain URI error: parameter 'reference' can't be carried by a cross-chain payment"
+    );
+
+    let result = input_parser
+        .parse("tron:TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t?amount=1.2.3")
+        .await;
+    assert!(
+        matches!(
+            &result,
+            Err(ParseError::CrossChainUriError(CrossChainUriError::InvalidAmount(v)))
+                if v == "1.2.3"
+        ),
+        "{result:?}"
+    );
+}
+
+#[async_test_all]
 async fn test_bitcoin_address() {
     let mock_dns_resolver = MockDnsResolver::new();
     let mock_rest_client = MockRestClient::new();

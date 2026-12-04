@@ -4,13 +4,15 @@ use crate::{
     ConversionEstimate, ConversionOptions, ConversionType, CrossChainFeeMode, CrossChainRoutePair,
     FeePolicy, SendPaymentMethod,
     cross_chain::{
-        SparkAsset, convert_destination_amount_to_sats, fetch_btc_usd_rate, inflate_target_amount,
-        rescale_decimals, resolve_target_overpay_bps,
+        SparkAsset, convert_destination_amount_to_sats_rounded_up, fetch_btc_usd_rate,
+        inflate_target_amount, is_usd_stable_asset, rescale_decimals, resolve_target_overpay_bps,
     },
     error::SdkError,
     models::PrepareSendPaymentResponse,
+    persist::ObjectCacheRepository,
     sdk::BreezSdk,
     token_conversion::ConversionAmount,
+    utils::token::get_tokens_metadata_cached_or_query,
 };
 
 use super::super::validation::{
@@ -173,7 +175,7 @@ pub(crate) async fn prepare(
     sdk: &BreezSdk,
     address: &str,
     route: &CrossChainRoutePair,
-    amount: u128,
+    amount: Option<u128>,
     token_identifier: Option<String>,
     conversion_options: Option<ConversionOptions>,
     fee_policy: FeePolicy,
@@ -181,6 +183,10 @@ pub(crate) async fn prepare(
     target_overpay_bps: Option<u32>,
 ) -> Result<PrepareSendPaymentResponse, SdkError> {
     sdk.cross_chain_context.ensure_enabled()?;
+    let amount = match amount {
+        Some(amount) => amount,
+        None => requested_source_amount(sdk, route, token_identifier.as_ref(), fee_policy).await?,
+    };
     validate_request(amount, conversion_options.as_ref())?;
 
     let address_family = input::detect_address_family(address).ok_or_else(|| {
@@ -537,8 +543,10 @@ async fn prepare_token_denominated_fees_excluded(
     // Read through the cross-chain-scoped cache so this fetch shares the TTL
     // window with the providers' own rate lookups.
     let btc_usd = fetch_btc_usd_rate(sdk.cross_chain_context.fiat_service().as_ref()).await?;
+    // `target_amount` is in the source token's base units, whose decimals can
+    // differ from the route's (BNB Chain has 18, USDB 6).
     let sats_for_provider =
-        convert_destination_amount_to_sats(target_amount, btc_usd, route.decimals.into())?;
+        convert_destination_amount_to_sats_rounded_up(target_amount, btc_usd, src_meta.decimals)?;
     tracing::debug!(
         btc_usd,
         target_amount,
@@ -612,6 +620,76 @@ async fn prepare_token_denominated_fees_excluded(
         FeePolicy::FeesExcluded,
         &overrides,
     ))
+}
+
+/// The prepare amount that delivers the route's `requested_amount`, in the
+/// base units of the asset paid with: at parity for a USD-stable token, and at
+/// the BTC/USD rate for sats, both rounded up.
+async fn requested_source_amount(
+    sdk: &BreezSdk,
+    route: &CrossChainRoutePair,
+    token_identifier: Option<&String>,
+    fee_policy: FeePolicy,
+) -> Result<u128, SdkError> {
+    let requested = requested_amount(route, fee_policy)?;
+    let Some(token_id) = token_identifier else {
+        let btc_usd = fetch_btc_usd_rate(sdk.cross_chain_context.fiat_service().as_ref()).await?;
+        return convert_destination_amount_to_sats_rounded_up(
+            requested,
+            btc_usd,
+            route.decimals.into(),
+        );
+    };
+    // Read from the token's metadata rather than the wallet's balances, which
+    // are empty until the first sync.
+    let src_meta = get_tokens_metadata_cached_or_query(
+        &sdk.spark_wallet,
+        &ObjectCacheRepository::new(sdk.storage.clone()),
+        &[token_id.as_str()],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| SdkError::InvalidInput(format!("Unknown source token {token_id}")))?;
+    if !is_usd_stable_asset(&src_meta.ticker) {
+        return Err(SdkError::InvalidInput(format!(
+            "The requested amount can't be paid in {}. Pay it in sats or a USD stable token.",
+            src_meta.ticker
+        )));
+    }
+    rescale_decimals_up(requested, route.decimals.into(), src_meta.decimals)
+}
+
+/// The route's `requested_amount`, which a send without an amount delivers
+/// with its fees on top.
+fn requested_amount(route: &CrossChainRoutePair, fee_policy: FeePolicy) -> Result<u128, SdkError> {
+    let requested = route.requested_amount.ok_or_else(|| {
+        SdkError::InvalidInput("Amount is required for cross-chain sends".to_string())
+    })?;
+    if fee_policy == FeePolicy::FeesIncluded {
+        return Err(SdkError::InvalidInput(
+            "FeesIncluded is not compatible with the amount the recipient requests. \
+             Set an amount to include the fees."
+                .to_string(),
+        ));
+    }
+    Ok(requested)
+}
+
+/// Rescales a USD-stable amount between precisions, rounding up so the
+/// result is never worth less than `amount`.
+fn rescale_decimals_up(
+    amount: u128,
+    src_decimals: u32,
+    dest_decimals: u32,
+) -> Result<u128, SdkError> {
+    let rescaled = rescale_decimals(amount, src_decimals, dest_decimals)?;
+    if rescale_decimals(rescaled, dest_decimals, src_decimals)? < amount {
+        return rescaled
+            .checked_add(1)
+            .ok_or_else(|| SdkError::Generic("Cross-chain: decimal rescale overflow".to_string()));
+    }
+    Ok(rescaled)
 }
 
 /// Errors if `token_id` isn't in the wallet's balances — the caller is
@@ -886,6 +964,7 @@ mod tests {
                 })
                 .collect(),
             delivery_methods: vec![DeliveryMethod::Spark],
+            requested_amount: None,
         }
     }
 
@@ -1112,6 +1191,48 @@ mod tests {
         assert!(matches!(err, SdkError::InvalidInput(_)));
     }
 
+    // ---- requested_amount ----
+
+    #[test_all]
+    fn requested_amount_is_delivered_with_fees_on_top() {
+        let route = CrossChainRoutePair {
+            requested_amount: Some(5_500_000),
+            ..route_with_sources(vec![SparkAsset::Bitcoin])
+        };
+        assert_eq!(
+            requested_amount(&route, FeePolicy::FeesExcluded).unwrap(),
+            5_500_000
+        );
+        assert!(matches!(
+            requested_amount(&route, FeePolicy::FeesIncluded),
+            Err(SdkError::InvalidInput(_))
+        ));
+    }
+
+    #[test_all]
+    fn route_without_a_request_needs_an_amount() {
+        let route = route_with_sources(vec![SparkAsset::Bitcoin]);
+        let err = requested_amount(&route, FeePolicy::FeesExcluded).unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(msg) if msg.contains("Amount is required")));
+    }
+
+    #[test_all]
+    fn rescale_up_never_loses_value() {
+        assert_eq!(rescale_decimals_up(5_500_000, 6, 6).unwrap(), 5_500_000);
+        assert_eq!(
+            rescale_decimals_up(5_500_000, 6, 18).unwrap(),
+            5_500_000_000_000_000_000
+        );
+        assert_eq!(
+            rescale_decimals_up(5_500_000_000_000_000_000, 18, 6).unwrap(),
+            5_500_000
+        );
+        assert_eq!(
+            rescale_decimals_up(5_500_000_000_000_000_001, 18, 6).unwrap(),
+            5_500_001
+        );
+    }
+
     // ---- compute_conversion_overrides ----
 
     fn estimate_with_amount_in(amount_in: u128, amount_out: u128) -> ConversionEstimate {
@@ -1215,6 +1336,7 @@ mod tests {
                 exact_out_eligible: false,
                 accepted_assets: vec![],
                 delivery_methods: vec![],
+                requested_amount: None,
             },
             recipient_address: "0xabc".to_string(),
             token_identifier: None,

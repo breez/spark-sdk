@@ -14,6 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::{error::CrossChainUriError, models::CrossChainAmount};
+
 // ---------------------------------------------------------------------------
 // Address family + route pair types
 // ---------------------------------------------------------------------------
@@ -203,8 +205,9 @@ pub struct ParsedCrossChainUri {
     pub contract_address: Option<String>,
     /// EIP-681 chain ID parsed from `@<chain_id>` suffix on the address.
     pub chain_id: Option<u64>,
-    /// Amount parsed from `amount=` or `value=` (EIP-681) query param.
-    pub amount: Option<u128>,
+    /// Base units from EIP-681's `value=` or `uint256=` (or `amount=` in their
+    /// place), or a decimal number from Solana's and Tron's `amount=`.
+    pub amount: Option<CrossChainAmount>,
 }
 
 /// Attempt to parse a cross-chain URI. Supports:
@@ -214,11 +217,18 @@ pub struct ParsedCrossChainUri {
 /// - **Solana**: `solana:<addr>?amount=<amount>&spl-token=<mint>`
 /// - **Tron**: `tron:<addr>?amount=<amount>&token=<contract>`
 ///
-/// Returns `None` if the input is not a recognized cross-chain URI.
-pub fn parse_cross_chain_uri(input: &str) -> Option<ParsedCrossChainUri> {
-    let (scheme, rest) = input.split_once(':')?;
+/// Returns `Ok(None)` if the input is not a recognized cross-chain URI, and an
+/// error if it is one that can't be paid: a Solana or Tron URI with a
+/// malformed `amount=`, or a Solana Pay request with a `reference=` or
+/// `memo=`.
+pub fn parse_cross_chain_uri(
+    input: &str,
+) -> Result<Option<ParsedCrossChainUri>, CrossChainUriError> {
+    let Some((scheme, rest)) = input.split_once(':') else {
+        return Ok(None);
+    };
     if scheme.is_empty() || rest.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let (path_part, query_part) = match rest.split_once('?') {
@@ -229,10 +239,20 @@ pub fn parse_cross_chain_uri(input: &str) -> Option<ParsedCrossChainUri> {
     let params = parse_query_params(query_part);
 
     match scheme {
-        "ethereum" => parse_evm_uri(scheme, path_part, &params),
-        "solana" => Some(parse_solana_uri(scheme, path_part, &params)),
-        "tron" => Some(parse_tron_uri(scheme, path_part, &params)),
-        _ => None,
+        "ethereum" => Ok(parse_evm_uri(scheme, path_part, &params)),
+        "solana" => {
+            // Solana Pay requires the payment to carry these, and a provider's
+            // transfer can't, so the requester would never detect it.
+            if let Some(param) = ["reference", "memo"]
+                .into_iter()
+                .find(|param| params.contains_key(*param))
+            {
+                return Err(CrossChainUriError::UnsupportedParameter(param.to_string()));
+            }
+            parse_decimal_amount_uri(scheme, path_part, &params, "spl-token").map(Some)
+        }
+        "tron" => parse_decimal_amount_uri(scheme, path_part, &params, "token").map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -270,7 +290,7 @@ fn parse_evm_uri(scheme: &str, path: &str, params: &QueryParams) -> Option<Parse
                 address: recipient,
                 contract_address: Some(contract),
                 chain_id,
-                amount,
+                amount: amount.map(|amount| CrossChainAmount::BaseUnits { amount }),
             });
         }
         return None; // Unknown function
@@ -287,29 +307,73 @@ fn parse_evm_uri(scheme: &str, path: &str, params: &QueryParams) -> Option<Parse
         address,
         contract_address: None,
         chain_id,
+        amount: amount.map(|amount| CrossChainAmount::BaseUnits { amount }),
+    })
+}
+
+/// Solana Pay transfer request (`solana:<addr>?amount=<amount>&spl-token=<mint>`)
+/// or Tron (`tron:<addr>?amount=<amount>&token=<contract>`), where `token_param`
+/// names the token. `amount` is a decimal number of the asset, and a malformed
+/// one rejects the URI. See <https://github.com/solana-foundation/pay/blob/main/typescript/packages/solana-pay/spec/SPEC.md#amount>.
+fn parse_decimal_amount_uri(
+    scheme: &str,
+    path: &str,
+    params: &QueryParams,
+    token_param: &str,
+) -> Result<ParsedCrossChainUri, CrossChainUriError> {
+    let amount = match params.get("amount") {
+        Some(value) => Some(CrossChainAmount::Decimal {
+            amount: parse_decimal(value)
+                .ok_or_else(|| CrossChainUriError::InvalidAmount(value.clone()))?
+                .to_string(),
+        }),
+        None => None,
+    };
+    Ok(ParsedCrossChainUri {
+        scheme: scheme.to_string(),
+        address: path.to_string(),
+        contract_address: params.get(token_param).cloned(),
+        chain_id: None,
         amount,
     })
 }
 
-/// Solana: `solana:<addr>?amount=<amount>&spl-token=<mint>`
-fn parse_solana_uri(scheme: &str, path: &str, params: &QueryParams) -> ParsedCrossChainUri {
-    ParsedCrossChainUri {
-        scheme: scheme.to_string(),
-        address: path.to_string(),
-        contract_address: params.get("spl-token").cloned(),
-        chain_id: None,
-        amount: params.get("amount").and_then(|s| s.parse::<u128>().ok()),
-    }
+/// Checks `value` is a non-negative decimal (`^\d+(\.\d+)?$`) whose whole
+/// part fits a u128, and returns it as written.
+fn parse_decimal(value: &str) -> Option<&str> {
+    let (whole, _) = split_decimal(value)?;
+    whole.parse::<u128>().ok()?;
+    Some(value)
 }
 
-/// Tron: `tron:<addr>?amount=<amount>&token=<contract>`
-fn parse_tron_uri(scheme: &str, path: &str, params: &QueryParams) -> ParsedCrossChainUri {
-    ParsedCrossChainUri {
-        scheme: scheme.to_string(),
-        address: path.to_string(),
-        contract_address: params.get("token").cloned(),
-        chain_id: None,
-        amount: params.get("amount").and_then(|s| s.parse::<u128>().ok()),
+/// Splits a non-negative decimal (`^\d+(\.\d+)?$`) into its whole and
+/// fractional digits.
+fn split_decimal(value: &str) -> Option<(&str, &str)> {
+    let is_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) if is_digits(fraction) => (whole, fraction),
+        Some(_) => return None,
+        None => (value, ""),
+    };
+    is_digits(whole).then_some((whole, fraction))
+}
+
+/// Converts a decimal number of an asset (`"5.50"`) to its base units at
+/// `decimals` places, rounding digits beyond them up so the result is never
+/// less than the number. Returns `None` if it is malformed or overflows.
+pub fn decimal_to_base_units(value: &str, decimals: u32) -> Option<u128> {
+    let (whole, fraction) = split_decimal(value)?;
+    let places = usize::try_from(decimals).ok()?;
+    let (kept, dropped) = fraction.split_at(fraction.len().min(places));
+    let padding = u32::try_from(places.saturating_sub(kept.len())).ok()?;
+    let base_units = format!("{whole}{kept}")
+        .parse::<u128>()
+        .ok()?
+        .checked_mul(10u128.checked_pow(padding)?)?;
+    if dropped.bytes().any(|b| b != b'0') {
+        base_units.checked_add(1)
+    } else {
+        Some(base_units)
     }
 }
 
@@ -353,38 +417,44 @@ pub fn format_cross_chain_uri(
 }
 
 /// Top-level entry point: attempt to classify `input` as a cross-chain
-/// address (or canonical URI). Returns `None` if the input is not recognized.
+/// address (or canonical URI). Returns `Ok(None)` if the input is not
+/// recognized, and an error for a URI that can't be paid (see
+/// [`parse_cross_chain_uri`]).
 ///
-/// This is a pure function with no network calls — route availability is
+/// This is a pure function with no network calls: route availability is
 /// checked separately via `get_cross_chain_routes()`.
 pub fn try_parse_cross_chain_address(
     input: &str,
-) -> Option<super::models::CrossChainAddressDetails> {
+) -> Result<Option<super::models::CrossChainAddressDetails>, CrossChainUriError> {
     // Case 1: URI form.
-    if let Some(parsed) = parse_cross_chain_uri(input) {
-        let family = family_from_scheme(&parsed.scheme)?;
+    if let Some(parsed) = parse_cross_chain_uri(input)? {
+        let Some(family) = family_from_scheme(&parsed.scheme) else {
+            return Ok(None);
+        };
         // Sanity check: the recipient address must match the claimed family.
         if detect_address_family(&parsed.address) != Some(family) {
-            return None;
+            return Ok(None);
         }
-        return Some(super::models::CrossChainAddressDetails {
+        return Ok(Some(super::models::CrossChainAddressDetails {
             address: parsed.address,
             address_family: family,
             contract_address: parsed.contract_address,
             chain_id: parsed.chain_id,
             amount: parsed.amount,
-        });
+        }));
     }
 
     // Case 2: bare address.
-    let family = detect_address_family(input)?;
-    Some(super::models::CrossChainAddressDetails {
+    let Some(family) = detect_address_family(input) else {
+        return Ok(None);
+    };
+    Ok(Some(super::models::CrossChainAddressDetails {
         address: input.trim().to_string(),
         address_family: family,
         contract_address: None,
         chain_id: None,
         amount: None,
-    })
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -418,6 +488,25 @@ fn parse_evm_address_and_chain_id(input: &str) -> (String, Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn base_units(amount: u128) -> CrossChainAmount {
+        CrossChainAmount::BaseUnits { amount }
+    }
+
+    fn decimal(amount: &str) -> CrossChainAmount {
+        CrossChainAmount::Decimal {
+            amount: amount.to_string(),
+        }
+    }
+
+    /// Parses a URI that is expected to be payable, if recognized.
+    fn parse_uri(input: &str) -> Option<ParsedCrossChainUri> {
+        parse_cross_chain_uri(input).unwrap()
+    }
+
+    fn try_parse(input: &str) -> Option<crate::input::CrossChainAddressDetails> {
+        try_parse_cross_chain_address(input).unwrap()
+    }
 
     // -- Address detection --------------------------------------------------
 
@@ -532,7 +621,7 @@ mod tests {
 
     #[test]
     fn evm_simple_send() {
-        let parsed = parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}")).unwrap();
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}")).unwrap();
         assert_eq!(parsed.scheme, "ethereum");
         assert_eq!(parsed.address, EVM_ADDR);
         assert!(parsed.contract_address.is_none());
@@ -542,27 +631,26 @@ mod tests {
 
     #[test]
     fn evm_simple_send_with_value() {
-        let parsed = parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}?value=1000000")).unwrap();
-        assert_eq!(parsed.amount, Some(1_000_000));
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?value=1000000")).unwrap();
+        assert_eq!(parsed.amount, Some(base_units(1_000_000)));
         assert!(parsed.contract_address.is_none());
     }
 
     #[test]
     fn evm_with_chain_id() {
-        let parsed =
-            parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}@8453?value=1000")).unwrap();
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}@8453?value=1000")).unwrap();
         assert_eq!(parsed.address, EVM_ADDR);
         assert_eq!(parsed.chain_id, Some(8453)); // Base chain ID
-        assert_eq!(parsed.amount, Some(1000));
+        assert_eq!(parsed.amount, Some(base_units(1000)));
     }
 
     #[test]
     fn evm_erc20_transfer() {
         let uri = format!("ethereum:{USDC_CONTRACT}/transfer?address={EVM_ADDR}&uint256=1000000");
-        let parsed = parse_cross_chain_uri(&uri).unwrap();
+        let parsed = parse_uri(&uri).unwrap();
         assert_eq!(parsed.address, EVM_ADDR);
         assert_eq!(parsed.contract_address.as_deref(), Some(USDC_CONTRACT));
-        assert_eq!(parsed.amount, Some(1_000_000));
+        assert_eq!(parsed.amount, Some(base_units(1_000_000)));
         assert!(parsed.chain_id.is_none());
     }
 
@@ -570,36 +658,36 @@ mod tests {
     fn evm_erc20_transfer_with_chain_id() {
         let uri =
             format!("ethereum:{USDC_CONTRACT}@8453/transfer?address={EVM_ADDR}&uint256=5000000");
-        let parsed = parse_cross_chain_uri(&uri).unwrap();
+        let parsed = parse_uri(&uri).unwrap();
         assert_eq!(parsed.address, EVM_ADDR);
         assert_eq!(parsed.contract_address.as_deref(), Some(USDC_CONTRACT));
         assert_eq!(parsed.chain_id, Some(8453));
-        assert_eq!(parsed.amount, Some(5_000_000));
+        assert_eq!(parsed.amount, Some(base_units(5_000_000)));
     }
 
     #[test]
     fn evm_erc20_transfer_missing_address_returns_none() {
         // /transfer without address= query param should fail
         let uri = format!("ethereum:{USDC_CONTRACT}/transfer?uint256=1000");
-        assert!(parse_cross_chain_uri(&uri).is_none());
+        assert!(parse_uri(&uri).is_none());
     }
 
     #[test]
     fn evm_unknown_function_returns_none() {
         let uri = format!("ethereum:{EVM_ADDR}/approve?spender={USDC_CONTRACT}");
-        assert!(parse_cross_chain_uri(&uri).is_none());
+        assert!(parse_uri(&uri).is_none());
     }
 
     #[test]
     fn evm_amount_fallback_to_amount_param() {
         // `amount=` works as fallback when `value=` is absent
-        let parsed = parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}?amount=500")).unwrap();
-        assert_eq!(parsed.amount, Some(500));
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?amount=500")).unwrap();
+        assert_eq!(parsed.amount, Some(base_units(500)));
     }
 
     #[test]
     fn evm_malformed_chain_id_ignored() {
-        let parsed = parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}@notanumber")).unwrap();
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}@notanumber")).unwrap();
         assert_eq!(parsed.address, EVM_ADDR);
         assert!(parsed.chain_id.is_none());
     }
@@ -608,11 +696,10 @@ mod tests {
 
     #[test]
     fn solana_simple_send() {
-        let parsed =
-            parse_cross_chain_uri(&format!("solana:{SOLANA_ADDR}?amount=1000000")).unwrap();
+        let parsed = parse_uri(&format!("solana:{SOLANA_ADDR}?amount=1.5")).unwrap();
         assert_eq!(parsed.scheme, "solana");
         assert_eq!(parsed.address, SOLANA_ADDR);
-        assert_eq!(parsed.amount, Some(1_000_000));
+        assert_eq!(parsed.amount, Some(decimal("1.5")));
         assert!(parsed.contract_address.is_none());
     }
 
@@ -621,28 +708,142 @@ mod tests {
         let mint = SOLANA_ADDR; // reuse as a plausible mint address
         let recipient = "mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN";
         let uri = format!("solana:{recipient}?amount=100&spl-token={mint}");
-        let parsed = parse_cross_chain_uri(&uri).unwrap();
+        let parsed = parse_uri(&uri).unwrap();
         assert_eq!(parsed.address, recipient);
         assert_eq!(parsed.contract_address.as_deref(), Some(mint));
-        assert_eq!(parsed.amount, Some(100));
+        assert_eq!(parsed.amount, Some(decimal("100")));
     }
 
     #[test]
     fn solana_no_query() {
-        let parsed = parse_cross_chain_uri(&format!("solana:{SOLANA_ADDR}")).unwrap();
+        let parsed = parse_uri(&format!("solana:{SOLANA_ADDR}")).unwrap();
         assert_eq!(parsed.address, SOLANA_ADDR);
         assert!(parsed.contract_address.is_none());
         assert!(parsed.amount.is_none());
+    }
+
+    /// The transfer request in the Solana Pay spec, which asks for 0.01 USDC.
+    #[test]
+    fn solana_pay_spec_example_is_whole_tokens() {
+        let info = try_parse(
+            "solana:mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN\
+             ?amount=0.01&spl-token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        )
+        .unwrap();
+        assert_eq!(info.address, "mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN");
+        assert_eq!(
+            info.contract_address.as_deref(),
+            Some("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+        );
+        assert_eq!(info.amount, Some(decimal("0.01")));
+    }
+
+    #[test]
+    fn solana_pay_reference_or_memo_rejects_the_uri() {
+        let reference = "7owWEdgKbmUGFVRrHPZo6dcBjjVgpyLYLsxSN6ULBnYq";
+        for (query, param) in [
+            (format!("amount=1&reference={reference}"), "reference"),
+            (
+                format!("reference={reference}&reference={SOLANA_ADDR}"),
+                "reference",
+            ),
+            ("amount=1&memo=OrderId12345".to_string(), "memo"),
+            // The spec's own example.
+            (
+                "amount=1&label=Michael&message=Thanks%20for%20all%20the%20fish&memo=OrderId12345"
+                    .to_string(),
+                "memo",
+            ),
+        ] {
+            let uri = format!("solana:{SOLANA_ADDR}?{query}");
+            assert!(
+                matches!(
+                    parse_cross_chain_uri(&uri),
+                    Err(CrossChainUriError::UnsupportedParameter(p)) if p == param
+                ),
+                "{uri}"
+            );
+            assert!(try_parse_cross_chain_address(&uri).is_err(), "{uri}");
+        }
+
+        // `label` and `message` are only shown to the payer.
+        let parsed = parse_uri(&format!(
+            "solana:{SOLANA_ADDR}?amount=1&label=Michael&message=Thanks"
+        ))
+        .unwrap();
+        assert_eq!(parsed.amount, Some(decimal("1")));
+    }
+
+    #[test]
+    fn solana_amount_is_kept_as_written() {
+        for value in ["0", "0.01", "5.50", "1.0", "007", "1000000", "0.000000001"] {
+            let parsed = parse_uri(&format!("solana:{SOLANA_ADDR}?amount={value}")).unwrap();
+            assert_eq!(parsed.amount, Some(decimal(value)), "{value}");
+        }
+    }
+
+    #[test]
+    fn solana_malformed_amount_rejects_the_uri() {
+        let mint = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+        for value in [
+            "",
+            ".5",
+            "1.",
+            "1e3",
+            "-1",
+            "+1",
+            "1,5",
+            "1.2.3",
+            "abc",
+            // 2^128 overflows the amount.
+            "340282366920938463463374607431768211456",
+        ] {
+            for uri in [
+                format!("solana:{SOLANA_ADDR}?amount={value}"),
+                format!("solana:{SOLANA_ADDR}?amount={value}&spl-token={mint}"),
+            ] {
+                assert!(
+                    matches!(
+                        parse_cross_chain_uri(&uri),
+                        Err(CrossChainUriError::InvalidAmount(v)) if v == value
+                    ),
+                    "{uri}"
+                );
+                assert!(try_parse_cross_chain_address(&uri).is_err(), "{uri}");
+            }
+        }
+    }
+
+    /// Places beyond the asset's are rounded when a route converts the amount,
+    /// so they don't reject the URI.
+    #[test]
+    fn amount_places_beyond_the_asset_are_kept() {
+        for uri in [
+            format!("solana:{SOLANA_ADDR}?amount=0.0000000001"),
+            format!(
+                "solana:{SOLANA_ADDR}?amount=0.0000000001\
+                 &spl-token=Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+            ),
+            format!("tron:{TRON_ADDR}?amount=0.0000001"),
+            // More places than a u128 holds digits.
+            format!("solana:{SOLANA_ADDR}?amount=1.{}", "0".repeat(40)),
+        ] {
+            let info = try_parse(&uri).unwrap();
+            assert!(
+                matches!(info.amount, Some(CrossChainAmount::Decimal { .. })),
+                "{uri}"
+            );
+        }
     }
 
     // -- URI parsing: Tron --------------------------------------------------
 
     #[test]
     fn tron_simple_send() {
-        let parsed = parse_cross_chain_uri(&format!("tron:{TRON_ADDR}?amount=100")).unwrap();
+        let parsed = parse_uri(&format!("tron:{TRON_ADDR}?amount=100")).unwrap();
         assert_eq!(parsed.scheme, "tron");
         assert_eq!(parsed.address, TRON_ADDR);
-        assert_eq!(parsed.amount, Some(100));
+        assert_eq!(parsed.amount, Some(decimal("100")));
         assert!(parsed.contract_address.is_none());
     }
 
@@ -650,33 +851,94 @@ mod tests {
     fn tron_trc20_token() {
         let trc20_contract = TRON_ADDR; // reuse as plausible contract
         let recipient = "TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9";
-        let uri = format!("tron:{recipient}?amount=500&token={trc20_contract}");
-        let parsed = parse_cross_chain_uri(&uri).unwrap();
+        let uri = format!("tron:{recipient}?amount=1.5&token={trc20_contract}");
+        let parsed = parse_uri(&uri).unwrap();
         assert_eq!(parsed.address, recipient);
         assert_eq!(parsed.contract_address.as_deref(), Some(trc20_contract));
-        assert_eq!(parsed.amount, Some(500));
+        assert_eq!(parsed.amount, Some(decimal("1.5")));
+    }
+
+    #[test]
+    fn tron_amount_is_a_decimal() {
+        let parsed = parse_uri(&format!("tron:{TRON_ADDR}?amount=0.000001")).unwrap();
+        assert_eq!(parsed.amount, Some(decimal("0.000001")));
+
+        for value in ["1e3", ".5"] {
+            let uri = format!("tron:{TRON_ADDR}?amount={value}");
+            assert!(
+                matches!(
+                    try_parse_cross_chain_address(&uri),
+                    Err(CrossChainUriError::InvalidAmount(v)) if v == value
+                ),
+                "{uri}"
+            );
+        }
+    }
+
+    // -- Decimal amounts to base units --------------------------------------
+
+    #[test]
+    fn decimal_scales_to_base_units() {
+        for (value, decimals, expected) in [
+            ("5.50", 6, 5_500_000),
+            ("0.01", 6, 10_000),
+            ("5", 6, 5_000_000),
+            ("007", 0, 7),
+            ("5.50", 18, 5_500_000_000_000_000_000),
+            // Zeros beyond the asset's places change nothing.
+            ("1.0000000", 6, 1_000_000),
+        ] {
+            assert_eq!(
+                decimal_to_base_units(value, decimals),
+                Some(expected),
+                "{value} at {decimals}"
+            );
+        }
+        assert_eq!(
+            decimal_to_base_units(&format!("1.{}", "0".repeat(40)), 6),
+            Some(1_000_000)
+        );
+    }
+
+    #[test]
+    fn decimal_rounds_up_places_beyond_the_asset() {
+        assert_eq!(decimal_to_base_units("1.5", 0), Some(2));
+        assert_eq!(
+            decimal_to_base_units("0.30000000000000004", 6),
+            Some(300_001)
+        );
+        assert_eq!(decimal_to_base_units("0.0000001", 6), Some(1));
+    }
+
+    #[test]
+    fn malformed_or_overflowing_decimal_has_no_base_units() {
+        for value in ["", ".5", "1.", "1e3", "-1", "abc"] {
+            assert_eq!(decimal_to_base_units(value, 6), None, "{value}");
+        }
+        assert_eq!(
+            decimal_to_base_units("340282366920938463463374607431768211455", 1),
+            None
+        );
     }
 
     // -- URI parsing: general -----------------------------------------------
 
     #[test]
     fn uri_rejects_unknown_scheme() {
-        assert!(parse_cross_chain_uri("bitcoin:bc1qxyz?amount=1").is_none());
-        assert!(parse_cross_chain_uri("lightning:lnbc1...").is_none());
+        assert!(parse_uri("bitcoin:bc1qxyz?amount=1").is_none());
+        assert!(parse_uri("lightning:lnbc1...").is_none());
     }
 
     #[test]
     fn uri_malformed_amount_is_dropped() {
-        let parsed =
-            parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}?value=notanumber")).unwrap();
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?value=notanumber")).unwrap();
         assert!(parsed.amount.is_none());
     }
 
     #[test]
     fn uri_ignores_unknown_query_params() {
-        let parsed =
-            parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}?foo=bar&value=100")).unwrap();
-        assert_eq!(parsed.amount, Some(100));
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?foo=bar&value=100")).unwrap();
+        assert_eq!(parsed.amount, Some(base_units(100)));
     }
 
     // -- canonical_scheme / matches_chain -------------------------------------
@@ -787,7 +1049,7 @@ mod tests {
 
     #[test]
     fn try_parse_bare_evm_address() {
-        let info = try_parse_cross_chain_address(EVM_ADDR).unwrap();
+        let info = try_parse(EVM_ADDR).unwrap();
         assert_eq!(info.address_family, CrossChainAddressFamily::Evm);
         assert_eq!(info.address, EVM_ADDR);
         assert!(info.contract_address.is_none());
@@ -797,39 +1059,39 @@ mod tests {
 
     #[test]
     fn try_parse_bare_solana_address() {
-        let info = try_parse_cross_chain_address(SOLANA_ADDR).unwrap();
+        let info = try_parse(SOLANA_ADDR).unwrap();
         assert_eq!(info.address_family, CrossChainAddressFamily::Solana);
         assert!(info.contract_address.is_none());
     }
 
     #[test]
     fn try_parse_bare_tron_address() {
-        let info = try_parse_cross_chain_address(TRON_ADDR).unwrap();
+        let info = try_parse(TRON_ADDR).unwrap();
         assert_eq!(info.address_family, CrossChainAddressFamily::Tron);
         assert!(info.contract_address.is_none());
     }
 
     #[test]
     fn try_parse_rejects_non_address() {
-        assert!(try_parse_cross_chain_address("not-an-address").is_none());
+        assert!(try_parse("not-an-address").is_none());
     }
 
     #[test]
     fn try_parse_evm_erc20_uri() {
         let uri = format!("ethereum:{USDC_CONTRACT}/transfer?address={EVM_ADDR}&uint256=1000000");
-        let info = try_parse_cross_chain_address(&uri).unwrap();
+        let info = try_parse(&uri).unwrap();
         assert_eq!(info.address_family, CrossChainAddressFamily::Evm);
         assert_eq!(info.address, EVM_ADDR);
         assert_eq!(info.contract_address.as_deref(), Some(USDC_CONTRACT));
-        assert_eq!(info.amount, Some(1_000_000));
+        assert_eq!(info.amount, Some(base_units(1_000_000)));
     }
 
     #[test]
     fn try_parse_evm_with_chain_id() {
         let uri = format!("ethereum:{EVM_ADDR}@8453?value=5000");
-        let info = try_parse_cross_chain_address(&uri).unwrap();
+        let info = try_parse(&uri).unwrap();
         assert_eq!(info.chain_id, Some(8453));
-        assert_eq!(info.amount, Some(5000));
+        assert_eq!(info.amount, Some(base_units(5000)));
     }
 
     #[test]
@@ -837,11 +1099,11 @@ mod tests {
         let mint = SOLANA_ADDR;
         let recipient = "mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN";
         let uri = format!("solana:{recipient}?spl-token={mint}&amount=100");
-        let info = try_parse_cross_chain_address(&uri).unwrap();
+        let info = try_parse(&uri).unwrap();
         assert_eq!(info.address_family, CrossChainAddressFamily::Solana);
         assert_eq!(info.address, recipient);
         assert_eq!(info.contract_address.as_deref(), Some(mint));
-        assert_eq!(info.amount, Some(100));
+        assert_eq!(info.amount, Some(decimal("100")));
     }
 
     #[test]
@@ -849,19 +1111,16 @@ mod tests {
         let contract = TRON_ADDR;
         let recipient = "TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9";
         let uri = format!("tron:{recipient}?token={contract}&amount=200");
-        let info = try_parse_cross_chain_address(&uri).unwrap();
+        let info = try_parse(&uri).unwrap();
         assert_eq!(info.address_family, CrossChainAddressFamily::Tron);
         assert_eq!(info.address, recipient);
         assert_eq!(info.contract_address.as_deref(), Some(contract));
-        assert_eq!(info.amount, Some(200));
+        assert_eq!(info.amount, Some(decimal("200")));
     }
 
     #[test]
     fn try_parse_uri_mismatched_scheme_and_address_returns_none() {
-        assert!(
-            try_parse_cross_chain_address("solana:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
-                .is_none()
-        );
+        assert!(try_parse("solana:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913").is_none());
     }
 
     // -- format_cross_chain_uri -----------------------------------------------
@@ -882,7 +1141,7 @@ mod tests {
             "ethereum:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913@8453/transfer\
              ?address=0xC0Ffee0000000000000000000000000000000000&uint256=1000000"
         );
-        let parsed = parse_cross_chain_uri(&uri).unwrap();
+        let parsed = parse_uri(&uri).unwrap();
         assert_eq!(parsed.scheme, "ethereum");
         assert_eq!(parsed.address, "0xC0Ffee0000000000000000000000000000000000");
         assert_eq!(
@@ -890,7 +1149,7 @@ mod tests {
             Some("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
         );
         assert_eq!(parsed.chain_id, Some(8453));
-        assert_eq!(parsed.amount, Some(1_000_000));
+        assert_eq!(parsed.amount, Some(base_units(1_000_000)));
     }
 
     /// EVM native send (no contract) uses `value=` per EIP-681.
@@ -907,11 +1166,11 @@ mod tests {
             uri,
             "ethereum:0xC0Ffee0000000000000000000000000000000000@1?value=42"
         );
-        let parsed = parse_cross_chain_uri(&uri).unwrap();
+        let parsed = parse_uri(&uri).unwrap();
         assert_eq!(parsed.address, "0xC0Ffee0000000000000000000000000000000000");
         assert!(parsed.contract_address.is_none());
         assert_eq!(parsed.chain_id, Some(1));
-        assert_eq!(parsed.amount, Some(42));
+        assert_eq!(parsed.amount, Some(base_units(42)));
     }
 
     #[test]
@@ -1055,11 +1314,11 @@ mod tests {
 
     #[test]
     fn try_parse_bare_xrp_and_zcash_addresses() {
-        let xrp = try_parse_cross_chain_address(XRP_ADDR).unwrap();
+        let xrp = try_parse(XRP_ADDR).unwrap();
         assert_eq!(xrp.address_family, CrossChainAddressFamily::Xrp);
         assert!(xrp.contract_address.is_none());
 
-        let zcash = try_parse_cross_chain_address(ZCASH_T3_ADDR).unwrap();
+        let zcash = try_parse(ZCASH_T3_ADDR).unwrap();
         assert_eq!(zcash.address_family, CrossChainAddressFamily::Zcash);
     }
 
@@ -1067,10 +1326,8 @@ mod tests {
     /// and ZIP-321 amounts are decimal ZEC.
     #[test]
     fn try_parse_rejects_xrp_and_zcash_uris() {
-        assert!(try_parse_cross_chain_address(&format!("xrpl:{XRP_ADDR}?dt=12345")).is_none());
-        assert!(
-            try_parse_cross_chain_address(&format!("zcash:{ZCASH_T1_ADDR}?amount=1.5")).is_none()
-        );
+        assert!(try_parse(&format!("xrpl:{XRP_ADDR}?dt=12345")).is_none());
+        assert!(try_parse(&format!("zcash:{ZCASH_T1_ADDR}?amount=1.5")).is_none());
     }
 
     #[test]
