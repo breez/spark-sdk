@@ -42,7 +42,7 @@ THREADS = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
  repository(owner:$owner,name:$name){pullRequest(number:$pr){
   reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}
    nodes{id isResolved isOutdated path line subjectType
-    comments(first:100){nodes{databaseId body url authorAssociation author{login __typename}}}}}}}}"""
+    comments(first:100){nodes{databaseId body url authorAssociation createdAt author{login __typename}}}}}}}}"""
 
 
 def gh(*args):
@@ -109,6 +109,56 @@ def is_mark(c, by):
     person running this. Anyone can comment on a public PR, so others' are ignored."""
     trusted = is_bot(c) or login(c) == by or c.get("authorAssociation") in WRITERS
     return trusted and bool(FIX_MARK.search(c["body"]) or VERIFY_MARK.search(c["body"]))
+
+
+def marks(cs, by):
+    """Every trusted marker in a thread's comments, in order, as (tool, value, comment)."""
+    out = []
+    for c in cs:
+        if is_mark(c, by):
+            for tool, pattern in (("fix", FIX_MARK), ("verify", VERIFY_MARK)):
+                m = pattern.search(c["body"])
+                if m:
+                    out.append((tool, m.group(1), c))
+    return out
+
+
+# What can be left on a thread for a person, in the order it is shown.
+LEFT_KINDS = (("limit", f"Past the limit of {MAX_FIX_ROUNDS} fix attempts"),
+              ("not_verified", "Fix did not hold"), ("held", "Held back by the checks"),
+              ("skipped", "Skipped"), ("unverified", "Fixed, not verified yet"),
+              ("check", "Needs a person to check"), ("declined", "Declined with a thumbs-down"),
+              ("open", "Not handled"))
+
+
+def left_kind(t, by, deciders, votes_of):
+    """The key in LEFT_KINDS of what is left on an open thread, or None. A thread counts
+    when breez-review opened it or once it carries a marker."""
+    cs = t["comments"]["nodes"]
+    if t["isResolved"] or not cs:
+        return None
+    ms = marks(cs, by)
+    if not ms:
+        first = cs[0]
+        if not (is_bot(first) and FINDING.match(first["body"])):
+            return None
+        votes = votes_of(first["databaseId"])
+        return "declined" if any(u in deciders and r == "-1" for u, r in votes) else "open"
+    tool, value, _ = ms[-1]
+    if (tool, value) in (("verify", "not_verified"), ("fix", "failed")):
+        if sum(1 for m in ms if m[0] == "fix") >= MAX_FIX_ROUNDS:
+            return "limit"
+        return "not_verified" if tool == "verify" else "held"
+    return {("fix", "skipped"): "skipped", ("fix", "fixed"): "unverified",
+            ("verify", "cannot_verify"): "check"}.get((tool, value))
+
+
+def verified_since(threads, by, since):
+    """How many threads end on a verified verdict posted at or after since. Times are
+    GitHub's ISO 8601 UTC strings, which sort as text."""
+    lasts = [ms[-1] for ms in (marks(t["comments"]["nodes"], by) for t in threads) if ms]
+    return sum(1 for tool, value, c in lasts
+               if (tool, value) == ("verify", "verified") and c["createdAt"] >= since)
 
 
 def is_nit(target):
