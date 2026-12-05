@@ -1,0 +1,252 @@
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import verdict
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+ISSUE = {
+    "number": 7,
+    "title": "Parser drops amounts",
+    "body": "The parser in `src/parse.rs` reads `1e6` as **None**.\nExpected 1000000.",
+    "author": "dev",
+    "author_association": "MEMBER",
+    "member": True,
+    "labels": [],
+    "created_at": "2026-11-01T00:00:00Z",
+    "as_of": None,
+    "comments": [{"author": "other", "author_association": "NONE", "created_at": "2026-11-02T00:00:00Z",
+                  "body": "Same on testnet."}],
+}
+
+CLEAN = {
+    "kind": {"value": "bug", "evidence": ['issue: "reads 1e6 as None"']},
+    "done": {"check": "given 1e6, when parsed, then 1000000", "test_file": "src/parse.rs", "runs": "unit",
+             "evidence": []},
+    "questions": [],
+    "assumptions": [],
+    "lands": [{"path": "src/parse.rs", "why": "the parser"}],
+    "flags": {name: {"value": False, "evidence": []} for name in verdict.FLAGS},
+    "outside": [],
+    "size": {"value": "small", "files": 1, "why": "one function"},
+    "root_cause": {"value": "known", "evidence": ["src/parse.rs:2"]},
+}
+
+
+class Repo:
+    def __enter__(self):
+        self.dir = tempfile.TemporaryDirectory()
+        os.makedirs(self.dir.name + "/src")
+        with open(self.dir.name + "/src/parse.rs", "w") as f:
+            f.write("fn parse() {\n    s.parse::<u128>().ok()\n}\n")
+        return self.dir.name
+
+    def __exit__(self, *a):
+        self.dir.cleanup()
+
+
+def run(triage, issue=ISSUE):
+    with Repo() as repo:
+        return verdict.decide(issue, triage, repo)
+
+
+class Decide(unittest.TestCase):
+    def test_clean_is_ready(self):
+        r = run(CLEAN)
+        self.assertEqual(r["verdict"], "ready")
+        self.assertEqual(r["failed"], [])
+        self.assertEqual(r["unverified"], [])
+
+    def failing(self, change, condition):
+        t = copy.deepcopy(CLEAN)
+        change(t)
+        r = run(t)
+        self.assertEqual(r["verdict"], "needs-person", r)
+        self.assertIn(condition, r["failed"])
+        self.assertTrue(any(condition in x for x in r["reasons"]), r["reasons"])
+
+    def test_each_condition_fails_alone(self):
+        self.failing(lambda t: t["done"].update(runs="itest-faucet"), "done")
+        self.failing(lambda t: t["done"].update(check=""), "done")
+        self.failing(lambda t: t["outside"].append({"kind": "partner_api", "name": "MoonPay", "evidence": []}),
+                     "outside")
+        self.failing(lambda t: t["size"].update(value="medium"), "size")
+        self.failing(lambda t: t["root_cause"].update(value="unknown", evidence=[]), "root_cause")
+        for name in verdict.BLOCKING_FLAGS:
+            self.failing(lambda t, n=name: t["flags"][n].update(value=True, evidence=["src/parse.rs:1"]),
+                         "flag:" + name)
+
+    def test_unknown_flag_fails(self):
+        self.failing(lambda t: t["flags"]["money"].update(value=None), "flag:money")
+
+    def test_sdk_error_alone_does_not_block(self):
+        t = copy.deepcopy(CLEAN)
+        t["flags"]["sdk_error"] = {"value": True, "evidence": ["src/parse.rs:1"]}
+        self.assertEqual(run(t)["verdict"], "ready")
+
+    def test_root_cause_only_matters_for_bugs(self):
+        t = copy.deepcopy(CLEAN)
+        t["kind"]["value"] = "feature"
+        t["root_cause"] = {"value": "n/a", "evidence": []}
+        self.assertEqual(run(t)["verdict"], "ready")
+
+    def test_author_question_covering_root_cause_is_needs_info(self):
+        t = copy.deepcopy(CLEAN)
+        t["root_cause"] = {"value": "unknown", "evidence": []}
+        t["questions"] = [{"question": "Which version?", "who": "author", "blocks": ["root_cause"], "evidence": []}]
+        r = run(t)
+        self.assertEqual(r["verdict"], "needs-info", r)
+        self.assertEqual(sorted(r["failed"]), ["questions", "root_cause"])
+
+    def test_team_question_is_needs_person(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [{"question": "Reject or round?", "who": "team", "blocks": ["done"], "evidence": []}]
+        self.assertEqual(run(t)["verdict"], "needs-person")
+
+    def test_author_question_not_covering_everything_is_needs_person(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [{"question": "Which version?", "who": "author", "blocks": [], "evidence": []}]
+        t["size"]["value"] = "large"
+        self.assertEqual(run(t)["verdict"], "needs-person")
+
+    def test_outside_author_is_needs_person(self):
+        issue = dict(ISSUE, author_association="NONE", member=False)
+        r = run(CLEAN, issue)
+        self.assertEqual(r["verdict"], "needs-person")
+        self.assertEqual(r["failed"], ["member"])
+
+    def test_outside_author_is_not_covered_by_questions(self):
+        issue = dict(ISSUE, member=False)
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [{"question": "Which version?", "who": "author", "blocks": ["member"], "evidence": []}]
+        self.assertEqual(run(t, issue)["verdict"], "needs-person")
+
+
+class Evidence(unittest.TestCase):
+    def test_quote_matches_across_markdown_and_spacing(self):
+        t = copy.deepcopy(CLEAN)
+        t["kind"]["evidence"] = ['issue: "reads 1e6   as none. Expected 1000000"', 'issue: "Same on testnet"']
+        self.assertEqual(run(t)["unverified"], [])
+
+    def test_made_up_quote_is_unverified(self):
+        t = copy.deepcopy(CLEAN)
+        t["kind"]["evidence"] = ['issue: "crashes on startup"']
+        r = run(t)
+        self.assertEqual(r["unverified"], ['issue: "crashes on startup"'])
+        self.assertEqual(r["verdict"], "ready")
+
+    def test_line_past_the_end_fails_root_cause(self):
+        t = copy.deepcopy(CLEAN)
+        t["root_cause"]["evidence"] = ["src/parse.rs:40"]
+        r = run(t)
+        self.assertIn("src/parse.rs:40", r["unverified"])
+        self.assertIn("root_cause", r["failed"])
+
+    def test_line_range_and_missing_file(self):
+        t = copy.deepcopy(CLEAN)
+        t["root_cause"]["evidence"] = ["src/parse.rs:1-3", "src/nope.rs:1"]
+        r = run(t)
+        self.assertEqual(r["unverified"], ["src/nope.rs:1"])
+        self.assertEqual(r["verdict"], "ready")
+
+    def test_path_outside_the_repo_is_unverified(self):
+        t = copy.deepcopy(CLEAN)
+        t["root_cause"]["evidence"] = ["../../etc/hosts:1"]
+        self.assertIn("root_cause", run(t)["failed"])
+
+    def test_lands_path_must_exist_or_sit_in_an_existing_folder(self):
+        t = copy.deepcopy(CLEAN)
+        t["lands"].append({"path": "src/new_parse.rs", "why": "new"})
+        self.assertEqual(run(t)["verdict"], "ready")
+        t["lands"].append({"path": "made/up/thing.rs", "why": "?"})
+        r = run(t)
+        self.assertIn("size", r["failed"])
+        self.assertIn("made/up/thing.rs", r["unverified"])
+
+    def test_no_files_listed_fails_size(self):
+        t = copy.deepcopy(CLEAN)
+        t["lands"] = []
+        self.assertIn("size", run(t)["failed"])
+
+    def test_test_file_folder_must_exist(self):
+        t = copy.deepcopy(CLEAN)
+        t["done"]["test_file"] = "nowhere/tests.rs"
+        self.assertIn("done", run(t)["failed"])
+
+
+class Shape(unittest.TestCase):
+    def test_clean_has_no_errors(self):
+        self.assertEqual(verdict.check_shape(CLEAN), [])
+
+    def test_missing_and_wrong_values(self):
+        t = copy.deepcopy(CLEAN)
+        del t["size"]
+        t["kind"]["value"] = "epic"
+        del t["flags"]["money"]
+        t["questions"] = [{"question": "x", "who": "boss", "blocks": "done", "evidence": []}]
+        errors = " ".join(verdict.check_shape(t))
+        for word in ("size", "kind", "money", "who", "blocks"):
+            self.assertIn(word, errors)
+
+    def test_unknown_block_names_are_ignored(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [{"question": "Which version?", "who": "author", "blocks": ["lands", "size"], "evidence": []}]
+        t["size"]["value"] = "medium"
+        self.assertEqual(verdict.check_shape(t), [])
+        self.assertEqual(run(t)["verdict"], "needs-info")
+
+    def test_cli_exits_2_on_bad_shape(self):
+        with Repo() as repo, tempfile.TemporaryDirectory() as d:
+            with open(d + "/issue.json", "w") as f:
+                json.dump(ISSUE, f)
+            with open(d + "/triage.json", "w") as f:
+                json.dump({"kind": "bug"}, f)
+            p = subprocess.run([sys.executable, "-I", HERE + "/verdict.py", d + "/issue.json", d + "/triage.json",
+                                "--repo", repo], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertFalse(os.path.exists(d + "/verdict.json"))
+
+    def test_cli_writes_verdict_and_prints_report(self):
+        with Repo() as repo, tempfile.TemporaryDirectory() as d:
+            with open(d + "/issue.json", "w") as f:
+                json.dump(ISSUE, f)
+            with open(d + "/triage.json", "w") as f:
+                json.dump(CLEAN, f)
+            p = subprocess.run([sys.executable, "-I", HERE + "/verdict.py", d + "/issue.json", d + "/triage.json",
+                                "--repo", repo], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with open(d + "/verdict.json") as f:
+                self.assertEqual(json.load(f)["verdict"], "ready")
+            self.assertIn("#7", p.stdout)
+            self.assertLessEqual(len(p.stdout.splitlines()), 25)
+
+
+class Report(unittest.TestCase):
+    def test_report_leads_with_verdict_and_lists_questions(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [{"question": "Reject or round?", "who": "team", "blocks": ["done"], "evidence": []}]
+        with Repo() as repo:
+            r = verdict.decide(ISSUE, t, repo)
+        text = verdict.report(ISSUE, t, r)
+        self.assertTrue(text.splitlines()[0].startswith("#7"))
+        self.assertIn("needs a person", text.splitlines()[0])
+        self.assertIn("Reject or round?", text)
+        self.assertNotIn("\u2014", text)
+
+    def test_report_stays_short_with_many_items(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [{"question": f"q{i}", "who": "team", "blocks": [], "evidence": []} for i in range(30)]
+        t["lands"] = [{"path": "src/parse.rs", "why": f"w{i}"} for i in range(30)]
+        with Repo() as repo:
+            r = verdict.decide(ISSUE, t, repo)
+        self.assertLessEqual(len(verdict.report(ISSUE, t, r).splitlines()), 25)
+
+
+if __name__ == "__main__":
+    unittest.main()
