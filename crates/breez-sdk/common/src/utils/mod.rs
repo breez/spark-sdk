@@ -44,4 +44,29 @@ mod tests {
     fn basis_points_of_a_half() {
         assert_eq!(basis_points(1, 2), Some(5_000));
     }
+
+    #[test]
+    fn basis_points_rounds_down() {
+        assert_eq!(basis_points(1, 3), Some(3_333));
+    }
+
+    #[test]
+    fn basis_points_of_more_than_the_whole() {
+        assert_eq!(basis_points(3, 2), Some(15_000));
+    }
+
+    #[test]
+    fn basis_points_of_a_full_share_of_the_largest_amount() {
+        assert_eq!(basis_points(u64::MAX, u64::MAX), Some(10_000));
+    }
+
+    #[test]
+    fn basis_points_of_a_zero_whole_is_none() {
+        assert_eq!(basis_points(1, 0), None);
+    }
+
+    #[test]
+    fn basis_points_too_large_for_u64_is_none() {
+        assert_eq!(basis_points(u64::MAX, 1), None);
+    }
 }
