@@ -1,7 +1,7 @@
 # Plan
 
-Read the diff stat, the PR description, `CLAUDE.md` and `REVIEW.md`, then the files
-that carry the change. Produce five things and keep them for the passes and the report.
+Read the diff stat, the PR description, `CLAUDE.md`, the `docs/dev/` pages it names for
+the changed files, and `REVIEW.md`, then the files that carry the change. Produce five things and keep them for the passes and the report.
 
 1. **Overview** (8 lines at most): what the change lets the app or user do, why,
    and 3 to 5 one-line bullets on how, naming the real components.

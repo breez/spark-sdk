@@ -1,6 +1,6 @@
 # Review checklist
 
-What reviewers here check beyond correctness and the rules in `CLAUDE.md`.
+What reviewers here check beyond correctness and the rules `CLAUDE.md` points to in `docs/dev/`.
 
 ## Bitcoin and crypto code
 
