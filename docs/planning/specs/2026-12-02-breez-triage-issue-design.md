@@ -30,7 +30,8 @@ What the research says, and what this design takes from it:
   study, Copilot and Devin guidance).
 - GitHub's gh-aw triage uses three outcomes: suitable, needs more info, needs maintainer
   judgment. Its agent only reads, and a separate step writes from an allowlist. Both are kept.
-  gh-aw itself was rejected on 2026-11-30.
+  So are two habits of its samples: an issue someone already has is left alone, and the
+  report ends with the next step. gh-aw itself was rejected on 2026-11-30.
 - Issue text is hostile input. Prompt injection through triage bots is documented.
 
 The research notes go to agents-eval, `briefs/triage-research.md`, with the first eval commit.
@@ -43,7 +44,8 @@ changed lines and 11 files. 76 are small (under 300 lines), 76 medium, 10 large 
 
 1. `/breez-triage-issue <n>` in a local session prints a short report and writes `triage.json`.
 2. Every answer carries evidence: a short quote from the issue or a `file:line`.
-3. A script decides the verdict: `ready`, `needs-info` or `needs-person`, with every reason.
+3. A script decides the verdict: `ready`, `needs-info` or `needs-person`, with every reason,
+   or `skip` for an issue that is taken or parked.
 4. The answers that have ground truth today are measured in agents-eval on closed issues.
 
 ## Non-goals for version 1
@@ -99,19 +101,23 @@ changed lines and 11 files. 76 are small (under 300 lines), 76 medium, 10 large 
 ### Flow
 
 1. `fetch_issue.py <n> --out <out>` writes the issue to `<out>/issue.json`: number, title, body,
-   author, whether the author is a repo member, labels, and comments with author and date.
-   It prints the path and nothing from the issue.
-2. The session starts the `breez-triage-reader` agent with the issue file and
+   author, whether the author is a repo member, labels, the open pull requests that name
+   the issue, and comments with author and date. It prints the path and nothing from the
+   issue.
+2. `verdict.py <out>/issue.json --early` stops the triage with `skip` when the issue file
+   alone settles it: a pull request is open for the issue, or the team parked it with a
+   label. The reader does not run.
+3. The session starts the `breez-triage-reader` agent with the issue file and
    `references/questions.md`. The agent reads the issue and the code, and returns one JSON
    object.
-3. The session saves the object to `<out>/triage.json` with the Write tool, never through
+4. The session saves the object to `<out>/triage.json` with the Write tool, never through
    the shell, because the object holds text from the issue. It runs
    `verdict.py <out>/issue.json <out>/triage.json --repo <root>`. A file that does not match
    the shape gets one more reader run with the errors; a second miss is a failed triage, not
    a verdict.
-4. The session prints the report `verdict.py` prints, as it is, 25 lines at most: the verdict
-   and its main reason first, then the questions, the done check, where it lands, size and
-   risk.
+5. The session prints the report `verdict.py` prints, as it is, 25 lines at most: the verdict
+   and its main reason first, the next step, then the questions, the done check, where it
+   lands, size and risk.
 
 In a local session the developer's own tools are still there, so the restriction is real only
 for the reader agent. The session never reads the issue file itself.
@@ -123,14 +129,16 @@ a question the code could answer.
 
 1. **Kind:** `bug`, `feature`, `perf`, `chore`, `docs` or `question`.
 2. **Done:** the check that proves the issue is done, written as given, when, then, with the
-   test file it would go in. For a bug it is the failing test. Plus where it runs: `unit`,
-   `itest-local` (Docker regtest), `itest-faucet`, `manual` (a device, mainnet, a partner
-   sandbox) or `none` (no check can be written, which is itself the finding).
+   test file it would go in. For a bug it is the failing test, and the cheapest one that
+   shows it. Plus where it runs: `unit`, `itest-local` (Docker regtest), `itest-faucet`,
+   `manual` (no test in the repo can show it: a device, mainnet, a partner sandbox) or `none`
+   (no check can be written, which is itself the finding).
 3. **Open questions:** questions whose answer changes what gets built. Each says who can
    answer it: `author` (a fact only the reporter has, like a version or a log) or `team` (a
    decision: API shape, product behavior, which provider, a trade-off). Each also names the
    conditions of the verdict rule it blocks, so a missing log that leaves the root cause
-   unknown is one author question, not two failures.
+   unknown is one author question, not two failures. An optional extra (the issue says
+   `consider` or `maybe`) is left out of scope and is not a question.
 4. **Where it lands:** the files or modules that likely change, each with why. Plus flags,
    each with evidence:
    - `public_api`: the SDK interface, so the bindings, wasm, flutter, snippets and docs
@@ -153,10 +161,11 @@ a question the code could answer.
 `ready` only when all of these hold:
 
 - no open questions
-- a done check that runs as `unit` or `itest-local`
+- a done check that runs as `unit` or `itest-local`. A docs change needs only the check: it
+  has no test, and a person reads the page.
 - no outside dependencies
 - the flag `tooling` is false
-- size `small`, or `medium` at low risk (below)
+- size `small` or `medium`
 - for a bug, a known root cause
 - the author is a repo member
 
@@ -164,23 +173,35 @@ a question the code could answer.
 answer. `needs-person` otherwise. The reasons list every failed condition. An unknown fails
 its condition.
 
+`skip` comes before the rule and needs no reader. An issue is taken when an open pull
+request of this repo names it with `Fixes`, `Closes`, `Resolves`, `Refs` or `Part of`. An
+assignee is not the signal here: every open issue has one. An issue is parked when it
+carries the label `Awaiting spark changes`, `Awaiting dependency changes` or `Duplicate`.
+On 2026-12-05, 6 of the 26 open issues were taken.
+
 `tooling` blocks because a change to `.claude/` or `.github/` changes the agents' own
 guardrails (breez-review scores those Required). An issue from outside the team needs a
-member to confirm it before an agent acts on its text.
+member to confirm it before an agent acts on its text. When that is the only failed
+condition, the report says so: the issue needs a member to confirm it, and is then ready.
 
 ### Risk
 
 Readiness says whether an agent can do the work. Risk says how closely a person checks it,
 and is reported for every verdict. The risk is `high` when any of `public_api`, `storage`,
 `migration`, `money`, `recovery`, `concurrency` or `security` is true or unknown, and `low`
-otherwise. A high-risk issue must be `small` to be `ready`. It still goes to an agent, but a person
-approves its plan and reviews its PR before merge. A low-risk one goes through the review loop's usual gates.
+otherwise. A high-risk issue still goes to an agent, but a person approves its plan and
+reviews its PR before merge. A low-risk one goes through the review loop's usual gates.
 
 These flags do not block `ready`. When they did, every real issue came out `needs-person`:
 issue #574 (lower the minimum refund fee) is small, lands in a known file and has a unit
 check, and was blocked only because it touches money. Clarity is what decides: no open
-question, a done check, a known root cause. Size and risk decide how much an agent may take
-on and how closely a person checks it.
+question, a done check, a known root cause. Size decides how much an agent may take on, and
+risk how closely a person checks it.
+
+Risk does not limit size either. When a medium change passed only at low risk, medium never
+passed: 15 of 16 closed issues tried on 2026-12-05 were high risk. Issue #1290 (expose
+`extra_metadata`) had no open question and a local itest check, the reader named 12 files
+that its fix then changed, and it was blocked only by its size.
 
 The conditions sit at the top of `verdict.py` so that moving a flag between blocking and
 risk is a one-line change that shows in the diff.
@@ -238,7 +259,12 @@ plan-implement brief requires.
   and tunes `verdict.py`.
 - **GitHub:** a comment or a new issue starts the reader in a job with a read-only token and no
   network. A second job, with no model, posts labels (`agent-ready`, `needs-info`,
-  `needs-person`, the size) and the questions from `triage.json`.
+  `needs-person`, the size) and the questions from `triage.json`. From gh-aw: the labels
+  come from an allowlist with a maximum count, the job posts one comment at most, and it
+  first runs staged, printing what it would post.
+- **Confirming an outside issue:** gh-aw hides content from outside the team until a member
+  approves it with a label or a thumbs-up. The same here: a label only a member can set
+  would satisfy the author condition, so "needs a member to confirm it" takes one click.
 - **Backlog:** a loop over open issues that prints one table.
 - **Live outcomes:** each issue an agent attempts gets a label of its own: merged after a light
   review, reworked, or abandoned.
@@ -248,9 +274,14 @@ plan-implement brief requires.
 - The reader is a project agent limited to Read, Grep and Glob.
 - Risk flags set a risk level and do not block `ready`. An API shape
   that is the team's decision shows up as a `team` question, which does block.
-- `ready` needs size `small`, or `medium` when no risk flag is true or unknown. `large` is
-  never `ready`.
-- `tooling` blocks `ready`, and so does an author from outside the team.
+- `ready` needs size `small` or `medium`, at any risk. `large` is never `ready`.
+- `tooling` blocks `ready`, and so does an author from outside the team. An outside author
+  alone is reported as "needs a member to confirm it".
+- A docs change needs no test: its done check is a person reading the page.
+- An optional extra in the issue is out of scope, and is not a question.
+- An open pull request that names the issue, or one of three labels, gives `skip` before
+  the reader runs. `Refs` counts as naming it, because plan PRs use it.
+- The report names the next step for each outcome.
 - An open question names the conditions it blocks.
 - "Needed a team decision" means still open when the reader looks.
 - About 30 cases, the 5 review-holdout issues left out. Cases keep what replay needs, but

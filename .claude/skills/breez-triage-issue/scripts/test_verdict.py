@@ -43,6 +43,7 @@ class Repo:
     def __enter__(self):
         self.dir = tempfile.TemporaryDirectory()
         os.makedirs(self.dir.name + "/src")
+        os.makedirs(self.dir.name + "/docs")
         with open(self.dir.name + "/src/parse.rs", "w") as f:
             f.write("fn parse() {\n    s.parse::<u128>().ok()\n}\n")
         return self.dir.name
@@ -102,14 +103,13 @@ class Decide(unittest.TestCase):
         r = run(t)
         self.assertEqual((r["verdict"], r["risk"]), ("ready", "high"))
 
-    def test_medium_is_ready_only_at_low_risk(self):
+    def test_medium_is_ready_at_any_risk(self):
         t = copy.deepcopy(CLEAN)
         t["size"]["value"] = "medium"
         self.assertEqual(run(t)["verdict"], "ready")
         t["flags"]["money"] = {"value": True, "evidence": ["src/parse.rs:1"]}
         r = run(t)
-        self.assertEqual(r["verdict"], "needs-person")
-        self.assertIn("size: medium at high risk (money)", r["reasons"])
+        self.assertEqual((r["verdict"], r["risk"]), ("ready", "high"))
 
     def test_large_is_never_ready(self):
         t = copy.deepcopy(CLEAN)
@@ -119,9 +119,30 @@ class Decide(unittest.TestCase):
     def test_risk_is_set_when_not_ready(self):
         t = copy.deepcopy(CLEAN)
         t["flags"]["money"] = {"value": True, "evidence": ["src/parse.rs:1"]}
-        t["size"]["value"] = "medium"
+        t["size"]["value"] = "large"
         r = run(t)
         self.assertEqual((r["verdict"], r["risk"]), ("needs-person", "high"))
+
+    def docs(self):
+        t = copy.deepcopy(CLEAN)
+        t["kind"]["value"] = "docs"
+        t["root_cause"] = {"value": "n/a", "evidence": []}
+        t["done"].update(check="the guide shows SUCCEEDED", runs="manual", test_file="")
+        t["lands"] = [{"path": "docs/guide.md", "why": "the page"}]
+        return t
+
+    def test_docs_change_needs_no_test(self):
+        self.assertEqual(run(self.docs())["verdict"], "ready")
+
+    def test_docs_change_still_needs_a_check(self):
+        t = self.docs()
+        t["done"]["check"] = ""
+        self.assertIn("done", run(t)["failed"])
+
+    def test_docs_issue_that_changes_code_needs_a_test(self):
+        t = self.docs()
+        t["lands"].append({"path": "src/parse.rs", "why": "the parser"})
+        self.assertIn("done", run(t)["failed"])
 
     def test_sdk_error_alone_does_not_block(self):
         t = copy.deepcopy(CLEAN)
@@ -164,6 +185,49 @@ class Decide(unittest.TestCase):
         t = copy.deepcopy(CLEAN)
         t["questions"] = [{"question": "Which version?", "who": "author", "blocks": ["member"], "evidence": []}]
         self.assertEqual(run(t, issue)["verdict"], "needs-person")
+
+
+class Skip(unittest.TestCase):
+    TAKEN = dict(ISSUE, open_prs=[{"number": 12, "author": "dev", "draft": True}])
+    PARKED = dict(ISSUE, labels=["High priority", "Awaiting spark changes"])
+
+    def test_an_open_pr_skips_a_clean_issue(self):
+        r = run(CLEAN, self.TAKEN)
+        self.assertEqual((r["verdict"], r["failed"]), ("skip", ["taken"]))
+        self.assertEqual(r["reasons"], ["taken: PR #12 by dev is open for it"])
+
+    def test_a_parked_label_skips_a_clean_issue(self):
+        r = run(CLEAN, self.PARKED)
+        self.assertEqual((r["verdict"], r["failed"]), ("skip", ["parked"]))
+        self.assertEqual(r["reasons"], ["parked: labeled Awaiting spark changes"])
+
+    def test_other_labels_do_not_skip(self):
+        self.assertEqual(run(CLEAN, dict(ISSUE, labels=["High priority", "Breaking change"]))["verdict"], "ready")
+
+    def test_skip_wins_over_other_failures(self):
+        t = copy.deepcopy(CLEAN)
+        t["size"]["value"] = "large"
+        r = run(t, self.TAKEN)
+        self.assertEqual((r["verdict"], r["failed"]), ("skip", ["taken", "size"]))
+
+    def early(self, issue):
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/issue.json", "w") as f:
+                json.dump(issue, f)
+            p = subprocess.run([sys.executable, "-I", HERE + "/verdict.py", d + "/issue.json", "--early"],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            written = json.load(open(d + "/verdict.json")) if os.path.exists(d + "/verdict.json") else None
+            return p.stdout, written
+
+    def test_early_says_nothing_for_an_issue_to_triage(self):
+        self.assertEqual(self.early(ISSUE), ("", None))
+
+    def test_early_reports_a_taken_issue_without_a_triage(self):
+        out, written = self.early(self.TAKEN)
+        self.assertEqual(out.splitlines(), ["#7 Parser drops amounts: not triaged",
+                                            "Why: taken: PR #12 by dev is open for it"])
+        self.assertEqual((written["verdict"], written["failed"]), ("skip", ["taken"]))
 
 
 class Evidence(unittest.TestCase):
@@ -285,6 +349,53 @@ class Report(unittest.TestCase):
         lines = verdict.report(ISSUE, t, r).splitlines()
         self.assertIn("ready for an agent, high risk (money)", lines[0])
         self.assertEqual(lines[1], "Gate: " + verdict.GATES["high"])
+
+    def test_outside_author_alone_asks_for_a_confirmation(self):
+        issue = dict(ISSUE, author_association="NONE", member=False)
+        with Repo() as repo:
+            r = verdict.decide(issue, CLEAN, repo)
+        lines = verdict.report(issue, CLEAN, r).splitlines()
+        self.assertIn(verdict.CONFIRM, lines[0])
+        self.assertEqual(lines[1], "Gate: " + verdict.GATES["low"])
+
+    def test_outside_author_with_another_failure_needs_a_person(self):
+        issue = dict(ISSUE, author_association="NONE", member=False)
+        t = copy.deepcopy(CLEAN)
+        t["size"]["value"] = "large"
+        with Repo() as repo:
+            r = verdict.decide(issue, t, repo)
+        lines = verdict.report(issue, t, r).splitlines()
+        self.assertIn("needs a person", lines[0])
+        self.assertFalse(lines[1].startswith("Gate:"))
+
+    def next_line(self, change=lambda t: None, issue=ISSUE):
+        t = copy.deepcopy(CLEAN)
+        change(t)
+        with Repo() as repo:
+            r = verdict.decide(issue, t, repo)
+        return [x for x in verdict.report(issue, t, r).splitlines() if x.startswith("Next: ")]
+
+    def test_next_step_for_each_outcome(self):
+        outside = dict(ISSUE, author_association="NONE", member=False)
+        team = {"question": "Reject or round?", "who": "team", "blocks": ["done"], "evidence": []}
+        author = {"question": "Which version?", "who": "author", "blocks": [], "evidence": []}
+        decision = {"kind": "product_decision", "name": "Reject or round", "evidence": []}
+        partner = {"kind": "partner_api", "name": "MoonPay", "evidence": []}
+        self.assertEqual(self.next_line(), ["Next: /breez-plan 7"])
+        self.assertEqual(self.next_line(issue=outside), ["Next: a team member confirms the issue, then /breez-plan 7"])
+        self.assertEqual(self.next_line(lambda t: t["questions"].append(author)),
+                         ["Next: the author answers the questions, then triage again"])
+        self.assertEqual(self.next_line(lambda t: (t["questions"].append(team), t["outside"].append(decision))),
+                         ["Next: the team answers the questions on the issue, then triage again"])
+        self.assertEqual(self.next_line(lambda t: t["questions"].append(team), outside),
+                         ["Next: the team answers the questions and confirms the issue, then triage again"])
+        self.assertEqual(self.next_line(lambda t: (t["questions"].append(team), t["outside"].append(partner),
+                                                   t["size"].update(value="large"))),
+                         ["Next: a person takes it: it depends on something outside the repo, it is too large"])
+        self.assertEqual(self.next_line(lambda t: t["outside"].append(decision)),
+                         ["Next: a person takes it: it depends on something outside the repo"])
+        self.assertEqual(self.next_line(issue=dict(ISSUE, open_prs=[{"number": 12, "author": "dev", "draft": False}])),
+                         ["Next: nothing: it is already taken or parked"])
 
     def test_report_stays_short_with_many_items(self):
         t = copy.deepcopy(CLEAN)

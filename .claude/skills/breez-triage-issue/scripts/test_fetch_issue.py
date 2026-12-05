@@ -61,6 +61,40 @@ class Shape(unittest.TestCase):
             self.assertEqual(fetch_issue.shape(dict(ISSUE, author_association=a), [], [], None)["member"], want, a)
 
 
+def ref(number, body, state="open", created="2026-11-02T10:00:00Z", closed=None, repo="o/r", pr=True, draft=False):
+    src = {"number": number, "body": body, "state": state, "created_at": created, "closed_at": closed,
+           "user": {"login": "dev"}, "draft": draft, "repository": {"full_name": repo}}
+    if pr:
+        src["pull_request"] = {}
+    return {"event": "cross-referenced", "source": {"issue": src}}
+
+
+class OpenPrs(unittest.TestCase):
+    def test_an_open_pr_that_names_the_issue_counts(self):
+        events = [ref(20, "Fixes #9"), ref(21, "Closes: #9\nmore", draft=True), ref(22, "Part of #9"), ref(23, "refs #9")]
+        self.assertEqual(fetch_issue.open_prs("o/r", 9, events, None), [
+            {"number": 20, "author": "dev", "draft": False}, {"number": 21, "author": "dev", "draft": True},
+            {"number": 22, "author": "dev", "draft": False}, {"number": 23, "author": "dev", "draft": False}])
+
+    def test_a_full_reference_counts(self):
+        events = [ref(20, "Fixes o/r#9"), ref(21, "Resolves https://github.com/o/r/issues/9")]
+        self.assertEqual([p["number"] for p in fetch_issue.open_prs("o/r", 9, events, None)], [20, 21])
+
+    def test_what_does_not_count(self):
+        events = [ref(20, "See #9 for background"), ref(21, "Fixes #90"), ref(22, "Fixes #9", state="closed"),
+                  ref(23, "Fixes #9", pr=False), ref(24, "Fixes #9", repo="fork/r"), ref(25, None),
+                  {"event": "labeled"}, {"event": "cross-referenced", "source": None}]
+        self.assertEqual(fetch_issue.open_prs("o/r", 9, events, None), [])
+
+    def test_at_a_cut_it_was_open_then(self):
+        events = [ref(20, "Fixes #9", state="closed", closed="2026-11-06T10:00:00Z"),
+                  ref(21, "Fixes #9", state="closed", closed="2026-11-03T10:00:00Z"),
+                  ref(22, "Fixes #9", created="2026-11-04T10:00:00Z"),
+                  ref(23, "Fixes #9", created="2026-11-05T10:00:00Z")]
+        got = fetch_issue.open_prs("o/r", 9, events, "2026-11-04T10:00:00Z")
+        self.assertEqual([p["number"] for p in got], [20])
+
+
 def refused(stderr):
     return subprocess.CalledProcessError(1, ["gh"], output="", stderr=stderr)
 
@@ -91,7 +125,8 @@ def run(argv, gh):
 
 
 class Fetch(unittest.TestCase):
-    REST = {"repos/o/r/issues/9": ISSUE, "repos/o/r/issues/9/comments?per_page=100&page=1": COMMENTS}
+    REST = {"repos/o/r/issues/9": ISSUE, "repos/o/r/issues/9/comments?per_page=100&page=1": COMMENTS,
+            "repos/o/r/issues/9/timeline?per_page=100&page=1": []}
 
     def test_reads_the_issue_without_graphql(self):
         gh = Gh(self.REST)
@@ -104,10 +139,17 @@ class Fetch(unittest.TestCase):
 
     def test_reads_every_page_of_comments(self):
         full = [dict(COMMENTS[0], body=str(i)) for i in range(100)]
-        gh = Gh({"repos/o/r/issues/9": ISSUE, "repos/o/r/issues/9/comments?per_page=100&page=1": full,
-                 "repos/o/r/issues/9/comments?per_page=100&page=2": COMMENTS})
+        gh = Gh(dict(self.REST, **{"repos/o/r/issues/9/comments?per_page=100&page=1": full,
+                                   "repos/o/r/issues/9/comments?per_page=100&page=2": COMMENTS}))
         with mock.patch.object(fetch_issue, "gh", gh):
             self.assertEqual(len(fetch_issue.fetch("o/r", 9)[1]), 102)
+
+    def test_writes_the_open_prs_from_the_timeline(self):
+        gh = Gh(dict(self.REST, **{"repos/o/r/issues/9/timeline?per_page=100&page=1": [ref(20, "Fixes #9")]}))
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(run(["9", "--repo", "o/r", "--out", d], gh)[0], 0)
+            with open(os.path.join(d, "issue.json")) as f:
+                self.assertEqual(json.load(f)["open_prs"], [{"number": 20, "author": "dev", "draft": False}])
 
     def test_a_missing_number_and_a_pull_request_are_not_issues(self):
         pr = {"repos/o/r/issues/9": dict(ISSUE, pull_request={})}

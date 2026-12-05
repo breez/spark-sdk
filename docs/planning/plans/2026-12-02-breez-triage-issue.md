@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED: run `/breez-implement <pr>` in a new session to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A local skill that triages one spark-sdk issue into `ready`, `needs-info` or `needs-person`, with evidence, plus the agents-eval cases that measure it.
+**Goal:** A local skill that triages one spark-sdk issue into `ready`, `needs-info` or `needs-person`, with evidence, or skips it when it is taken or parked, plus the agents-eval cases that measure it.
 
 **Architecture:** `fetch_issue.py` writes the issue to a file. A project agent limited to Read, Grep and Glob reads it and the code and returns JSON answers to fixed questions. `verdict.py` checks the evidence, applies the rule and prints the report.
 
@@ -40,14 +40,20 @@
 - Produces: `python3 -I verdict.py <issue.json> <triage.json> [--repo <root>] [--out <verdict.json>]`
   prints the report and writes `{"verdict", "reasons", "failed", "unverified"}`. Exit 2 on a
   triage that does not match the shape.
+- Produces: `python3 -I verdict.py <issue.json> --early` prints the verdict line and writes
+  `verdict.json` when the issue file alone gives `skip` (an open pull request names the
+  issue, or it carries a label of `PARKED_LABELS`), and prints nothing otherwise.
 - Produces: `decide(issue: dict, triage: dict, repo: str) -> dict`, `check_shape(triage) -> list[str]`,
   `report(issue, triage, result) -> str`.
 - Produces: the conditions `questions`, `done`, `outside`, `flag:<name>`, `size`,
-  `root_cause`, `member`, and `BLOCKING_FLAGS`, `RISK_FLAGS`, `DONE_RUNS`, `READY_SIZES`, `LOW_RISK_SIZES` at the top.
+  `root_cause`, `member`, and `BLOCKING_FLAGS`, `RISK_FLAGS`, `DONE_RUNS`, `READY_SIZES` at the top.
 
 - [ ] Tests: clean triage is `ready`; each failing condition alone gives `needs-person` with
   that condition in `reasons`; an author question blocking `root_cause` gives `needs-info`;
-  a team question gives `needs-person`; a non-member author gives `needs-person`; a quote not
+  a team question gives `needs-person`; a non-member author gives `needs-person`, and alone
+  the report asks a member to confirm; a docs change is `ready` without a test; an open pull
+  request or a parked label gives `skip` whatever the answers; the report names the next
+  step for each outcome; a quote not
   in the issue and a `file:line` past the file's end land in `unverified` and fail their
   condition; a missing key exits 2.
 - [ ] Implement, run `python3 -I -m unittest test_verdict -v` in the scripts folder, commit.
@@ -61,13 +67,18 @@
 **Interfaces:**
 - Produces: `python3 -I fetch_issue.py <n> --out <dir> [--repo breez/spark-sdk] [--as-of <iso>]`
   writes `<dir>/issue.json` and prints only its path.
-- Produces: `shape(issue: dict, comments: list, edits: list, as_of: str | None) -> dict` with
-  keys `number`, `title`, `body`, `author`, `author_association`, `member`, `labels`,
-  `created_at`, `as_of`, `comments` (`author`, `author_association`, `created_at`, `body`).
+- Produces: `shape(issue: dict, comments: list, edits: list, as_of: str | None, prs=()) -> dict`
+  with keys `number`, `title`, `body`, `author`, `author_association`, `member`, `labels`,
+  `open_prs` (`number`, `author`, `draft`), `created_at`, `as_of`, `comments` (`author`,
+  `author_association`, `created_at`, `body`).
+- Produces: `open_prs(repo, n, events, as_of) -> list`: the repo's pull requests in the
+  issue's timeline that name it (`Fixes`, `Closes`, `Resolves`, `Refs`, `Part of`) and were
+  open at the cut.
 
 - [ ] Tests on a fixture: the body at `as_of` is the newest edit at or before it, else the
   oldest edit, else the current body; comments after `as_of` are dropped; `member` is true for
-  OWNER, MEMBER and COLLABORATOR only.
+  OWNER, MEMBER and COLLABORATOR only; a pull request counts as open for the issue only when
+  it is in this repo, names the issue and was open at the cut.
 - [ ] Implement with the REST API (`gh api repos/...`) for the issue and its comments, so it
   runs in Claude Code cloud sessions, which cannot reach GraphQL. Only `--as-of` calls
   `gh api graphql`, for the body's edit history, and fails without writing a file when that
@@ -89,8 +100,8 @@
   or `<path>:<line>`), the flag-to-path guide for this repo, size anchors from the 162 merged
   closing PRs, the rule that one sensible reading is an assumption and not a question, and
   the JSON shape `verdict.py` checks.
-- [ ] `SKILL.md`: fetch, start the reader, save its JSON, run `verdict.py`, show the report.
-  The session never reads `issue.json`.
+- [ ] `SKILL.md`: fetch, stop when `verdict.py --early` prints a skip, start the reader, save
+  its JSON, run `verdict.py`, show the report. The session never reads `issue.json`.
 - [ ] Commit.
 
 ### Task 4: try it on open issues

@@ -2,14 +2,18 @@
 """Turn the reader's answers into a verdict (ready, needs-info or needs-person) and a risk level.
 
 verdict.py <issue.json> <triage.json> [--repo <root>] [--out <verdict.json>]
+verdict.py <issue.json> --early
 
 Prints the report and writes verdict.json next to triage.json. Every piece of evidence is
 checked: a quote must be in the issue, a path:line must be in the repo. Evidence that does
 not check out counts as missing. Exits 2 when triage.json does not have the expected shape.
 
+An issue that is taken (an open pull request names it) or parked (a label of PARKED_LABELS)
+gets the verdict skip. --early decides that from the issue file alone, before the reader
+runs: it prints the verdict line and writes verdict.json, or prints nothing.
+
 Readiness asks whether an agent can do the work. Risk asks how closely a person checks it:
-a risk flag that is true or unknown makes the risk high. It does not block ready on its own,
-but a high-risk change must be small, where a low-risk one may be medium.
+a risk flag that is true or unknown makes the risk high. It does not block ready.
 """
 import argparse
 import json
@@ -22,9 +26,8 @@ BLOCKING_FLAGS = ("tooling",)
 RISK_FLAGS = ("public_api", "storage", "migration", "money", "recovery", "concurrency", "security")
 FLAGS = BLOCKING_FLAGS + RISK_FLAGS + ("sdk_error",)
 DONE_RUNS = ("unit", "itest-local")
-READY_SIZES = ("small",)
-# A medium change is ready only at low risk: the bigger the diff, the less a reviewer catches.
-LOW_RISK_SIZES = ("small", "medium")
+PARKED_LABELS = ("awaiting spark changes", "awaiting dependency changes", "duplicate")
+READY_SIZES = ("small", "medium")
 
 KINDS = ("bug", "feature", "perf", "chore", "docs", "question")
 RUNS = ("unit", "itest-local", "itest-faucet", "manual", "none")
@@ -35,7 +38,12 @@ ROOT_CAUSE = ("known", "unknown", "n/a")
 
 QUOTE = re.compile(r'^issue:\s*"(.+)"$', re.S)
 LINE = re.compile(r"^([\w./@+-]+):(\d+)(?:-(\d+))?$")
-SAYS = {"ready": "ready for an agent", "needs-info": "needs info from the author", "needs-person": "needs a person"}
+SAYS = {"ready": "ready for an agent", "needs-info": "needs info from the author", "needs-person": "needs a person",
+        "skip": "not triaged"}
+CONFIRM = "needs a member to confirm it, then ready for an agent"
+WHY_NOT = {"done": "no check an agent can run", "outside": "it depends on something outside the repo",
+           "flag:tooling": "it changes the agents' own tooling", "size": "it is too large",
+           "root_cause": "the cause is not known", "member": "the author is outside the team"}
 GATES = {"high": "a person approves the plan and reviews the PR before merge",
          "low": "the review loop's usual gates"}
 MAX_LINES = 25
@@ -137,6 +145,12 @@ def placeable(repo, path):
     return bool(full) and (os.path.isfile(full) or os.path.isdir(os.path.dirname(full)))
 
 
+def docs_only(t):
+    """A docs change has no test: its check is a person reading the page."""
+    return t["kind"]["value"] == "docs" and bool(t["lands"]) and all(
+        x["path"].startswith("docs/") or x["path"].endswith(".md") for x in t["lands"])
+
+
 def evidence(t):
     out = list(t["kind"].get("evidence", [])) + list(t["done"].get("evidence", []))
     for q in t["questions"]:
@@ -148,11 +162,26 @@ def evidence(t):
     return out + list(t["root_cause"].get("evidence", []))
 
 
+def early(issue):
+    """What the issue file alone settles: the conditions that make triage pointless, with their reasons."""
+    failed, reasons = [], []
+    prs = issue.get("open_prs") or []
+    if prs:
+        failed.append("taken")
+        reasons.append("taken: " + ", ".join(f"PR #{p['number']} by {p.get('author')}" for p in prs) + " is open for it")
+    parked = [x for x in issue.get("labels", []) if x.lower() in PARKED_LABELS]
+    if parked:
+        failed.append("parked")
+        reasons.append("parked: labeled " + ", ".join(parked))
+    return failed, reasons
+
+
 def decide(issue, t, repo):
     """The verdict, every failed condition with its reason, the risk, and the evidence that did not check out."""
     text = issue_text(issue)
     unverified = [e for e in evidence(t) if not verify(e, text, repo)]
-    failed, reasons = [], []
+    failed, reasons = early(issue)
+    skip = bool(failed)
 
     def fail(cond, why):
         failed.append(cond)
@@ -163,11 +192,12 @@ def decide(issue, t, repo):
     done = t["done"]
     if not done["check"].strip():
         fail("done", "no check that proves it is done")
-    elif done["runs"] not in DONE_RUNS:
-        fail("done", f"the check runs as {done['runs']}, not {' or '.join(DONE_RUNS)}")
-    elif not done["test_file"].strip() or not placeable(repo, done["test_file"]):
-        unverified.append(done["test_file"])
-        fail("done", f"test file {done['test_file'] or '(none)'} is not in the repo")
+    elif not docs_only(t):
+        if done["runs"] not in DONE_RUNS:
+            fail("done", f"the check runs as {done['runs']}, not {' or '.join(DONE_RUNS)}")
+        elif not done["test_file"].strip() or not placeable(repo, done["test_file"]):
+            unverified.append(done["test_file"])
+            fail("done", f"test file {done['test_file'] or '(none)'} is not in the repo")
     if t["outside"]:
         fail("outside", "depends on " + ", ".join(o.get("name") or o["kind"] for o in t["outside"]))
     for f in BLOCKING_FLAGS:
@@ -177,9 +207,8 @@ def decide(issue, t, repo):
     lost = [x["path"] for x in t["lands"] if not placeable(repo, x["path"])]
     unverified += lost
     risky = [f for f in RISK_FLAGS if t["flags"][f]["value"] is not False]
-    sizes = READY_SIZES if risky else LOW_RISK_SIZES
-    if t["size"]["value"] not in sizes:
-        fail("size", t["size"]["value"] + (f" at high risk ({', '.join(risky)})" if risky and t["size"]["value"] in LOW_RISK_SIZES else ""))
+    if t["size"]["value"] not in READY_SIZES:
+        fail("size", t["size"]["value"])
     elif not t["lands"]:
         fail("size", "no files listed")
     elif lost:
@@ -194,7 +223,9 @@ def decide(issue, t, repo):
     if not issue.get("member"):
         fail("member", f"author {issue.get('author')} is not on the team ({issue.get('author_association')})")
 
-    if not failed:
+    if skip:
+        result = "skip"
+    elif not failed:
         result = "ready"
     else:
         authors = [q for q in t["questions"] if q["who"] == "author"]
@@ -206,14 +237,44 @@ def decide(issue, t, repo):
             "risk_flags": risky, "unverified": list(dict.fromkeys(unverified))}
 
 
+def next_step(issue, t, r):
+    """What happens now, in one line."""
+    plan = f"/breez-plan {issue['number']}"
+    if r["verdict"] == "skip":
+        return "nothing: it is already taken or parked"
+    if r["verdict"] == "ready":
+        return plan
+    if r["failed"] == ["member"]:
+        return f"a team member confirms the issue, then {plan}"
+    if r["verdict"] == "needs-info":
+        return "the author answers the questions, then triage again"
+    settled = set()
+    if t["questions"]:
+        settled = {b for q in t["questions"] for b in q.get("blocks", [])} - {"member"} | {"questions"}
+        if all(o["kind"] == "product_decision" for o in t["outside"]):
+            settled.add("outside")
+    left = [c for c in r["failed"] if c not in settled]
+    if not left:
+        return "the team answers the questions on the issue, then triage again"
+    if t["questions"] and left == ["member"]:
+        return "the team answers the questions and confirms the issue, then triage again"
+    return "a person takes it: " + ", ".join(WHY_NOT.get(c, c) for c in left)
+
+
+def early_report(issue, reasons):
+    return f"#{issue['number']} {issue['title']}: {SAYS['skip']}\nWhy: " + "; ".join(reasons)
+
+
 def report(issue, t, r):
     """At most MAX_LINES lines, the verdict first."""
     risk = f"{r['risk']} risk" + (f" ({', '.join(r['risk_flags'])})" if r["risk_flags"] else "")
-    head = [f"#{issue['number']} {issue['title']}: {SAYS[r['verdict']]}, {risk}"]
-    if r["verdict"] == "ready":
+    confirm = r["failed"] == ["member"]
+    head = [f"#{issue['number']} {issue['title']}: {CONFIRM if confirm else SAYS[r['verdict']]}, {risk}"]
+    if r["verdict"] == "ready" or confirm:
         head.append(f"Gate: {GATES[r['risk']]}")
     if r["reasons"]:
         head.append("Why: " + "; ".join(r["reasons"]))
+    head.append("Next: " + next_step(issue, t, r))
     done = t["done"]
     tail = [f"Done: {done['check'] or '(none)'} ({done['runs']}, {done['test_file'] or 'no test file'})",
             f"Size: {t['size']['value']}, about {t['size'].get('files', '?')} files. {t['size'].get('why', '')}".rstrip()]
@@ -248,11 +309,22 @@ def report(issue, t, r):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("issue")
-    ap.add_argument("triage")
+    ap.add_argument("triage", nargs="?")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--out")
+    ap.add_argument("--early", action="store_true")
     a = ap.parse_args()
     issue = json.load(open(a.issue))
+    if a.early:
+        failed, reasons = early(issue)
+        if failed:
+            out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.issue)), "verdict.json")
+            json.dump({"issue": issue["number"], "verdict": "skip", "reasons": reasons, "failed": failed},
+                      open(out, "w"), indent=1)
+            print(early_report(issue, reasons))
+        return 0
+    if not a.triage:
+        ap.error("triage.json is needed without --early")
     try:
         t = json.load(open(a.triage))
     except json.JSONDecodeError as e:
