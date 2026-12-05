@@ -120,6 +120,24 @@ jobs:
           git config user.name "breez-fix"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      - name: Check the protected files
+        # Against main and the head checked out here: a stacked PR's base branch can change
+        # these files too, and the branch can move after the loop's start checked it.
+        if: inputs.loop
+        run: |
+          set -o pipefail
+          git show origin/main:.github/scripts/check_fixes.py > "$RUNNER_TEMP/rules/check_fixes.py"
+          base=$(git merge-base origin/main HEAD)
+          # -z: git quotes an unusual name, and a quoted name matches no protected path.
+          rows=$(git diff --no-renames --name-only -z "$base" HEAD \
+            | python3 -I -c 'import json, sys; print(*(json.dumps([n, None]) for n in sys.stdin.read().split("\0") if n), sep="\n")')
+          total=$(printf '%s' "$rows" | awk 'END { print NR }')
+          list=$(printf '%s\n' "$rows" | python3 -I "$RUNNER_TEMP/rules/check_fixes.py" protected --total "$total")
+          if [ "$list" != "[]" ]; then
+            echo "The loop does not fix a PR that changes review, CI or build files compared with main: $list" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
       - name: Collect the comments
         id: collect
         env:

@@ -161,6 +161,93 @@ class FixOutcome(unittest.TestCase):
             self.assertEqual(run_step(run, {**ok, **change}), (0, {"outcome": want}), change)
 
 
+class FixCheckTheProtectedFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo, self.temp = os.path.join(tmp.name, "repo"), os.path.join(tmp.name, "temp")
+        os.makedirs(self.repo)
+        os.makedirs(os.path.join(self.temp, "rules"))
+        self.git("init", "-q")
+        self.main = self.commit(None, {".github/scripts/check_fixes.py": read(os.path.join(SCRIPTS, "check_fixes.py")),
+                                       "a.rs": "1", "CLAUDE.md": "rules", ".claude/x": "x"})
+        self.git("update-ref", "refs/remotes/origin/main", self.main)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                               "-c", "commit.gpgsign=false", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, parent, files):
+        """A commit on `parent` that writes `files`, or deletes the ones set to None."""
+        if parent:
+            self.git("checkout", "-q", "--detach", parent)
+        for path, text in files.items():
+            full = os.path.join(self.repo, path)
+            if text is None:
+                os.remove(full)
+                continue
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def check(self):
+        summary = os.path.join(self.temp, "summary.md")
+        if os.path.exists(summary):
+            os.remove(summary)
+        env = {"RUNNER_TEMP": self.temp, "GITHUB_STEP_SUMMARY": summary}
+        code, _ = run_step(script(FIX, "agent", "Check the protected files"), env, cwd=self.repo)
+        return code, read(summary) if os.path.exists(summary) else ""
+
+    def test_runs_only_in_the_loop_and_before_the_model(self):
+        import yaml
+        steps = yaml.safe_load(read(os.path.join(ROOT, ".github/workflows", FIX)))["jobs"]["agent"]["steps"]
+        names = [s.get("name") for s in steps]
+        at = names.index("Check the protected files")
+        self.assertEqual(names[at - 1], "Prepare the checkout")
+        self.assertLess(at, names.index("Run Claude"))
+        self.assertEqual(steps[at]["if"], "inputs.loop")
+
+    def test_a_branch_that_changes_only_code_passes(self):
+        self.commit(self.main, {"a.rs": "2", "b.rs": "new"})
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_a_branch_that_changes_protected_files_fails(self):
+        for files, name in [({"CLAUDE.md": "other"}, "CLAUDE.md"),
+                            ({".github/workflows/x.yml": "on: push"}, ".github/workflows/x.yml"),
+                            ({".claude/x": None, "docs/x": "x"}, ".claude/x")]:
+            self.commit(self.main, files)
+            code, summary = self.check()
+            self.assertNotEqual(code, 0, files)
+            self.assertTrue(summary.startswith("The loop does not fix a PR that changes review, CI or "
+                                               "build files compared with main: ["), summary)
+            self.assertIn(json.dumps(name), summary)
+
+    def test_a_stacked_pr_is_checked_against_main(self):
+        base = self.commit(self.main, {"CLAUDE.md": "other"})
+        self.commit(base, {"a.rs": "2"})
+        code, summary = self.check()
+        self.assertNotEqual(code, 0)
+        self.assertIn('["CLAUDE.md"]', summary)
+
+    def test_what_main_changed_since_the_branch_left_it_does_not_count(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.commit(self.main, {"CLAUDE.md": "other"}))
+        self.commit(self.main, {"a.rs": "2"})
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_a_branch_with_no_change_passes(self):
+        self.git("checkout", "-q", "--detach", self.main)
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_no_main_fails(self):
+        self.commit(self.main, {"a.rs": "2"})
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.assertNotEqual(self.check()[0], 0)
+
+
 class FixAsAStage(unittest.TestCase):
     def setUp(self):
         import yaml
