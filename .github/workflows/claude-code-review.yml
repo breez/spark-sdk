@@ -127,9 +127,13 @@ jobs:
           # and the base branch of a stacked PR can have older ones.
           git fetch --no-tags origin main
           MAIN=$(git rev-parse FETCH_HEAD)
-          # All of .claude: its settings and hooks run code in the session.
-          rm -rf .claude .mcp.json
+          # All of .claude: its settings and hooks run code in the session. docs/dev holds the
+          # rules CLAUDE.md points to, and the check keeps the step working on a main without it.
+          rm -rf .claude .mcp.json docs/dev
           git checkout "$MAIN" -- .claude REVIEW.md CLAUDE.md
+          if git cat-file -e "$MAIN:docs/dev" 2>/dev/null; then
+            git checkout "$MAIN" -- docs/dev
+          fi
           mkdir -p "$RUNNER_TEMP/rules"
           git show "$MAIN:.github/scripts/review_threads.py" > "$RUNNER_TEMP/rules/review_threads.py"
           # A PR could commit these, and they would be taken for the review.

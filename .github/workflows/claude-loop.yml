@@ -1,0 +1,24 @@
+name: Claude Loop
+
+# A placeholder: GitHub starts a workflow by hand only when the default branch has it, and
+# a run started this way on another branch runs that branch's version of the file.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'PR number'
+        required: true
+      mode:
+        description: 'First review: quick (default) or full'
+        type: choice
+        options: [quick, full]
+        default: quick
+
+permissions: {}
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Say where the loop runs
+        run: echo "Start this workflow on the branch that adds the loop." >> "$GITHUB_STEP_SUMMARY"
