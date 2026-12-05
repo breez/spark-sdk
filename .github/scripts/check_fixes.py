@@ -34,7 +34,7 @@ WORKSPACE = "--workspace --exclude breez-sdk-spark-wasm"
 SKIP = "--skip postgres --skip mysql --skip domain_aliases --skip webhooks::background"
 RUST = re.compile(r"(\.rs|\.proto|\.sql|(^|/)Cargo\.(toml|lock)|(^|/)build\.rs)$")
 # The fixer may not change how PRs are reviewed, built or checked.
-PROTECTED = re.compile(r"^(\.claude/|\.github/|\.cargo/|crates/xtask/|Makefile$|rust-toolchain|CLAUDE\.md$|REVIEW\.md$)")
+PROTECTED = re.compile(r"^(\.claude/|\.github/|\.cargo/|crates/xtask/|Makefile$|rust-toolchain|CLAUDE\.md$|REVIEW\.md$|docs/dev/)")
 INCOMPLETE = "more files than GitHub lists"
 
 

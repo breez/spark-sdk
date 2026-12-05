@@ -9,9 +9,11 @@ cf = load("check_fixes")
 class ProtectedFiles(unittest.TestCase):
     def test_names_the_protected_files(self):
         rows = [["crates/spark/src/lib.rs", None], [".github/workflows/ci.yaml", None],
-                ["CLAUDE.md", None], ["docs/CLAUDE.md", None], [".claude/skills/x/SKILL.md", None]]
+                ["CLAUDE.md", None], ["docs/CLAUDE.md", None], [".claude/skills/x/SKILL.md", None],
+                ["docs/dev/review.md", None], ["docs/developers.md", None]]
         self.assertEqual(cf.protected_files(rows),
-                         [".claude/skills/x/SKILL.md", ".github/workflows/ci.yaml", "CLAUDE.md"])
+                         [".claude/skills/x/SKILL.md", ".github/workflows/ci.yaml", "CLAUDE.md",
+                          "docs/dev/review.md"])
 
     def test_a_rename_out_of_a_protected_path_counts(self):
         self.assertEqual(cf.protected_files([["notes/old.md", "REVIEW.md"]]), ["REVIEW.md"])
