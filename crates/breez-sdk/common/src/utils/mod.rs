@@ -39,7 +39,7 @@ pub fn basis_points(part: u64, whole: u64) -> Option<u64> {
 /// Whether a deadline has passed, both in seconds since the Unix epoch. The expiry second
 /// itself counts as expired.
 #[must_use]
-pub fn is_expired(expires_at: u32, now: u32) -> bool {
+pub fn is_expired(expires_at: u64, now: u64) -> bool {
     now >= expires_at
 }
 
@@ -90,5 +90,11 @@ mod tests {
     #[test]
     fn is_expired_one_second_after_the_deadline_is_true() {
         assert!(is_expired(100, 101));
+    }
+
+    #[test]
+    fn is_expired_handles_deadlines_past_the_32_bit_range() {
+        let deadline = u64::from(u32::MAX) + 1;
+        assert!(!is_expired(deadline, u64::from(u32::MAX)));
     }
 }
