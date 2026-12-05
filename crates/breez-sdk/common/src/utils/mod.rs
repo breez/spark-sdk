@@ -24,10 +24,16 @@ pub fn now() -> u32 {
         .expect("Time has rolled over")
 }
 
-/// The share of `part` in `whole`, in basis points (hundredths of a percent).
+/// The share of `part` in `whole`, in basis points (hundredths of a percent), rounded down.
+///
+/// Returns `None` when `whole` is zero, or when `part` is so much larger than `whole` that
+/// the share does not fit in a `u64`.
 #[must_use]
-pub fn basis_points(part: u64, whole: u64) -> u64 {
-    part * 10_000 / whole
+pub fn basis_points(part: u64, whole: u64) -> Option<u64> {
+    let bps = u128::from(part)
+        .saturating_mul(10_000)
+        .checked_div(u128::from(whole))?;
+    u64::try_from(bps).ok()
 }
 
 #[cfg(test)]
@@ -36,6 +42,6 @@ mod tests {
 
     #[test]
     fn basis_points_of_a_half() {
-        assert_eq!(basis_points(1, 2), 5_000);
+        assert_eq!(basis_points(1, 2), Some(5_000));
     }
 }
