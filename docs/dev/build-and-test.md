@@ -1,0 +1,75 @@
+# Build and test
+
+## Dependencies
+
+The following system dependencies are required:
+
+```bash
+# Debian/Ubuntu
+apt-get install -y protobuf-compiler
+
+# macOS
+brew install protobuf
+
+# Arch Linux
+pacman -S protobuf
+```
+
+On Linux, `make clippy-check` also needs libudev: the CLI's `fido2` feature pulls
+in hidapi, whose build script looks for it via pkg-config.
+
+```bash
+apt-get install -y libudev-dev   # Debian/Ubuntu
+pacman -S systemd-libs           # Arch Linux
+```
+
+## Build Commands
+
+```bash
+make build              # Build workspace (excludes WASM)
+make build-release      # Release build with LTO
+make build-wasm         # Build for WASM target
+```
+
+## Testing
+
+```bash
+make cargo-test         # Run Rust unit tests
+make wasm-test          # Run WASM tests (browser + Node.js)
+make itest              # Integration tests (requires Docker)
+make breez-itest        # Breez integration tests (requires faucet credentials)
+make cli-itest          # Shared CLI scenarios via the Rust CLI (faucet credentials; Docker for lnurl)
+make wasm-itest         # Same scenarios via the wasm CLI port + npm-API smoke suite (Node >= 22)
+make swift-itest        # Same scenarios via the swift CLI port (macOS)
+make kotlin-itest       # Same scenarios via the kotlin-multiplatform CLI port (JVM)
+make flutter-itest      # Same scenarios via the Dart CLI port (after `just codegen` in packages/flutter)
+```
+
+Shared behavioral scenarios (JSON, shared verbatim across language CLI runners,
+never ported) live in `crates/breez-sdk/cli/tests/scenarios/`; see its README
+for the schema and the sync contract.
+
+Run a single test:
+```bash
+cargo test <test_name> -p <package>
+```
+
+**Node.js version**: the WASM targets (`make wasm-test`, `make wasm-itest` and the
+wasm snippet checks) need Node.js 22 or later, the npm package's minimum. CI runs
+them on Node 24. `better-sqlite3` stays on 12.x: with 13.x, Node 22.0 to 22.13
+crashes at the first open, Linux needs glibc 2.34, and npm drops the library on
+lockfile installs without a C++ toolchain (npm/cli#9837).
+
+
+## Code Quality
+
+```bash
+make check              # Run all checks (fmt, clippy, JS lint, tests) - use before committing
+make check-rules        # Check the docs/dev rules a machine can verify, on lines added since origin/main
+make fmt-check          # Check formatting
+make fmt-fix            # Fix formatting
+make clippy-check       # Run clippy lints (cargo + WASM)
+make clippy-fix         # Fix clippy issues
+make wasm-js-lint       # Run ESLint on the JS files under crates/breez-sdk/wasm/js
+make wasm-typecheck     # Type-check the packed npm package on TypeScript 5, 6 and 7, skipLibCheck off (after wasm::all)
+```

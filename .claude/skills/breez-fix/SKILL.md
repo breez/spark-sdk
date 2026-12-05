@@ -36,7 +36,7 @@ target, grouped by file:
    A skip with a clear reason is better than a guess. The reason cites the `file:line`
    that shows it, or asks the one question the author has to answer.
 3. **Fix** with the smallest change that settles the comment, following `CLAUDE.md`
-   (every Storage implementation, binding mirrors, comment style, no em-dashes).
+   and the `docs/dev/` pages it points to (every Storage implementation, binding mirrors, comment style, no em-dashes).
 4. **Check** what you touched: `cargo check -p <crate>` for Rust, and the unit tests of
    the module you changed when they are quick. Docs and snippets need no build. Say in
    the result what you ran and, for a bug, that the new test failed before the fix. If

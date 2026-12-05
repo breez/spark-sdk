@@ -49,7 +49,7 @@ For each target:
      `~/.cargo/registry` too, and say what they see now that they did not see before;
    - it is still right together with the other fixes in this run: two fixes that are
      right alone can be wrong together. A fix the reviewer suggested gets no credit for it;
-   - the `CLAUDE.md` rules for those files hold (Storage implementations, binding
+   - the rules `CLAUDE.md` points to for those files hold (Storage implementations, binding
      mirrors, docs macros).
 4. **Cannot verify** when a change is visible outside the diff and neither the comment
    nor the replies ask for it, however harmless it looks. Say what changed and who sees
