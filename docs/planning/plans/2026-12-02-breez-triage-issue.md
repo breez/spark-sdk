@@ -61,15 +61,18 @@
 **Interfaces:**
 - Produces: `python3 -I fetch_issue.py <n> --out <dir> [--repo breez/spark-sdk] [--as-of <iso>]`
   writes `<dir>/issue.json` and prints only its path.
-- Produces: `shape(raw: dict, as_of: str | None) -> dict` with keys `number`, `title`, `body`,
-  `author`, `author_association`, `member`, `labels`, `created_at`, `as_of`, `comments`
-  (`author`, `author_association`, `created_at`, `body`).
+- Produces: `shape(issue: dict, comments: list, edits: list, as_of: str | None) -> dict` with
+  keys `number`, `title`, `body`, `author`, `author_association`, `member`, `labels`,
+  `created_at`, `as_of`, `comments` (`author`, `author_association`, `created_at`, `body`).
 
 - [ ] Tests on a fixture: the body at `as_of` is the newest edit at or before it, else the
   oldest edit, else the current body; comments after `as_of` are dropped; `member` is true for
   OWNER, MEMBER and COLLABORATOR only.
-- [ ] Implement with one `gh api graphql` call, run the tests, run it on issue 1314 with and
-  without `--as-of 2026-11-11T17:00:00Z` and compare the bodies, commit.
+- [ ] Implement with the REST API (`gh api repos/...`) for the issue and its comments, so it
+  runs in Claude Code cloud sessions, which cannot reach GraphQL. Only `--as-of` calls
+  `gh api graphql`, for the body's edit history, and fails without writing a file when that
+  call is refused. Run the tests, run it on issue 1314 with and without
+  `--as-of 2026-11-11T17:00:00Z` and compare the bodies, commit.
 
 ### Task 3: reader agent, questions and SKILL.md
 
