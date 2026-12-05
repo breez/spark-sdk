@@ -16,7 +16,10 @@ build-target-%: install-target-%
 build-release:
 	cargo xtask build --release
 
-check: fmt-check clippy-check wasm-js-lint test flutter-check
+check: check-rules fmt-check clippy-check wasm-js-lint test flutter-check
+
+check-rules:
+	cargo xtask check-rules
 
 clippy-fix: cargo-clippy-fix wasm-clippy-fix
 

@@ -72,6 +72,24 @@ jobs:
       - name: Verify CredentialManagerPrfCore copies are in sync
         run: cargo xtask sync-passkey-core --check
 
+  check-rules:
+    name: Repository rules
+    runs-on: ubuntu-latest
+    steps:
+      # Depth 2 gives the first parent: the base branch for a PR's merge commit,
+      # the previous commit on a push. Line rules check only what HEAD adds to it.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check the rules in docs/dev
+        run: cargo xtask check-rules --base HEAD^1
+
   ios-cocoapods-compile:
     name: iOS CocoaPods compile
     runs-on: macos-latest

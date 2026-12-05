@@ -9885,6 +9885,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata 0.18.1",
  "clap",
+ "regex-lite",
  "serde_json",
  "xshell",
 ]

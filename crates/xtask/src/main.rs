@@ -1,5 +1,6 @@
 mod docs;
 mod package;
+mod rules;
 
 use std::collections::HashSet;
 use std::fs;
@@ -13,6 +14,7 @@ use xshell::{Shell, cmd};
 
 use crate::docs::{DocSnippetsPackage, check_doc_snippets_cmd};
 use crate::package::{TargetPackage, package_cmd};
+use crate::rules::check_rules_cmd;
 
 /// Which features a package's extra clippy pass turns on.
 enum ClippyFeatures {
@@ -223,6 +225,13 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+
+    /// Check the rules in `docs/dev/` that a machine can verify. Line rules
+    /// look only at lines added since the merge base with `--base`.
+    CheckRules {
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -260,6 +269,7 @@ fn main() -> Result<()> {
         Commands::CompatItest {} => compat_itest_cmd(),
         Commands::FlutterCheck {} => flutter_check_cmd(),
         Commands::SyncPasskeyCore { check } => sync_passkey_core_cmd(check),
+        Commands::CheckRules { base } => check_rules_cmd(&base),
     }
 }
 
