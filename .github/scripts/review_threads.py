@@ -552,7 +552,7 @@ def left_list(kinds, loose):
     findings that have no thread."""
     lines = []
     for key, label in LEFT_KINDS:
-        links = [f"[{where(t['path'], line_of(t))}]({t['comments']['nodes'][0]['url']})"
+        links = [f"[{where(link_text(t['path']), line_of(t))}]({t['comments']['nodes'][0]['url']})"
                  for t, k in kinds if k == key]
         if links:
             lines.append(f"- {label} ({len(links)}): {cut(links, MAX_LINKS)}")
@@ -569,6 +569,16 @@ def code_name(name):
         name = name.replace(c, "")
     # Replaced after the removal: removing a character can join a new `<!--`.
     return "`" + name.replace("<!--", "<! --") + "`"
+
+
+def link_text(name):
+    """An untrusted file name as link text: it must not end its link or forge a marker."""
+    for c in "\n\r":
+        name = name.replace(c, "")
+    # After the removal, which can join a new `<!--`.
+    name = name.replace("<!--", "<! --")
+    # Not only brackets: `\`, a backtick and `<` can each take the link's `]` from it.
+    return re.sub(r"([\\`\[\]<])", r"\\\1", name)
 
 
 def protected_note(names):
