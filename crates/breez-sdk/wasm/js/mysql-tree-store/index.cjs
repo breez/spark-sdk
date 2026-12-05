@@ -127,6 +127,36 @@ function buildPlaceholders(n) {
   return new Array(n).fill("?").join(", ");
 }
 
+/** Key-order-independent structural equality of parsed JSON values. */
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  return keysA.every(
+    (k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k])
+  );
+}
+
+/** Whether the incoming leaf's `node_tx` or `refund_tx` differs from the
+ *  stored copy's. The incoming leaf goes through the same JSON round trip the
+ *  store applies on write, so the two compare as stored values. */
+function copiesDiffer(stored, incoming) {
+  const normalized = JSON.parse(JSON.stringify(incoming));
+  return (
+    !deepEqual(stored.node_tx, normalized.node_tx) ||
+    !deepEqual(stored.refund_tx, normalized.refund_tx)
+  );
+}
+
 /**
  * Pair a leaf with its ancestors (nearest first) by walking `parent_node_id`
  * through `nodes`. Returns null if the leaf itself is absent; stops at a gap or
@@ -276,21 +306,84 @@ class MysqlTreeStore {
 
   async addLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) {
-        return;
-      }
-
-      const leafNodes = leaves;
-      await this._withTransaction(async (conn) => {
-        const leafIds = leafNodes.map((l) => l.id);
-        await this._batchRemoveSpentLeaves(conn, leafIds);
-        await this._batchUpsertLeaves(conn, leafNodes, false, null);
-      });
+      await this._addLeaves(leaves, false);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(
         `Failed to add leaves: ${error.message}`,
         error
+      );
+    }
+  }
+
+  /**
+   * Add leaves that arrived from outside the wallet. As `addLeaves`, and a
+   * reserved leaf whose stored `node_tx` or `refund_tx` differs from the
+   * incoming copy leaves its reservation.
+   * @param {Array} leaves - Array of TreeNode objects
+   */
+  async addReceivedLeaves(leaves) {
+    try {
+      await this._addLeaves(leaves, true);
+    } catch (error) {
+      if (error instanceof TreeStoreError) throw error;
+      throw new TreeStoreError(
+        `Failed to add received leaves: ${error.message}`,
+        error
+      );
+    }
+  }
+
+  async _addLeaves(leaves, unreserveChangedCopies) {
+    if (!leaves || leaves.length === 0) {
+      return;
+    }
+
+    const write = async (conn) => {
+      if (unreserveChangedCopies) {
+        await this._unreserveChangedCopies(conn, leaves);
+      }
+      const leafIds = leaves.map((l) => l.id);
+      await this._batchRemoveSpentLeaves(conn, leafIds);
+      await this._batchUpsertLeaves(conn, leaves, false, null);
+    };
+    if (unreserveChangedCopies) {
+      await this._withWriteTransaction(write);
+    } else {
+      await this._withTransaction(write);
+    }
+  }
+
+  async _unreserveChangedCopies(conn, leaves) {
+    const leafIds = leaves.map((l) => l.id);
+    const storedById = new Map();
+    for (let i = 0; i < leafIds.length; i += LEAF_UPSERT_CHUNK_SIZE) {
+      const chunk = leafIds.slice(i, i + LEAF_UPSERT_CHUNK_SIZE);
+      const [rows] = await conn.query(
+        `SELECT id, data FROM brz_tree_leaves
+         WHERE user_id = ? AND id IN (${buildPlaceholders(chunk.length)})
+           AND reservation_id IS NOT NULL
+         FOR UPDATE`,
+        [this.identity, ...chunk]
+      );
+      for (const row of rows) {
+        storedById.set(row.id, parseJson(row.data));
+      }
+    }
+    const changedIds = leaves
+      .filter(
+        (leaf) =>
+          storedById.has(leaf.id) &&
+          copiesDiffer(storedById.get(leaf.id), leaf)
+      )
+      .map((leaf) => leaf.id);
+
+    for (let i = 0; i < changedIds.length; i += LEAF_UPSERT_CHUNK_SIZE) {
+      const chunk = changedIds.slice(i, i + LEAF_UPSERT_CHUNK_SIZE);
+      await conn.query(
+        `UPDATE brz_tree_leaves SET reservation_id = NULL
+         WHERE user_id = ? AND id IN (${buildPlaceholders(chunk.length)})`,
+        [this.identity, ...chunk]
       );
     }
   }
@@ -623,7 +716,7 @@ class MysqlTreeStore {
 
   async cancelReservation(id, leavesToKeep) {
     try {
-      await this._withTransaction(async (conn) => {
+      await this._withWriteTransaction(async (conn) => {
         // Return leavesToKeep to the pool even when the reservation is already
         // gone (e.g. released by stale cleanup): dropping them here would lose
         // the leaves until the next refresh. The deletes no-op in that case.
@@ -634,18 +727,18 @@ class MysqlTreeStore {
           "SELECT id FROM brz_tree_leaves WHERE user_id = ? AND reservation_id = ?",
           [this.identity, id]
         );
-        const droppedIds = reservedRows
-          .map((r) => r.id)
-          .filter((rid) => !keepIds.has(rid));
+        const priorIds = new Set(reservedRows.map((r) => r.id));
+        const droppedIds = [...priorIds].filter((rid) => !keepIds.has(rid));
 
         await conn.query(
           "DELETE FROM brz_tree_leaves WHERE user_id = ? AND reservation_id = ?",
           [this.identity, id]
         );
-        await conn.query(
+        const [deletedReservation] = await conn.query(
           "DELETE FROM brz_tree_reservations WHERE user_id = ? AND id = ?",
           [this.identity, id]
         );
+        const reservationExisted = deletedReservation.affectedRows > 0;
         if (droppedIds.length > 0) {
           const placeholders = buildPlaceholders(droppedIds.length);
           await conn.query(
@@ -654,8 +747,11 @@ class MysqlTreeStore {
           );
         }
 
-        if (leavesToKeep && leavesToKeep.length > 0) {
-          await this._batchUpsertLeaves(conn, leavesToKeep, false, null);
+        const returned = (leavesToKeep || []).filter(
+          (l) => !reservationExisted || priorIds.has(l.id)
+        );
+        if (returned.length > 0) {
+          await this._batchUpsertLeaves(conn, returned, false, null);
         }
       });
     } catch (error) {
@@ -945,7 +1041,7 @@ class MysqlTreeStore {
 
   async updateReservation(reservationId, reservedLeaves, changeLeaves) {
     try {
-      return await this._withTransaction(async (conn) => {
+      return await this._withWriteTransaction(async (conn) => {
         const [existsRows] = await conn.query(
           "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND id = ?",
           [this.identity, reservationId]

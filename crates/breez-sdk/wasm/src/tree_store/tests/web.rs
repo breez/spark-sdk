@@ -41,6 +41,55 @@ async fn test_add_leaves_clears_spent_status() {
 }
 
 #[wasm_bindgen_test]
+async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation() {
+    let store = create_test_tree_store("wtree_arl_unreserve").await;
+    breez_sdk_spark::tree_store_tests::test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation() {
+    let store = create_test_tree_store("wtree_arl_payment").await;
+    breez_sdk_spark::tree_store_tests::test_add_received_leaves_counts_returned_copy_under_payment_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_add_received_leaves_keeps_reservation_of_identical_copy() {
+    let store = create_test_tree_store("wtree_arl_identical").await;
+    breez_sdk_spark::tree_store_tests::test_add_received_leaves_keeps_reservation_of_identical_copy(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_add_received_leaves_clears_spent_marker() {
+    let store = create_test_tree_store("wtree_arl_spent").await;
+    breez_sdk_spark::tree_store_tests::test_add_received_leaves_clears_spent_marker(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_add_received_leaves_handles_a_mixed_batch() {
+    let store = create_test_tree_store("wtree_arl_mixed").await;
+    breez_sdk_spark::tree_store_tests::test_add_received_leaves_handles_a_mixed_batch(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_add_leaves_keeps_reservation_of_changed_copy() {
+    let store = create_test_tree_store("wtree_al_changed").await;
+    breez_sdk_spark::tree_store_tests::test_add_leaves_keeps_reservation_of_changed_copy(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_cancel_reservation_keeps_returned_leaf_in_new_reservation() {
+    let store = create_test_tree_store("wtree_cancel_returned_held").await;
+    breez_sdk_spark::tree_store_tests::test_cancel_reservation_keeps_returned_leaf_in_new_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation() {
+    let store = create_test_tree_store("wtree_cancel_returned_spent").await;
+    breez_sdk_spark::tree_store_tests::test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_add_leaves_duplicate_ids() {
     let store = create_test_tree_store("wtree_test_add_leaves_duplicate_ids").await;
     breez_sdk_spark::tree_store_tests::test_add_leaves_duplicate_ids(&store).await;
