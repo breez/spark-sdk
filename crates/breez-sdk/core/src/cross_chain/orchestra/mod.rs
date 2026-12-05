@@ -4742,6 +4742,7 @@ fn side_to_route_pair(side: &RouteAsset, exact_out_eligible: bool) -> CrossChain
         exact_out_eligible,
         accepted_assets: Vec::new(),
         delivery_methods: Vec::new(),
+        requested_amount: None,
     }
 }
 
@@ -6658,6 +6659,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         }
     }
 
@@ -6739,6 +6741,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         }
     }
 
@@ -8346,6 +8349,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: vec![DeliveryMethod::Lightning],
+            requested_amount: None,
         }
     }
 
@@ -8642,6 +8646,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: vec![DeliveryMethod::Lightning],
+            requested_amount: None,
         }
     }
 
@@ -9403,6 +9408,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         };
         let destination = DepositDestination {
             chain: "bsc".to_string(),
@@ -9457,6 +9463,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         };
         let destination = DepositDestination {
             chain: "base".to_string(),

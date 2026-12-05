@@ -2541,13 +2541,15 @@ pub enum OnchainConfirmationSpeed {
 /// The payment destination. Either a raw string (bolt11, spark address, BIP-21,
 /// cross-chain URI, etc.) that is parsed internally, or a structured
 /// cross-chain destination with explicit chain + asset selection.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PaymentRequest {
     /// Unparsed user input string (bolt11, spark address, BIP-21, cross-chain URI, etc.)
     Input { input: String },
     /// Cross-chain send with a selected route from `get_cross_chain_routes()`.
-    /// Amount comes from `PrepareSendPaymentRequest.amount`, not here.
+    /// Amount comes from `PrepareSendPaymentRequest.amount`, or when that is
+    /// unset, from the route's `requested_amount`.
     CrossChain {
         address: String,
         route: CrossChainRoutePair,
@@ -2692,7 +2694,8 @@ pub struct BuildUnsignedTransferPackageRequest {
 pub struct PrepareSendPaymentRequest {
     pub payment_request: PaymentRequest,
     /// The amount to send.
-    /// Optional for payment requests with embedded amounts (e.g., Spark/Bolt11 invoices with amounts).
+    /// Optional for payment requests with embedded amounts (e.g., Spark/Bolt11 invoices with amounts),
+    /// and for cross-chain routes with a `requested_amount`, which the payment then delivers.
     /// Required for Spark addresses, Bitcoin addresses, and amountless invoices.
     /// Denominated in satoshis for Bitcoin payments, or token base units for token payments.
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
@@ -4075,6 +4078,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         };
         let request: BridgeFromCashAppRequest = PreparePaymentLinkRequest {
             address: "0xabc".to_string(),

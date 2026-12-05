@@ -171,8 +171,19 @@ pub struct CrossChainAddressDetails {
     pub contract_address: Option<String>,
     /// EIP-681 chain ID parsed from `@<chain_id>` suffix.
     pub chain_id: Option<u64>,
-    /// Optional amount parsed from the URI.
-    pub amount: Option<u128>,
+    /// The amount the URI requests. To send it, use the `requested_amount` of
+    /// a route listed for these details.
+    pub amount: Option<CrossChainAmount>,
+}
+
+/// An amount requested by a cross-chain URI, in the unit the URI gives it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum CrossChainAmount {
+    /// In the asset's base units, as EIP-681 gives it.
+    BaseUnits { amount: u128 },
+    /// A decimal number of the asset itself (USDC, SOL), as the URI writes it:
+    /// `"5.50"`. Solana Pay and Tron URIs give it.
+    Decimal { amount: String },
 }
 
 impl TryFrom<LnurlRequestDetails> for InputType {

@@ -614,7 +614,7 @@ fn bridge_from_cash_app() {
         panic!("expected bridging from-cash-app");
     };
     assert_eq!(recipient, "0xabc");
-    assert_eq!(amount, 1_000_000);
+    assert_eq!(amount, Some(1_000_000));
     assert!(refund_address.is_none());
     assert!(!fees_included);
     assert!(max_slippage_bps.is_none());
@@ -1211,7 +1211,7 @@ fn bridging_create() {
         panic!("expected bridging create");
     };
     assert_eq!(recipient, "spark1abc");
-    assert_eq!(amount, 1_000_000);
+    assert_eq!(amount, Some(1_000_000));
     assert_eq!(refund_address.as_deref(), Some("0xabc"));
     assert!(fees_included);
     assert_eq!(max_slippage_bps, Some(50));
@@ -1227,7 +1227,13 @@ fn bridging_create() {
     assert_eq!(refund_address, None);
     assert!(!fees_included);
 
-    assert!(parse_err("bridging create spark1abc").contains("--amount"));
+    // Without an amount, the route's requested amount is paid.
+    let Command::Bridging(BridgingCommand::Create { amount, .. }) =
+        parse_ok("bridging create spark1abc")
+    else {
+        panic!("expected bridging create");
+    };
+    assert_eq!(amount, None);
 }
 
 #[test]
