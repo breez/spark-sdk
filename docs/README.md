@@ -1,0 +1,31 @@
+# Docs index
+
+The repository's knowledge lives here. `CLAUDE.md` at the root is the short map
+that points into these pages.
+
+## Developing the SDK (`dev/`)
+
+| Page | What it covers |
+|---|---|
+| [architecture.md](dev/architecture.md) | Crates, key traits, data flow, workspace and MSRV settings |
+| [build-and-test.md](dev/build-and-test.md) | System dependencies, build, test and code quality commands |
+| [storage.md](dev/storage.md) | The `Storage` implementations, the shared test suite, `brz_` naming |
+| [sdk-interface.md](dev/sdk-interface.md) | Changing the public interface, adding `SdkError` variants |
+| [guide-docs.md](dev/guide-docs.md) | Identifier macros in the guide, snippet line length |
+| [generated-code-and-clis.md](dev/generated-code-and-clis.md) | Generated files, the language CLIs |
+| [regtest.md](dev/regtest.md) | The private itest operator, the local regtest environment |
+| [comment-style.md](dev/comment-style.md) | Comments, doc-comments, commit messages and PR text |
+| [integrator-quickstart.md](dev/integrator-quickstart.md) | Using the SDK from an app |
+
+[`DEVELOPMENT.md`](../DEVELOPMENT.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
+[`REVIEW.md`](../REVIEW.md) at the root are the human-facing guides.
+
+## Planning (`planning/`)
+
+`breez-plan` writes specs to `planning/specs/` and plans to `planning/plans/`,
+named `YYYY-MM-DD-<topic>`. The plan's PR is what `breez-implement` runs.
+
+## The public guide (`breez-sdk/`)
+
+The mdbook published for integrators, with compiled snippets in every binding
+language under `breez-sdk/snippets/`.
