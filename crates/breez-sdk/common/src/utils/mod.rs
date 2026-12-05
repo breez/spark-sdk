@@ -36,6 +36,12 @@ pub fn basis_points(part: u64, whole: u64) -> Option<u64> {
     u64::try_from(bps).ok()
 }
 
+/// Whether a deadline has passed, both in seconds since the Unix epoch.
+#[must_use]
+pub fn is_expired(expires_at: u32, now: u32) -> bool {
+    now < expires_at
+}
+
 #[cfg(test)]
 mod tests {
     use super::basis_points;
@@ -69,10 +75,4 @@ mod tests {
     fn basis_points_too_large_for_u64_is_none() {
         assert_eq!(basis_points(u64::MAX, 1), None);
     }
-}
-
-/// Whether a deadline has passed, both in seconds since the Unix epoch.
-#[must_use]
-pub fn is_expired(expires_at: u32, now: u32) -> bool {
-    now < expires_at
 }
