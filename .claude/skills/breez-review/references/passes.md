@@ -30,7 +30,7 @@ logic in the right layer, one source of truth, and the simplest thing that works
 
 Apply `references/lens-api.md`: the public surface is as small as it can be, and the
 integrator does as little work as possible. Include the bindings mirrors named in
-`CLAUDE.md` "Updating SDK Interfaces".
+`docs/dev/sdk-interface.md`.
 
 ## resilience
 
@@ -40,7 +40,7 @@ races, offline start, flaky networks, and wallets with many leaves.
 ## checklist
 
 Read `REVIEW.md` at the repo root and check the diff against each item, plus the
-rules in `CLAUDE.md` (comment style, storage implementations, interface mirroring,
+rules in `CLAUDE.md` and the `docs/dev/` pages it points to (comment style, storage implementations, interface mirroring,
 error variants, docs macros). Report which items passed, failed or did not apply.
 
 ## file-group owner (large changes only, model `sonnet`)
