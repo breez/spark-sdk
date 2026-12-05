@@ -1,8 +1,12 @@
 name: Claude Loop
 
-# A placeholder: GitHub starts a workflow by hand only when the default branch has it, and
-# a run started this way on another branch runs that branch's version of the file.
+# "@claude loop" from a team member runs review, fix and verify on a PR as one run:
+# review, fix every finding, verify, review the fix commits, and once more when something
+# can still be fixed. "@claude loop full" makes the first review a full one. Cancelling
+# the run stops the loop.
 on:
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       pr:
@@ -14,11 +18,277 @@ on:
         options: [quick, full]
         default: quick
 
-permissions: {}
+run-name: >-
+  ${{ (github.event_name == 'workflow_dispatch' && format('Loop on PR {0}', inputs.pr)) ||
+      (startsWith(github.event.comment.body, '@claude loop') && format('Loop on PR {0}', github.event.issue.number)) ||
+      github.event.issue.title }}
+
+# One loop per PR. Only a run the start job accepts joins the PR's group: any other
+# comment gets a group of its own, so it cannot hold up a loop or replace one that waits.
+concurrency:
+  group: >-
+    ${{ ((github.event_name == 'workflow_dispatch' ||
+          (github.event.issue.pull_request &&
+           startsWith(github.event.comment.body, '@claude loop') &&
+           contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))) &&
+         format('claude-loop-{0}', inputs.pr || github.event.issue.number)) ||
+        format('claude-loop-other-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
-  placeholder:
+  start:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '@claude loop') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      PR: ${{ inputs.pr || github.event.issue.number }}
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      pr: ${{ inputs.pr || github.event.issue.number }}
+      by: ${{ steps.mode.outputs.by }}
+      mode: ${{ steps.mode.outputs.mode }}
+      branch: ${{ steps.pr.outputs.branch }}
+      head: ${{ steps.pr.outputs.head }}
+      comment: ${{ steps.comment.outputs.id }}
+      protected: ${{ steps.protected.outputs.list }}
     steps:
-      - name: Say where the loop runs
-        run: echo "Start this workflow on the branch that adds the loop." >> "$GITHUB_STEP_SUMMARY"
+      - name: React to the comment
+        if: github.event_name == 'issue_comment'
+        env:
+          COMMENT: ${{ github.event.comment.id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" \
+            -f content=eyes > /dev/null || true
+
+      - name: Resolve the PR
+        id: pr
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
+            --jq '"branch=\(.head.ref)\nhead=\(.head.sha)\nfork=\(.head.repo.full_name != .base.repo.full_name)\nstate=\(.state)\nfiles=\(.changed_files)"' >> "$GITHUB_OUTPUT"
+
+      - name: Refuse fork and closed PRs
+        if: steps.pr.outputs.fork != 'false' || steps.pr.outputs.state != 'open'
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            -f body="breez-loop runs only on open PRs from branches in this repo." > /dev/null
+          exit 1
+
+      - name: Pick the mode
+        id: mode
+        env:
+          BODY: ${{ github.event.comment.body }}
+          INPUT_MODE: ${{ inputs.mode }}
+          BY: ${{ github.event.comment.user.login || github.actor }}
+        run: |
+          mode=quick
+          case "$BODY" in "@claude loop full"*) mode=full ;; esac
+          [ "$INPUT_MODE" = full ] && mode=full
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "by=$BY" >> "$GITHUB_OUTPUT"
+
+      - name: Find the protected files
+        id: protected
+        env:
+          TOTAL: ${{ steps.pr.outputs.files }}
+        run: |
+          set -o pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/scripts/check_fixes.py?ref=main" \
+            -H "Accept: application/vnd.github.raw+json" > "$RUNNER_TEMP/check_fixes.py"
+          # Assigned first: a failing listing must fail the step, and an empty list would read
+          # as "nothing protected".
+          list=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | [.filename, .previous_filename] | @json' \
+            | python3 -I "$RUNNER_TEMP/check_fixes.py" protected --total "$TOTAL")
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+      - name: Say that the loop started
+        id: comment
+        env:
+          BY: ${{ steps.mode.outputs.by }}
+          PROTECTED: ${{ steps.protected.outputs.list }}
+        run: |
+          RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          text="**breez-loop:** started by \`$BY\`. It runs review, fix and verify, at most 2 rounds: [run]($RUN). Cancel that run to stop it."
+          if [ "$PROTECTED" != "[]" ]; then
+            text="$text This PR changes review, CI or build files, so the loop only reviews it."
+          fi
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$text" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  review-1:
+    needs: start
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+    uses: ./.github/workflows/claude-code-review.yml
+    with:
+      pr: ${{ needs.start.outputs.pr }}
+      mode: ${{ needs.start.outputs.mode }}
+      tag: -r1
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  fix-1:
+    needs: [start, review-1]
+    if: >-
+      ${{ !cancelled() && needs.start.result == 'success' &&
+          needs.start.outputs.protected == '[]' &&
+          (needs.review-1.outputs.outcome == 'reviewed' || needs.review-1.outputs.outcome == 'same') }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/claude-fix.yml
+    with:
+      pr: ${{ needs.start.outputs.pr }}
+      mode: fix
+      by: ${{ needs.start.outputs.by }}
+      tag: -f1
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FIX_APP_PRIVATE_KEY: ${{ secrets.FIX_APP_PRIVATE_KEY }}
+
+  verify-1:
+    needs: [start, fix-1]
+    if: ${{ !cancelled() && needs.start.result == 'success' && needs.fix-1.outputs.outcome == 'pushed' }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/claude-fix.yml
+    with:
+      pr: ${{ needs.start.outputs.pr }}
+      mode: verify
+      by: ${{ needs.start.outputs.by }}
+      tag: -v1
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FIX_APP_PRIVATE_KEY: ${{ secrets.FIX_APP_PRIVATE_KEY }}
+
+  review-2:
+    needs: [start, verify-1]
+    if: >-
+      ${{ !cancelled() && needs.start.result == 'success' &&
+          (needs.verify-1.outputs.outcome == 'done' || needs.verify-1.outputs.outcome == 'nothing') }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+    uses: ./.github/workflows/claude-code-review.yml
+    with:
+      pr: ${{ needs.start.outputs.pr }}
+      mode: quick
+      follow_up: true
+      tag: -r2
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  fix-2:
+    needs: [start, fix-1, review-2]
+    if: >-
+      ${{ !cancelled() && needs.start.result == 'success' &&
+          (needs.review-2.outputs.outcome == 'reviewed' || needs.review-2.outputs.outcome == 'same' ||
+           needs.fix-1.outputs.outcome == 'held') }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/claude-fix.yml
+    with:
+      pr: ${{ needs.start.outputs.pr }}
+      mode: fix
+      by: ${{ needs.start.outputs.by }}
+      tag: -f2
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FIX_APP_PRIVATE_KEY: ${{ secrets.FIX_APP_PRIVATE_KEY }}
+
+  verify-2:
+    needs: [start, fix-2]
+    if: ${{ !cancelled() && needs.start.result == 'success' && needs.fix-2.outputs.outcome == 'pushed' }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/claude-fix.yml
+    with:
+      pr: ${{ needs.start.outputs.pr }}
+      mode: verify
+      by: ${{ needs.start.outputs.by }}
+      tag: -v2
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FIX_APP_PRIVATE_KEY: ${{ secrets.FIX_APP_PRIVATE_KEY }}
+
+  review-3:
+    needs: [start, verify-2]
+    if: >-
+      ${{ !cancelled() && needs.start.result == 'success' &&
+          (needs.verify-2.outputs.outcome == 'done' || needs.verify-2.outputs.outcome == 'nothing') }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+    uses: ./.github/workflows/claude-code-review.yml
+    with:
+      pr: ${{ needs.start.outputs.pr }}
+      mode: quick
+      follow_up: true
+      tag: -r3
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  ci:
+    needs: [start, fix-1, fix-2]
+    if: >-
+      ${{ !cancelled() && needs.start.result == 'success' && vars.FIX_APP_ID == '' &&
+          (needs.fix-1.outputs.pushed == 'true' || needs.fix-2.outputs.pushed == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Start CI on the branch
+        env:
+          BRANCH: ${{ needs.start.outputs.branch }}
+          PR: ${{ needs.start.outputs.pr }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/dispatches" \
+            -f ref="$BRANCH" -f "inputs[triggered_by]=claude-loop on PR $PR"
+
+  summary:
+    needs: [start, review-1, fix-1, verify-1, review-2, fix-2, verify-2, review-3, ci]
+    if: ${{ always() && needs.start.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NEEDS: ${{ toJSON(needs) }}
+      PR: ${{ needs.start.outputs.pr }}
+    steps:
+      - name: Write and post the summary
+        # A step with no status function is skipped once the run is cancelled.
+        if: always()
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/scripts/review_threads.py?ref=main" \
+            -H "Accept: application/vnd.github.raw+json" > "$RUNNER_TEMP/review_threads.py"
+          printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs.json"
+          python3 -I "$RUNNER_TEMP/review_threads.py" loop-summary --repo "$GITHUB_REPOSITORY" \
+            --needs "$RUNNER_TEMP/needs.json" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --out "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$RUNNER_TEMP/summary.md" > /dev/null

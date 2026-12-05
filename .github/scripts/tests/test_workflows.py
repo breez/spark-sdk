@@ -1,5 +1,5 @@
-import os, subprocess, tempfile, unittest
-from support import ROOT, step, run_step
+import json, os, subprocess, tempfile, unittest
+from support import ROOT, SCRIPTS, load, step, run_step
 
 try:
     import yaml  # noqa: F401
@@ -197,3 +197,172 @@ class FixAsAStage(unittest.TestCase):
         self.assertEqual(jobs["check"]["permissions"], {"contents": "read"})
         self.assertEqual(jobs["publish"]["permissions"],
                          {"contents": "write", "pull-requests": "write", "issues": "write"})
+
+
+LOOP = "claude-loop.yml"
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+class LoopShape(unittest.TestCase):
+    def setUp(self):
+        import yaml
+        self.wf = yaml.safe_load(read(os.path.join(ROOT, ".github/workflows", LOOP)))
+        self.jobs = self.wf["jobs"]
+
+    def test_job_ids_are_the_ones_the_summary_reads(self):
+        stages = load("review_threads").LOOP_STAGES
+        self.assertEqual(list(self.jobs), ["start", *stages, "ci", "summary"])
+        self.assertEqual(set(self.jobs["summary"]["needs"]), set(self.jobs) - {"summary"})
+
+    def test_stages_call_the_two_workflows_with_their_own_tags(self):
+        calls = {j: self.jobs[j] for j in self.jobs if "uses" in self.jobs[j]}
+        self.assertEqual({j: (c["uses"].rsplit("/", 1)[1], c["with"]["tag"]) for j, c in calls.items()}, {
+            "review-1": ("claude-code-review.yml", "-r1"), "fix-1": ("claude-fix.yml", "-f1"),
+            "verify-1": ("claude-fix.yml", "-v1"), "review-2": ("claude-code-review.yml", "-r2"),
+            "fix-2": ("claude-fix.yml", "-f2"), "verify-2": ("claude-fix.yml", "-v2"),
+            "review-3": ("claude-code-review.yml", "-r3")})
+        for job, call in calls.items():
+            self.assertTrue(call["uses"].startswith("./.github/workflows/"), job)
+            self.assertEqual(call["with"]["pr"], "${{ needs.start.outputs.pr }}", job)
+            self.assertNotIn("loop", call["with"], job)
+        self.assertEqual({j: c["with"].get("mode") for j, c in calls.items()}, {
+            "review-1": "${{ needs.start.outputs.mode }}", "fix-1": "fix", "verify-1": "verify",
+            "review-2": "quick", "fix-2": "fix", "verify-2": "verify", "review-3": "quick"})
+        self.assertEqual([j for j, c in calls.items() if c["with"].get("follow_up")],
+                         ["review-2", "review-3"])
+        self.assertEqual({c["with"].get("by") for j, c in calls.items() if "fix.yml" in c["uses"]},
+                         {"${{ needs.start.outputs.by }}"})
+
+    def test_every_later_job_waits_for_start_and_stops_on_cancel(self):
+        for job in ("fix-1", "verify-1", "review-2", "fix-2", "verify-2", "review-3", "ci"):
+            cond = " ".join(self.jobs[job]["if"].split())
+            self.assertIn("!cancelled() && needs.start.result == 'success'", cond, job)
+        self.assertEqual(self.jobs["review-1"]["needs"], "start")
+        self.assertNotIn("if", self.jobs["review-1"])
+        self.assertIn("always() && needs.start.result == 'success'",
+                      " ".join(self.jobs["summary"]["if"].split()))
+
+    def test_conditions_follow_the_spec(self):
+        cond = {j: " ".join(self.jobs[j]["if"].split()) for j in self.jobs if "if" in self.jobs[j]}
+        self.assertIn("needs.start.outputs.protected == '[]'", cond["fix-1"])
+        self.assertIn("(needs.review-1.outputs.outcome == 'reviewed' || "
+                      "needs.review-1.outputs.outcome == 'same')", cond["fix-1"])
+        self.assertIn("needs.fix-1.outputs.outcome == 'pushed'", cond["verify-1"])
+        self.assertIn("(needs.verify-1.outputs.outcome == 'done' || "
+                      "needs.verify-1.outputs.outcome == 'nothing')", cond["review-2"])
+        self.assertIn("(needs.review-2.outputs.outcome == 'reviewed' || "
+                      "needs.review-2.outputs.outcome == 'same' || "
+                      "needs.fix-1.outputs.outcome == 'held')", cond["fix-2"])
+        self.assertIn("needs.fix-2.outputs.outcome == 'pushed'", cond["verify-2"])
+        self.assertIn("(needs.verify-2.outputs.outcome == 'done' || "
+                      "needs.verify-2.outputs.outcome == 'nothing')", cond["review-3"])
+        self.assertIn("vars.FIX_APP_ID == ''", cond["ci"])
+        self.assertIn("(needs.fix-1.outputs.pushed == 'true' || needs.fix-2.outputs.pushed == 'true')",
+                      cond["ci"])
+
+    def test_tokens(self):
+        review = {"contents": "read", "pull-requests": "write", "issues": "read"}
+        fix = {"contents": "write", "pull-requests": "write", "issues": "write"}
+        want = {"start": {"contents": "read", "pull-requests": "write"},
+                "review-1": review, "review-2": review, "review-3": review,
+                "fix-1": fix, "fix-2": fix, "verify-1": fix, "verify-2": fix,
+                "ci": {"actions": "write"},
+                "summary": {"contents": "read", "pull-requests": "write"}}
+        self.assertEqual({j: self.jobs[j]["permissions"] for j in self.jobs}, want)
+        self.assertNotIn("permissions", self.wf)
+
+    def test_no_event_text_reaches_a_shell(self):
+        for job in ("start", "ci", "summary"):
+            for s in self.jobs[job]["steps"]:
+                self.assertNotIn("${{", s.get("run", ""), s.get("name"))
+                self.assertNotIn("uses", s, s.get("name"))
+
+    def test_only_an_accepted_run_joins_the_prs_group(self):
+        group = " ".join(self.wf["concurrency"]["group"].split())
+        self.assertIn("author_association", group)
+        self.assertIn("format('claude-loop-{0}', inputs.pr || github.event.issue.number)", group)
+        self.assertIn("format('claude-loop-other-{0}', github.run_id)", group)
+        self.assertIs(self.wf["concurrency"]["cancel-in-progress"], False)
+        start = " ".join(self.jobs["start"]["if"].split())
+        for part in ("github.event_name == 'workflow_dispatch'", "github.event.issue.pull_request",
+                     "startsWith(github.event.comment.body, '@claude loop')", "author_association"):
+            self.assertIn(part, start)
+
+    def test_the_assistant_ignores_the_loop_command(self):
+        text = read(os.path.join(ROOT, ".github/workflows/claude.yml"))
+        self.assertIn("startsWith(github.event.comment.body, '@claude loop')", text)
+
+
+class LoopSteps(unittest.TestCase):
+    ENV = {"PR": "7", "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.test",
+           "GITHUB_RUN_ID": "99"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = {**self.ENV, "RUNNER_TEMP": self.tmp.name,
+                    "GITHUB_STEP_SUMMARY": os.path.join(self.tmp.name, "step-summary.md")}
+
+    def test_start_picks_the_mode_and_the_login(self):
+        run = script(LOOP, "start", "Pick the mode")
+        for body, input_mode, want in [("@claude loop", "", "quick"), ("@claude loop full", "", "full"),
+                                       ("", "full", "full"), ("", "quick", "quick")]:
+            env = {"BODY": body, "INPUT_MODE": input_mode, "BY": "dana"}
+            self.assertEqual(run_step(run, env), (0, {"mode": want, "by": "dana"}))
+
+    def protected(self, rows, total):
+        gh_out = {"contents/.github/scripts/check_fixes.py": read(os.path.join(SCRIPTS, "check_fixes.py")),
+                  "/files": "".join(json.dumps(r) + "\n" for r in rows)}
+        return run_step(script(LOOP, "start", "Find the protected files"),
+                        {**self.env, "TOTAL": str(total)}, gh_out=gh_out)
+
+    def test_start_finds_the_protected_files(self):
+        self.assertEqual(self.protected([["a.rs", None]], 1), (0, {"list": "[]"}))
+        self.assertEqual(self.protected([["a.rs", None], ["b.rs", ".github/workflows/x.yml"]], 2),
+                         (0, {"list": '[".github/workflows/x.yml"]'}))
+        self.assertEqual(self.protected([["a.rs", None]], 3001),
+                         (0, {"list": '["more files than GitHub lists"]'}))
+
+    def test_start_comment(self):
+        run = script(LOOP, "start", "Say that the loop started")
+        text = ("**breez-loop:** started by `dana`. It runs review, fix and verify, at most 2 rounds: "
+                "[run](https://github.test/o/r/actions/runs/99). Cancel that run to stop it.")
+        for protected, want in [("[]", text), ('[".github/x.yml"]', text + " This PR changes review, "
+                                 "CI or build files, so the loop only reviews it.")]:
+            calls = []
+            env = {**self.env, "BY": "dana", "PROTECTED": protected}
+            self.assertEqual(run_step(run, env, gh_out="55", calls=calls), (0, {"id": "55"}))
+            self.assertEqual(calls, [["api", "repos/o/r/issues/7/comments", "-f", f"body={want}",
+                                      "--jq", ".id"]])
+
+    def test_ci_gets_the_branch_as_data(self):
+        branch = "x\";id;$(id)`id`'y"
+        calls = []
+        code, _ = run_step(script(LOOP, "ci", "Start CI on the branch"),
+                           {**self.env, "BRANCH": branch}, calls=calls)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [["api", "-X", "POST", "repos/o/r/actions/workflows/ci.yaml/dispatches",
+                                  "-f", f"ref={branch}", "-f", "inputs[triggered_by]=claude-loop on PR 7"]])
+
+    def test_summary_posts_what_the_script_writes(self):
+        page = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False}, "nodes": []}}}}}
+        needs = {"start": {"result": "success", "outputs": {
+            "pr": "7", "by": "dana", "head": "b" * 40, "comment": "55", "protected": "[]"}}}
+        gh_out = {"contents/.github/scripts/review_threads.py": read(os.path.join(SCRIPTS, "review_threads.py")),
+                  "graphql": json.dumps(page), "pulls/7/reviews": "",
+                  "issues/comments/55": "2026-01-02T10:00:00Z",
+                  "repos/o/r/pulls/7": json.dumps({"user": {"login": "sam"}})}
+        calls = []
+        code, _ = run_step(script(LOOP, "summary", "Write and post the summary"),
+                           {**self.env, "NEEDS": json.dumps(needs)}, gh_out=gh_out, calls=calls)
+        self.assertEqual(code, 0)
+        summary = os.path.join(self.tmp.name, "summary.md")
+        self.assertEqual(calls[-1], ["api", "repos/o/r/issues/7/comments", "-F", f"body=@{summary}"])
+        text = read(summary)
+        self.assertEqual(text.splitlines()[0], "**breez-loop:** done. Nothing is left for a person.")
+        self.assertEqual(read(self.env["GITHUB_STEP_SUMMARY"]).strip(), text.strip())
