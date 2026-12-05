@@ -6,8 +6,8 @@ collect: writes the threads to fix or verify to a JSON file.
 existing: writes the comments a new review must not repeat.
 to-verify: turns a local fix run into a file breez-verify can check before a push.
 check-local: checks that such a file is about the current branch.
-publish: replies on each thread, resolves verified breez-review threads, and posts
-one summary comment on the PR.
+publish: replies on each thread it fixed or verified (never on one it skipped), resolves
+verified breez-review threads, and posts one summary comment on the PR.
 usage: writes the usage numbers of a Claude Code run to a file, and prints its cost.
 loop-summary: writes the closing comment of a review loop, and prints its marker.
 
@@ -369,7 +369,7 @@ def publish(a):
     if a.results and os.path.exists(a.results):
         results = {r["comment_id"]: r for r in json.load(open(a.results))}
     repo, pr = data["repo"], data["pr"]
-    done, other = [], []
+    done, other, skipped = [], [], []
     for t in data["targets"]:
         r = results.get(t["comment_id"])
         link = f"[{where(t['path'], t['line'])}]({t['url']})"
@@ -384,9 +384,9 @@ def publish(a):
                 mark = f"<!-- breez-fix status=fixed sha={sha} -->"
                 done.append(link)
             else:
-                body = "Skipped: " + (r["reason"] if r else "the fixer did not get to this comment.")
-                mark = "<!-- breez-fix status=skipped -->"
-                other.append(f"{link}: {body}")
+                # No reply and no marker on the PR, so the next fix run tries the comment again.
+                skipped.append(f"{link}: " + (r["reason"] if r else "the fixer did not get to this comment."))
+                continue
         else:
             verified = bool(r) and r.get("verdict") == "verified"
             sha = t.get("fix_commit") or ""
@@ -405,8 +405,11 @@ def publish(a):
         if data["mode"] == "verify" and verified and t["from"] == "breez-review":
             resolve(t["thread_id"])
 
-    word = ("Fixed", "Skipped") if data["mode"] == "fix" else ("Verified", "Not verified")
-    lines = [f"**breez-{data['mode']}:** {word[0].lower()} {len(done)}, {word[1].lower()} {len(other)}."]
+    word = ("Fixed", "Failed") if data["mode"] == "fix" else ("Verified", "Not verified")
+    counts = f"{word[0].lower()} {len(done)}"
+    if other or data["mode"] == "verify":
+        counts += f", {word[1].lower()} {len(other)}"
+    lines = [f"**breez-{data['mode']}:** {counts}."]
     if done:
         lines += ["", f"{word[0]}:"] + [f"- {x}" for x in done]
     if other:
@@ -421,6 +424,9 @@ def publish(a):
     if a.note:
         lines += ["", a.note]
     gh("pr", "comment", str(pr), "--repo", repo, "--body", "\n".join(lines))
+    if skipped and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write("Skipped, with no reply on the PR:\n\n" + "".join(f"- {x}\n" for x in skipped))
 
 
 def rows_of(text):

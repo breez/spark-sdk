@@ -308,3 +308,44 @@ class LoopSummaryCommand(unittest.TestCase):
         self.assertIn("- Findings with no thread (1): [review](https://example.test/r/1)", text)
         self.assertRegex(printed.getvalue(),
                          r"^<!-- breez-loop rounds=1 fixed=0 left=2 cost=2\.00 minutes=\d+ end=left -->\n$")
+
+
+class PublishFixes(unittest.TestCase):
+    def publish(self, results):
+        target = {"thread_id": "T", "from": "breez-review"}
+        data = {"repo": "o/r", "pr": 7, "mode": "fix", "targets": [
+            {**target, "comment_id": 1, "path": "a.rs", "line": 3, "url": "https://example.test/c/1"},
+            {**target, "comment_id": 2, "path": "b.rs", "line": 5, "url": "https://example.test/c/2"},
+            {**target, "comment_id": 3, "path": "c.rs", "line": 7, "url": "https://example.test/c/3"}]}
+        with tempfile.TemporaryDirectory() as d:
+            paths = {n: os.path.join(d, n) for n in ("targets.json", "results.json", "summary.md")}
+            for name, value in (("targets.json", data), ("results.json", results)):
+                with open(paths[name], "w") as f:
+                    json.dump(value, f)
+            args = mock.Mock(targets=paths["targets.json"], results=paths["results.json"], check=None, note="")
+            gh, reply = mock.Mock(return_value=""), mock.Mock()
+            with mock.patch.object(rt, "gh", gh), mock.patch.object(rt, "reply", reply), \
+                    mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": paths["summary.md"]}):
+                rt.publish(args)
+            step = None
+            if os.path.exists(paths["summary.md"]):
+                with open(paths["summary.md"]) as f:
+                    step = f.read()
+        return [c.args[2] for c in reply.call_args_list], gh.call_args.args[-1], step
+
+    def test_a_skipped_comment_gets_no_reply(self):
+        replied, comment, step = self.publish([
+            {"comment_id": 1, "status": "fixed", "commit": "a" * 40, "reason": "Checked first."},
+            {"comment_id": 2, "status": "skipped", "commit": None, "reason": "a.rs:9 already checks it."}])
+        self.assertEqual(replied, [1])
+        self.assertEqual(comment, "**breez-fix:** fixed 1.\n\nFixed:\n- [a.rs:3](https://example.test/c/1)")
+        self.assertEqual(step, "Skipped, with no reply on the PR:\n\n"
+                               "- [b.rs:5](https://example.test/c/2): a.rs:9 already checks it.\n"
+                               "- [c.rs:7](https://example.test/c/3): the fixer did not get to this comment.\n")
+
+    def test_nothing_skipped_writes_no_step_summary(self):
+        results = [{"comment_id": i, "status": "fixed", "commit": "b" * 40, "reason": ""} for i in (1, 2, 3)]
+        replied, comment, step = self.publish(results)
+        self.assertEqual(replied, [1, 2, 3])
+        self.assertTrue(comment.startswith("**breez-fix:** fixed 3.\n"))
+        self.assertIsNone(step)
