@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Turn the reader's answers into a verdict (ready, needs-info or needs-person) and a risk level.
+
+verdict.py <issue.json> <triage.json> [--repo <root>] [--out <verdict.json>]
+
+Prints the report and writes verdict.json next to triage.json. Every piece of evidence is
+checked: a quote must be in the issue, a path:line must be in the repo. Evidence that does
+not check out counts as missing. Exits 2 when triage.json does not have the expected shape.
+
+Readiness asks whether an agent can do the work. Risk asks how closely a person checks it:
+a risk flag that is true or unknown makes the risk high. It does not block ready on its own,
+but a high-risk change must be small, where a low-risk one may be medium.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+
+# tooling blocks: a change to .claude/ or .github/ changes the agents' own guardrails.
+BLOCKING_FLAGS = ("tooling",)
+RISK_FLAGS = ("public_api", "storage", "migration", "money", "recovery", "concurrency", "security")
+FLAGS = BLOCKING_FLAGS + RISK_FLAGS + ("sdk_error",)
+DONE_RUNS = ("unit", "itest-local")
+READY_SIZES = ("small",)
+# A medium change is ready only at low risk: the bigger the diff, the less a reviewer catches.
+LOW_RISK_SIZES = ("small", "medium")
+
+KINDS = ("bug", "feature", "perf", "chore", "docs", "question")
+RUNS = ("unit", "itest-local", "itest-faucet", "manual", "none")
+SIZES = ("small", "medium", "large")
+WHO = ("author", "team")
+OUTSIDE = ("spark_operator", "partner_api", "credentials", "other_repo", "product_decision")
+ROOT_CAUSE = ("known", "unknown", "n/a")
+
+QUOTE = re.compile(r'^issue:\s*"(.+)"$', re.S)
+LINE = re.compile(r"^([\w./@+-]+):(\d+)(?:-(\d+))?$")
+SAYS = {"ready": "ready for an agent", "needs-info": "needs info from the author", "needs-person": "needs a person"}
+GATES = {"high": "a person approves the plan and reviews the PR before merge",
+         "low": "the review loop's usual gates"}
+MAX_LINES = 25
+
+
+def check_shape(t):
+    """What is wrong with the shape of triage.json, as short messages. Empty when it is fine."""
+    errors = []
+
+    def want(cond, msg):
+        if not cond:
+            errors.append(msg)
+
+    def obj(key):
+        v = t.get(key) if isinstance(t, dict) else None
+        want(isinstance(v, dict), f"{key}: missing or not an object")
+        return v if isinstance(v, dict) else {}
+
+    def strings(v, where):
+        want(isinstance(v, list) and all(isinstance(x, str) for x in v), f"{where}: not a list of strings")
+
+    if not isinstance(t, dict):
+        return ["triage is not an object"]
+    kind = obj("kind")
+    want(kind.get("value") in KINDS, f"kind.value: not one of {', '.join(KINDS)}")
+    strings(kind.get("evidence", []), "kind.evidence")
+    done = obj("done")
+    want(isinstance(done.get("check"), str), "done.check: not a string")
+    want(isinstance(done.get("test_file"), str), "done.test_file: not a string")
+    want(done.get("runs") in RUNS, f"done.runs: not one of {', '.join(RUNS)}")
+    strings(done.get("evidence", []), "done.evidence")
+    qs = t.get("questions")
+    want(isinstance(qs, list), "questions: missing or not a list")
+    for i, q in enumerate(qs if isinstance(qs, list) else []):
+        if not isinstance(q, dict):
+            errors.append(f"questions[{i}]: not an object")
+            continue
+        want(isinstance(q.get("question"), str) and q["question"].strip(), f"questions[{i}].question: empty")
+        want(q.get("who") in WHO, f"questions[{i}].who: not one of {', '.join(WHO)}")
+        strings(q.get("blocks"), f"questions[{i}].blocks")
+        strings(q.get("evidence", []), f"questions[{i}].evidence")
+    strings(t.get("assumptions", []), "assumptions")
+    lands = t.get("lands")
+    want(isinstance(lands, list) and all(isinstance(x, dict) and isinstance(x.get("path"), str) for x in lands),
+         "lands: not a list of objects with a path")
+    flags = obj("flags")
+    for f in FLAGS:
+        v = flags.get(f)
+        want(isinstance(v, dict) and v.get("value") in (True, False, None), f"flags.{f}: missing or value not true, false or null")
+        if isinstance(v, dict):
+            strings(v.get("evidence", []), f"flags.{f}.evidence")
+    out = t.get("outside")
+    want(isinstance(out, list) and all(isinstance(x, dict) and x.get("kind") in OUTSIDE for x in out),
+         f"outside: not a list of objects with a kind in {', '.join(OUTSIDE)}")
+    size = obj("size")
+    want(size.get("value") in SIZES, f"size.value: not one of {', '.join(SIZES)}")
+    rc = obj("root_cause")
+    want(rc.get("value") in ROOT_CAUSE, f"root_cause.value: not one of {', '.join(ROOT_CAUSE)}")
+    strings(rc.get("evidence", []), "root_cause.evidence")
+    return errors
+
+
+def flat(text):
+    """The words alone, so a quote matches whatever markdown and punctuation surround it."""
+    return " " + " ".join(re.findall(r"\w+", text.lower())) + " "
+
+
+def issue_text(issue):
+    return flat(" ".join([issue.get("title") or "", issue.get("body") or ""] +
+                         [c.get("body") or "" for c in issue.get("comments", [])]))
+
+
+def inside(repo, path):
+    full = os.path.realpath(os.path.join(repo, path))
+    root = os.path.realpath(repo)
+    return full if full == root or full.startswith(root + os.sep) else None
+
+
+def verify(e, text, repo):
+    """True when a piece of evidence checks out."""
+    m = QUOTE.match(e.strip())
+    if m:
+        quote = flat(m.group(1))
+        return bool(quote.strip()) and quote in text
+    m = LINE.match(e.strip())
+    if m:
+        full = inside(repo, m.group(1))
+        if not full or not os.path.isfile(full):
+            return False
+        with open(full, errors="replace") as f:
+            n = sum(1 for _ in f)
+        return all(int(x) <= n for x in m.groups()[1:] if x) and int(m.group(2)) >= 1
+    return False
+
+
+def placeable(repo, path):
+    """A file that exists, or a new one in a folder that exists."""
+    full = inside(repo, path)
+    return bool(full) and (os.path.isfile(full) or os.path.isdir(os.path.dirname(full)))
+
+
+def evidence(t):
+    out = list(t["kind"].get("evidence", [])) + list(t["done"].get("evidence", []))
+    for q in t["questions"]:
+        out += q.get("evidence", [])
+    for f in FLAGS:
+        out += t["flags"][f].get("evidence", [])
+    for o in t["outside"]:
+        out += o.get("evidence", [])
+    return out + list(t["root_cause"].get("evidence", []))
+
+
+def decide(issue, t, repo):
+    """The verdict, every failed condition with its reason, the risk, and the evidence that did not check out."""
+    text = issue_text(issue)
+    unverified = [e for e in evidence(t) if not verify(e, text, repo)]
+    failed, reasons = [], []
+
+    def fail(cond, why):
+        failed.append(cond)
+        reasons.append(f"{cond}: {why}")
+
+    if t["questions"]:
+        fail("questions", f"{len(t['questions'])} open question(s)")
+    done = t["done"]
+    if not done["check"].strip():
+        fail("done", "no check that proves it is done")
+    elif done["runs"] not in DONE_RUNS:
+        fail("done", f"the check runs as {done['runs']}, not {' or '.join(DONE_RUNS)}")
+    elif not done["test_file"].strip() or not placeable(repo, done["test_file"]):
+        unverified.append(done["test_file"])
+        fail("done", f"test file {done['test_file'] or '(none)'} is not in the repo")
+    if t["outside"]:
+        fail("outside", "depends on " + ", ".join(o.get("name") or o["kind"] for o in t["outside"]))
+    for f in BLOCKING_FLAGS:
+        v = t["flags"][f]["value"]
+        if v is not False:
+            fail("flag:" + f, "touches it" if v else "unknown")
+    lost = [x["path"] for x in t["lands"] if not placeable(repo, x["path"])]
+    unverified += lost
+    risky = [f for f in RISK_FLAGS if t["flags"][f]["value"] is not False]
+    sizes = READY_SIZES if risky else LOW_RISK_SIZES
+    if t["size"]["value"] not in sizes:
+        fail("size", t["size"]["value"] + (f" at high risk ({', '.join(risky)})" if risky and t["size"]["value"] in LOW_RISK_SIZES else ""))
+    elif not t["lands"]:
+        fail("size", "no files listed")
+    elif lost:
+        fail("size", "files not in the repo: " + ", ".join(lost))
+    if t["kind"]["value"] == "bug":
+        rc = t["root_cause"]
+        lines = [e for e in rc.get("evidence", []) if LINE.match(e.strip()) and e not in unverified]
+        if rc["value"] != "known":
+            fail("root_cause", "unknown")
+        elif not lines:
+            fail("root_cause", "no file:line that checks out")
+    if not issue.get("member"):
+        fail("member", f"author {issue.get('author')} is not on the team ({issue.get('author_association')})")
+
+    if not failed:
+        result = "ready"
+    else:
+        authors = [q for q in t["questions"] if q["who"] == "author"]
+        covered = {b for q in authors for b in q.get("blocks", [])} - {"member"}
+        if t["questions"] and len(authors) == len(t["questions"]):
+            covered.add("questions")
+        result = "needs-info" if set(failed) <= covered else "needs-person"
+    return {"verdict": result, "reasons": reasons, "failed": failed, "risk": "high" if risky else "low",
+            "risk_flags": risky, "unverified": list(dict.fromkeys(unverified))}
+
+
+def report(issue, t, r):
+    """At most MAX_LINES lines, the verdict first."""
+    risk = f"{r['risk']} risk" + (f" ({', '.join(r['risk_flags'])})" if r["risk_flags"] else "")
+    head = [f"#{issue['number']} {issue['title']}: {SAYS[r['verdict']]}, {risk}"]
+    if r["verdict"] == "ready":
+        head.append(f"Gate: {GATES[r['risk']]}")
+    if r["reasons"]:
+        head.append("Why: " + "; ".join(r["reasons"]))
+    done = t["done"]
+    tail = [f"Done: {done['check'] or '(none)'} ({done['runs']}, {done['test_file'] or 'no test file'})",
+            f"Size: {t['size']['value']}, about {t['size'].get('files', '?')} files. {t['size'].get('why', '')}".rstrip()]
+    flags = [f for f in FLAGS if t["flags"][f]["value"]]
+    unknown = [f for f in FLAGS if t["flags"][f]["value"] is None]
+    tail.append("Flags: " + (", ".join(flags) if flags else "none") + (f" (unknown: {', '.join(unknown)})" if unknown else ""))
+    if t["outside"]:
+        tail.append("Outside: " + ", ".join(f"{o['kind']} {o.get('name', '')}".strip() for o in t["outside"]))
+    if t["kind"]["value"] == "bug":
+        rc = t["root_cause"]
+        tail.append(f"Root cause: {rc['value']}" + (f" at {', '.join(rc.get('evidence', [])[:2])}" if rc.get("evidence") else ""))
+    if r["unverified"]:
+        tail.append("Evidence that did not check out: " + "; ".join(r["unverified"])[:300])
+    room = MAX_LINES - len(head) - len(tail)
+    body = []
+    qs = t["questions"]
+    if qs:
+        body.append("Questions:")
+        body += [f"- ({q['who']}) {q['question']}" for q in qs]
+    if t["lands"]:
+        body.append("Lands: " + "; ".join(f"{x['path']} ({x.get('why', '')})" for x in t["lands"][:6]) +
+                    (f"; and {len(t['lands']) - 6} more" if len(t["lands"]) > 6 else ""))
+    if t.get("assumptions"):
+        body.append("Assumes: " + "; ".join(t["assumptions"][:3]))
+    if len(body) > room:
+        cut = len(body) - room + 1
+        body = body[:-cut] if cut < len(body) else []
+        body.append(f"(cut, {cut} more lines: see triage.json)")
+    return "\n".join(head + body + tail)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("issue")
+    ap.add_argument("triage")
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--out")
+    a = ap.parse_args()
+    issue = json.load(open(a.issue))
+    try:
+        t = json.load(open(a.triage))
+    except json.JSONDecodeError as e:
+        print(f"triage.json is not JSON: {e}", file=sys.stderr)
+        return 2
+    errors = check_shape(t)
+    if errors:
+        print("triage.json does not have the expected shape:\n" + "\n".join("- " + e for e in errors), file=sys.stderr)
+        return 2
+    r = decide(issue, t, a.repo)
+    out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.triage)), "verdict.json")
+    json.dump({"issue": issue["number"], **r}, open(out, "w"), indent=1)
+    print(report(issue, t, r))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
