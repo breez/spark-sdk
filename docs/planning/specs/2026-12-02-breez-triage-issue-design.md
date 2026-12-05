@@ -155,9 +155,8 @@ a question the code could answer.
 - no open questions
 - a done check that runs as `unit` or `itest-local`
 - no outside dependencies
-- none of the flags `public_api`, `storage`, `migration`, `money`, `recovery`,
-  `concurrency`, `security`, `tooling`
-- size `small`
+- the flag `tooling` is false
+- size `small`, or `medium` at low risk (below)
 - for a bug, a known root cause
 - the author is a repo member
 
@@ -169,8 +168,22 @@ its condition.
 guardrails (breez-review scores those Required). An issue from outside the team needs a
 member to confirm it before an agent acts on its text.
 
-The conditions sit at the top of `verdict.py` so that loosening one is a one-line change that
-shows in the diff.
+### Risk
+
+Readiness says whether an agent can do the work. Risk says how closely a person checks it,
+and is reported for every verdict. The risk is `high` when any of `public_api`, `storage`,
+`migration`, `money`, `recovery`, `concurrency` or `security` is true or unknown, and `low`
+otherwise. A high-risk issue must be `small` to be `ready`. It still goes to an agent, but a person
+approves its plan and reviews its PR before merge. A low-risk one goes through the review loop's usual gates.
+
+These flags do not block `ready`. When they did, every real issue came out `needs-person`:
+issue #574 (lower the minimum refund fee) is small, lands in a known file and has a unit
+check, and was blocked only because it touches money. Clarity is what decides: no open
+question, a done check, a known root cause. Size and risk decide how much an agent may take
+on and how closely a person checks it.
+
+The conditions sit at the top of `verdict.py` so that moving a flag between blocking and
+risk is a one-line change that shows in the diff.
 
 ## Measurement in agents-eval
 
@@ -208,8 +221,9 @@ plan-implement brief requires.
       decision open, as agents-eval already does for review answers. When they disagree,
       the copy goes to `pending/` for Roei. Its expected verdict is not `ready`. A copy and its original go to the same split. Copies are marked as such
       and scored apart from real issues.
-- **Score:** size bucket match and rank order, precision and recall per flag, and how many
-  issues that needed a team decision are called `ready`.
+- **Score:** size bucket match and rank order, precision and recall per flag, the risk level
+  against the PR's flagged files and findings, and how many issues that needed a team
+  decision are called `ready`.
 - **Pass rule,** fixed before runs: no holdout issue that needed a team decision is called
   `ready`, real or copy. The rest is reported, not gated, until there is a baseline. How many
   clear issues are called `ready` is reported too, so a reader that never says `ready` is
@@ -232,11 +246,11 @@ plan-implement brief requires.
 ## Calls made by Claude, to check
 
 - The reader is a project agent limited to Read, Grep and Glob.
-- `public_api` alone makes an issue `needs-person` in version 1, because an API shape is
-  usually the team's decision.
-- `ready` needs size `small`.
-- `recovery`, `concurrency` and `tooling` block `ready`, and so does an author from outside
-  the team.
+- Risk flags set a risk level and do not block `ready`. An API shape
+  that is the team's decision shows up as a `team` question, which does block.
+- `ready` needs size `small`, or `medium` when no risk flag is true or unknown. `large` is
+  never `ready`.
+- `tooling` blocks `ready`, and so does an author from outside the team.
 - An open question names the conditions it blocks.
 - "Needed a team decision" means still open when the reader looks.
 - About 30 cases, the 5 review-holdout issues left out. Cases keep what replay needs, but

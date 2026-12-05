@@ -43,7 +43,7 @@
 - Produces: `decide(issue: dict, triage: dict, repo: str) -> dict`, `check_shape(triage) -> list[str]`,
   `report(issue, triage, result) -> str`.
 - Produces: the conditions `questions`, `done`, `outside`, `flag:<name>`, `size`,
-  `root_cause`, `member`, and `BLOCKING_FLAGS`, `DONE_RUNS`, `READY_SIZES` at the top.
+  `root_cause`, `member`, and `BLOCKING_FLAGS`, `RISK_FLAGS`, `DONE_RUNS`, `READY_SIZES`, `LOW_RISK_SIZES` at the top.
 
 - [ ] Tests: clean triage is `ready`; each failing condition alone gives `needs-person` with
   that condition in `reasons`; an author question blocking `root_cause` gives `needs-info`;

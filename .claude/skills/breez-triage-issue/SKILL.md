@@ -1,12 +1,14 @@
 ---
 name: breez-triage-issue
-description: Use when asked to triage an issue in the Breez SDK repo, "/breez-triage-issue <issue>", or whether an agent could take an issue end to end without a person. Reads the issue and the code, and reports ready, needs info or needs a person, with the evidence and the open questions.
+description: Use when asked to triage an issue in the Breez SDK repo, "/breez-triage-issue <issue>", or whether an agent could take an issue end to end without a person. Reads the issue and the code, and reports ready, needs info or needs a person, a risk level, the evidence and the open questions.
 ---
 
 # Triage an issue
 
 Says whether an agent should take one issue end to end (plan, implement, PR) without a
-person, and if not, what stops it. A reader agent that can only read answers fixed questions
+person, and if not, what stops it. Risk is apart from readiness: a ready issue that touches
+money, recovery, the public API or another risk area is ready at high risk, and a person checks
+its plan and PR. A reader agent that can only read answers fixed questions
 with evidence. A script checks the evidence and decides. Read-only: never edit the repo,
 comment, label or push.
 

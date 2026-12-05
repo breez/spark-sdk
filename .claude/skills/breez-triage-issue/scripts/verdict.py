@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Turn the reader's answers into a verdict: ready, needs-info or needs-person.
+"""Turn the reader's answers into a verdict (ready, needs-info or needs-person) and a risk level.
 
 verdict.py <issue.json> <triage.json> [--repo <root>] [--out <verdict.json>]
 
 Prints the report and writes verdict.json next to triage.json. Every piece of evidence is
 checked: a quote must be in the issue, a path:line must be in the repo. Evidence that does
 not check out counts as missing. Exits 2 when triage.json does not have the expected shape.
+
+Readiness asks whether an agent can do the work. Risk asks how closely a person checks it:
+a risk flag that is true or unknown makes the risk high. It does not block ready on its own,
+but a high-risk change must be small, where a low-risk one may be medium.
 """
 import argparse
 import json
@@ -13,10 +17,14 @@ import os
 import re
 import sys
 
-BLOCKING_FLAGS = ("public_api", "storage", "migration", "money", "recovery", "concurrency", "security", "tooling")
-FLAGS = BLOCKING_FLAGS + ("sdk_error",)
+# tooling blocks: a change to .claude/ or .github/ changes the agents' own guardrails.
+BLOCKING_FLAGS = ("tooling",)
+RISK_FLAGS = ("public_api", "storage", "migration", "money", "recovery", "concurrency", "security")
+FLAGS = BLOCKING_FLAGS + RISK_FLAGS + ("sdk_error",)
 DONE_RUNS = ("unit", "itest-local")
 READY_SIZES = ("small",)
+# A medium change is ready only at low risk: the bigger the diff, the less a reviewer catches.
+LOW_RISK_SIZES = ("small", "medium")
 
 KINDS = ("bug", "feature", "perf", "chore", "docs", "question")
 RUNS = ("unit", "itest-local", "itest-faucet", "manual", "none")
@@ -28,6 +36,8 @@ ROOT_CAUSE = ("known", "unknown", "n/a")
 QUOTE = re.compile(r'^issue:\s*"(.+)"$', re.S)
 LINE = re.compile(r"^([\w./@+-]+):(\d+)(?:-(\d+))?$")
 SAYS = {"ready": "ready for an agent", "needs-info": "needs info from the author", "needs-person": "needs a person"}
+GATES = {"high": "a person approves the plan and reviews the PR before merge",
+         "low": "the review loop's usual gates"}
 MAX_LINES = 25
 
 
@@ -139,7 +149,7 @@ def evidence(t):
 
 
 def decide(issue, t, repo):
-    """The verdict, every failed condition with its reason, and the evidence that did not check out."""
+    """The verdict, every failed condition with its reason, the risk, and the evidence that did not check out."""
     text = issue_text(issue)
     unverified = [e for e in evidence(t) if not verify(e, text, repo)]
     failed, reasons = [], []
@@ -166,8 +176,10 @@ def decide(issue, t, repo):
             fail("flag:" + f, "touches it" if v else "unknown")
     lost = [x["path"] for x in t["lands"] if not placeable(repo, x["path"])]
     unverified += lost
-    if t["size"]["value"] not in READY_SIZES:
-        fail("size", t["size"]["value"])
+    risky = [f for f in RISK_FLAGS if t["flags"][f]["value"] is not False]
+    sizes = READY_SIZES if risky else LOW_RISK_SIZES
+    if t["size"]["value"] not in sizes:
+        fail("size", t["size"]["value"] + (f" at high risk ({', '.join(risky)})" if risky and t["size"]["value"] in LOW_RISK_SIZES else ""))
     elif not t["lands"]:
         fail("size", "no files listed")
     elif lost:
@@ -190,12 +202,16 @@ def decide(issue, t, repo):
         if t["questions"] and len(authors) == len(t["questions"]):
             covered.add("questions")
         result = "needs-info" if set(failed) <= covered else "needs-person"
-    return {"verdict": result, "reasons": reasons, "failed": failed, "unverified": list(dict.fromkeys(unverified))}
+    return {"verdict": result, "reasons": reasons, "failed": failed, "risk": "high" if risky else "low",
+            "risk_flags": risky, "unverified": list(dict.fromkeys(unverified))}
 
 
 def report(issue, t, r):
     """At most MAX_LINES lines, the verdict first."""
-    head = [f"#{issue['number']} {issue['title']}: {SAYS[r['verdict']]}"]
+    risk = f"{r['risk']} risk" + (f" ({', '.join(r['risk_flags'])})" if r["risk_flags"] else "")
+    head = [f"#{issue['number']} {issue['title']}: {SAYS[r['verdict']]}, {risk}"]
+    if r["verdict"] == "ready":
+        head.append(f"Gate: {GATES[r['risk']]}")
     if r["reasons"]:
         head.append("Why: " + "; ".join(r["reasons"]))
     done = t["done"]

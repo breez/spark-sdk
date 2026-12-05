@@ -76,14 +76,52 @@ class Decide(unittest.TestCase):
         self.failing(lambda t: t["done"].update(check=""), "done")
         self.failing(lambda t: t["outside"].append({"kind": "partner_api", "name": "MoonPay", "evidence": []}),
                      "outside")
-        self.failing(lambda t: t["size"].update(value="medium"), "size")
+        self.failing(lambda t: t["size"].update(value="large"), "size")
         self.failing(lambda t: t["root_cause"].update(value="unknown", evidence=[]), "root_cause")
         for name in verdict.BLOCKING_FLAGS:
             self.failing(lambda t, n=name: t["flags"][n].update(value=True, evidence=["src/parse.rs:1"]),
                          "flag:" + name)
 
-    def test_unknown_flag_fails(self):
-        self.failing(lambda t: t["flags"]["money"].update(value=None), "flag:money")
+    def test_unknown_blocking_flag_fails(self):
+        self.failing(lambda t: t["flags"]["tooling"].update(value=None), "flag:tooling")
+
+    def test_clean_is_low_risk(self):
+        r = run(CLEAN)
+        self.assertEqual((r["risk"], r["risk_flags"]), ("low", []))
+
+    def test_risk_flag_raises_risk_and_stays_ready(self):
+        for name in verdict.RISK_FLAGS:
+            t = copy.deepcopy(CLEAN)
+            t["flags"][name] = {"value": True, "evidence": ["src/parse.rs:1"]}
+            r = run(t)
+            self.assertEqual((r["verdict"], r["risk"], r["risk_flags"]), ("ready", "high", [name]), name)
+
+    def test_unknown_risk_flag_is_high_risk(self):
+        t = copy.deepcopy(CLEAN)
+        t["flags"]["money"]["value"] = None
+        r = run(t)
+        self.assertEqual((r["verdict"], r["risk"]), ("ready", "high"))
+
+    def test_medium_is_ready_only_at_low_risk(self):
+        t = copy.deepcopy(CLEAN)
+        t["size"]["value"] = "medium"
+        self.assertEqual(run(t)["verdict"], "ready")
+        t["flags"]["money"] = {"value": True, "evidence": ["src/parse.rs:1"]}
+        r = run(t)
+        self.assertEqual(r["verdict"], "needs-person")
+        self.assertIn("size: medium at high risk (money)", r["reasons"])
+
+    def test_large_is_never_ready(self):
+        t = copy.deepcopy(CLEAN)
+        t["size"]["value"] = "large"
+        self.assertIn("size", run(t)["failed"])
+
+    def test_risk_is_set_when_not_ready(self):
+        t = copy.deepcopy(CLEAN)
+        t["flags"]["money"] = {"value": True, "evidence": ["src/parse.rs:1"]}
+        t["size"]["value"] = "medium"
+        r = run(t)
+        self.assertEqual((r["verdict"], r["risk"]), ("needs-person", "high"))
 
     def test_sdk_error_alone_does_not_block(self):
         t = copy.deepcopy(CLEAN)
@@ -238,6 +276,15 @@ class Report(unittest.TestCase):
         self.assertIn("needs a person", text.splitlines()[0])
         self.assertIn("Reject or round?", text)
         self.assertNotIn("\u2014", text)
+
+    def test_ready_report_names_risk_and_gate(self):
+        t = copy.deepcopy(CLEAN)
+        t["flags"]["money"] = {"value": True, "evidence": ["src/parse.rs:1"]}
+        with Repo() as repo:
+            r = verdict.decide(ISSUE, t, repo)
+        lines = verdict.report(ISSUE, t, r).splitlines()
+        self.assertIn("ready for an agent, high risk (money)", lines[0])
+        self.assertEqual(lines[1], "Gate: " + verdict.GATES["high"])
 
     def test_report_stays_short_with_many_items(self):
         t = copy.deepcopy(CLEAN)
