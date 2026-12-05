@@ -1,8 +1,9 @@
 name: Claude Code Review
 
 on:
-  # Manual for now: a review starts only from a "@claude review" comment or a manual
-  # run. Uncomment to review every non-draft PR when it is opened or marked ready.
+  # Manual for now: a review starts only from a "@claude review" comment, a manual run or
+  # a workflow that calls this one. Uncomment to review every non-draft PR when it is
+  # opened or marked ready.
   # pull_request:
   #   types: [opened, ready_for_review, reopened]
   issue_comment:
@@ -21,6 +22,33 @@ on:
         type: choice
         options: [quick, full]
         default: quick
+  workflow_call:
+    inputs:
+      pr:
+        type: string
+        required: true
+      mode:
+        type: string
+        default: quick
+      follow_up:
+        type: boolean
+        default: false
+      # Each call in one run needs its own artifact names.
+      tag:
+        type: string
+        default: ''
+      # Callers leave it at true: no other trigger has it, so inputs.loop marks a called run.
+      loop:
+        type: boolean
+        default: true
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+    outputs:
+      outcome:
+        value: ${{ jobs.publish.outputs.outcome }}
+      cost:
+        value: ${{ jobs.claude-review.outputs.cost }}
 
 jobs:
   acknowledge:
@@ -42,23 +70,26 @@ jobs:
   claude-review:
     # Claude runs here with a token that can only read: it reads text that anyone can
     # write. The publish job posts what it wrote.
-    # Non-draft PRs from branches in this repo, or a "@claude review" comment on any
-    # PR, forks included, from someone with write access ("@claude review full" runs
-    # every pass). Automatic runs skip forks: GitHub gives them no secrets.
+    # Non-draft PRs from branches in this repo, a "@claude review" comment on any PR,
+    # forks included, from someone with write access ("@claude review full" runs every
+    # pass), a manual run, or a call from another workflow. Automatic runs skip forks:
+    # GitHub gives them no secrets.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.draft == false &&
-       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'issue_comment' &&
-       github.event.issue.pull_request &&
-       startsWith(github.event.comment.body, '@claude review') &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+      inputs.loop ||
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.draft == false &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, '@claude review') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     concurrency:
       group: claude-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
-      cancel-in-progress: true
+      # A called review waits for a typed one instead of cancelling it.
+      cancel-in-progress: ${{ !inputs.loop }}
     permissions:
       contents: read
       pull-requests: read
@@ -73,6 +104,7 @@ jobs:
       head: ${{ steps.base.outputs.head }}
       main: ${{ steps.base.outputs.main }}
       version: ${{ steps.base.outputs.version }}
+      cost: ${{ steps.usage.outputs.cost }}
 
     steps:
       - name: Resolve the PR
@@ -86,12 +118,17 @@ jobs:
         env:
           BODY: ${{ github.event.comment.body }}
           INPUT_MODE: ${{ inputs.mode }}
+          FOLLOW_UP: ${{ inputs.follow_up }}
         run: |
-          mode=quick
-          case "$BODY" in "@claude review full"*) mode=full ;; esac
-          [ "$INPUT_MODE" = full ] && mode=full
-          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' \
-            | grep -qx deep-review && mode=full
+          asked=quick
+          case "$BODY" in "@claude review full"*) asked=full ;; esac
+          [ "$INPUT_MODE" = full ] && asked=full
+          mode=$asked
+          if [ "$FOLLOW_UP" != true ]; then
+            gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' \
+              | grep -qx deep-review && mode=full
+          fi
+          echo "asked=$asked" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the PR head
@@ -103,9 +140,15 @@ jobs:
           persist-credentials: false
 
       - name: Find the last review
-        # A quick re-review on a comment covers only the commits since the last review.
+        # A quick re-review on a comment or a call covers only the commits since the last
+        # review. A called review the label made full runs it too, only to skip a head
+        # already reviewed.
         id: since
-        if: github.event_name == 'issue_comment' && steps.scope.outputs.mode == 'quick'
+        if: >-
+          (github.event_name == 'issue_comment' && steps.scope.outputs.mode == 'quick') ||
+          (inputs.loop && steps.scope.outputs.asked == 'quick')
+        env:
+          MODE: ${{ steps.scope.outputs.mode }}
         run: |
           last=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
             --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
@@ -115,7 +158,9 @@ jobs:
             echo "same=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "sha=$last" >> "$GITHUB_OUTPUT"
+          if [ "$MODE" = quick ]; then
+            echo "sha=$last" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Load the review rules from main
         if: steps.since.outputs.same != 'true'
@@ -204,7 +249,7 @@ jobs:
         if: always() && steps.log.outputs.clean == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: claude-review-transcript
+          name: claude-review-transcript${{ inputs.tag }}
           path: ${{ runner.temp }}/claude-execution-output.json
           retention-days: 7
           if-no-files-found: ignore
@@ -235,21 +280,13 @@ jobs:
 
       - name: Keep the numbers of the run
         # Only those: the log itself holds everything that was read.
+        id: usage
         if: always() && steps.since.outputs.same != 'true'
         env:
           LOG: ${{ steps.review.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
         run: |
           mkdir -p "$RUNNER_TEMP/report"
-          python3 -I - "$LOG" "$RUNNER_TEMP/report/usage.json" <<'EOF' || true
-          import json, sys
-          text = open(sys.argv[1]).read().strip()
-          try:
-              rows = json.loads(text)
-          except ValueError:
-              rows = [json.loads(l) for l in text.splitlines() if l.strip()]
-          last = [r for r in (rows if isinstance(rows, list) else [rows]) if r.get("type") == "result"][-1]
-          json.dump({k: last.get(k) for k in ("type", "modelUsage", "usage", "total_cost_usd", "duration_ms")}, open(sys.argv[2], "w"))
-          EOF
+          python3 -I "$RUNNER_TEMP/rules/review_threads.py" usage --log "$LOG" --out "$RUNNER_TEMP/report/usage.json" >> "$GITHUB_OUTPUT" || true
           if grep -sqE 'sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}' "$RUNNER_TEMP/report/usage.json"; then
             rm "$RUNNER_TEMP/report/usage.json"
           fi
@@ -258,7 +295,7 @@ jobs:
         if: always() && steps.pack.outputs.packed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: claude-review
+          name: claude-review${{ inputs.tag }}
           path: |
             ${{ runner.temp }}/report/review.md
             ${{ runner.temp }}/report/findings.json
@@ -284,9 +321,11 @@ jobs:
       HEAD: ${{ needs.claude-review.outputs.head }}
       MAIN: ${{ needs.claude-review.outputs.main }}
       VERSION: ${{ needs.claude-review.outputs.version }}
+    outputs:
+      outcome: ${{ steps.outcome.outputs.outcome }}
     steps:
       - name: Report that there is nothing new
-        if: needs.claude-review.outputs.same == 'true'
+        if: needs.claude-review.outputs.same == 'true' && !inputs.loop
         run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "No new commits since the last breez-review."
 
       - name: Checkout the PR head
@@ -301,11 +340,14 @@ jobs:
         if: needs.claude-review.outputs.packed == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: claude-review
+          name: claude-review${{ inputs.tag }}
           path: ${{ runner.temp }}/report
 
       - name: Publish the review
+        id: publish
         if: needs.claude-review.outputs.packed == 'true'
+        env:
+          POST: ${{ github.event_name != 'workflow_dispatch' || inputs.post || inputs.loop }}
         run: |
           case "$BASE$HEAD$MAIN$VERSION" in *[!0-9a-f]*) echo "not commits: $BASE $HEAD $MAIN $VERSION"; exit 1 ;; esac
           git fetch --no-tags origin main
@@ -323,7 +365,7 @@ jobs:
           cat review.md >> "$GITHUB_STEP_SUMMARY"
           ARGS="--base $BASE --pr $PR --repo $GITHUB_REPOSITORY --head $HEAD --existing $RUNNER_TEMP/rules/existing.json"
           ARGS="$ARGS --version=$VERSION --usage $RUNNER_TEMP/report/usage.json"
-          if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.post }}" = "true" ]; then
+          if [ "$POST" = "true" ]; then
             python3 -I "$RUNNER_TEMP/rules/post_review.py" $ARGS
           else
             python3 -I "$RUNNER_TEMP/rules/post_review.py" $ARGS --dry-run > review-payload.json
@@ -332,8 +374,21 @@ jobs:
 
       - name: Tell the commenter it failed
         if: >-
-          always() && github.event_name == 'issue_comment' &&
+          always() && !inputs.loop && github.event_name == 'issue_comment' &&
           (failure() || (needs.claude-review.result == 'failure' && needs.claude-review.outputs.packed != 'true'))
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
             --body "breez-review failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Report the outcome
+        id: outcome
+        if: always()
+        env:
+          SAME: ${{ needs.claude-review.outputs.same }}
+          PUBLISHED: ${{ steps.publish.outcome }}
+        run: |
+          if [ "$SAME" = "true" ]; then outcome=same
+          elif [ "$PUBLISHED" = "success" ]; then outcome=reviewed
+          else outcome=failed
+          fi
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
