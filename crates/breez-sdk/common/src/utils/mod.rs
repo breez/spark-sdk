@@ -70,3 +70,9 @@ mod tests {
         assert_eq!(basis_points(u64::MAX, 1), None);
     }
 }
+
+/// Whether a deadline has passed, both in seconds since the Unix epoch.
+#[must_use]
+pub fn is_expired(expires_at: u32, now: u32) -> bool {
+    now < expires_at
+}
