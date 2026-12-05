@@ -46,6 +46,18 @@ jobs:
       - name: Run Format Check
         run: make fmt-check
 
+  scripts-test:
+    name: Workflow scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PyYAML if the runner has none
+        run: python3 -c "import yaml" || (sudo apt-get update -q && sudo apt-get install -y -q python3-yaml)
+
+      - name: Run the script tests
+        run: python3 -m unittest discover -s .github/scripts/tests -v
+
   passkey-core-sync:
     name: Passkey core sync
     runs-on: ubuntu-latest
