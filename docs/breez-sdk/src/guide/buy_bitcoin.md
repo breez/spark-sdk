@@ -43,6 +43,12 @@ Buying Bitcoin through CashApp is available to approved partners only. To reques
 </div>
 
 <div class="warning">
+<h4>CashApp link paused</h4>
+
+From Sunday, December 6, 2026, CashApp is temporarily pausing its `cash.app/launch/lightning` link. Until it is back, don't open the returned {{#name url}} or render it as a QR code. Show the Lightning invoice instead, as a QR code to scan in CashApp or as text to paste there, or hide the option. The invoice is the {{#name deposit_address}} of the response's {{#name cross_chain_info}}.
+</div>
+
+<div class="warning">
 <h4>Developer note</h4>
 The amount is <strong>required</strong>. With an amountless invoice, Cash App only lets the payer fund from their existing Cash App BTC balance. When the invoice carries an amount, Cash App opens up funding via fiat balance and debit card.
 

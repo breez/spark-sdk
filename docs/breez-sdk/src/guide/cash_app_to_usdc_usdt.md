@@ -7,6 +7,12 @@
 Cash App to USDC/USDT is available to approved partners only. To request approval, email <a href="mailto:contact@breez.technology">contact@breez.technology</a> with your API key's email address and a description of your product.
 </div>
 
+<div class="warning">
+<h4>Cash App link paused</h4>
+
+From Sunday, December 6, 2026, Cash App is temporarily pausing its `cash.app/launch/lightning` link. Until it is back, don't open the {{#name payment_request}} or render it as a QR code. Show the Lightning invoice instead, as a QR code to scan in Cash App or as text to paste there, or hide the option. The invoice is the response's {{#name info.deposit_address}}.
+</div>
+
 ## How it works
 
 1. Get a [bridging client](./bridging.md#getting-a-bridging-client): build one from your API key with {{#name new_bridging_client}}, or call {{#name get_bridging_client}} on a connected SDK.
