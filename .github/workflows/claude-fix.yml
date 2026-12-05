@@ -3,48 +3,91 @@ name: Claude Fix
 # "@claude fix" fixes the review comments the PR author gave a thumbs-up.
 # "@claude fix all" also fixes every breez-review comment without a thumbs-down.
 # "@claude verify" checks the fixes and resolves the breez-review threads that hold.
-# Nothing here runs on pushes: only these comments start it.
+# Nothing here runs on pushes: only these comments, or a workflow that calls this one, start it.
 on:
   issue_comment:
     types: [created]
+  workflow_call:
+    inputs:
+      pr:
+        type: string
+        required: true
+      mode:
+        type: string
+        required: true
+      by:
+        type: string
+        required: true
+      # Each call in one run needs its own artifact names.
+      tag:
+        type: string
+        default: ''
+      # Callers leave it at true: no other trigger has it, so inputs.loop marks a called run.
+      loop:
+        type: boolean
+        default: true
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      FIX_APP_PRIVATE_KEY:
+        required: false
+    outputs:
+      outcome:
+        value: ${{ jobs.publish.outputs.outcome }}
+      pushed:
+        value: ${{ jobs.publish.outputs.pushed }}
+      cost:
+        value: ${{ jobs.agent.outputs.cost }}
 
 jobs:
   agent:
     # Claude runs here with read-only permissions: the fixer builds the PR's code, so
     # this job holds no token that can push or post. The publish job does that.
     if: >-
-      github.event.issue.pull_request &&
-      (startsWith(github.event.comment.body, '@claude fix') ||
-       startsWith(github.event.comment.body, '@claude verify')) &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      inputs.loop ||
+      (github.event.issue.pull_request &&
+       (startsWith(github.event.comment.body, '@claude fix') ||
+        startsWith(github.event.comment.body, '@claude verify')) &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     concurrency:
-      group: claude-fix-${{ github.event.issue.number }}
+      group: claude-fix-${{ inputs.pr || github.event.issue.number }}
       cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
       issues: read
     env:
-      PR: ${{ github.event.issue.number }}
+      PR: ${{ inputs.pr || github.event.issue.number }}
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
       branch: ${{ steps.pr.outputs.branch }}
       head: ${{ steps.pr.outputs.head }}
       run: ${{ steps.collect.outputs.run }}
       note: ${{ steps.collect.outputs.note }}
+      cost: ${{ steps.usage.outputs.cost }}
     steps:
       - name: Pick the mode
         id: mode
         env:
           BODY: ${{ github.event.comment.body }}
+          LOOP: ${{ inputs.loop }}
+          INPUT_MODE: ${{ inputs.mode }}
         run: |
-          case "$BODY" in
-            "@claude fix all"*) echo "mode=fix" >> "$GITHUB_OUTPUT"; echo "all=--all" >> "$GITHUB_OUTPUT" ;;
-            "@claude fix"*) echo "mode=fix" >> "$GITHUB_OUTPUT" ;;
-            *) echo "mode=verify" >> "$GITHUB_OUTPUT" ;;
-          esac
+          if [ "$LOOP" = "true" ]; then
+            case "$INPUT_MODE" in
+              fix) echo "mode=fix" >> "$GITHUB_OUTPUT"; echo "all=--all" >> "$GITHUB_OUTPUT" ;;
+              verify) echo "mode=verify" >> "$GITHUB_OUTPUT" ;;
+              *) echo "Unknown mode: $INPUT_MODE"; exit 1 ;;
+            esac
+          else
+            case "$BODY" in
+              "@claude fix all"*) echo "mode=fix" >> "$GITHUB_OUTPUT"; echo "all=--all" >> "$GITHUB_OUTPUT" ;;
+              "@claude fix"*) echo "mode=fix" >> "$GITHUB_OUTPUT" ;;
+              *) echo "mode=verify" >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
 
       - name: Resolve the PR
         id: pr
@@ -82,9 +125,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ steps.mode.outputs.mode }}
+          ALL: ${{ steps.mode.outputs.all }}
+          BY: ${{ inputs.by || github.event.comment.user.login }}
         run: |
           python3 -I "$RUNNER_TEMP/rules/review_threads.py" collect --repo "$GITHUB_REPOSITORY" --pr "$PR" \
-            --mode "$MODE" ${{ steps.mode.outputs.all }} --by "${{ github.event.comment.user.login }}" \
+            --mode "$MODE" ${ALL:+"$ALL"} --by "$BY" \
             --head "${{ steps.pr.outputs.head }}" \
             --version "$(git rev-parse --short=9 "origin/main:.claude/skills/breez-$MODE/SKILL.md")" --out "$MODE-targets.json"
           python3 -I - "$MODE-targets.json" >> "$GITHUB_OUTPUT" <<'EOF'
@@ -147,11 +192,24 @@ jobs:
             git bundle create "$RUNNER_TEMP/out/fix.bundle" "${{ steps.pr.outputs.head }}..HEAD"
           fi
 
+      - name: Keep the numbers of the run
+        # Only those: the log itself holds everything that was read.
+        id: usage
+        if: always() && steps.collect.outputs.run == 'true'
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 -I "$RUNNER_TEMP/rules/review_threads.py" usage --log "$LOG" --out "$RUNNER_TEMP/out/usage.json" >> "$GITHUB_OUTPUT" || true
+          if grep -sqE 'sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}' "$RUNNER_TEMP/out/usage.json"; then
+            rm "$RUNNER_TEMP/out/usage.json"
+          fi
+
       - name: Keep the results
         if: always() && steps.collect.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: claude-fix
+          name: claude-fix${{ inputs.tag }}
           path: ${{ runner.temp }}/out/
           retention-days: 7
           if-no-files-found: ignore
@@ -185,7 +243,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: claude-fix
+          name: claude-fix${{ inputs.tag }}
           path: ${{ runner.temp }}/in
 
       - name: Check the fixes
@@ -201,7 +259,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: claude-fix-check-${{ matrix.job }}
+          name: claude-fix-check-${{ matrix.job }}${{ inputs.tag }}
           path: ${{ runner.temp }}/${{ matrix.job }}.json
           retention-days: 7
           if-no-files-found: ignore
@@ -216,20 +274,26 @@ jobs:
       pull-requests: write
       issues: write
     env:
-      PR: ${{ github.event.issue.number }}
+      PR: ${{ inputs.pr || github.event.issue.number }}
       GH_TOKEN: ${{ github.token }}
       MODE: ${{ needs.agent.outputs.mode }}
+      LOOP: ${{ inputs.loop }}
+    outputs:
+      outcome: ${{ steps.outcome.outputs.outcome }}
+      pushed: ${{ steps.push.outputs.pushed == 'yes' }}
     steps:
       - name: Report a failed run
         # A check job that broke is not a passed check, so nothing is pushed.
         if: needs.agent.result != 'success' || (needs.check.result != 'success' && needs.check.result != 'skipped')
         run: |
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
-            --body "Claude Fix failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$LOOP" != "true" ]; then
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
+              --body "Claude Fix failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
           exit 1
 
       - name: Report that there was nothing to do
-        if: needs.agent.outputs.run != 'true'
+        if: needs.agent.outputs.run != 'true' && !inputs.loop
         env:
           NOTE: ${{ needs.agent.outputs.note }}
         run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$NOTE"
@@ -256,7 +320,7 @@ jobs:
         if: needs.agent.outputs.run == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: claude-fix
+          name: claude-fix${{ inputs.tag }}
           path: ${{ runner.temp }}/out
 
       - name: Get the check outcomes
@@ -264,7 +328,7 @@ jobs:
         continue-on-error: true # There is none when the fixer made no commits.
         uses: actions/download-artifact@v4
         with:
-          pattern: claude-fix-check-*
+          pattern: claude-fix-check-*${{ inputs.tag }}
           merge-multiple: true
           path: ${{ runner.temp }}/check
 
@@ -278,8 +342,11 @@ jobs:
           if [ ! -f "$B" ]; then echo "pushed=none" >> "$GITHUB_OUTPUT"; exit 0; fi
           HEAD_SHA="${{ needs.agent.outputs.head }}"
           if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
-            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
-              --body "The branch moved while Claude Fix ran, so its commits were not pushed. Comment \`@claude fix\` again."
+            echo "moved=true" >> "$GITHUB_OUTPUT"
+            if [ "$LOOP" != "true" ]; then
+              gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
+                --body "The branch moved while Claude Fix ran, so its commits were not pushed. Comment \`@claude fix\` again."
+            fi
             exit 1
           fi
           git fetch -q "$B" HEAD
@@ -308,9 +375,32 @@ jobs:
           git show origin/main:.github/scripts/review_threads.py > "$RUNNER_TEMP/review_threads.py" 2>/dev/null \
             || { git fetch -q --no-tags origin main && git show origin/main:.github/scripts/review_threads.py > "$RUNNER_TEMP/review_threads.py"; }
           NOTE=""
-          if [ "$NO_CI" = "true" ]; then
+          if [ "$NO_CI" = "true" ] && [ "$LOOP" != "true" ]; then
             NOTE="CI does not start on commits pushed by this workflow's own token. Push any commit to run CI on the fixes, or set up the FIX_APP_ID app."
           fi
           python3 -I "$RUNNER_TEMP/review_threads.py" publish --targets "$RUNNER_TEMP/out/$MODE-targets.json" \
             --results "$RUNNER_TEMP/out/$MODE-results.json" --note "$NOTE" \
             --check "$RUNNER_TEMP/check/check.json"
+
+      - name: Report the outcome
+        id: outcome
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          RUN: ${{ needs.agent.outputs.run }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          MOVED: ${{ steps.push.outputs.moved }}
+        run: |
+          if [ "$MOVED" = "true" ]; then outcome=moved
+          elif [ "$STATUS" != "success" ]; then outcome=failed
+          elif [ "$RUN" != "true" ]; then outcome=nothing
+          elif [ "$MODE" = "verify" ]; then outcome="done"
+          else
+            case "$PUSHED" in
+              yes) outcome=pushed ;;
+              no) outcome=held ;;
+              none) outcome=skipped ;;
+              *) outcome=failed ;;
+            esac
+          fi
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"

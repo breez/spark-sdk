@@ -112,3 +112,88 @@ class ReviewAsAStage(unittest.TestCase):
                          "${{ github.event_name != 'workflow_dispatch' || inputs.post || inputs.loop }}")
         self.assertIn('if [ "$POST" = "true" ]; then', s["run"])
         self.assertNotIn("${{", s["run"])
+
+
+FIX = "claude-fix.yml"
+
+
+class FixPickTheMode(unittest.TestCase):
+    def pick(self, **env):
+        base = {"BODY": "", "LOOP": "", "INPUT_MODE": ""}
+        return run_step(script(FIX, "agent", "Pick the mode"), {**base, **env})
+
+    def test_typed(self):
+        self.assertEqual(self.pick(BODY="@claude fix"), (0, {"mode": "fix"}))
+        self.assertEqual(self.pick(BODY="@claude fix all"), (0, {"mode": "fix", "all": "--all"}))
+        self.assertEqual(self.pick(BODY="@claude verify"), (0, {"mode": "verify"}))
+
+    def test_called_with_no_comment_in_the_event(self):
+        self.assertEqual(self.pick(LOOP="true", INPUT_MODE="fix"), (0, {"mode": "fix", "all": "--all"}))
+        self.assertEqual(self.pick(LOOP="true", INPUT_MODE="verify"), (0, {"mode": "verify"}))
+
+    def test_called_the_comment_does_not_decide(self):
+        self.assertEqual(self.pick(LOOP="true", INPUT_MODE="verify", BODY="@claude loop full"),
+                         (0, {"mode": "verify"}))
+
+    def test_called_with_an_unknown_mode(self):
+        self.assertNotEqual(self.pick(LOOP="true", INPUT_MODE="")[0], 0)
+
+
+class FixOutcome(unittest.TestCase):
+    def test_outcomes(self):
+        run = script(FIX, "publish", "Report the outcome")
+        ok = {"STATUS": "success", "RUN": "true", "MODE": "fix", "PUSHED": "", "MOVED": ""}
+        cases = [
+            ({"PUSHED": "yes"}, "pushed"),
+            ({"PUSHED": "no"}, "held"),
+            ({"PUSHED": "none"}, "skipped"),
+            ({"RUN": "false"}, "nothing"),
+            ({"RUN": ""}, "nothing"),
+            ({"MODE": "verify"}, "done"),
+            ({"MODE": "verify", "RUN": "false"}, "nothing"),
+            ({"STATUS": "failure", "MOVED": "true"}, "moved"),
+            ({"STATUS": "failure"}, "failed"),
+            ({"STATUS": "failure", "PUSHED": "yes"}, "failed"),
+            ({"STATUS": "cancelled", "MODE": "verify"}, "failed"),
+            ({"PUSHED": ""}, "failed"),
+        ]
+        for change, want in cases:
+            self.assertEqual(run_step(run, {**ok, **change}), (0, {"outcome": want}), change)
+
+
+class FixAsAStage(unittest.TestCase):
+    def setUp(self):
+        import yaml
+        with open(os.path.join(ROOT, ".github/workflows", FIX)) as f:
+            self.text = f.read()
+        self.wf = yaml.safe_load(self.text)
+        self.on = self.wf.get("on") or self.wf[True]
+
+    def test_call_contract(self):
+        call = self.on["workflow_call"]
+        self.assertEqual(set(call["inputs"]), {"pr", "mode", "by", "tag", "loop"})
+        self.assertIs(call["inputs"]["loop"]["default"], True)
+        self.assertEqual(set(call["outputs"]), {"outcome", "pushed", "cost"})
+        self.assertEqual(call["secrets"]["FIX_APP_PRIVATE_KEY"].get("required", False), False)
+        self.assertIs(call["secrets"]["CLAUDE_CODE_OAUTH_TOKEN"]["required"], True)
+
+    def test_typed_trigger_is_unchanged(self):
+        self.assertEqual(self.on["issue_comment"], {"types": ["created"]})
+
+    def test_the_pr_number_never_comes_from_the_event_alone(self):
+        self.assertEqual(self.text.count("github.event.issue.number"),
+                         self.text.count("inputs.pr || github.event.issue.number"))
+        self.assertNotIn('"${{ github.event.comment.user.login }}"', self.text)
+
+    def test_artifacts_carry_the_tag(self):
+        self.assertEqual(self.text.count("name: claude-fix${{ inputs.tag }}"), 3)
+        self.assertEqual(self.text.count("name: claude-fix-check-${{ matrix.job }}${{ inputs.tag }}"), 1)
+        self.assertEqual(self.text.count("pattern: claude-fix-check-*${{ inputs.tag }}"), 1)
+
+    def test_tokens_are_unchanged(self):
+        jobs = self.wf["jobs"]
+        self.assertEqual(jobs["agent"]["permissions"],
+                         {"contents": "read", "pull-requests": "read", "issues": "read"})
+        self.assertEqual(jobs["check"]["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["publish"]["permissions"],
+                         {"contents": "write", "pull-requests": "write", "issues": "write"})
