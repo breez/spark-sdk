@@ -133,12 +133,15 @@ a question the code could answer.
    shows it. Plus where it runs: `unit`, `itest-local` (Docker regtest), `itest-faucet`,
    `manual` (no test in the repo can show it: a device, mainnet, a partner sandbox) or `none`
    (no check can be written, which is itself the finding).
-3. **Open questions:** questions whose answer changes what gets built. Each says who can
-   answer it: `author` (a fact only the reporter has, like a version or a log) or `team` (a
-   decision: API shape, product behavior, which provider, a trade-off). Each also names the
-   conditions of the verdict rule it blocks, so a missing log that leaves the root cause
-   unknown is one author question, not two failures. An optional extra (the issue says
-   `consider` or `maybe`) is left out of scope and is not a question.
+3. **Open questions:** questions whose answer changes what gets built. Each says who
+   settles it: `author` (a fact only the reporter has, like a version or a log), `team` (a
+   decision no recommendation can settle: someone said they are working on the issue, a team
+   member said the team will decide it, or the answer turns on something neither the issue
+   nor the repo shows) or `plan` (every other decision, with the answer the reader
+   recommends). Each also names the conditions of the verdict rule it blocks, so a missing
+   log that leaves the root cause unknown is one author question, not two failures. An
+   optional extra (the issue says `consider` or `maybe`) is left out of scope and is not a
+   question.
 4. **Where it lands:** the files or modules that likely change, each with why. Plus flags,
    each with evidence:
    - `public_api`: the SDK interface, so the bindings, wasm, flutter, snippets and docs
@@ -150,8 +153,8 @@ a question the code could answer.
    - `concurrency`: races, locks, background tasks
    - `security`: keys, secrets, untrusted input
    - `tooling`: `.github/`, `.claude/`, build files
-5. **Outside dependencies:** `spark_operator`, `partner_api` (named), `credentials`,
-   `other_repo` or `product_decision`, each with evidence.
+5. **Outside dependencies:** `spark_operator`, `partner_api` (named), `credentials` or
+   `other_repo`, each with evidence. A decision is a question, not a dependency.
 6. **Size:** `small` (under 300 lines), `medium` or `large` (over 3,000), counted as
    breez-review counts, plus an estimate of files changed and one line on why.
 7. **Root cause** (bugs only): `known` with a `file:line`, or `unknown`.
@@ -160,7 +163,7 @@ a question the code could answer.
 
 `ready` only when all of these hold:
 
-- no open questions
+- no question that waits for the author or the team
 - a done check that runs as `unit` or `itest-local`. A docs change needs only the check: it
   has no test, and a person reads the page.
 - no outside dependencies
@@ -172,6 +175,21 @@ a question the code could answer.
 `needs-info` when every failed condition is blocked by an open question the author can
 answer. `needs-person` otherwise. The reasons list every failed condition. An unknown fails
 its condition.
+
+A `plan` question does not wait. The reader recommends an answer, the report lists it under
+"Plan decides", the plan carries it and a person approves the plan, at any risk. An agent's
+recommendation is usually accepted, so asking first would hold back issues that the plan's
+approval settles anyway. A `plan` question still waits for the team when its answer could
+bring in an outside dependency, or when none of its evidence checks out.
+
+Tried on 2026-12-05 on 16 closed issues and on the 20 open ones that no pull request had
+taken. With every decision counted as a blocker, 4 closed and 2 open issues came out
+`ready`. With choices of shape left to the plan (a name, a type, where a setting goes), 5
+and 5. With every decision the reader can recommend an answer to left to the plan, 7 and 8.
+That last pair is worked out from the saved readings by relabeling their questions, not
+from new readings. What still stops the other 12 open issues, some for more than one
+reason: the team said it is doing or deciding the work (3), a partner, an operator or a
+credential outside the repo (8), no check an agent can run (4), tooling (2).
 
 `skip` comes before the rule and needs no reader. An issue is taken when an open pull
 request of this repo names it with `Fixes`, `Closes`, `Resolves`, `Refs` or `Part of`. An
@@ -272,8 +290,14 @@ plan-implement brief requires.
 ## Calls made by Claude, to check
 
 - The reader is a project agent limited to Read, Grep and Glob.
-- Risk flags set a risk level and do not block `ready`. An API shape
-  that is the team's decision shows up as a `team` question, which does block.
+- Risk flags set a risk level and do not block `ready`.
+- Roei asked on 2026-12-05 that a decision the agent can recommend an answer to should not
+  block. Where the line sits is Claude's call: a question still waits for the team when
+  someone said they are working on the issue, when a team member said the team will decide
+  it, or when the answer turns on something neither the issue nor the repo shows.
+- A `plan` question that could bring in an outside dependency, or whose evidence does not
+  check out, waits for the team.
+- A decision is a question, never an outside dependency.
 - `ready` needs size `small` or `medium`, at any risk. `large` is never `ready`.
 - `tooling` blocks `ready`, and so does an author from outside the team. An outside author
   alone is reported as "needs a member to confirm it".
@@ -286,7 +310,8 @@ plan-implement brief requires.
 - "Needed a team decision" means still open when the reader looks.
 - About 30 cases, the 5 review-holdout issues left out. Cases keep what replay needs, but
   replay does not limit the pick.
-- The reader runs on the session's model.
+- The reader runs on the session's model. On 2026-12-05 one reading took about 250,000
+  tokens on Fable (49 readings), so a cheaper model for the reader is worth a trial.
 - A `blocks` name outside the known list is ignored, not a shape error.
 - A copy is scored by whether one of the reader's questions asks about the removed decision,
   judged by a model that sees only the decision and the questions, whatever the verdict.

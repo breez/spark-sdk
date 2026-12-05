@@ -79,16 +79,30 @@ For each gap, decide:
 
 Never ask what the code answers, what the issue already says, or for nice-to-haves.
 
+A comment in which someone says they are working on the issue, or will take it, is a `team`
+question: is the issue still free?
+
 Each question has:
 
-- `who`: `author` for a fact only the reporter has (version, steps, logs, environment, what
-  they saw). `team` for a decision: an API shape, product behavior, a provider, a trade-off,
-  a priority between goals.
+- `who`: who settles it.
+  - `author`: a fact only the reporter has (version, steps, logs, environment, what they saw).
+  - `team`: a decision no recommendation of yours can settle. Someone said they are working
+    on the issue. A team member said the team will decide or discuss it. Or the answer turns
+    on something neither the issue nor the repo shows: an agreement with a provider or
+    partner, pricing, legal, the roadmap, a promise to a customer.
+  - `plan`: every other decision. What the issue covers, what the product does in a case the
+    issue leaves open, a name, a type, where a new field, method, setting or error variant
+    goes, how the code is arranged inside. You recommend an answer, the plan carries it and a
+    person approves the plan, so the question does not hold the issue back.
+- `default`: for a `plan` question, the answer you recommend and what it rests on (a pattern
+  in the code, the words of the issue), in one sentence. Answer every other section as if it
+  were picked.
 - `blocks`: the conditions its answer would settle, using only these names: `done`,
   `outside`, `size`, `root_cause`, `flag:<name>` (a flag below). Example: a missing log that
   leaves the root cause unknown blocks `["root_cause"]`. Leave it empty when the answer only
   settles the question itself.
-- `evidence`: what in the issue or code shows the gap. May be empty.
+- `evidence`: what in the issue or code shows the gap. May be empty, except on a `plan`
+  question: cite what the recommendation rests on.
 
 ### 4. lands and flags
 
@@ -119,10 +133,9 @@ Each dependency outside this repo that the work needs, with `kind`, `name` and e
   provider the issue names)
 - `credentials`: keys, accounts or faucet access an agent would not have
 - `other_repo`: a change in another repository
-- `product_decision`: a product choice the issue asks for and no code answers. Also add it as
-  a `team` question.
 
-Empty when the work stays in this repo.
+Empty when the work stays in this repo. A decision someone has to make is a question (3), not
+a dependency.
 
 ### 6. size
 
@@ -142,12 +155,15 @@ how. A suspicion is `unknown`. Evidence: the `path:line`. For anything else: `n/
 
 ## The JSON object
 
-Return exactly this shape, with every key present:
+Return exactly this shape, with every key present (`default` only on a `plan` question):
 
 {
   "kind": {"value": "bug", "evidence": ["issue: \"...\""]},
   "done": {"check": "Given ..., when ..., then ...", "test_file": "crates/...", "runs": "unit", "evidence": []},
-  "questions": [{"question": "...", "who": "team", "blocks": ["done"], "evidence": []}],
+  "questions": [
+    {"question": "...", "who": "team", "blocks": ["done"], "evidence": []},
+    {"question": "...", "who": "plan", "default": "...", "blocks": [], "evidence": ["crates/...:45"]}
+  ],
   "assumptions": ["..."],
   "lands": [{"path": "crates/...", "why": "..."}],
   "flags": {

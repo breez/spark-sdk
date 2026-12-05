@@ -8,9 +8,10 @@ description: Use when asked to triage an issue in the Breez SDK repo, "/breez-tr
 Says whether an agent should take one issue end to end (plan, implement, PR) without a
 person, and if not, what stops it. Risk is apart from readiness: a ready issue that touches
 money, recovery, the public API or another risk area is ready at high risk, and a person checks
-its plan and PR. A reader agent that can only read answers fixed questions
-with evidence. A script checks the evidence and decides. Read-only: never edit the repo,
-comment, label or push.
+its plan and PR. An open decision does not stop it either when the reader can recommend an
+answer: the plan carries the recommendation and a person approves the plan. A reader agent that
+can only read answers fixed questions with evidence. A script checks the evidence and decides.
+Read-only: never edit the repo, comment, label or push.
 
 ## Inputs
 

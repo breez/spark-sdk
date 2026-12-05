@@ -38,6 +38,9 @@ CLEAN = {
     "root_cause": {"value": "known", "evidence": ["src/parse.rs:2"]},
 }
 
+PLAN = {"question": "New variant or optional field?", "who": "plan", "default": "An optional field, as the parser has",
+        "blocks": ["done"], "evidence": ["src/parse.rs:1"]}
+
 
 class Repo:
     def __enter__(self):
@@ -174,6 +177,34 @@ class Decide(unittest.TestCase):
         t["size"]["value"] = "large"
         self.assertEqual(run(t)["verdict"], "needs-person")
 
+    def test_plan_question_does_not_block(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [dict(PLAN)]
+        r = run(t)
+        self.assertEqual((r["verdict"], r["failed"], r["plan_questions"]), ("ready", [], [0]))
+
+    def test_plan_question_can_rest_on_the_words_of_the_issue(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [dict(PLAN, evidence=['issue: "reads 1e6 as None"'])]
+        r = run(t)
+        self.assertEqual((r["verdict"], r["failed"], r["plan_questions"]), ("ready", [], [0]))
+
+    def test_plan_question_without_evidence_or_with_an_outside_dependency_waits_for_the_team(self):
+        for change in ({"evidence": []}, {"evidence": ['issue: "rounds up to 2e6"']}, {"evidence": ["src/parse.rs:99"]},
+                       {"blocks": ["outside"]}):
+            t = copy.deepcopy(CLEAN)
+            t["questions"] = [dict(PLAN, **change)]
+            r = run(t)
+            self.assertEqual((r["verdict"], r["failed"], r["plan_questions"]), ("needs-person", ["questions"], []),
+                             change)
+
+    def test_plan_question_next_to_an_author_question_is_needs_info(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [dict(PLAN), {"question": "Which version?", "who": "author", "blocks": [], "evidence": []}]
+        r = run(t)
+        self.assertEqual((r["verdict"], r["plan_questions"]), ("needs-info", [0]))
+        self.assertIn("questions: 1 open question(s)", r["reasons"])
+
     def test_outside_author_is_needs_person(self):
         issue = dict(ISSUE, author_association="NONE", member=False)
         r = run(CLEAN, issue)
@@ -296,6 +327,18 @@ class Shape(unittest.TestCase):
         for word in ("size", "kind", "money", "who", "blocks"):
             self.assertIn(word, errors)
 
+    def test_a_decision_is_not_an_outside_dependency(self):
+        t = copy.deepcopy(CLEAN)
+        t["outside"] = [{"kind": "product_decision", "name": "Reject or round", "evidence": []}]
+        self.assertTrue(any(e.startswith("outside:") for e in verdict.check_shape(t)))
+
+    def test_plan_question_needs_a_default(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [{k: v for k, v in PLAN.items() if k != "default"}]
+        self.assertIn("default", " ".join(verdict.check_shape(t)))
+        t["questions"] = [dict(PLAN)]
+        self.assertEqual(verdict.check_shape(t), [])
+
     def test_unknown_block_names_are_ignored(self):
         t = copy.deepcopy(CLEAN)
         t["questions"] = [{"question": "Which version?", "who": "author", "blocks": ["lands", "size"], "evidence": []}]
@@ -350,6 +393,32 @@ class Report(unittest.TestCase):
         self.assertIn("ready for an agent, high risk (money)", lines[0])
         self.assertEqual(lines[1], "Gate: " + verdict.GATES["high"])
 
+    def test_plan_decisions_are_listed_with_their_default_and_need_the_plan_approved(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [dict(PLAN)]
+        with Repo() as repo:
+            r = verdict.decide(ISSUE, t, repo)
+        lines = verdict.report(ISSUE, t, r).splitlines()
+        self.assertIn("ready for an agent, low risk", lines[0])
+        self.assertEqual(lines[1], "Gate: a person approves the plan, then " + verdict.GATES["low"])
+        self.assertEqual(lines[2], "Next: /breez-plan 7, which settles the decisions below")
+        self.assertIn("Plan decides:", lines)
+        self.assertIn("- New variant or optional field? Default: An optional field, as the parser has", lines)
+        self.assertNotIn("Questions:", lines)
+        t["flags"]["money"] = {"value": True, "evidence": ["src/parse.rs:1"]}
+        with Repo() as repo:
+            r = verdict.decide(ISSUE, t, repo)
+        self.assertEqual(verdict.report(ISSUE, t, r).splitlines()[1], "Gate: " + verdict.GATES["high"])
+
+    def test_plan_question_that_waits_for_the_team_is_listed_as_a_team_question(self):
+        t = copy.deepcopy(CLEAN)
+        t["questions"] = [dict(PLAN, blocks=["outside"])]
+        with Repo() as repo:
+            r = verdict.decide(ISSUE, t, repo)
+        lines = verdict.report(ISSUE, t, r).splitlines()
+        self.assertIn("- (team) New variant or optional field?", lines)
+        self.assertNotIn("Plan decides:", lines)
+
     def test_outside_author_alone_asks_for_a_confirmation(self):
         issue = dict(ISSUE, author_association="NONE", member=False)
         with Repo() as repo:
@@ -379,20 +448,23 @@ class Report(unittest.TestCase):
         outside = dict(ISSUE, author_association="NONE", member=False)
         team = {"question": "Reject or round?", "who": "team", "blocks": ["done"], "evidence": []}
         author = {"question": "Which version?", "who": "author", "blocks": [], "evidence": []}
-        decision = {"kind": "product_decision", "name": "Reject or round", "evidence": []}
         partner = {"kind": "partner_api", "name": "MoonPay", "evidence": []}
         self.assertEqual(self.next_line(), ["Next: /breez-plan 7"])
         self.assertEqual(self.next_line(issue=outside), ["Next: a team member confirms the issue, then /breez-plan 7"])
+        self.assertEqual(self.next_line(lambda t: t["questions"].append(dict(PLAN)), outside),
+                         ["Next: a team member confirms the issue, then /breez-plan 7, "
+                          "which settles the decisions below"])
         self.assertEqual(self.next_line(lambda t: t["questions"].append(author)),
                          ["Next: the author answers the questions, then triage again"])
-        self.assertEqual(self.next_line(lambda t: (t["questions"].append(team), t["outside"].append(decision))),
+        self.assertEqual(self.next_line(lambda t: (t["questions"].append(dict(team, blocks=["outside"])),
+                                                   t["outside"].append(partner))),
                          ["Next: the team answers the questions on the issue, then triage again"])
         self.assertEqual(self.next_line(lambda t: t["questions"].append(team), outside),
                          ["Next: the team answers the questions and confirms the issue, then triage again"])
         self.assertEqual(self.next_line(lambda t: (t["questions"].append(team), t["outside"].append(partner),
                                                    t["size"].update(value="large"))),
                          ["Next: a person takes it: it depends on something outside the repo, it is too large"])
-        self.assertEqual(self.next_line(lambda t: t["outside"].append(decision)),
+        self.assertEqual(self.next_line(lambda t: t["outside"].append(partner)),
                          ["Next: a person takes it: it depends on something outside the repo"])
         self.assertEqual(self.next_line(issue=dict(ISSUE, open_prs=[{"number": 12, "author": "dev", "draft": False}])),
                          ["Next: nothing: it is already taken or parked"])

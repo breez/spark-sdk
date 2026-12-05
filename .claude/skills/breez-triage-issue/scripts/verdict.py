@@ -13,7 +13,9 @@ gets the verdict skip. --early decides that from the issue file alone, before th
 runs: it prints the verdict line and writes verdict.json, or prints nothing.
 
 Readiness asks whether an agent can do the work. Risk asks how closely a person checks it:
-a risk flag that is true or unknown makes the risk high. It does not block ready.
+a risk flag that is true or unknown makes the risk high. It does not block ready. Neither does
+a decision the reader can recommend an answer to: the plan carries the recommendation and a
+person approves the plan.
 """
 import argparse
 import json
@@ -32,8 +34,8 @@ READY_SIZES = ("small", "medium")
 KINDS = ("bug", "feature", "perf", "chore", "docs", "question")
 RUNS = ("unit", "itest-local", "itest-faucet", "manual", "none")
 SIZES = ("small", "medium", "large")
-WHO = ("author", "team")
-OUTSIDE = ("spark_operator", "partner_api", "credentials", "other_repo", "product_decision")
+WHO = ("author", "team", "plan")
+OUTSIDE = ("spark_operator", "partner_api", "credentials", "other_repo")
 ROOT_CAUSE = ("known", "unknown", "n/a")
 
 QUOTE = re.compile(r'^issue:\s*"(.+)"$', re.S)
@@ -46,6 +48,7 @@ WHY_NOT = {"done": "no check an agent can run", "outside": "it depends on someth
            "root_cause": "the cause is not known", "member": "the author is outside the team"}
 GATES = {"high": "a person approves the plan and reviews the PR before merge",
          "low": "the review loop's usual gates"}
+PLAN_GATE = "a person approves the plan, then "
 MAX_LINES = 25
 
 
@@ -83,6 +86,9 @@ def check_shape(t):
             continue
         want(isinstance(q.get("question"), str) and q["question"].strip(), f"questions[{i}].question: empty")
         want(q.get("who") in WHO, f"questions[{i}].who: not one of {', '.join(WHO)}")
+        if q.get("who") == "plan":
+            want(isinstance(q.get("default"), str) and q["default"].strip(),
+                 f"questions[{i}].default: empty on a plan question")
         strings(q.get("blocks"), f"questions[{i}].blocks")
         strings(q.get("evidence", []), f"questions[{i}].evidence")
     strings(t.get("assumptions", []), "assumptions")
@@ -151,6 +157,19 @@ def docs_only(t):
         x["path"].startswith("docs/") or x["path"].endswith(".md") for x in t["lands"])
 
 
+def left_to_plan(q, text, repo):
+    """A plan question does not wait for an answer: the plan carries the reader's recommendation and a person
+    approves the plan. One that could bring in an outside dependency, or rests on no evidence that checks out,
+    waits for the team."""
+    return (q["who"] == "plan" and "outside" not in q["blocks"]
+            and any(verify(e, text, repo) for e in q.get("evidence", [])))
+
+
+def waiting(t, r):
+    """The questions that hold the issue back: all but the ones left to the plan."""
+    return [q for i, q in enumerate(t["questions"]) if i not in r["plan_questions"]]
+
+
 def evidence(t):
     out = list(t["kind"].get("evidence", [])) + list(t["done"].get("evidence", []))
     for q in t["questions"]:
@@ -187,8 +206,10 @@ def decide(issue, t, repo):
         failed.append(cond)
         reasons.append(f"{cond}: {why}")
 
-    if t["questions"]:
-        fail("questions", f"{len(t['questions'])} open question(s)")
+    plan = [i for i, q in enumerate(t["questions"]) if left_to_plan(q, text, repo)]
+    open_qs = waiting(t, {"plan_questions": plan})
+    if open_qs:
+        fail("questions", f"{len(open_qs)} open question(s)")
     done = t["done"]
     if not done["check"].strip():
         fail("done", "no check that proves it is done")
@@ -228,35 +249,39 @@ def decide(issue, t, repo):
     elif not failed:
         result = "ready"
     else:
-        authors = [q for q in t["questions"] if q["who"] == "author"]
+        authors = [q for q in open_qs if q["who"] == "author"]
         covered = {b for q in authors for b in q.get("blocks", [])} - {"member"}
-        if t["questions"] and len(authors) == len(t["questions"]):
+        if open_qs and len(authors) == len(open_qs):
             covered.add("questions")
         result = "needs-info" if set(failed) <= covered else "needs-person"
     return {"verdict": result, "reasons": reasons, "failed": failed, "risk": "high" if risky else "low",
-            "risk_flags": risky, "unverified": list(dict.fromkeys(unverified))}
+            "risk_flags": risky, "plan_questions": plan, "unverified": list(dict.fromkeys(unverified))}
+
+
+def gate(r):
+    """A decision left to the plan needs the plan approved, whatever the risk."""
+    return (PLAN_GATE if r["plan_questions"] and r["risk"] == "low" else "") + GATES[r["risk"]]
 
 
 def next_step(issue, t, r):
     """What happens now, in one line."""
-    plan = f"/breez-plan {issue['number']}"
     if r["verdict"] == "skip":
         return "nothing: it is already taken or parked"
+    plan = f"/breez-plan {issue['number']}" + (", which settles the decisions below" if r["plan_questions"] else "")
     if r["verdict"] == "ready":
         return plan
     if r["failed"] == ["member"]:
         return f"a team member confirms the issue, then {plan}"
     if r["verdict"] == "needs-info":
         return "the author answers the questions, then triage again"
+    qs = waiting(t, r)
     settled = set()
-    if t["questions"]:
-        settled = {b for q in t["questions"] for b in q.get("blocks", [])} - {"member"} | {"questions"}
-        if all(o["kind"] == "product_decision" for o in t["outside"]):
-            settled.add("outside")
+    if qs:
+        settled = {b for q in qs for b in q.get("blocks", [])} - {"member"} | {"questions"}
     left = [c for c in r["failed"] if c not in settled]
     if not left:
         return "the team answers the questions on the issue, then triage again"
-    if t["questions"] and left == ["member"]:
+    if qs and left == ["member"]:
         return "the team answers the questions and confirms the issue, then triage again"
     return "a person takes it: " + ", ".join(WHY_NOT.get(c, c) for c in left)
 
@@ -271,7 +296,7 @@ def report(issue, t, r):
     confirm = r["failed"] == ["member"]
     head = [f"#{issue['number']} {issue['title']}: {CONFIRM if confirm else SAYS[r['verdict']]}, {risk}"]
     if r["verdict"] == "ready" or confirm:
-        head.append(f"Gate: {GATES[r['risk']]}")
+        head.append(f"Gate: {gate(r)}")
     if r["reasons"]:
         head.append("Why: " + "; ".join(r["reasons"]))
     head.append("Next: " + next_step(issue, t, r))
@@ -290,10 +315,13 @@ def report(issue, t, r):
         tail.append("Evidence that did not check out: " + "; ".join(r["unverified"])[:300])
     room = MAX_LINES - len(head) - len(tail)
     body = []
-    qs = t["questions"]
+    qs = waiting(t, r)
     if qs:
         body.append("Questions:")
-        body += [f"- ({q['who']}) {q['question']}" for q in qs]
+        body += [f"- ({'team' if q['who'] == 'plan' else q['who']}) {q['question']}" for q in qs]
+    if r["plan_questions"]:
+        body.append("Plan decides:")
+        body += [f"- {q['question']} Default: {q['default']}" for q in (t["questions"][i] for i in r["plan_questions"])]
     if t["lands"]:
         body.append("Lands: " + "; ".join(f"{x['path']} ({x.get('why', '')})" for x in t["lands"][:6]) +
                     (f"; and {len(t['lands']) - 6} more" if len(t["lands"]) > 6 else ""))
