@@ -113,6 +113,14 @@ class ReviewAsAStage(unittest.TestCase):
         self.assertIn('if [ "$POST" = "true" ]; then', s["run"])
         self.assertNotIn("${{", s["run"])
 
+    def test_a_called_review_cancels_no_typed_review(self):
+        self.assertEqual(self.wf["jobs"]["claude-review"]["concurrency"]["cancel-in-progress"],
+                         "${{ !inputs.loop }}")
+
+    def test_typed_reports_stay_out_of_a_called_run(self):
+        for name in ("Report that there is nothing new", "Tell the commenter it failed"):
+            self.assertIn("!inputs.loop", step(REVIEW, "publish", name)["if"], name)
+
 
 FIX = "claude-fix.yml"
 
@@ -159,6 +167,24 @@ class FixOutcome(unittest.TestCase):
         ]
         for change, want in cases:
             self.assertEqual(run_step(run, {**ok, **change}), (0, {"outcome": want}), change)
+
+
+class FixReportAFailedRun(unittest.TestCase):
+    ENV = {"PR": "7", "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.test",
+           "GITHUB_RUN_ID": "99"}
+
+    def report(self, loop):
+        calls = []
+        code, _ = run_step(script(FIX, "publish", "Report a failed run"), {**self.ENV, "LOOP": loop},
+                           calls=calls)
+        return code, calls
+
+    def test_typed_posts_the_failure(self):
+        self.assertEqual(self.report(""), (1, [["pr", "comment", "7", "--repo", "o/r", "--body",
+                                                "Claude Fix failed: https://github.test/o/r/actions/runs/99"]]))
+
+    def test_called_only_fails(self):
+        self.assertEqual(self.report("true"), (1, []))
 
 
 class FixCheckTheProtectedFiles(unittest.TestCase):
@@ -285,6 +311,14 @@ class FixAsAStage(unittest.TestCase):
         self.assertEqual(jobs["publish"]["permissions"],
                          {"contents": "write", "pull-requests": "write", "issues": "write"})
 
+    def test_the_nothing_to_do_note_stays_out_of_a_called_run(self):
+        cond = step(FIX, "publish", "Report that there was nothing to do")["if"]
+        self.assertTrue(cond.endswith("&& !inputs.loop"), cond)
+
+    def test_the_numbers_are_kept_whenever_the_commits_are_bundled(self):
+        self.assertEqual(step(FIX, "agent", "Keep the numbers of the run")["if"],
+                         step(FIX, "agent", "Bundle the commits")["if"])
+
 
 LOOP = "claude-loop.yml"
 
@@ -400,6 +434,18 @@ class LoopSteps(unittest.TestCase):
                                        ("", "full", "full"), ("", "quick", "quick")]:
             env = {"BODY": body, "INPUT_MODE": input_mode, "BY": "dana"}
             self.assertEqual(run_step(run, env), (0, {"mode": want, "by": "dana"}))
+
+    def test_start_takes_only_a_pr_number(self):
+        run = script(LOOP, "start", "Resolve the PR")
+        for pr in ("7?", "", "07", "0", "-7", "7 8"):
+            calls = []
+            code, _ = run_step(run, {**self.env, "PR": pr}, gh_out="branch=b\n", calls=calls)
+            self.assertNotEqual(code, 0, pr)
+            self.assertEqual(calls, [], pr)
+        calls = []
+        self.assertEqual(run_step(run, self.env, gh_out="branch=b\nhead=c\n", calls=calls),
+                         (0, {"branch": "b", "head": "c"}))
+        self.assertEqual([c[:2] for c in calls], [["api", "repos/o/r/pulls/7"]])
 
     def protected(self, rows, total):
         gh_out = {"contents/.github/scripts/check_fixes.py": read(os.path.join(SCRIPTS, "check_fixes.py")),

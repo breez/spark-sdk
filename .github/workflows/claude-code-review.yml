@@ -1,8 +1,9 @@
 name: Claude Code Review
 
 on:
-  # Manual for now: a review starts only from a "@claude review" comment or a manual
-  # run. Uncomment to review every non-draft PR when it is opened or marked ready.
+  # Manual for now: a review starts only from a "@claude review" comment, a manual run or
+  # a workflow that calls this one. Uncomment to review every non-draft PR when it is
+  # opened or marked ready.
   # pull_request:
   #   types: [opened, ready_for_review, reopened]
   issue_comment:
@@ -69,9 +70,10 @@ jobs:
   claude-review:
     # Claude runs here with a token that can only read: it reads text that anyone can
     # write. The publish job posts what it wrote.
-    # Non-draft PRs from branches in this repo, or a "@claude review" comment on any
-    # PR, forks included, from someone with write access ("@claude review full" runs
-    # every pass). Automatic runs skip forks: GitHub gives them no secrets.
+    # Non-draft PRs from branches in this repo, a "@claude review" comment on any PR,
+    # forks included, from someone with write access ("@claude review full" runs every
+    # pass), a manual run, or a call from another workflow. Automatic runs skip forks:
+    # GitHub gives them no secrets.
     if: >-
       inputs.loop ||
       (github.event_name == 'workflow_dispatch' ||
@@ -86,7 +88,8 @@ jobs:
     timeout-minutes: 75
     concurrency:
       group: claude-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
-      cancel-in-progress: true
+      # A called review waits for a typed one instead of cancelling it.
+      cancel-in-progress: ${{ !inputs.loop }}
     permissions:
       contents: read
       pull-requests: read
@@ -137,7 +140,9 @@ jobs:
           persist-credentials: false
 
       - name: Find the last review
-        # A quick re-review on a comment covers only the commits since the last review.
+        # A quick re-review on a comment or a call covers only the commits since the last
+        # review. A called review the label made full runs it too, only to skip a head
+        # already reviewed.
         id: since
         if: >-
           (github.event_name == 'issue_comment' && steps.scope.outputs.mode == 'quick') ||

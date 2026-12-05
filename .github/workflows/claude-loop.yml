@@ -70,6 +70,7 @@ jobs:
       - name: Resolve the PR
         id: pr
         run: |
+          case "$PR" in ''|0*|*[!0-9]*) echo "The PR must be a number."; exit 1 ;; esac
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
             --jq '"branch=\(.head.ref)\nhead=\(.head.sha)\nfork=\(.head.repo.full_name != .base.repo.full_name)\nstate=\(.state)\nfiles=\(.changed_files)"' >> "$GITHUB_OUTPUT"
 
@@ -101,8 +102,8 @@ jobs:
           set -o pipefail
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/scripts/check_fixes.py?ref=main" \
             -H "Accept: application/vnd.github.raw+json" > "$RUNNER_TEMP/check_fixes.py"
-          # Assigned first: a failing listing must fail the step, and an empty list would read
-          # as "nothing protected".
+          # Assigned first, so a failing listing fails the step: the summary would read an empty
+          # value as nothing protected.
           list=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
             --jq '.[] | [.filename, .previous_filename] | @json' \
             | python3 -I "$RUNNER_TEMP/check_fixes.py" protected --total "$TOTAL")
