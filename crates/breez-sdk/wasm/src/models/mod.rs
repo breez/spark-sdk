@@ -880,6 +880,7 @@ pub struct StableBalanceConfig {
 pub struct MaxFee {
     pub onchain: MaxOnchainFee,
     pub proportional_ppm: Option<u32>,
+    pub fixed_sats: Option<u64>,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::MaxOnchainFee)]
@@ -948,6 +949,7 @@ where
     Ok(Some(MaxFee {
         onchain,
         proportional_ppm,
+        fixed_sats: None,
     }))
 }
 

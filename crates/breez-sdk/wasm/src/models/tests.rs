@@ -289,6 +289,7 @@ fn deposits_read_a_max_claim_fee_stored_in_either_shape() {
         MaxOnchainFee::Fixed { amount: 500 }
     ));
     assert_eq!(current.proportional_ppm, Some(1_000));
+    assert_eq!(current.fixed_sats, None);
 
     let flat =
         stored_max_claim_fee("{ type: 'rate', satPerVbyte: 4, proportionalPpm: 750 }").unwrap();
@@ -297,6 +298,7 @@ fn deposits_read_a_max_claim_fee_stored_in_either_shape() {
         MaxOnchainFee::Rate { sat_per_vbyte: 4 }
     ));
     assert_eq!(flat.proportional_ppm, Some(750));
+    assert_eq!(flat.fixed_sats, None);
 
     let flat_without_ppm = stored_max_claim_fee("{ type: 'fixed', amount: 25000 }").unwrap();
     assert!(matches!(
@@ -304,6 +306,17 @@ fn deposits_read_a_max_claim_fee_stored_in_either_shape() {
         MaxOnchainFee::Fixed { amount: 25_000 }
     ));
     assert_eq!(flat_without_ppm.proportional_ppm, None);
+    assert_eq!(flat_without_ppm.fixed_sats, None);
+
+    let with_fixed =
+        stored_max_claim_fee("{ onchain: { type: 'rate', satPerVbyte: 1 }, fixedSats: 500 }")
+            .unwrap();
+    assert!(matches!(
+        with_fixed.onchain,
+        MaxOnchainFee::Rate { sat_per_vbyte: 1 }
+    ));
+    assert_eq!(with_fixed.fixed_sats, Some(500));
+    assert_eq!(with_fixed.proportional_ppm, None);
 
     assert!(stored_max_claim_fee("null").is_none());
     assert!(stored_max_claim_fee("undefined").is_none());
