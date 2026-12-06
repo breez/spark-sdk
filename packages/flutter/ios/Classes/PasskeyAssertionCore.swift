@@ -76,8 +76,9 @@ public enum PasskeyAssertionError: Error {
 /// to avoid colliding with the UniFFI-generated `PasskeyCredential` the
 /// Swift wrapper translates to.
 ///
-/// `credentialId` is always set. The attestation fields (`userId`,
-/// `aaguid`, `backupEligible`) are populated on registration and `nil` on
+/// `credentialId` is always set. `userId` is set on registration, and on
+/// sign-in when the authenticator returns it. The attestation fields
+/// (`aaguid`, `backupEligible`) are populated on registration and `nil` on
 /// sign-in, where an assertion carries no attestation. `userId` is the
 /// core-minted WebAuthn user handle, never host-supplied.
 @available(iOS 18.0, macOS 15.0, *)
@@ -110,15 +111,18 @@ public struct IosPasskeyRegistration {
 }
 
 /// Result of `deriveSeeds`: one 32-byte PRF output per salt (input
-/// order) plus the asserted credential ID. `credentialId` is `nil` when
-/// no assertion ran (empty `salts`).
+/// order) plus the asserted credential ID and user handle. `credentialId`
+/// is `nil` when no assertion ran (empty `salts`). `userId` is also `nil`
+/// when the authenticator returned no handle.
 public struct PrfDerivation {
     public let seeds: [Data]
     public let credentialId: Data?
+    public let userId: Data?
 
-    public init(seeds: [Data], credentialId: Data?) {
+    public init(seeds: [Data], credentialId: Data?, userId: Data? = nil) {
         self.seeds = seeds
         self.credentialId = credentialId
+        self.userId = userId
     }
 }
 
@@ -326,11 +330,10 @@ public final class PasskeyAssertionCore {
         if salts.isEmpty { return PrfDerivation(seeds: [], credentialId: nil) }
 
         // One assertion for 1-2 salts, registering + retrying once on no
-        // credential. Returns (first, second?, credentialId); `second` is
-        // nil when the authenticator dropped saltInput2. After the first
-        // chunk the caller pins `allow` to its credential, so every chunk
-        // resolves to the same one.
-        func assertChunk(_ salt1: Data, _ salt2: Data?) async throws -> (Data, Data?, Data) {
+        // credential. `second` is nil when the authenticator dropped
+        // saltInput2. After the first chunk the caller pins `allow` to its
+        // credential, so every chunk resolves to the same one.
+        func assertChunk(_ salt1: Data, _ salt2: Data?) async throws -> PrfAssertion {
             do {
                 return try await assertPrf(
                     salt1: salt1, salt2: salt2, allowCredentials: allow,
@@ -366,11 +369,15 @@ public final class PasskeyAssertionCore {
         // surface it on `SignInResponse.credential_id` without a separate
         // read-and-clear call.
         var observedCredentialId: Data?
+        // A pinned later chunk may omit the handle, so nil never replaces one.
+        var observedUserId: Data?
         var i = 0
         while i < salts.count {
             if i + 1 < salts.count {
-                let (first, second, credId) = try await assertChunk(salts[i], salts[i + 1])
+                let chunk = try await assertChunk(salts[i], salts[i + 1])
+                let (first, second, credId) = (chunk.first, chunk.second, chunk.credentialId)
                 observedCredentialId = credId
+                observedUserId = chunk.userId ?? observedUserId
                 // Pin every later assertion in this call to the credential the
                 // first one resolved to, so all salts derive from one passkey
                 // even when a chunk splits (dropped `second`, or 3+ salts).
@@ -381,19 +388,23 @@ public final class PasskeyAssertionCore {
                 } else {
                     // Authenticator dropped `second`: single-salt recover,
                     // pinned to the same credential as `first`.
-                    let (recovered, _, _) = try await assertChunk(salts[i + 1], nil)
+                    let recovered = try await assertChunk(salts[i + 1], nil).first
                     out.append(recovered)
                 }
                 i += 2
             } else {
-                let (single, _, credId) = try await assertChunk(salts[i], nil)
+                let chunk = try await assertChunk(salts[i], nil)
+                let (single, credId) = (chunk.first, chunk.credentialId)
                 observedCredentialId = credId
+                observedUserId = chunk.userId ?? observedUserId
                 allow = [credId]
                 out.append(single)
                 i += 1
             }
         }
-        return PrfDerivation(seeds: out, credentialId: observedCredentialId)
+        return PrfDerivation(
+            seeds: out, credentialId: observedCredentialId, userId: observedUserId
+        )
     }
 
     /// Verify the app's bundle ID is listed in `webcredentials.apps` of
@@ -504,16 +515,16 @@ public final class PasskeyAssertionCore {
         }
     }
 
-    /// Run one assertion ceremony for `salt1` (+ optional `salt2`),
-    /// returning `(first, second?, credentialId)`. `second` is nil for a
-    /// single salt or when the authenticator dropped `saltInput2`. The
-    /// ObjC helper treats nil `salt2` as single-salt, so this serves both.
+    /// Run one assertion ceremony for `salt1` (+ optional `salt2`).
+    /// `second` is nil for a single salt or when the authenticator dropped
+    /// `saltInput2`. The ObjC helper treats nil `salt2` as single-salt, so
+    /// this serves both.
     private func assertPrf(
         salt1: Data,
         salt2: Data?,
         allowCredentials: [Data],
         preferImmediatelyAvailableCredentials: Bool = true
-    ) async throws -> (Data, Data?, Data) {
+    ) async throws -> PrfAssertion {
         let request = try makeAssertionRequest(
             rpId: rpId,
             explicitAllowCredentials: allowCredentials
@@ -717,6 +728,15 @@ public func extractRegistrationMetadata(from attestation: Data) -> (aaguid: Data
 
 // MARK: - Authorization Delegate
 
+/// One assertion's outputs. `second` is nil for a single salt or a dropped
+/// `saltInput2`. `userId` is nil when the authenticator returned no handle.
+private struct PrfAssertion {
+    let first: Data
+    let second: Data?
+    let credentialId: Data
+    let userId: Data?
+}
+
 /// Delegate handling both the assertion and registration ceremonies,
 /// selected at the call site by which continuation is set
 /// (`assertionContinuation` or `registrationContinuation`).
@@ -724,9 +744,7 @@ public func extractRegistrationMetadata(from attestation: Data) -> (aaguid: Data
 private final class PasskeyDelegate: NSObject, ASAuthorizationControllerDelegate,
     ASAuthorizationControllerPresentationContextProviding
 {
-    /// Resolves `(first, second?, credentialId)`; `second` is nil for a
-    /// single salt or a dropped `saltInput2`.
-    var assertionContinuation: CheckedContinuation<(Data, Data?, Data), Error>?
+    var assertionContinuation: CheckedContinuation<PrfAssertion, Error>?
     var registrationContinuation: CheckedContinuation<IosPasskeyRegistration, Error>?
     /// Salts requested at create, so the delegate knows how many PRF
     /// outputs a complete result carries.
@@ -765,11 +783,14 @@ private final class PasskeyDelegate: NSObject, ASAuthorizationControllerDelegate
                 return
             }
 
+            // Bound as optional so a missing handle can never trap.
+            let userId: Data? = credential.userID
             assertionContinuation?.resume(
-                returning: (
-                    prfFirst,
-                    PasskeyPRFHelper.extractSecondPRFOutput(from: credential),
-                    credential.credentialID
+                returning: PrfAssertion(
+                    first: prfFirst,
+                    second: PasskeyPRFHelper.extractSecondPRFOutput(from: credential),
+                    credentialId: credential.credentialID,
+                    userId: userId.flatMap { $0.isEmpty ? nil : $0 }
                 ))
         } else {
             guard let credential = authorization.credential

@@ -104,8 +104,8 @@ pub struct SignInResponse {
     /// The credential the user signed in with, when the underlying
     /// [`PrfProvider`] surfaces it. `None` for providers that don't
     /// expose this signal (CLI / file-backed / hardware). Only
-    /// `credential_id` is set: a sign-in assertion carries no
-    /// attestation.
+    /// `credential_id` and, when the provider surfaces it, `user_id`
+    /// are set: a sign-in assertion carries no attestation.
     pub credential: Option<PasskeyCredential>,
 }
 
@@ -139,8 +139,9 @@ pub struct ConnectWithPasskeyRequest {
 ///
 /// `credential` carries whichever credential signed in or was
 /// registered, when the provider surfaces it. The register path also
-/// populates the attestation fields (`aaguid`, `backup_eligible`); the
-/// sign-in path sets only `credential_id`.
+/// populates the attestation fields (`aaguid`, `backup_eligible`). The
+/// sign-in path sets only `credential_id` and, when the provider
+/// surfaces it, `user_id`.
 ///
 /// `labels` is the user's discovered label set when `request.label` was
 /// `None` (the returning-user multi-wallet case): `wallet` is the default
@@ -235,7 +236,13 @@ impl PasskeyClient {
         if let Some(seeds) = created.seeds.filter(|seeds| seeds.len() == salts.len()) {
             let setup = self
                 .passkey
-                .finish_wallet_setup(label, seeds, Some(credential.credential_id.clone()), true)
+                .finish_wallet_setup(
+                    label,
+                    seeds,
+                    Some(credential.credential_id.clone()),
+                    credential.user_id.clone(),
+                    true,
+                )
                 .await
                 // Same contract as the fallback below: the passkey exists
                 // from here on, so an authenticator failure has to carry it
@@ -309,12 +316,11 @@ impl PasskeyClient {
             .await?;
 
         // The credential observed during the derive ceremony, carried
-        // back on the setup result. A sign-in assertion yields only the
-        // credential ID, no attestation.
+        // back on the setup result. A sign-in assertion carries no
+        // attestation.
         let credential = setup
             .credential_id
-            .clone()
-            .map(PasskeyCredential::from_credential_id);
+            .map(|id| PasskeyCredential::from_assertion(id, setup.user_id));
 
         let labels = if discovery {
             self.passkey.list_labels().await.unwrap_or_default()
@@ -486,6 +492,9 @@ mod tests {
         /// provider that reports the signed-in credential. `None` mirrors
         /// providers that don't expose it (CLI / file-backed / hardware).
         derive_credential_id: Option<Vec<u8>>,
+        /// User handle surfaced from `derive_seeds` alongside the
+        /// credential ID.
+        derive_user_id: Option<Vec<u8>>,
         /// `allow_credentials` seen on each `derive_seeds` call, so tests
         /// can assert pinning.
         derive_allow: Mutex<Vec<Vec<Vec<u8>>>>,
@@ -506,6 +515,7 @@ mod tests {
                 fail_create: false,
                 derive_errors: Mutex::new(Vec::new()),
                 derive_credential_id: None,
+                derive_user_id: None,
                 derive_allow: Mutex::new(Vec::new()),
                 prf_at_create: false,
                 partial_prf_at_create: false,
@@ -516,6 +526,12 @@ mod tests {
         /// sign-in assertion that reports which credential the user picked.
         fn with_derive_credential_id(mut self, credential_id: Vec<u8>) -> Self {
             self.derive_credential_id = Some(credential_id);
+            self
+        }
+
+        /// Surface the asserted credential's user handle from `derive_seeds`.
+        fn with_derive_user_id(mut self, user_id: Vec<u8>) -> Self {
+            self.derive_user_id = Some(user_id);
             self
         }
 
@@ -590,6 +606,7 @@ mod tests {
                     .map(|s| self.output_for(&s))
                     .collect(),
                 credential_id: self.derive_credential_id.clone(),
+                user_id: self.derive_user_id.clone(),
             })
         }
 
@@ -795,6 +812,25 @@ mod tests {
     }
 
     #[macros::async_test_all]
+    async fn register_returns_the_created_credentials_user_id() {
+        // The derive ceremony after the create reports a different handle.
+        let provider = Arc::new(MockProvider::new([7u8; 32]).with_derive_user_id(vec![0x0b; 16]));
+        let client = test_client(provider.clone(), None);
+        let response = client
+            .register(RegisterRequest {
+                label: Some("alice".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(!provider.derive_allow.lock().unwrap().is_empty());
+        let credential = response
+            .credential
+            .expect("register returns the created credential");
+        assert_eq!(credential.user_id, Some(vec![0u8; 16]));
+    }
+
+    #[macros::async_test_all]
     async fn register_skips_the_assertion_when_create_evaluates_prf() {
         let provider = Arc::new(MockProvider::new([7u8; 32]).with_prf_at_create());
         let client = test_client(provider.clone(), None);
@@ -886,6 +922,71 @@ mod tests {
         assert!(credential.backup_eligible.is_none());
     }
 
+    #[macros::async_test_all]
+    async fn sign_in_surfaces_user_id_from_the_assertion() {
+        let provider = Arc::new(
+            MockProvider::new([0u8; 32])
+                .with_derive_credential_id(vec![0x01, 0x02, 0x03])
+                .with_derive_user_id(vec![0x0a; 16]),
+        );
+        let client = test_client(provider, None);
+        let response = client
+            .sign_in(SignInRequest {
+                label: Some("personal".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let credential = response
+            .credential
+            .expect("sign-in surfaces the asserted credential");
+        assert_eq!(credential.credential_id, vec![0x01, 0x02, 0x03]);
+        assert_eq!(credential.user_id, Some(vec![0x0a; 16]));
+        assert!(credential.aaguid.is_none());
+        assert!(credential.backup_eligible.is_none());
+    }
+
+    #[macros::async_test_all]
+    async fn sign_in_drops_user_id_without_credential_id() {
+        let provider = Arc::new(MockProvider::new([0u8; 32]).with_derive_user_id(vec![0x0a; 16]));
+        let client = test_client(provider, None);
+        let response = client
+            .sign_in(SignInRequest {
+                label: Some("personal".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(response.credential.is_none());
+    }
+
+    #[macros::async_test_all]
+    async fn sign_in_wallet_is_independent_of_user_id() {
+        let request = || SignInRequest {
+            label: Some("personal".to_string()),
+            ..Default::default()
+        };
+        let without = test_client(
+            Arc::new(MockProvider::new([5u8; 32]).with_derive_credential_id(vec![0x01])),
+            None,
+        )
+        .sign_in(request())
+        .await
+        .unwrap();
+        let with = test_client(
+            Arc::new(
+                MockProvider::new([5u8; 32])
+                    .with_derive_credential_id(vec![0x01])
+                    .with_derive_user_id(vec![0x0a; 16]),
+            ),
+            None,
+        )
+        .sign_in(request())
+        .await
+        .unwrap();
+        assert_eq!(mnemonic_of(&with.wallet), mnemonic_of(&without.wallet));
+    }
+
     /// An SDK config whose proxy fails validation (port 0), so a passkey
     /// client that picks it up is rejected.
     fn sdk_config_with_invalid_proxy() -> crate::Config {
@@ -975,6 +1076,30 @@ mod tests {
         // Sign-in path: the mock provider surfaces no credential_id.
         assert!(response.credential.is_none());
         // No registration ceremony on the silent-sign-in success path.
+        assert_eq!(*provider.create_calls.lock().unwrap(), 0);
+    }
+
+    #[macros::async_test_all]
+    async fn connect_with_passkey_surfaces_user_id_when_sign_in_succeeds() {
+        let provider = Arc::new(
+            MockProvider::new([1u8; 32])
+                .with_derive_credential_id(vec![0x01, 0x02, 0x03])
+                .with_derive_user_id(vec![0x0a; 16]),
+        );
+        let client = test_client(provider.clone(), None);
+        let response = client
+            .connect_with_passkey(ConnectWithPasskeyRequest {
+                label: Some("personal".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let credential = response
+            .credential
+            .expect("sign-in surfaces the asserted credential");
+        assert_eq!(credential.credential_id, vec![0x01, 0x02, 0x03]);
+        assert_eq!(credential.user_id, Some(vec![0x0a; 16]));
+        assert!(credential.aaguid.is_none());
         assert_eq!(*provider.create_calls.lock().unwrap(), 0);
     }
 

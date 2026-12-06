@@ -68,6 +68,7 @@ class BreezSdkSparkPasskey: NSObject {
                 resolve([
                     "seeds": derivation.seeds.map { $0.base64EncodedString() },
                     "credentialId": derivation.credentialId.map { $0.base64EncodedString() } ?? NSNull(),
+                    "userId": derivation.userId.map { $0.base64EncodedString() } ?? NSNull(),
                 ])
             } catch let err as PasskeyAssertionError {
                 Self.reject(err, reject: reject, defaultMessage: "User cancelled authentication")

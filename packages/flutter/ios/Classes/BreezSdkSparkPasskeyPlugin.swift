@@ -140,6 +140,7 @@ public class BreezSdkSparkPasskeyPlugin: NSObject, FlutterPlugin {
                 result([
                     "seeds": derivation.seeds.map { $0.base64EncodedString() },
                     "credentialId": derivation.credentialId.map { $0.base64EncodedString() } ?? NSNull(),
+                    "userId": derivation.userId.map { $0.base64EncodedString() } ?? NSNull(),
                 ])
             } catch let err as PasskeyAssertionError {
                 result(Self.flutterError(from: err))
