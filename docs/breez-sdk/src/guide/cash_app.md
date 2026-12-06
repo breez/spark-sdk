@@ -15,6 +15,12 @@ Cash App to USDC/USDT is available to approved partners only. To request approva
 </div>
 
 <div class="warning">
+<h4>Cash App link paused</h4>
+
+Cash App has temporarily paused its `cash.app/launch/lightning` link. Until it is back, don't open the {{#name payment_request}} or render it as a QR code. Show the Lightning invoice instead, as a QR code to scan in Cash App or as text to paste there. The invoice is the response's {{#name info.deposit_address}}. This applies to Cash App to USDC/USDT only. USDC/USDT to Cash App and paying a `$cashtag` are not affected.
+</div>
+
+<div class="warning">
 <h4>Developer note</h4>
 Cash App is available in the US and UK only (excluding New York State for Bitcoin/Lightning features). Cash App handles region restrictions on their end, so no client-side gating is needed.
 </div>
