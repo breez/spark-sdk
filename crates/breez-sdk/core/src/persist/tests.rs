@@ -1966,6 +1966,11 @@ pub async fn test_deposit_max_claim_fee(storage: Box<dyn Storage>) {
             fixed_sats: None,
         },
         MaxFee {
+            onchain: MaxOnchainFee::Fixed { amount: 25_000 },
+            proportional_ppm: None,
+            fixed_sats: Some(500),
+        },
+        MaxFee {
             onchain: MaxOnchainFee::Rate { sat_per_vbyte: 1 },
             proportional_ppm: None,
             fixed_sats: Some(500),
