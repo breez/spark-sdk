@@ -336,7 +336,13 @@ pub struct CrossChainAddressDetails {
     pub address_family: CrossChainAddressFamily,
     pub contract_address: Option<String>,
     pub chain_id: Option<u64>,
-    pub amount: Option<u128>,
+    pub amount: Option<CrossChainAmount>,
+}
+
+#[macros::extern_wasm_bindgen(breez_sdk_spark::CrossChainAmount)]
+pub enum CrossChainAmount {
+    BaseUnits { amount: u128 },
+    Decimal { amount: String },
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::SparkAddressDetails)]
@@ -1406,6 +1412,7 @@ pub struct CrossChainRoutePair {
     pub exact_out_eligible: bool,
     pub accepted_assets: Vec<CrossChainAcceptedAsset>,
     pub delivery_methods: Vec<DeliveryMethod>,
+    pub requested_amount: Option<u128>,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::CrossChainProviderContext)]
@@ -2575,6 +2582,7 @@ pub struct BridgeRoutePair {
     pub destination: BridgeRoutePairSide,
     pub limits: Option<CrossChainRouteLimits>,
     pub amount_side: BridgeAmountSide,
+    pub requested_amount: Option<u128>,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::BridgeAmountSide)]
@@ -2596,7 +2604,7 @@ pub struct BridgeRoutePairSide {
 pub struct CreateBridgeRequest {
     pub recipient: String,
     pub route: BridgeRoutePair,
-    pub amount: u128,
+    pub amount: Option<u128>,
     pub refund_address: Option<String>,
     pub fee_policy: Option<FeePolicy>,
     pub max_slippage_bps: Option<u32>,

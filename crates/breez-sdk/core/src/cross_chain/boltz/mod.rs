@@ -929,6 +929,7 @@ fn destination_to_route_pair(
             limits: None,
         }],
         delivery_methods: vec![DeliveryMethod::Lightning],
+        requested_amount: None,
     }
 }
 
@@ -1075,6 +1076,7 @@ mod tests {
                 limits: None,
             }],
             delivery_methods: vec![DeliveryMethod::Lightning],
+            requested_amount: None,
         }
     }
 

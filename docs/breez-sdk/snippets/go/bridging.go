@@ -59,10 +59,11 @@ func CreateBridge(client *breez_sdk_spark.BridgingClient) error {
 	// paid in one, the payer's otherwise (6 decimals for USDC). The deposit is
 	// refunded to the payer's address if the recipient can't be paid.
 	refundAddress := "<payer address on Base>"
+	amount := new(big.Int).SetInt64(10_000_000)
 	response, err := client.CreateBridge(breez_sdk_spark.CreateBridgeRequest{
 		Recipient: recipient,
 		Route:     *route,
-		Amount:    new(big.Int).SetInt64(10_000_000),
+		Amount:    &amount,
 		// Required to pay a Lightning address.
 		RefundAddress:  &refundAddress,
 		FeePolicy:      nil,

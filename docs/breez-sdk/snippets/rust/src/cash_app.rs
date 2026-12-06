@@ -29,7 +29,7 @@ async fn bridge_from_cash_app(client: &BridgingClient) -> Result<()> {
         .bridge_from_cash_app(CreateBridgeRequest {
             recipient,
             route,
-            amount: 10_000_000,
+            amount: Some(10_000_000),
             refund_address: None,
             fee_policy: None,
             max_slippage_bps: None,
@@ -70,7 +70,7 @@ async fn bridge_to_cash_app(client: &BridgingClient) -> Result<()> {
         .bridge_to_cash_app(CreateBridgeRequest {
             recipient,
             route,
-            amount: 10_000_000,
+            amount: Some(10_000_000),
             refund_address: Some("<payer address>".to_string()),
             fee_policy: None,
             max_slippage_bps: None,

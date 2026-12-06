@@ -38,10 +38,11 @@ func BridgeFromCashApp(
 
 	// Send $10 of USDC, funded by Cash App over Lightning. The amount is in
 	// USDC base units (6 decimals), so 10_000_000 = 10 USDC, about $10.
+	amount := new(big.Int).SetInt64(10_000_000)
 	response, err := client.BridgeFromCashApp(breez_sdk_spark.CreateBridgeRequest{
 		Recipient:      recipient,
 		Route:          *route,
-		Amount:         new(big.Int).SetInt64(10_000_000),
+		Amount:         &amount,
 		RefundAddress:  nil,
 		FeePolicy:      nil,
 		MaxSlippageBps: nil,
@@ -87,10 +88,11 @@ func BridgeToCashApp(
 	// units (6 decimals), so 10_000_000 = 10 USDC, about $10. The deposit is
 	// refunded to the payer's address if delivery fails.
 	refundAddress := "<payer address>"
+	amount := new(big.Int).SetInt64(10_000_000)
 	response, err := client.BridgeToCashApp(breez_sdk_spark.CreateBridgeRequest{
 		Recipient:      recipient,
 		Route:          *route,
-		Amount:         new(big.Int).SetInt64(10_000_000),
+		Amount:         &amount,
 		RefundAddress:  &refundAddress,
 		FeePolicy:      nil,
 		MaxSlippageBps: nil,

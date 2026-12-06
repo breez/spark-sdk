@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use spark_wallet::TransferId;
 
 use crate::{
-    ConversionInfo, CrossChainAddressDetails, PaymentDetails, error::SdkError,
+    ConversionInfo, CrossChainAddressDetails, CrossChainAmount, PaymentDetails, error::SdkError,
     utils::conversions::extract_conversion_info,
 };
 
@@ -393,6 +393,13 @@ pub struct CrossChainRoutePair {
     /// Rails this route can be delivered over, orthogonal to
     /// `accepted_assets` (the asset moved vs the rail moved on).
     pub delivery_methods: Vec<DeliveryMethod>,
+    /// The amount the recipient's URI requests, in this route's base units
+    /// (`decimals`), rounded up to them. Set on a `Send` listing for the
+    /// token the URI names. Leave the prepare request's `amount` unset to
+    /// deliver it.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub requested_amount: Option<u128>,
 }
 
 impl CrossChainRoutePair {
@@ -500,6 +507,15 @@ impl CrossChainContext {
 
         // Filter to USD-pegged destinations only.
         all_routes.retain(|r| is_usd_stable_asset(&r.asset));
+
+        if let CrossChainRouteFilter::Send {
+            address_details, ..
+        } = filter
+        {
+            for route in &mut all_routes {
+                route.requested_amount = requested_amount(route, address_details);
+            }
+        }
 
         all_routes.sort_by(|a, b| {
             a.asset
@@ -825,6 +841,47 @@ pub(crate) fn ensure_route_delivers_over(
     Ok(())
 }
 
+/// The amount `details` requests in `route`'s base units, when the route
+/// delivers the token the URI names. Unset for a native-coin amount.
+fn requested_amount(
+    route: &CrossChainRoutePair,
+    details: &CrossChainAddressDetails,
+) -> Option<u128> {
+    requested_token_amount(
+        details,
+        route.contract_address.as_deref(),
+        route.chain_id.as_deref(),
+        route.decimals,
+    )
+}
+
+/// The amount `details` requests in the base units of the token at
+/// `contract_address` (with `decimals`, on `chain_id`), rounded up to them.
+/// Unset unless the URI names that token.
+pub(crate) fn requested_token_amount(
+    details: &CrossChainAddressDetails,
+    contract_address: Option<&str>,
+    chain_id: Option<&str>,
+    decimals: u8,
+) -> Option<u128> {
+    let amount = details.amount.as_ref()?;
+    let family: breez_sdk_common::input::CrossChainAddressFamily = details.address_family.into();
+    if !family.addresses_equal(details.contract_address.as_deref()?, contract_address?) {
+        return None;
+    }
+    if let (Some(uri_chain_id), Some(chain_id)) = (details.chain_id, chain_id)
+        && chain_id.parse::<u64>().ok() != Some(uri_chain_id)
+    {
+        return None;
+    }
+    match amount {
+        CrossChainAmount::BaseUnits { amount } => Some(*amount),
+        CrossChainAmount::Decimal { amount } => {
+            breez_sdk_common::input::decimal_to_base_units(amount, decimals.into())
+        }
+    }
+}
+
 pub(crate) fn is_usd_stable_asset(asset: &str) -> bool {
     USD_STABLE_ASSETS
         .iter()
@@ -1058,6 +1115,176 @@ mod tests {
         }
     }
 
+    const SOLANA_USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const SOLANA_USDT: &str = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+    const BASE_USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+
+    fn token_route(
+        chain: &str,
+        chain_id: Option<&str>,
+        contract: Option<&str>,
+        decimals: u8,
+    ) -> CrossChainRoutePair {
+        CrossChainRoutePair {
+            provider: CrossChainProvider::Orchestra,
+            chain: chain.to_string(),
+            chain_id: chain_id.map(str::to_string),
+            asset: "USDC".to_string(),
+            contract_address: contract.map(str::to_string),
+            decimals,
+            exact_out_eligible: false,
+            accepted_assets: Vec::new(),
+            delivery_methods: Vec::new(),
+            requested_amount: None,
+        }
+    }
+
+    /// A Solana URI's details, requesting `amount` of `contract`.
+    fn solana_details(contract: Option<&str>, amount: &str) -> crate::CrossChainAddressDetails {
+        crate::CrossChainAddressDetails {
+            address: "DGSmPaqHiXo1urAjzRnENxVTymUPmocafcnJZMxybw9v".to_string(),
+            address_family: crate::CrossChainAddressFamily::Solana,
+            contract_address: contract.map(str::to_string),
+            chain_id: None,
+            amount: Some(CrossChainAmount::Decimal {
+                amount: amount.to_string(),
+            }),
+        }
+    }
+
+    /// Lists the routes it was built with, whatever the filter.
+    struct ListingProvider(Vec<CrossChainRoutePair>);
+
+    #[macros::async_trait]
+    impl CrossChainService for ListingProvider {
+        async fn get_routes(
+            &self,
+            _filter: &CrossChainRouteFilter,
+        ) -> Result<Vec<CrossChainRoutePair>, SdkError> {
+            Ok(self.0.clone())
+        }
+
+        async fn prepare_send(
+            &self,
+            _recipient_address: &str,
+            _route: &CrossChainRoutePair,
+            _amount: u128,
+            _delivery_method: Option<DeliveryMethod>,
+            _source_token_identifier: Option<String>,
+            _max_slippage_bps: u32,
+            _fee_mode: CrossChainFeeMode,
+        ) -> Result<CrossChainSendPrepared, SdkError> {
+            unimplemented!()
+        }
+
+        async fn prepare_receive(
+            &self,
+            _route: &CrossChainRoutePair,
+            _recipient_address: &str,
+            _amount: u128,
+            _max_slippage_bps: u32,
+            _destination: &SparkAsset,
+            _fee_mode: CrossChainFeeMode,
+            _target_overpay_bps: u32,
+            _delivery_method: DeliveryMethod,
+            _refund_address: Option<&str>,
+        ) -> Result<CrossChainReceivePrepared, SdkError> {
+            unimplemented!()
+        }
+
+        async fn send(
+            &self,
+            _prepared: &CrossChainSendPrepared,
+            _idempotency_key: Option<String>,
+        ) -> Result<crate::Payment, SdkError> {
+            unimplemented!()
+        }
+    }
+
+    #[macros::async_test_all]
+    async fn send_listing_sets_the_requested_amount_on_the_named_token() {
+        let mut context = CrossChainContext::new(Arc::new(NoFiat));
+        context.insert(
+            CrossChainProvider::Orchestra,
+            Arc::new(ListingProvider(vec![
+                token_route("solana", None, Some(SOLANA_USDC), 6),
+                token_route("solana", None, Some(SOLANA_USDT), 6),
+            ])),
+        );
+        let filter = CrossChainRouteFilter::Send {
+            address_details: solana_details(Some(SOLANA_USDC), "5.50"),
+            delivery_method: None,
+        };
+        let routes = context.list_routes(&filter).await.unwrap();
+        let requested: Vec<_> = routes
+            .iter()
+            .map(|r| (r.contract_address.as_deref(), r.requested_amount))
+            .collect();
+        assert!(requested.contains(&(Some(SOLANA_USDC), Some(5_500_000))));
+        assert!(requested.contains(&(Some(SOLANA_USDT), None)));
+    }
+
+    #[test_all]
+    fn requested_decimal_is_scaled_and_rounded_up_to_the_route() {
+        let route = token_route("solana", None, Some(SOLANA_USDC), 6);
+        for (amount, expected) in [
+            ("5.50", 5_500_000),
+            ("0.01", 10_000),
+            ("0.30000000000000004", 300_001),
+        ] {
+            let details = solana_details(Some(SOLANA_USDC), amount);
+            assert_eq!(
+                requested_amount(&route, &details),
+                Some(expected),
+                "{amount}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn requested_base_units_are_copied_for_the_named_token() {
+        let route = token_route("base", Some("8453"), Some(BASE_USDC), 6);
+        let details = crate::CrossChainAddressDetails {
+            contract_address: Some(BASE_USDC.to_lowercase()),
+            chain_id: Some(8453),
+            amount: Some(CrossChainAmount::BaseUnits { amount: 5_500_000 }),
+            ..evm_address_details()
+        };
+        assert_eq!(requested_amount(&route, &details), Some(5_500_000));
+    }
+
+    #[test_all]
+    fn requested_amount_needs_the_routes_token() {
+        let usdc = token_route("solana", None, Some(SOLANA_USDC), 6);
+        // Another token, and a native SOL amount, which no route delivers.
+        assert_eq!(
+            requested_amount(&usdc, &solana_details(Some(SOLANA_USDT), "5.50")),
+            None
+        );
+        assert_eq!(requested_amount(&usdc, &solana_details(None, "5.50")), None);
+        assert_eq!(
+            requested_amount(
+                &token_route("solana", None, None, 6),
+                &solana_details(Some(SOLANA_USDC), "5.50")
+            ),
+            None
+        );
+        // The same contract on another EVM chain.
+        let details = crate::CrossChainAddressDetails {
+            contract_address: Some(BASE_USDC.to_string()),
+            chain_id: Some(1),
+            amount: Some(CrossChainAmount::BaseUnits { amount: 5_500_000 }),
+            ..evm_address_details()
+        };
+        assert_eq!(
+            requested_amount(
+                &token_route("base", Some("8453"), Some(BASE_USDC), 6),
+                &details
+            ),
+            None
+        );
+    }
+
     #[test_all]
     fn empty_context_reports_cross_chain_disabled() {
         let context = CrossChainContext::new(Arc::new(NoFiat));
@@ -1111,6 +1338,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods,
+            requested_amount: None,
         };
         let spark = route(vec![DeliveryMethod::Spark]);
         let lightning = route(vec![DeliveryMethod::Lightning]);

@@ -35,19 +35,21 @@ The SDK detects three address families from format alone. A bare address parses 
 
 URIs let the recipient encode chain, token contract, and amount alongside the address. Unknown query parameters are ignored.
 
-- **EVM** — [EIP-681](https://eips.ethereum.org/EIPS/eip-681). Native send or ERC-20 transfer; the optional `@<chain_id>` suffix is the EIP-681 chain identifier (e.g. `8453` for Base):
+- **EVM**: [EIP-681](https://eips.ethereum.org/EIPS/eip-681). Native send or ERC-20 transfer; the optional `@<chain_id>` suffix is the EIP-681 chain identifier (e.g. `8453` for Base):
   ```
   ethereum:<addr>[@<chain_id>]?value=<wei>
   ethereum:<contract>[@<chain_id>]/transfer?address=<to>&uint256=<amount>
   ```
-- **Solana** — Solana Pay-style. `spl-token=` carries the SPL mint when the destination is an SPL token rather than native SOL:
+- **Solana**: a [Solana Pay](https://github.com/solana-foundation/pay/blob/main/typescript/packages/solana-pay/spec/SPEC.md) transfer request. `spl-token=` carries the SPL mint when the destination is an SPL token rather than native SOL. `amount=` is a decimal number of the asset, so `amount=0.01` with the USDC mint asks for 0.01 USDC:
   ```
   solana:<addr>?amount=<amount>&spl-token=<mint>
   ```
-- **Tron** — TRC-20 destinations carry the contract on `token=`:
+- **Tron**: TRC-20 destinations carry the contract on `token=`. `amount=` is a decimal number of the asset, as on Solana:
   ```
   tron:<addr>?amount=<amount>&token=<contract>
   ```
+
+The parsed {{#name amount}} says which unit the URI used: {{#enum CrossChainAmount::BaseUnits}} for an EIP-681 amount, and {{#enum CrossChainAmount::Decimal}} for a Solana or Tron amount, kept as the URI writes it (`"5.50"`) so you can show it. Don't convert it to send it. Pass the details to {{#name get_cross_chain_routes}} instead: each route for the token the URI names carries the amount in its own base units in {{#name CrossChainRoutePair.requested_amount}}, rounded up to the route's {{#name CrossChainRoutePair.decimals}}. Leave the amount unset when preparing the payment to deliver it (see [Sending USDC/USDT](./send_payment.md#usdc-usdt)). A native-coin amount, such as SOL or ETH, sets no {{#name CrossChainRoutePair.requested_amount}}, since routes deliver USD stablecoins. {{#name parse}} rejects a Solana or Tron URI whose amount is malformed.
 
 URIs whose recipient address doesn't match the scheme's address family (e.g. a `solana:` URI carrying an EVM address) are not recognized as cross-chain. Unknown schemes are not recognized as cross-chain either — they may still be classified by another input type if the format matches.
 
