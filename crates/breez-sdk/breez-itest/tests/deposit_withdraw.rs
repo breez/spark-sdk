@@ -514,6 +514,7 @@ async fn test_deposit_fee_manual_claim(#[future] env: Result<Environment>) -> Re
             max_fee: Some(MaxFee {
                 onchain: MaxOnchainFee::Fixed { amount: 100_000 },
                 proportional_ppm: None,
+                fixed_sats: None,
             }),
         })
         .await?;
@@ -598,6 +599,7 @@ async fn test_claim_deposit_records_the_max_fee(#[future] env: Result<Environmen
     let ceiling = MaxFee {
         onchain: MaxOnchainFee::Fixed { amount: 1 },
         proportional_ppm: None,
+        fixed_sats: None,
     };
     let refused = bob
         .sdk
@@ -1144,6 +1146,7 @@ async fn test_deposit_too_small_to_claim(#[future] env: Result<Environment>) -> 
             max_fee: Some(MaxFee {
                 onchain: MaxOnchainFee::Fixed { amount: 100_000 },
                 proportional_ppm: None,
+                fixed_sats: None,
             }),
         })
         .await;
@@ -1331,6 +1334,7 @@ async fn test_manual_instant_deposit_claim(#[future] env: Result<Environment>) -
                 max_fee: Some(MaxFee {
                     onchain: MaxOnchainFee::Fixed { amount: 3_000 },
                     proportional_ppm: None,
+                    fixed_sats: None,
                 }),
             })
             .await
@@ -1666,6 +1670,7 @@ async fn test_claim_deposit_rejects_concurrent_calls(
         max_fee: Some(MaxFee {
             onchain: MaxOnchainFee::Fixed { amount: 3_000 },
             proportional_ppm: None,
+            fixed_sats: None,
         }),
     };
     let (r1, r2) = tokio::join!(
@@ -1715,6 +1720,7 @@ async fn test_zero_conf_deposit_auto_claim(#[future] env: Result<Environment>) -
             cfg.max_deposit_claim_fee = Some(MaxFee {
                 onchain: MaxOnchainFee::Fixed { amount: 3_000 },
                 proportional_ppm: None,
+                fixed_sats: None,
             });
         })
         .await?;

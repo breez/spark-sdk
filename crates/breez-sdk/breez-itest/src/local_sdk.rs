@@ -309,6 +309,7 @@ fn base_local_config(
     config.max_deposit_claim_fee = Some(MaxFee {
         onchain: MaxOnchainFee::Rate { sat_per_vbyte: 4 },
         proportional_ppm: None,
+        fixed_sats: None,
     });
     config.spark_config = Some(SparkConfig {
         coordinator_identifier,

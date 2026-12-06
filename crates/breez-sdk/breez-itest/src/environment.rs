@@ -238,6 +238,7 @@ impl Environment {
             cfg.max_deposit_claim_fee = Some(MaxFee {
                 onchain: MaxOnchainFee::Fixed { amount: 0 },
                 proportional_ppm: None,
+                fixed_sats: None,
             })
         })
         .await

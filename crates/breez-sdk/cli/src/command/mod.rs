@@ -763,6 +763,7 @@ pub(crate) async fn execute_command(
             let max_fee = onchain.map(|onchain| MaxFee {
                 onchain,
                 proportional_ppm,
+                fixed_sats: None,
             });
             let value = sdk
                 .claim_deposit(ClaimDepositRequest {

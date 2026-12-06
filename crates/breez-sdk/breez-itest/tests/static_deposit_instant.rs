@@ -63,6 +63,7 @@ async fn test_instant_static_deposit_claim_local() -> Result<()> {
             cfg.max_deposit_claim_fee = Some(MaxFee {
                 onchain: MaxOnchainFee::Fixed { amount: 0 },
                 proportional_ppm: None,
+                fixed_sats: None,
             });
         })
         .await?;
@@ -120,6 +121,7 @@ async fn test_instant_static_deposit_claim_local() -> Result<()> {
                 max_fee: Some(MaxFee {
                     onchain: MaxOnchainFee::Fixed { amount: 3_000 },
                     proportional_ppm: None,
+                    fixed_sats: None,
                 }),
             })
             .await

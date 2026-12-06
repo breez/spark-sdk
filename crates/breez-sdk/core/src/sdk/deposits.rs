@@ -1248,6 +1248,7 @@ mod tests {
         MaxFee {
             onchain: MaxOnchainFee::Fixed { amount },
             proportional_ppm: None,
+            fixed_sats: None,
         }
     }
 
@@ -1307,6 +1308,7 @@ mod tests {
         let rate = MaxFee {
             onchain: MaxOnchainFee::Rate { sat_per_vbyte: 5 },
             proportional_ppm: None,
+            fixed_sats: None,
         };
         assert_eq!(larger_ceiling(&rate, 495, &fixed(99), 99), rate);
         assert_eq!(larger_ceiling(&fixed(99), 99, &rate, 495), rate);
@@ -1414,10 +1416,12 @@ mod tests {
             Some(&MaxFee {
                 onchain: MaxOnchainFee::Rate { sat_per_vbyte: 4 },
                 proportional_ppm: None,
+                fixed_sats: None,
             }),
             Some(&MaxFee {
                 onchain: MaxOnchainFee::Rate { sat_per_vbyte: 4 },
                 proportional_ppm: None,
+                fixed_sats: None,
             })
         ));
         // A different proportional part is a different ceiling.
@@ -1425,10 +1429,12 @@ mod tests {
             Some(&MaxFee {
                 onchain: MaxOnchainFee::Rate { sat_per_vbyte: 4 },
                 proportional_ppm: Some(750),
+                fixed_sats: None,
             }),
             Some(&MaxFee {
                 onchain: MaxOnchainFee::Rate { sat_per_vbyte: 4 },
                 proportional_ppm: None,
+                fixed_sats: None,
             })
         ));
     }
