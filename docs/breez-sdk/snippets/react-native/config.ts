@@ -15,10 +15,11 @@ const exampleConfigureSdk = () => {
   // Disable automatic claiming
   config.maxDepositClaimFee = undefined
 
-  // Set a maximum feerate of 10 sat/vB, plus 0.1% of the deposit amount
+  // Set a maximum feerate of 10 sat/vB plus 500 sats, plus 0.1% of the deposit amount
   config.maxDepositClaimFee = MaxFee.create({
     onchain: new MaxOnchainFee.Rate({ satPerVbyte: BigInt(10) }),
-    proportionalPpm: 1000
+    proportionalPpm: 1000,
+    fixedSats: BigInt(500)
   })
 
   // Set a maximum fee of 1000 sat

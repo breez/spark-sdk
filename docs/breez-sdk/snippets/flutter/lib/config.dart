@@ -10,11 +10,12 @@ Future<void> configureMaxDepositClaimFee() async {
   // Disable automatic claiming
   config = config.copyWith(maxDepositClaimFee: null);
 
-  // Set a maximum feerate of 10 sat/vB, plus 0.1% of the deposit amount
+  // Set a maximum feerate of 10 sat/vB plus 500 sats, plus 0.1% of the deposit amount
   config = config.copyWith(
       maxDepositClaimFee: MaxFee(
           onchain: MaxOnchainFee.rate(BigInt.from(10)),
-          proportionalPpm: 1000));
+          proportionalPpm: 1000,
+          fixedSats: BigInt.from(500)));
 
   // Set a maximum fee of 1000 sat
   config = config.copyWith(

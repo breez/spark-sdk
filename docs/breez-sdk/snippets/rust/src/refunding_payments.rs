@@ -74,6 +74,7 @@ async fn handle_fee_exceeded(sdk: &BreezSdk, deposit: &DepositInfo) -> Result<()
                         amount: *required_fee_sats,
                     },
                     proportional_ppm: None,
+                    fixed_sats: None,
                 }),
             };
             sdk.claim_deposit(request).await?;
@@ -159,6 +160,7 @@ async fn set_max_fee_to_recommended_fees() -> Result<()> {
             leeway_sat_per_vbyte: 1,
         },
         proportional_ppm: Some(1_000),
+        fixed_sats: None,
     });
     // ANCHOR_END: set-max-fee-to-recommended-fees
     info!("Config: {:?}", config);
@@ -182,6 +184,7 @@ async fn custom_claim_logic(sdk: &BreezSdk, deposit: &DepositInfo) -> Result<()>
                         amount: *required_fee_sats,
                     },
                     proportional_ppm: None,
+                    fixed_sats: None,
                 }),
             };
             sdk.claim_deposit(request).await?;
