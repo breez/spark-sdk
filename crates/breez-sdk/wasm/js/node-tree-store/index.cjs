@@ -35,6 +35,36 @@ function idChunks(ids) {
   return chunks;
 }
 
+/** Key-order-independent structural equality of parsed JSON values. */
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  return keysA.every(
+    (k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k])
+  );
+}
+
+/** Whether the incoming leaf's `node_tx` or `refund_tx` differs from the
+ *  stored copy's. The incoming leaf goes through the same JSON round trip the
+ *  store applies on write, so the two compare as stored values. */
+function copiesDiffer(stored, incoming) {
+  const normalized = JSON.parse(JSON.stringify(incoming));
+  return (
+    !deepEqual(stored.node_tx, normalized.node_tx) ||
+    !deepEqual(stored.refund_tx, normalized.refund_tx)
+  );
+}
+
 // Resolve better-sqlite3 from the calling module's context, same as node-storage.
 let Database;
 try {
@@ -188,17 +218,70 @@ class NodeTreeStore {
    */
   async addLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) {
-        return;
-      }
-      const leafNodes = leaves;
-      this.db.transaction(() => {
-        this._removeSpent(leafNodes.map((l) => l.id));
-        this._upsertLeaves(leafNodes, false, null);
-      })();
+      this._addLeaves(leaves, false);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(`Failed to add leaves: ${error.message}`, error);
+    }
+  }
+
+  /**
+   * Add leaves that arrived from outside the wallet. As `addLeaves`, and a
+   * reserved leaf whose stored `node_tx` or `refund_tx` differs from the
+   * incoming copy leaves its reservation.
+   * @param {Array} leaves - Array of TreeNode
+   */
+  async addReceivedLeaves(leaves) {
+    try {
+      this._addLeaves(leaves, true);
+    } catch (error) {
+      if (error instanceof TreeStoreError) throw error;
+      throw new TreeStoreError(
+        `Failed to add received leaves: ${error.message}`,
+        error
+      );
+    }
+  }
+
+  _addLeaves(leaves, unreserveChangedCopies) {
+    if (!leaves || leaves.length === 0) {
+      return;
+    }
+    this.db.transaction(() => {
+      if (unreserveChangedCopies) {
+        this._unreserveChangedCopies(leaves);
+      }
+      this._removeSpent(leaves.map((l) => l.id));
+      this._upsertLeaves(leaves, false, null);
+    })();
+  }
+
+  _unreserveChangedCopies(leaves) {
+    const storedById = new Map();
+    for (const chunk of idChunks(leaves.map((l) => l.id))) {
+      const placeholders = chunk.map(() => "?").join(",");
+      for (const row of this.db
+        .prepare(
+          `SELECT id, data FROM brz_tree_leaves
+           WHERE id IN (${placeholders}) AND reservation_id IS NOT NULL`
+        )
+        .all(...chunk)) {
+        storedById.set(row.id, JSON.parse(row.data));
+      }
+    }
+    const changedIds = leaves
+      .filter(
+        (leaf) =>
+          storedById.has(leaf.id) &&
+          copiesDiffer(storedById.get(leaf.id), leaf)
+      )
+      .map((leaf) => leaf.id);
+
+    const unreserve = this.db.prepare(
+      "UPDATE brz_tree_leaves SET reservation_id = NULL WHERE id = ?"
+    );
+    for (const id of changedIds) {
+      unreserve.run(id);
     }
   }
 
@@ -517,6 +600,7 @@ class NodeTreeStore {
    * Cancel a reservation. Its leaves are deleted from the pool and the row is
    * dropped. `leavesToKeep` are re-inserted into the available pool; their
    * ancestors are already stored (they stayed while the leaves were reserved).
+   * When the reservation exists, a kept leaf it no longer holds is skipped.
    * @param {string} id
    * @param {Array} leavesToKeep - TreeNode leaves to return to the available pool
    */
@@ -529,16 +613,23 @@ class NodeTreeStore {
         // Only the leaves are re-inserted: a kept leaf's ancestor rows stay put
         // (they are not touched below); a dropped leaf's are removed with it.
         const keepIds = new Set((leavesToKeep || []).map((l) => l.id));
-        const droppedIds = this.db
-          .prepare("SELECT id FROM brz_tree_leaves WHERE reservation_id = ?")
-          .all(id)
-          .map((r) => r.id)
-          .filter((rid) => !keepIds.has(rid));
+        const priorIds = new Set(
+          this.db
+            .prepare("SELECT id FROM brz_tree_leaves WHERE reservation_id = ?")
+            .all(id)
+            .map((r) => r.id)
+        );
+        const droppedIds = [...priorIds].filter((rid) => !keepIds.has(rid));
 
         this.db.prepare("DELETE FROM brz_tree_leaves WHERE reservation_id = ?").run(id);
-        this.db.prepare("DELETE FROM brz_tree_reservations WHERE id = ?").run(id);
+        const reservationExisted =
+          this.db.prepare("DELETE FROM brz_tree_reservations WHERE id = ?").run(id).changes > 0;
         this._deleteAncestorsForLeaves(droppedIds);
-        this._upsertLeaves(leavesToKeep, false, null);
+        this._upsertLeaves(
+          (leavesToKeep || []).filter((l) => !reservationExisted || priorIds.has(l.id)),
+          false,
+          null
+        );
       })();
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;

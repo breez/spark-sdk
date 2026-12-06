@@ -96,6 +96,36 @@ function _identityLockKey(prefix, identity) {
   return hash.digest().readBigInt64BE(0);
 }
 
+/** Key-order-independent structural equality of parsed JSON values. */
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  return keysA.every(
+    (k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k])
+  );
+}
+
+/** Whether the incoming leaf's `node_tx` or `refund_tx` differs from the
+ *  stored copy's. The incoming leaf goes through the same JSON round trip the
+ *  store applies on write, so the two compare as stored values. */
+function copiesDiffer(stored, incoming) {
+  const normalized = JSON.parse(JSON.stringify(incoming));
+  return (
+    !deepEqual(stored.node_tx, normalized.node_tx) ||
+    !deepEqual(stored.refund_tx, normalized.refund_tx)
+  );
+}
+
 /**
  * Pair a leaf with its ancestors (nearest first) by walking `parent_node_id`
  * through `nodes`. Returns null if the leaf itself is absent; stops at a gap or
@@ -225,24 +255,79 @@ class PostgresTreeStore {
    */
   async addLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) {
-        return;
-      }
-
-      const leafNodes = leaves;
-      await this._withTransaction(async (client) => {
-        // Remove these leaves from spent_leaves table
-        const leafIds = leafNodes.map((l) => l.id);
-        await this._batchRemoveSpentLeaves(client, leafIds);
-
-        // Batch upsert all leaves
-        await this._batchUpsertLeaves(client, leafNodes, false, null);
-      });
+      await this._addLeaves(leaves, false);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(
         `Failed to add leaves: ${error.message}`,
         error
+      );
+    }
+  }
+
+  /**
+   * Add leaves that arrived from outside the wallet. As `addLeaves`, and a
+   * reserved leaf whose stored `node_tx` or `refund_tx` differs from the
+   * incoming copy leaves its reservation.
+   * @param {Array} leaves - Array of TreeNode objects
+   */
+  async addReceivedLeaves(leaves) {
+    try {
+      await this._addLeaves(leaves, true);
+    } catch (error) {
+      if (error instanceof TreeStoreError) throw error;
+      throw new TreeStoreError(
+        `Failed to add received leaves: ${error.message}`,
+        error
+      );
+    }
+  }
+
+  async _addLeaves(leaves, unreserveChangedCopies) {
+    if (!leaves || leaves.length === 0) {
+      return;
+    }
+
+    const write = async (client) => {
+      if (unreserveChangedCopies) {
+        await this._unreserveChangedCopies(client, leaves);
+      }
+
+      // Remove these leaves from spent_leaves table
+      const leafIds = leaves.map((l) => l.id);
+      await this._batchRemoveSpentLeaves(client, leafIds);
+
+      // Batch upsert all leaves
+      await this._batchUpsertLeaves(client, leaves, false, null);
+    };
+    if (unreserveChangedCopies) {
+      await this._withWriteTransaction(write);
+    } else {
+      await this._withTransaction(write);
+    }
+  }
+
+  async _unreserveChangedCopies(client, leaves) {
+    const reserved = await client.query(
+      `SELECT id, data FROM brz_tree_leaves
+       WHERE user_id = $1 AND id = ANY($2) AND reservation_id IS NOT NULL
+       FOR UPDATE`,
+      [this.identity, leaves.map((l) => l.id)]
+    );
+    const storedById = new Map(reserved.rows.map((r) => [r.id, r.data]));
+    const changedIds = leaves
+      .filter(
+        (leaf) =>
+          storedById.has(leaf.id) &&
+          copiesDiffer(storedById.get(leaf.id), leaf)
+      )
+      .map((leaf) => leaf.id);
+
+    if (changedIds.length > 0) {
+      await client.query(
+        `UPDATE brz_tree_leaves SET reservation_id = NULL
+         WHERE user_id = $1 AND id = ANY($2)`,
+        [this.identity, changedIds]
       );
     }
   }
@@ -588,7 +673,8 @@ class PostgresTreeStore {
   /**
    * Cancel a reservation. All leaves currently attached to the reservation are
    * deleted from the store. The reservation row is dropped. The supplied
-   * `leavesToKeep` are inserted into the available pool.
+   * `leavesToKeep` are inserted into the available pool. When the reservation
+   * exists, a kept leaf it no longer holds is skipped.
    *
    * Callers pass the original reservation leaves to preserve the legacy
    * "release everything back to the pool" behavior. Callers that have
@@ -600,7 +686,7 @@ class PostgresTreeStore {
    */
   async cancelReservation(id, leavesToKeep) {
     try {
-      await this._withTransaction(async (client) => {
+      await this._withWriteTransaction(async (client) => {
         // Return leavesToKeep to the pool even when the reservation is already
         // gone (e.g. released by stale cleanup): dropping them here would lose
         // the leaves until the next refresh. The deletes no-op in that case.
@@ -611,19 +697,19 @@ class PostgresTreeStore {
           "SELECT id FROM brz_tree_leaves WHERE user_id = $1 AND reservation_id = $2",
           [this.identity, id]
         );
-        const droppedIds = reservedResult.rows
-          .map((r) => r.id)
-          .filter((rid) => !keepIds.has(rid));
+        const priorIds = new Set(reservedResult.rows.map((r) => r.id));
+        const droppedIds = [...priorIds].filter((rid) => !keepIds.has(rid));
 
         await client.query(
           "DELETE FROM brz_tree_leaves WHERE user_id = $1 AND reservation_id = $2",
           [this.identity, id]
         );
 
-        await client.query(
+        const deletedReservation = await client.query(
           "DELETE FROM brz_tree_reservations WHERE user_id = $1 AND id = $2",
           [this.identity, id]
         );
+        const reservationExisted = deletedReservation.rowCount > 0;
 
         if (droppedIds.length > 0) {
           await client.query(
@@ -632,8 +718,11 @@ class PostgresTreeStore {
           );
         }
 
-        if (leavesToKeep && leavesToKeep.length > 0) {
-          await this._batchUpsertLeaves(client, leavesToKeep, false, null);
+        const returned = (leavesToKeep || []).filter(
+          (l) => !reservationExisted || priorIds.has(l.id)
+        );
+        if (returned.length > 0) {
+          await this._batchUpsertLeaves(client, returned, false, null);
         }
       });
     } catch (error) {
@@ -973,7 +1062,7 @@ class PostgresTreeStore {
    */
   async updateReservation(reservationId, reservedLeaves, changeLeaves) {
     try {
-      return await this._withTransaction(async (client) => {
+      return await this._withWriteTransaction(async (client) => {
         // Check if reservation exists
         const res = await client.query(
           "SELECT id FROM brz_tree_reservations WHERE user_id = $1 AND id = $2",

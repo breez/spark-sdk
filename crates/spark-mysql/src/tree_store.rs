@@ -30,7 +30,7 @@ use platform_utils::time::{Instant, SystemTime};
 use spark_wallet::{
     LeafLike, LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
     ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
-    TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
+    TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains, copies_differ,
     select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
 use tokio::sync::watch;
@@ -387,7 +387,21 @@ impl TreeStore for MysqlTreeStore {
         // rows and writes no ancestor rows, so row-level locks and InnoDB MVCC
         // are enough.
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
-        self.add_leaves_inner(&mut conn, leaves).await?;
+        self.add_leaves_inner(&mut conn, leaves, false).await?;
+        self.notify_balance_change();
+        Ok(())
+    }
+
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        if leaves.is_empty() {
+            return Ok(());
+        }
+
+        let mut conn = self.pool.get_conn().await.map_err(map_err)?;
+        self.acquire_write_lock(&mut conn).await?;
+        let result = self.add_leaves_inner(&mut conn, leaves, true).await;
+        self.release_write_lock_quiet(&mut conn).await;
+        result?;
         self.notify_balance_change();
         Ok(())
     }
@@ -1141,8 +1155,13 @@ impl MysqlTreeStore {
         &self,
         conn: &mut Conn,
         leaves: &[TreeNode],
+        unreserve_changed_copies: bool,
     ) -> Result<(), TreeServiceError> {
         let mut tx = conn.start_transaction(tx_opts()).await.map_err(map_err)?;
+
+        if unreserve_changed_copies {
+            self.unreserve_changed_copies(&mut tx, leaves).await?;
+        }
 
         let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
         self.batch_remove_spent_leaves(&mut tx, &leaf_ids).await?;
@@ -1154,6 +1173,60 @@ impl MysqlTreeStore {
             "MysqlTreeStore::add_leaves: committed {} leaves",
             leaves.len()
         );
+        Ok(())
+    }
+
+    async fn unreserve_changed_copies(
+        &self,
+        tx: &mut mysql_async::Transaction<'_>,
+        leaves: &[TreeNode],
+    ) -> Result<(), TreeServiceError> {
+        let leaf_ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+        let mut stored_by_id: HashMap<String, (TreeNode, String)> = HashMap::new();
+        for chunk in leaf_ids.chunks(IDS_PER_STATEMENT) {
+            let placeholders = build_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT id, data, reservation_id FROM brz_tree_leaves \
+                 WHERE user_id = ? AND id IN ({placeholders}) AND reservation_id IS NOT NULL \
+                 FOR UPDATE"
+            );
+            let mut params: Vec<Value> = Vec::with_capacity(chunk.len().saturating_add(1));
+            params.push(Value::from(self.identity.clone()));
+            params.extend(chunk.iter().cloned().map(Value::from));
+            let rows: Vec<(String, String, String)> = tx
+                .exec(&sql, Params::Positional(params))
+                .await
+                .map_err(map_err)?;
+            for (id, data, reservation_id) in rows {
+                stored_by_id.insert(id, (Self::deserialize_node(&data)?, reservation_id));
+            }
+        }
+        let mut changed_ids: Vec<String> = Vec::new();
+        for leaf in leaves {
+            let id = leaf.id.to_string();
+            if let Some((stored, reservation_id)) = stored_by_id.get(&id)
+                && copies_differ(stored, leaf)
+            {
+                info!(
+                    "leaf_lifecycle add_received_leaves: leaf={id} unreserved from reservation={reservation_id}"
+                );
+                changed_ids.push(id);
+            }
+        }
+
+        for chunk in changed_ids.chunks(IDS_PER_STATEMENT) {
+            let placeholders = build_placeholders(chunk.len());
+            let sql = format!(
+                "UPDATE brz_tree_leaves SET reservation_id = NULL \
+                 WHERE user_id = ? AND id IN ({placeholders})"
+            );
+            let mut params: Vec<Value> = Vec::with_capacity(chunk.len().saturating_add(1));
+            params.push(Value::from(self.identity.clone()));
+            params.extend(chunk.iter().cloned().map(Value::from));
+            tx.exec_drop(&sql, Params::Positional(params))
+                .await
+                .map_err(map_err)?;
+        }
         Ok(())
     }
 
@@ -1385,10 +1458,14 @@ impl MysqlTreeStore {
         )
         .await
         .map_err(map_err)?;
+        let reservation_existed = tx.affected_rows() > 0;
 
         // Only the leaves are re-inserted: their ancestors stayed in the ancestor
         // table the whole time they were reserved.
-        self.batch_upsert_leaves(&mut tx, leaves_to_keep, false, None)
+        let returned = leaves_to_keep
+            .iter()
+            .filter(|leaf| !reservation_existed || prior_leaf_ids.contains(&leaf.id.to_string()));
+        self.batch_upsert_leaves(&mut tx, returned, false, None)
             .await?;
 
         tx.commit().await.map_err(map_err)?;
@@ -2658,6 +2735,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_counts_returned_copy_under_payment_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_keeps_reservation_of_identical_copy() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_keeps_reservation_of_identical_copy(&fixture.store)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_clears_spent_marker() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_clears_spent_marker(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_handles_a_mixed_batch() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_received_leaves_handles_a_mixed_batch(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_add_leaves_keeps_reservation_of_changed_copy() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_add_leaves_keeps_reservation_of_changed_copy(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_cancel_reservation_keeps_returned_leaf_in_new_reservation() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_cancel_reservation_keeps_returned_leaf_in_new_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation(
+            &fixture.store,
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn test_add_leaves_empty_slice() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
         shared_tests::test_add_leaves_empty_slice(&fixture.store).await;
@@ -3118,6 +3256,57 @@ mod tests {
                 .iter()
                 .any(|l| l.id.to_string() == "locked_leaf"),
             "Spent leaf should not be Available"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_received_leaves_blocked_by_write_lock() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        let leaf = create_test_tree_node("locked_leaf", 100);
+
+        let lock_name = fixture.store.lock_name.clone();
+        let mut holder = fixture.store.pool.get_conn().await.unwrap();
+        let acquired: Option<i64> = holder
+            .exec_first(
+                "SELECT GET_LOCK(?, ?)",
+                (lock_name.as_str(), WRITE_LOCK_TIMEOUT_SECS),
+            )
+            .await
+            .unwrap();
+        assert_eq!(acquired, Some(1), "holder failed to acquire the lock");
+
+        let store = Arc::new(fixture.store);
+        let store_for_task = store.clone();
+        let add_task = tokio::spawn(async move {
+            store_for_task
+                .add_received_leaves(std::slice::from_ref(&leaf))
+                .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            !add_task.is_finished(),
+            "add_received_leaves completed while the named lock was held"
+        );
+
+        holder
+            .exec_drop("SELECT RELEASE_LOCK(?)", (lock_name.as_str(),))
+            .await
+            .unwrap();
+        drop(holder);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), add_task)
+            .await
+            .expect("add_received_leaves did not complete after the lock was released")
+            .unwrap()
+            .unwrap();
+
+        let leaves = store.get_leaves().await.unwrap();
+        assert!(
+            leaves
+                .available
+                .iter()
+                .any(|l| l.id.to_string() == "locked_leaf")
         );
     }
 

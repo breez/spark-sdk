@@ -222,7 +222,7 @@ impl TreeService for SynchronousTreeService {
             any_renewal_landed,
         } = self.check_renew_nodes(bare_pedigrees(leaves)).await?;
         let leaves: Vec<TreeNode> = pedigrees.iter().map(|p| p.leaf.clone()).collect();
-        self.state.add_leaves(&leaves).await?;
+        self.state.add_received_leaves(&leaves).await?;
         self.store_renewed_chains(&pedigrees, any_renewal_landed)
             .await;
         self.notify_leaves_added(&leaves);
@@ -2086,6 +2086,37 @@ mod tests {
             .unwrap();
 
         assert_eq!(service.list_leaves().await.unwrap().available, vec![change]);
+    }
+
+    #[async_test_all]
+    async fn a_leaf_received_back_survives_the_reservation_that_sent_it() {
+        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
+        let l = leaf_with_refund_sequence("l", 2_000);
+        let x = leaf_with_refund_sequence("x", 2_000);
+        service
+            .state
+            .add_leaves(&[l.clone(), x.clone()])
+            .await
+            .unwrap();
+        let reservation = service
+            .reserve_leaves_by_ids(&[l.id.clone(), x.id.clone()], ReservationPurpose::Swap)
+            .await
+            .unwrap();
+        let returned = leaf_with_refund_sequence("l", 1_900);
+        let one = leaf_with_refund_sequence("one", 2_000);
+        service
+            .insert_leaves(vec![returned.clone(), one.clone()])
+            .await
+            .unwrap();
+        let m = leaf_with_refund_sequence("m", 2_000);
+        service
+            .finalize_reservation(reservation.id, Some(std::slice::from_ref(&m)))
+            .await
+            .unwrap();
+
+        let mut available = service.list_leaves().await.unwrap().available;
+        available.sort_by_key(|a| a.id.to_string());
+        assert_eq!(available, vec![returned, m, one]);
     }
 
     #[async_test_all]

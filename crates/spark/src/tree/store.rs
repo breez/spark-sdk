@@ -11,7 +11,8 @@ use uuid::Uuid;
 use crate::tree::{
     LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
     ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
-    TreeServiceError, TreeStore, assemble_exit_chains, chain_backs_exit, select_helper,
+    TreeServiceError, TreeStore, assemble_exit_chains, chain_backs_exit, copies_differ,
+    select_helper,
 };
 
 /// Default maximum number of concurrent reservations allowed.
@@ -115,6 +116,10 @@ impl LeavesState {
 /// Commands sent to the store processor.
 enum StoreCommand {
     AddLeaves {
+        leaves: Vec<TreeNode>,
+        response_tx: oneshot::Sender<Result<(), TreeServiceError>>,
+    },
+    AddReceivedLeaves {
         leaves: Vec<TreeNode>,
         response_tx: oneshot::Sender<Result<(), TreeServiceError>>,
     },
@@ -263,6 +268,13 @@ impl InMemoryTreeStore {
                     response_tx,
                 } => {
                     let result = Self::process_add_leaves(&mut state, &leaves);
+                    let _ = response_tx.send(result);
+                }
+                StoreCommand::AddReceivedLeaves {
+                    leaves,
+                    response_tx,
+                } => {
+                    let result = Self::process_add_received_leaves(&mut state, &leaves);
                     let _ = response_tx.send(result);
                 }
                 StoreCommand::StoreAncestors {
@@ -427,6 +439,33 @@ impl InMemoryTreeStore {
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
         }
         Ok(())
+    }
+
+    fn process_add_received_leaves(
+        state: &mut LeavesState,
+        leaves: &[TreeNode],
+    ) -> Result<(), TreeServiceError> {
+        Self::unreserve_changed_copies(state, leaves);
+        Self::process_add_leaves(state, leaves)
+    }
+
+    fn unreserve_changed_copies(state: &mut LeavesState, leaves: &[TreeNode]) {
+        for leaf in leaves {
+            for (res_id, entry) in &mut state.leaves_reservations {
+                if let Some(pos) = entry
+                    .leaves
+                    .iter()
+                    .position(|s| s.node.id == leaf.id && copies_differ(&s.node, leaf))
+                {
+                    entry.leaves.remove(pos);
+                    info!(
+                        "leaf_lifecycle add_received_leaves: leaf={} unreserved from reservation={}",
+                        leaf.id, res_id
+                    );
+                    break;
+                }
+            }
+        }
     }
 
     fn process_get_leaves(state: &LeavesState) -> Result<Leaves, TreeServiceError> {
@@ -824,8 +863,9 @@ impl InMemoryTreeStore {
 
     /// Cancel a reservation. The reservation entry and all of its currently-held leaves
     /// are removed; the supplied `leaves_to_keep` are inserted into the available pool
-    /// with a fresh `added_at`. To release the original leaves unchanged, callers pass
-    /// them as `leaves_to_keep`.
+    /// with a fresh `added_at`. When the reservation exists, a kept leaf it no longer
+    /// holds is skipped. To release the original leaves unchanged, callers pass them as
+    /// `leaves_to_keep`.
     fn process_cancel_reservation(
         state: &mut LeavesState,
         id: &LeavesReservationId,
@@ -853,7 +893,10 @@ impl InMemoryTreeStore {
         }
 
         let now = SystemTime::now();
-        for leaf in leaves_to_keep {
+        for leaf in leaves_to_keep
+            .iter()
+            .filter(|leaf| removed.is_none() || prior_ids.contains(&leaf.id))
+        {
             state
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
@@ -1063,6 +1106,15 @@ impl TreeStore for InMemoryTreeStore {
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
         let leaves = leaves.to_vec();
         self.send_command(|tx| StoreCommand::AddLeaves {
+            leaves,
+            response_tx: tx,
+        })
+        .await
+    }
+
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        let leaves = leaves.to_vec();
+        self.send_command(|tx| StoreCommand::AddReceivedLeaves {
             leaves,
             response_tx: tx,
         })
@@ -1636,6 +1688,63 @@ mod tests {
     #[async_test_all]
     async fn test_add_leaves_clears_spent_status() {
         shared_tests::test_add_leaves_clears_spent_status(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_unreserves_returned_copy_under_swap_reservation() {
+        shared_tests::test_add_received_leaves_unreserves_returned_copy_under_swap_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_counts_returned_copy_under_payment_reservation() {
+        shared_tests::test_add_received_leaves_counts_returned_copy_under_payment_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_keeps_reservation_of_identical_copy() {
+        shared_tests::test_add_received_leaves_keeps_reservation_of_identical_copy(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_clears_spent_marker() {
+        shared_tests::test_add_received_leaves_clears_spent_marker(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_add_received_leaves_handles_a_mixed_batch() {
+        shared_tests::test_add_received_leaves_handles_a_mixed_batch(&InMemoryTreeStore::new())
+            .await;
+    }
+
+    #[async_test_all]
+    async fn test_add_leaves_keeps_reservation_of_changed_copy() {
+        shared_tests::test_add_leaves_keeps_reservation_of_changed_copy(&InMemoryTreeStore::new())
+            .await;
+    }
+
+    #[async_test_all]
+    async fn test_cancel_reservation_keeps_returned_leaf_in_new_reservation() {
+        shared_tests::test_cancel_reservation_keeps_returned_leaf_in_new_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation() {
+        shared_tests::test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
     }
 
     #[async_test_all]

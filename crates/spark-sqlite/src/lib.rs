@@ -30,8 +30,9 @@ use spark_wallet::{
     LeafLike, LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
     PublicKey, ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId,
     TreeNodeStatus, TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
-    select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
+    copies_differ, select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
+use tracing::info;
 use uuid::Uuid;
 
 /// Reservations idle longer than this are treated as abandoned by a crashed
@@ -366,6 +367,65 @@ impl SqliteTreeStore {
                 ],
             )
             .map_err(|e| generic("upsert leaf", e))?;
+        }
+        Ok(())
+    }
+
+    fn add_leaves_inner(
+        &self,
+        leaves: &[TreeNode],
+        unreserve_changed_copies: bool,
+    ) -> Result<(), TreeServiceError> {
+        if leaves.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.get_connection()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| generic("begin add_leaves", e))?;
+        if unreserve_changed_copies {
+            Self::unreserve_changed_copies(&tx, leaves)?;
+        }
+        let ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
+        // Receiving a leaf back clears any prior spent marker.
+        Self::remove_spent(&tx, &ids)?;
+        Self::upsert_leaves(&tx, leaves.iter(), false, None)?;
+        tx.commit().map_err(|e| generic("commit add_leaves", e))?;
+        self.notify();
+        Ok(())
+    }
+
+    fn unreserve_changed_copies(
+        conn: &Connection,
+        leaves: &[TreeNode],
+    ) -> Result<(), TreeServiceError> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT data, reservation_id FROM brz_tree_leaves \
+                 WHERE id = ?1 AND reservation_id IS NOT NULL",
+            )
+            .map_err(|e| generic("prepare reserved copy", e))?;
+        for leaf in leaves {
+            let id = leaf.id.to_string();
+            let stored: Option<(String, String)> = stmt
+                .query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+                .map_err(|e| generic("read reserved copy", e))?;
+            let Some((data, reservation_id)) = stored else {
+                continue;
+            };
+            let stored: TreeNode =
+                serde_json::from_str(&data).map_err(|e| generic("deserialize reserved copy", e))?;
+            if copies_differ(&stored, leaf) {
+                conn.execute(
+                    "UPDATE brz_tree_leaves SET reservation_id = NULL WHERE id = ?1",
+                    params![id],
+                )
+                .map_err(|e| generic("unreserve changed copy", e))?;
+                info!(
+                    "leaf_lifecycle add_received_leaves: leaf={id} unreserved from reservation={reservation_id}"
+                );
+            }
         }
         Ok(())
     }
@@ -750,20 +810,11 @@ impl TreeStore for SqliteTreeStore {
     // ---- pool + reservations ----
 
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
-        if leaves.is_empty() {
-            return Ok(());
-        }
-        let mut conn = self.get_connection()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| generic("begin add_leaves", e))?;
-        let ids: Vec<String> = leaves.iter().map(|l| l.id.to_string()).collect();
-        // Receiving a leaf back clears any prior spent marker.
-        Self::remove_spent(&tx, &ids)?;
-        Self::upsert_leaves(&tx, leaves.iter(), false, None)?;
-        tx.commit().map_err(|e| generic("commit add_leaves", e))?;
-        self.notify();
-        Ok(())
+        self.add_leaves_inner(leaves, false)
+    }
+
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        self.add_leaves_inner(leaves, true)
     }
 
     async fn get_leaves(&self) -> Result<Leaves, TreeServiceError> {
@@ -969,19 +1020,25 @@ impl TreeStore for SqliteTreeStore {
         let prior_ids = Self::reserved_leaf_ids(&tx, id)?;
         let keep_ids: HashSet<String> = leaves_to_keep.iter().map(|l| l.id.to_string()).collect();
         let dropped_ids: Vec<String> = prior_ids
-            .into_iter()
-            .filter(|pid| !keep_ids.contains(pid))
+            .iter()
+            .filter(|pid| !keep_ids.contains(*pid))
+            .cloned()
             .collect();
         Self::delete_reserved(&tx, id)?;
-        tx.execute(
-            "DELETE FROM brz_tree_reservations WHERE id = ?1",
-            params![id],
-        )
-        .map_err(|e| generic("delete reservation", e))?;
+        let reservation_existed = tx
+            .execute(
+                "DELETE FROM brz_tree_reservations WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| generic("delete reservation", e))?
+            > 0;
         // A kept leaf's ancestor rows are untouched here; only a dropped leaf's
         // chain goes with it. The kept leaf rows are re-inserted below.
         Self::delete_ancestors_for_leaves(&tx, &dropped_ids)?;
-        Self::upsert_leaves(&tx, leaves_to_keep, false, None)?;
+        let returned = leaves_to_keep
+            .iter()
+            .filter(|leaf| !reservation_existed || prior_ids.contains(&leaf.id.to_string()));
+        Self::upsert_leaves(&tx, returned, false, None)?;
         tx.commit().map_err(|e| generic("commit cancel", e))?;
         self.notify();
         Ok(())
@@ -1337,6 +1394,14 @@ mod tests {
         test_set_leaves_skips_chains_of_spent_leaves,
         test_spent_ids_cleaned_up_when_no_longer_in_refresh,
         test_add_leaves_clears_spent_status,
+        test_add_received_leaves_unreserves_returned_copy_under_swap_reservation,
+        test_add_received_leaves_counts_returned_copy_under_payment_reservation,
+        test_add_received_leaves_keeps_reservation_of_identical_copy,
+        test_add_received_leaves_clears_spent_marker,
+        test_add_received_leaves_handles_a_mixed_batch,
+        test_add_leaves_keeps_reservation_of_changed_copy,
+        test_cancel_reservation_keeps_returned_leaf_in_new_reservation,
+        test_cancel_reservation_skips_returned_leaf_spent_by_new_reservation,
         test_change_leaves_from_swap_protected,
         test_finalize_with_new_leaves_protected,
         // missing operators

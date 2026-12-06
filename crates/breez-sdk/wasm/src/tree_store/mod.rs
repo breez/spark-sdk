@@ -213,6 +213,20 @@ impl TreeStore for WasmTreeStore {
         Ok(())
     }
 
+    async fn add_received_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
+        let leaves_js = serde_wasm_bindgen::to_value(leaves)
+            .map_err(|e| TreeServiceError::Generic(e.to_string()))?;
+        let promise = self
+            .tree_store
+            .add_received_leaves(leaves_js)
+            .map_err(js_error_to_tree_error)?;
+        JsFuture::from(promise)
+            .await
+            .map_err(js_error_to_tree_error)?;
+        self.notify_balance_change();
+        Ok(())
+    }
+
     async fn store_ancestors(&self, pedigrees: &[LeafPedigree]) -> Result<(), TreeServiceError> {
         let pedigrees_js = serde_wasm_bindgen::to_value(pedigrees)
             .map_err(|e| TreeServiceError::Generic(e.to_string()))?;
@@ -604,6 +618,7 @@ type LeafSelection =
 
 export interface TreeStore {
     addLeaves: (leaves: TreeNode[]) => Promise<void>;
+    addReceivedLeaves: (leaves: TreeNode[]) => Promise<void>;
     storeAncestors: (pedigrees: LeafPedigree[]) => Promise<void>;
     leavesMissingExitChains: () => Promise<string[]>;
     getLeaves: () => Promise<Leaves>;
@@ -628,6 +643,9 @@ extern "C" {
 
     #[wasm_bindgen(structural, method, js_name = addLeaves, catch)]
     pub fn add_leaves(this: &TreeStoreJs, leaves: JsValue) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(structural, method, js_name = addReceivedLeaves, catch)]
+    pub fn add_received_leaves(this: &TreeStoreJs, leaves: JsValue) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(structural, method, js_name = storeAncestors, catch)]
     pub fn store_ancestors(this: &TreeStoreJs, pedigrees: JsValue) -> Result<Promise, JsValue>;

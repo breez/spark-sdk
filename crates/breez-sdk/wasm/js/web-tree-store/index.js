@@ -53,6 +53,25 @@ function _resolveIndexedDB() {
   return null;
 }
 
+/** Key-order-independent structural equality. */
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  return keysA.every(
+    (k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k])
+  );
+}
+
 /**
  * Pair a leaf with its ancestors (nearest first) by walking `parent_node_id`
  * through `nodes`. Returns null if the leaf itself is absent; stops at a gap or
@@ -588,31 +607,57 @@ class WebTreeStore {
 
   async addLeaves(leaves) {
     try {
-      if (!leaves || leaves.length === 0) return;
-      const leafIds = leaves.map((l) => l.id);
-
-      await this._txRun(
-        [STORE_LEAVES, STORE_SPENT],
-        "readwrite",
-        [{ name: "leaves", store: STORE_LEAVES }],
-        (res, tx) => {
-          const leavesStore = tx.objectStore(STORE_LEAVES);
-          const spentStore = tx.objectStore(STORE_SPENT);
-
-          const leafMap = new Map(res.leaves.map((r) => [r.id, r]));
-
-          // Re-adding a leaf clears any stale spent marker for it.
-          for (const id of leafIds) spentStore.delete(id);
-
-          for (const leaf of leaves) {
-            leavesStore.put(this._leafRow(leaf, false, leafMap.get(leaf.id)));
-          }
-        }
-      );
+      await this._addLeaves(leaves, false);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(`Failed to add leaves: ${error.message}`, error);
     }
+  }
+
+  async addReceivedLeaves(leaves) {
+    try {
+      await this._addLeaves(leaves, true);
+    } catch (error) {
+      if (error instanceof TreeStoreError) throw error;
+      throw new TreeStoreError(
+        `Failed to add received leaves: ${error.message}`,
+        error
+      );
+    }
+  }
+
+  async _addLeaves(leaves, unreserveChangedCopies) {
+    if (!leaves || leaves.length === 0) return;
+    const leafIds = leaves.map((l) => l.id);
+
+    await this._txRun(
+      [STORE_LEAVES, STORE_SPENT],
+      "readwrite",
+      [{ name: "leaves", store: STORE_LEAVES }],
+      (res, tx) => {
+        const leavesStore = tx.objectStore(STORE_LEAVES);
+        const spentStore = tx.objectStore(STORE_SPENT);
+
+        const leafMap = new Map(res.leaves.map((r) => [r.id, r]));
+
+        // Re-adding a leaf clears any stale spent marker for it.
+        for (const id of leafIds) spentStore.delete(id);
+
+        for (const leaf of leaves) {
+          const prior = leafMap.get(leaf.id);
+          const row = this._leafRow(leaf, false, prior);
+          if (
+            unreserveChangedCopies &&
+            prior?.reservation_id != null &&
+            (!deepEqual(prior.data.node_tx, leaf.node_tx) ||
+              !deepEqual(prior.data.refund_tx, leaf.refund_tx))
+          ) {
+            row.reservation_id = null;
+          }
+          leavesStore.put(row);
+        }
+      }
+    );
   }
 
   async storeAncestors(pedigrees) {
@@ -859,6 +904,7 @@ class WebTreeStore {
               // refresh released and another reservation then took is not this
               // cancellation's to free.
               const prior = priorRows.get(leaf.id);
+              if (res.res && prior?.reservation_id !== id) continue;
               const held = prior?.reservation_id === id ? undefined : prior;
               const chainComplete = this._chainComplete(leaf, undefined, prior);
               leavesStore.put(this._leafRow(leaf, false, held, chainComplete));
