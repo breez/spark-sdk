@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use breez_sdk_spark::{
-    AssetFilter, PaymentStatus, PaymentType, SparkHtlcStatus, TokenAllowanceLimit,
+    AssetFilter, MaxOnchainFee, PaymentStatus, PaymentType, SparkHtlcStatus, TokenAllowanceLimit,
     TokenAllowanceRole, TokenTransactionType,
 };
 use clap::Parser;
@@ -497,8 +497,63 @@ fn claim_deposit() {
     };
     assert_eq!(proportional_ppm, Some(750));
 
+    let Command::ClaimDeposit {
+        fee_sat,
+        sat_per_vbyte,
+        ..
+    } = parse_ok("claim-deposit tx1 0 --sat-per-vbyte 1 --fee-sat 500")
+    else {
+        panic!("expected ClaimDeposit");
+    };
+    assert_eq!(sat_per_vbyte, Some(1));
+    assert_eq!(fee_sat, Some(500));
+
     parse_err("claim-deposit tx1");
     parse_err("claim-deposit tx1 notanumber");
+}
+
+#[test]
+fn claim_max_fee_fee_sat_alone_is_onchain_fixed() {
+    let max_fee = super::claim_max_fee(Some(500), None, None, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(max_fee.onchain, MaxOnchainFee::Fixed { amount: 500 });
+    assert_eq!(max_fee.fixed_sats, None);
+}
+
+#[test]
+fn claim_max_fee_adds_fee_sat_to_a_rate() {
+    let max_fee = super::claim_max_fee(Some(500), Some(1), None, Some(750))
+        .unwrap()
+        .unwrap();
+    assert_eq!(max_fee.onchain, MaxOnchainFee::Rate { sat_per_vbyte: 1 });
+    assert_eq!(max_fee.fixed_sats, Some(500));
+    assert_eq!(max_fee.proportional_ppm, Some(750));
+}
+
+#[test]
+fn claim_max_fee_adds_fee_sat_to_a_leeway() {
+    let max_fee = super::claim_max_fee(Some(500), None, Some(2), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        max_fee.onchain,
+        MaxOnchainFee::NetworkRecommended {
+            leeway_sat_per_vbyte: 2
+        }
+    );
+    assert_eq!(max_fee.fixed_sats, Some(500));
+}
+
+#[test]
+fn claim_max_fee_rejects_rate_with_leeway_and_ppm_alone() {
+    assert!(super::claim_max_fee(None, Some(1), Some(2), None).is_err());
+    assert!(super::claim_max_fee(None, None, None, Some(750)).is_err());
+    assert!(
+        super::claim_max_fee(None, None, None, None)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
