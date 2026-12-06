@@ -1039,28 +1039,31 @@ pub(super) fn needs_own_ceiling_resolution(
 
 /// A max claim fee with its on-chain part priced at the current fee market. The
 /// ceiling it comes to in sats still depends on the deposit, through its
-/// proportional part.
+/// proportional part. The fixed part is added on top.
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedMaxFee {
     onchain: Fee,
+    fixed_sats: u64,
     proportional_ppm: u32,
 }
 
 impl ResolvedMaxFee {
-    pub(super) fn new(onchain: Fee, proportional_ppm: u32) -> Self {
+    pub(super) fn new(onchain: Fee, fixed_sats: u64, proportional_ppm: u32) -> Self {
         Self {
             onchain,
+            fixed_sats,
             proportional_ppm,
         }
     }
 
-    /// The most claiming a deposit worth `deposit_sats` may cost. The on-chain part
-    /// is priced over the claim tx size.
+    /// The most claiming a deposit worth `deposit_sats` may cost: the on-chain part
+    /// over the claim tx size, plus the fixed part, plus the proportional part.
     pub(super) fn ceiling_sats(&self, deposit_sats: u64) -> u64 {
         let proportional =
             u128::from(deposit_sats).saturating_mul(u128::from(self.proportional_ppm)) / 1_000_000;
         self.onchain
             .to_sats(CLAIM_TX_SIZE_VBYTES)
+            .saturating_add(self.fixed_sats)
             .saturating_add(u64::try_from(proportional).unwrap_or(u64::MAX))
     }
 }
@@ -1437,14 +1440,55 @@ mod tests {
                 fixed_sats: None,
             })
         ));
+        // A different fixed part is a different ceiling.
+        assert!(needs_own_ceiling_resolution(
+            Some(&MaxFee {
+                onchain: MaxOnchainFee::Rate { sat_per_vbyte: 4 },
+                proportional_ppm: None,
+                fixed_sats: Some(500),
+            }),
+            Some(&MaxFee {
+                onchain: MaxOnchainFee::Rate { sat_per_vbyte: 4 },
+                proportional_ppm: None,
+                fixed_sats: None,
+            })
+        ));
     }
 
     // ---- ResolvedMaxFee ----
 
     #[test]
+    fn a_fixed_part_adds_to_a_rate() {
+        let max_fee = ResolvedMaxFee::new(Fee::Rate { sat_per_vbyte: 1 }, 500, 0);
+        assert_eq!(max_fee.ceiling_sats(0), 599);
+        assert_eq!(max_fee.ceiling_sats(100_000_000), 599);
+    }
+
+    #[test]
+    fn rate_fixed_and_proportional_parts_add_up() {
+        let max_fee = ResolvedMaxFee::new(Fee::Rate { sat_per_vbyte: 2 }, 500, 750);
+        assert_eq!(
+            max_fee.ceiling_sats(1_000_000),
+            2 * CLAIM_TX_SIZE_VBYTES + 500 + 750
+        );
+    }
+
+    #[test]
+    fn a_zero_fixed_part_adds_nothing() {
+        let max_fee = ResolvedMaxFee::new(Fee::Rate { sat_per_vbyte: 1 }, 0, 0);
+        assert_eq!(max_fee.ceiling_sats(1_000), CLAIM_TX_SIZE_VBYTES);
+    }
+
+    #[test]
+    fn a_huge_fixed_part_saturates() {
+        let max_fee = ResolvedMaxFee::new(Fee::Rate { sat_per_vbyte: 1 }, u64::MAX, 1_000);
+        assert_eq!(max_fee.ceiling_sats(u64::MAX), u64::MAX);
+    }
+
+    #[test]
     fn a_proportional_part_scales_the_ceiling_with_the_deposit() {
         // 2 sat/vbyte over the claim tx, plus 750 ppm of the deposit.
-        let max_fee = ResolvedMaxFee::new(Fee::Rate { sat_per_vbyte: 2 }, 750);
+        let max_fee = ResolvedMaxFee::new(Fee::Rate { sat_per_vbyte: 2 }, 0, 750);
         let onchain = 2 * CLAIM_TX_SIZE_VBYTES;
         assert_eq!(max_fee.ceiling_sats(0), onchain);
         assert_eq!(max_fee.ceiling_sats(1_000_000), onchain + 750);
@@ -1455,21 +1499,21 @@ mod tests {
 
     #[test]
     fn a_ceiling_without_a_proportional_part_ignores_the_deposit() {
-        let max_fee = ResolvedMaxFee::new(Fee::Fixed { amount: 500 }, 0);
+        let max_fee = ResolvedMaxFee::new(Fee::Fixed { amount: 500 }, 0, 0);
         assert_eq!(max_fee.ceiling_sats(1_000), 500);
         assert_eq!(max_fee.ceiling_sats(100_000_000), 500);
     }
 
     #[test]
     fn a_fixed_amount_takes_a_proportional_part_too() {
-        let max_fee = ResolvedMaxFee::new(Fee::Fixed { amount: 500 }, 1_000);
+        let max_fee = ResolvedMaxFee::new(Fee::Fixed { amount: 500 }, 0, 1_000);
         assert_eq!(max_fee.ceiling_sats(0), 500);
         assert_eq!(max_fee.ceiling_sats(1_000_000), 1_500);
     }
 
     #[test]
     fn a_huge_proportional_part_saturates() {
-        let max_fee = ResolvedMaxFee::new(Fee::Fixed { amount: 1 }, u32::MAX);
+        let max_fee = ResolvedMaxFee::new(Fee::Fixed { amount: 1 }, 0, u32::MAX);
         assert_eq!(max_fee.ceiling_sats(u64::MAX), u64::MAX);
     }
 
