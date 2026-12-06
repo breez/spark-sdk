@@ -1313,7 +1313,7 @@ pub enum MaxOnchainFee {
 }
 
 /// How a [`MaxFee`] is persisted: one variant per on-chain kind, each carrying the
-/// proportional part. Ceilings stored before the split are in this shape, so
+/// proportional and fixed parts. Ceilings stored before the split are in this shape, so
 /// keeping it lets them load as they are.
 #[derive(Serialize, Deserialize)]
 enum StoredMaxFee {
