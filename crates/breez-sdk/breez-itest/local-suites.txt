@@ -1,0 +1,20 @@
+# The breez-itest suites that take an `Environment` and pass on a local stack,
+# one per line. `make itest` runs them. Left out: lnurl, whose payment flows
+# need a second Lightning node to pay from. The rest of breez-itest reaches the
+# deployed regtest and runs in `make breez-itest`.
+breez_sdk_tests
+coop_exit_local
+deposit_withdraw
+exit_state_events
+external_signer
+idempotency_tests
+lightning_hodl
+lightning_send_server_mode
+lightning_send_status
+message_signing
+optimization
+rtsync
+spark_htlcs
+static_deposit_instant
+tokens
+unilateral_exit

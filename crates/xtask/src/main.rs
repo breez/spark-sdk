@@ -1081,28 +1081,7 @@ fn itest_cmd() -> Result<()> {
     )
     .run()?;
 
-    // The breez-itest suites that take an `Environment` and pass on a local stack.
-    // Left out: lnurl, whose payment flows need a second Lightning node to pay
-    // from. The rest of breez-itest reaches the deployed regtest and runs in
-    // `make breez-itest`.
-    let local_suites = [
-        "breez_sdk_tests",
-        "coop_exit_local",
-        "deposit_withdraw",
-        "exit_state_events",
-        "external_signer",
-        "idempotency_tests",
-        "lightning_hodl",
-        "lightning_send_server_mode",
-        "lightning_send_status",
-        "message_signing",
-        "optimization",
-        "rtsync",
-        "spark_htlcs",
-        "static_deposit_instant",
-        "tokens",
-        "unilateral_exit",
-    ];
+    let local_suites = local_itest_suites()?;
     let mut args = vec![
         "test".to_string(),
         "-p".to_string(),
@@ -1112,7 +1091,7 @@ fn itest_cmd() -> Result<()> {
     ];
     for suite in local_suites {
         args.push("--test".to_string());
-        args.push(suite.to_string());
+        args.push(suite);
     }
     args.push("--no-fail-fast".to_string());
     args.push("--".to_string());
@@ -1120,6 +1099,36 @@ fn itest_cmd() -> Result<()> {
     cmd!(sh, "cargo {args...}").run()?;
 
     Ok(())
+}
+
+/// The breez-itest suites `make itest` runs, from a list kept outside xtask so that
+/// adding one does not change build code. Each name must be a file in its tests folder.
+fn local_itest_suites() -> Result<Vec<String>> {
+    let root = PathBuf::from(workspace_metadata()?.workspace_root.as_str());
+    let dir = root.join("crates/breez-sdk/breez-itest");
+    let list = dir.join("local-suites.txt");
+    let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
+    let mut suites = Vec::new();
+    for name in text.lines().map(str::trim) {
+        if name.is_empty() || name.starts_with('#') {
+            continue;
+        }
+        let valid = name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !valid || !dir.join("tests").join(format!("{name}.rs")).is_file() {
+            bail!(
+                "{}: {name:?} is not a test in {}/tests",
+                list.display(),
+                dir.display()
+            );
+        }
+        suites.push(name.to_string());
+    }
+    if suites.is_empty() {
+        bail!("{} lists no suites", list.display());
+    }
+    Ok(suites)
 }
 
 fn itest_bootstrap_snapshot_key_cmd() -> Result<()> {
@@ -1312,4 +1321,13 @@ fn flutter_check_cmd() -> Result<()> {
 
     println!("Flutter check completed successfully");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_itest_suites_load() {
+        let suites = super::local_itest_suites().unwrap();
+        assert!(suites.contains(&"deposit_withdraw".to_string()));
+    }
 }
