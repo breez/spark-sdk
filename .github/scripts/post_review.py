@@ -3,9 +3,10 @@
 
 Reads review.md (the summary) and findings.json (line-anchored findings). A
 finding is posted inline only when its lines are in the PR diff, because GitHub
-rejects comments elsewhere. One on other lines of a changed file becomes a comment on
-the file. The rest are listed in the summary: they have no thread, so a thumbs-up
-cannot pick one of them.
+rejects comments elsewhere. One in a file the PR does not change goes on the changed
+line its anchor names, the line that causes it. One on other lines of a changed file
+becomes a comment on the file. The rest are listed in the summary: they have no
+thread, so no fix run can pick one of them.
 """
 import argparse
 import json
@@ -101,14 +102,40 @@ def comment_body(f):
     return body
 
 
+def outside_body(f, repo, head):
+    """The finding, led by a link to where it is, for a comment placed elsewhere."""
+    url = f"https://github.com/{repo}/blob/{head}/{f['path']}#L{f['line']}"
+    return (f"**{f['severity']}: {f['title']}**\n\nAt [`{f['path']}:{f['line']}`]({url}), outside the diff."
+            f"\n\n{f['body'].strip()}")
+
+
 def file_comment_body(f, repo, head):
     """GitHub gives a file comment no line, so the text and a marker for
     review_threads.py carry it."""
     if not f.get("line"):
         return comment_body(f)
-    url = f"https://github.com/{repo}/blob/{head}/{f['path']}#L{f['line']}"
-    return (f"**{f['severity']}: {f['title']}**\n\nAt [`{f['path']}:{f['line']}`]({url}), outside the diff."
-            f"\n\n{f['body'].strip()}\n\n<!-- breez-review line={f['line']} -->")
+    return f"{outside_body(f, repo, head)}\n\n<!-- breez-review line={f['line']} -->"
+
+
+def place(findings, valid, repo, head):
+    """Split findings into inline comments and the rest. A finding in a file the PR does
+    not change goes on its anchor, a changed line, so that it gets a thread."""
+    inline, outside = [], []
+    for f in findings:
+        path, line = f.get("path"), f.get("line")
+        start = f.get("start_line")
+        anchor, anchor_line = f.get("anchor_path"), f.get("anchor_line")
+        if path in valid and line in valid[path] and (start is None or start in valid[path]):
+            c = {"path": path, "line": line, "side": "RIGHT", "body": comment_body(f)}
+            if start is not None and start < line:
+                c.update(start_line=start, start_side="RIGHT")
+            inline.append(c)
+        elif path and line and path not in valid and anchor in valid and anchor_line in valid[anchor]:
+            inline.append({"path": anchor, "line": anchor_line, "side": "RIGHT",
+                           "body": outside_body(f, repo, head)})
+        else:
+            outside.append(f)
+    return inline, outside
 
 
 def post(repo, pr, what, payload):
@@ -144,18 +171,7 @@ def main():
     findings, repeated = split_duplicates(findings, existing)
     valid = diff_lines(a.base)
 
-    inline, outside = [], []
-    for f in findings:
-        path, line = f.get("path"), f.get("line")
-        start = f.get("start_line")
-        ok = path in valid and line in valid[path] and (start is None or start in valid[path])
-        if ok:
-            c = {"path": path, "line": line, "side": "RIGHT", "body": comment_body(f)}
-            if start is not None and start < line:
-                c.update(start_line=start, start_side="RIGHT")
-            inline.append(c)
-        else:
-            outside.append(f)
+    inline, outside = place(findings, valid, a.repo, a.head)
 
     general = [f for f in outside if not f.get("path")]
     outside = [f for f in outside if f.get("path")]
