@@ -313,7 +313,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      issues: read
+      # Findings in code the PR does not change are filed as issues.
+      issues: write
     env:
       PR: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
       GH_TOKEN: ${{ github.token }}

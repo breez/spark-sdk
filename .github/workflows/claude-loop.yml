@@ -128,7 +128,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      issues: read
+      issues: write
     uses: ./.github/workflows/claude-code-review.yml
     with:
       pr: ${{ needs.start.outputs.pr }}
@@ -182,7 +182,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      issues: read
+      issues: write
     uses: ./.github/workflows/claude-code-review.yml
     with:
       pr: ${{ needs.start.outputs.pr }}
@@ -237,7 +237,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      issues: read
+      issues: write
     uses: ./.github/workflows/claude-code-review.yml
     with:
       pr: ${{ needs.start.outputs.pr }}

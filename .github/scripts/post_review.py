@@ -5,10 +5,12 @@ Reads review.md (the summary) and findings.json (line-anchored findings). A
 finding is posted inline only when its lines are in the PR diff, because GitHub
 rejects comments elsewhere. One in a file the PR does not change goes on the changed
 line its anchor names, the line that causes it. One on other lines of a changed file
-becomes a comment on the file. The rest are listed in the summary: they have no
-thread, so no fix run can pick one of them.
+becomes a comment on the file. One on code that was already there and that the PR
+does not cause is filed as an issue, once. The rest are listed in the summary: they
+have no thread, so no fix run can pick one of them.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -138,14 +140,74 @@ def place(findings, valid, repo, head):
     return inline, outside
 
 
-def post(repo, pr, what, payload):
+def api(path, payload=None):
     req = urllib.request.Request(
-        f"https://api.github.com/repos/{repo}/pulls/{pr}/{what}",
-        data=json.dumps(payload).encode(), method="POST",
+        f"https://api.github.com/{path}",
+        data=None if payload is None else json.dumps(payload).encode(),
+        method="GET" if payload is None else "POST",
         headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                  "Accept": "application/vnd.github+json"},
     )
-    urllib.request.urlopen(req)
+    with urllib.request.urlopen(req) as r:
+        return json.load(r)
+
+
+def post(repo, pr, what, payload):
+    api(f"repos/{repo}/pulls/{pr}/{what}", payload)
+
+
+ISSUE_MARK = re.compile(r"<!-- breez-review issue=([0-9a-f]{12}) -->")
+
+
+def issue_key(f):
+    """Names a finding across runs: the same file and title. Lines move, so they are left out."""
+    return hashlib.sha256(f"{f['path']}\n{f['title'].strip().lower()}".encode()).hexdigest()[:12]
+
+
+def issue_payload(f, repo, pr, head):
+    where = f"[`{f['path']}:{f['line']}`](https://github.com/{repo}/blob/{head}/{f['path']}#L{f['line']})"
+    body = (f"**{f['severity']}**, found by breez-review on #{pr} in code the PR does not change: {where}."
+            f"\n\n{f['body'].strip()}\n\n<!-- breez-review issue={issue_key(f)} -->")
+    return {"title": f"Review finding: {f['title'].strip()}", "body": body}
+
+
+def filed_keys(repo):
+    """The finding keys of every issue breez-review filed, open or closed, so a finding
+    someone closed is not filed again."""
+    keys, page = set(), 1
+    while True:
+        rows = api(f"repos/{repo}/issues?creator=github-actions%5Bbot%5D&state=all&per_page=100&page={page}")
+        keys.update(m.group(1) for r in rows for m in [ISSUE_MARK.search(r.get("body") or "")] if m)
+        if len(rows) < 100:
+            return keys
+        page += 1
+
+
+def issue_link(url):
+    """`url` is None for a finding filed before, and empty in a dry run."""
+    if url is None:
+        return "already filed as an issue"
+    return f"[issue]({url})" if url else "to be filed as an issue"
+
+
+def file_issues(preexisting, repo, pr, head, filed, create):
+    """Files each finding not filed before. Returns (finding, url or None) for the ones
+    filed or already filed, and the findings that could not be filed."""
+    done, failed = [], []
+    for f in preexisting:
+        key = issue_key(f)
+        if key in filed:
+            done.append((f, None))
+            continue
+        try:
+            url = create(issue_payload(f, repo, pr, head))
+        except urllib.error.URLError as e:
+            print(f"Filing an issue for {f['path']} failed: {e}", file=sys.stderr)
+            failed.append(f)
+            continue
+        filed.add(key)
+        done.append((f, url))
+    return done, failed
 
 
 def main():
@@ -172,6 +234,28 @@ def main():
     valid = diff_lines(a.base)
 
     inline, outside = place(findings, valid, a.repo, a.head)
+
+    # Code the PR does not change, and a problem the PR does not cause: it is not this
+    # PR's to fix, so it goes to an issue instead of waiting on a person here.
+    preexisting = [f for f in outside if f.get("preexisting") is True and f.get("path")
+                   and f.get("line") and f.get("path") not in valid]
+    outside = [f for f in outside if f not in preexisting]
+    issues = []
+    if preexisting:
+        if a.dry_run:
+            issues = [(f, "") for f in preexisting]
+        else:
+            try:
+                filed = filed_keys(a.repo)
+            except urllib.error.URLError as e:
+                print(f"Listing the filed issues failed: {e}", file=sys.stderr)
+                filed = None
+            if filed is None:
+                outside += preexisting
+            else:
+                create = lambda p: api(f"repos/{a.repo}/issues", p)["html_url"]
+                issues, failed = file_issues(preexisting, a.repo, a.pr, a.head, filed, create)
+                outside += failed
 
     general = [f for f in outside if not f.get("path")]
     outside = [f for f in outside if f.get("path")]
@@ -206,6 +290,11 @@ def main():
         summary += ("\nThe fixer cannot see the findings in this summary. To have one fixed, copy it into a "
                     "comment on a changed line or file, give that a thumbs-up and comment `@claude fix`.\n")
 
+    if issues:
+        summary += "\n\n### In code this PR does not change\n\n" + "".join(
+            f"- **{f['severity']}: {f['title']}** "
+            f"({issue_link(url)})\n" for f, url in issues)
+
     if repeated:
         summary += "\n\n### Already raised, not repeated\n\n" + "".join(
             f"- **{f['severity']}: {f['title']}** ([{'resolved' if c['resolved'] else 'open'} comment]({c['url']}))\n"
@@ -219,9 +308,11 @@ def main():
     version = f" version={a.version}" if a.version else ""
     summary += f"\n\n<!-- breez-review head={a.head}{version} -->"
     payload = {"commit_id": a.head, "event": "COMMENT", "body": summary, "comments": inline}
-    print(f"{len(inline)} inline, {posted} on files, {len(outside)} outside the diff, {len(general)} general, {len(repeated)} already raised", file=sys.stderr)
+    print(f"{len(inline)} inline, {posted} on files, {len(outside)} outside the diff, {len(general)} general, "
+          f"{len(issues)} in issues, {len(repeated)} already raised", file=sys.stderr)
     if a.dry_run:
-        print(json.dumps({**payload, "file_comments": file_comments}, indent=1))
+        planned = [issue_payload(f, a.repo, a.pr, a.head) for f, _ in issues]
+        print(json.dumps({**payload, "file_comments": file_comments, "issues": planned}, indent=1))
         return
 
     try:
