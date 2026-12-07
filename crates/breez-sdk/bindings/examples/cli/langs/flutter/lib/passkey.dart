@@ -53,7 +53,7 @@ class FilePrfProvider implements PrfProvider {
   @override
   Future<DeriveSeedsOutput> deriveSeeds(DeriveSeedsRequest request) async {
     final seeds = request.salts.map(_hmac).toList();
-    return DeriveSeedsOutput(seeds: seeds, credentialId: null);
+    return DeriveSeedsOutput(seeds: seeds, credentialId: null, userId: null);
   }
 
   @override

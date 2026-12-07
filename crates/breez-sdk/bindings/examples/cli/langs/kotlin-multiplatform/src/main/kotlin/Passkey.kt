@@ -90,7 +90,7 @@ class FilePrfProvider(dataDir: String) : PrfProvider {
             mac.reset()
             mac.doFinal(salt.toByteArray(Charsets.UTF_8))
         }
-        return DeriveSeedsOutput(seeds = seeds, credentialId = null)
+        return DeriveSeedsOutput(seeds = seeds, credentialId = null, userId = null)
     }
 
     override suspend fun isSupported(): Boolean = true

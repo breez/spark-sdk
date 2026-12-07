@@ -133,7 +133,7 @@ public class FilePrfProvider : PrfProvider
         {
             seeds[i] = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(request.salts[i]));
         }
-        return Task.FromResult(new DeriveSeedsOutput(seeds, credentialId: null));
+        return Task.FromResult(new DeriveSeedsOutput(seeds, credentialId: null, userId: null));
     }
 
     public Task<bool> IsSupported() => Task.FromResult(true);

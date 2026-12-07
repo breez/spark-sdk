@@ -99,7 +99,7 @@ func (f *FilePrfProvider) DeriveSeeds(request breez_sdk_spark.DeriveSeedsRequest
 		mac.Write([]byte(salt))
 		seeds = append(seeds, mac.Sum(nil))
 	}
-	return breez_sdk_spark.DeriveSeedsOutput{Seeds: seeds, CredentialId: nil}, nil
+	return breez_sdk_spark.DeriveSeedsOutput{Seeds: seeds, CredentialId: nil, UserId: nil}, nil
 }
 
 func (f *FilePrfProvider) IsSupported() (bool, error) {
