@@ -217,10 +217,10 @@ pub struct ParsedCrossChainUri {
 /// - **Solana**: `solana:<addr>?amount=<amount>&spl-token=<mint>`
 /// - **Tron**: `tron:<addr>?amount=<amount>&token=<contract>`
 ///
-/// Returns `Ok(None)` if the input is not a recognized cross-chain URI, and an
-/// error if it is one that can't be paid: a Solana or Tron URI with a
-/// malformed `amount=`, or a Solana Pay request with a `reference=` or
-/// `memo=`.
+/// Returns `Ok(None)` if the input is not a recognized cross-chain URI, as when
+/// a Solana or Tron URI's address isn't one of its chain's. Returns an error if
+/// it is one that can't be paid: a Solana or Tron URI with a malformed
+/// `amount=`, or a Solana Pay request with a `reference=` or `memo=`.
 pub fn parse_cross_chain_uri(
     input: &str,
 ) -> Result<Option<ParsedCrossChainUri>, CrossChainUriError> {
@@ -240,6 +240,11 @@ pub fn parse_cross_chain_uri(
 
     match scheme {
         "ethereum" => Ok(parse_evm_uri(scheme, path_part, &params)),
+        // Checked before the parameters, so a link that isn't a payment to this
+        // chain, such as a Solana Pay transaction request, is left to other parsers.
+        "solana" | "tron" if detect_address_family(path_part) != family_from_scheme(scheme) => {
+            Ok(None)
+        }
         "solana" => {
             // Solana Pay requires the payment to carry these, and a provider's
             // transfer can't, so the requester would never detect it.
@@ -811,6 +816,20 @@ mod tests {
                 );
                 assert!(try_parse_cross_chain_address(&uri).is_err(), "{uri}");
             }
+        }
+    }
+
+    #[test]
+    fn uri_with_another_chains_address_is_not_recognized() {
+        for uri in [
+            format!("solana:{EVM_ADDR}?amount=abc"),
+            format!("solana:{EVM_ADDR}?reference={SOLANA_ADDR}"),
+            // A Solana Pay transaction request whose link isn't URL-encoded.
+            "solana:https://shop.example/pay?reference=abc&amount=abc".to_string(),
+            format!("tron:{SOLANA_ADDR}?amount=abc"),
+        ] {
+            assert!(parse_uri(&uri).is_none(), "{uri}");
+            assert!(try_parse(&uri).is_none(), "{uri}");
         }
     }
 
