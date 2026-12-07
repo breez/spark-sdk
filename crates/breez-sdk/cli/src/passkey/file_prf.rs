@@ -96,6 +96,7 @@ impl PrfProvider for FilePrfProvider {
         Ok(DeriveSeedsOutput {
             seeds: request.salts.iter().map(|s| self.derive_one(s)).collect(),
             credential_id: None,
+            user_id: None,
         })
     }
 

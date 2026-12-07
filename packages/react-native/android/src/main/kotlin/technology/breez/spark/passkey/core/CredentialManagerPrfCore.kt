@@ -59,8 +59,9 @@ import java.security.SecureRandom
 
 /**
  * A passkey credential from a register or sign-in ceremony.
- * [credentialId] is always set. The remaining fields are populated on
- * registration and null on sign-in (an assertion carries no
+ * [credentialId] is always set. [userId] is set on registration, and on
+ * sign-in when the authenticator returns it. The attestation fields are
+ * populated on registration and null on sign-in (an assertion carries no
  * attestation). [aaguid] is the 16-byte Authenticator Attestation GUID
  * (provider identifier), unverified attestation: a display hint only,
  * never a trust decision. [backupEligible] is the BE flag (can the
@@ -245,9 +246,9 @@ public class CredentialManagerPrfCore(
         // One assertion for 1-2 salts, registering + retrying once on no
         // credential. Returns one output per salt the authenticator
         // evaluated (a dropped `second` yields one) plus the asserted
-        // credential ID. After the first chunk the caller pins `allow` to
-        // it, so every chunk resolves to the same credential.
-        suspend fun assertChunk(chunk: List<String>): Pair<List<ByteArray>, ByteArray?> =
+        // credential ID and user handle. After the first chunk the caller
+        // pins `allow` to it, so every chunk resolves to the same credential.
+        suspend fun assertChunk(chunk: List<String>): PrfAssertion =
             try {
                 assertPrfAwaitingIndex(
                     chunk,
@@ -275,11 +276,15 @@ public class CredentialManagerPrfCore(
             // Asserted credential ID, returned so the binding layer can
             // surface it on `SignInResponse.credential_id`.
             var observedCredentialId: ByteArray? = null
+            // A pinned later chunk may omit the handle, so null never replaces one.
+            var observedUserId: ByteArray? = null
             var idx = 0
             while (idx < salts.size) {
                 if (idx + 1 < salts.size) {
-                    val (outputs, credId) = assertChunk(listOf(salts[idx], salts[idx + 1]))
+                    val chunk = assertChunk(listOf(salts[idx], salts[idx + 1]))
+                    val (outputs, credId) = chunk.outputs to chunk.credentialId
                     observedCredentialId = credId
+                    observedUserId = chunk.userId ?: observedUserId
                     // Pin every later assertion in this call to the credential
                     // the first one resolved to, so all salts derive from one
                     // passkey even when a chunk splits (dropped `second`, 3+ salts).
@@ -290,19 +295,21 @@ public class CredentialManagerPrfCore(
                     } else {
                         // Authenticator dropped `second`: single-salt recover,
                         // pinned to the same credential as the first output.
-                        val (recovered, _) = assertChunk(listOf(salts[idx + 1]))
+                        val recovered = assertChunk(listOf(salts[idx + 1])).outputs
                         output.add(recovered[0])
                     }
                     idx += 2
                 } else {
-                    val (single, credId) = assertChunk(listOf(salts[idx]))
+                    val chunk = assertChunk(listOf(salts[idx]))
+                    val (single, credId) = chunk.outputs to chunk.credentialId
                     observedCredentialId = credId
+                    observedUserId = chunk.userId ?: observedUserId
                     credId?.let { allow = listOf(it) }
                     output.add(single[0])
                     idx += 1
                 }
             }
-            PrfDerivation(output, observedCredentialId)
+            PrfDerivation(output, observedCredentialId, observedUserId)
         } catch (e: CredentialManagerPrfCoreException) {
             throw e
         } catch (e: Exception) {
@@ -490,6 +497,16 @@ public class CredentialManagerPrfCore(
     }
 
     /**
+     * One assertion's PRF outputs (a dropped `second` yields one), the
+     * asserted credential ID, and its user handle when returned.
+     */
+    private class PrfAssertion(
+        val outputs: List<ByteArray>,
+        val credentialId: ByteArray?,
+        val userId: ByteArray?,
+    )
+
+    /**
      * [assertPrf], re-asking until [retryUntilMs] while Credential Manager
      * still reports no credential. A passkey that exists but is not yet
      * queryable is indistinguishable from an absent one (both raise
@@ -505,7 +522,7 @@ public class CredentialManagerPrfCore(
         allowCredentials: List<ByteArray>,
         preferImmediatelyAvailableCredentials: Boolean,
         retryUntilMs: Long,
-    ): Pair<List<ByteArray>, ByteArray?> {
+    ): PrfAssertion {
         while (true) {
             try {
                 return assertPrf(salts, allowCredentials, preferImmediatelyAvailableCredentials)
@@ -526,15 +543,15 @@ public class CredentialManagerPrfCore(
      * request (cross-device hybrid suppressed unless
      * [preferImmediatelyAvailableCredentials] is false), evaluate PRF, and
      * return one 32-byte output per salt the authenticator evaluated plus
-     * the asserted credential ID. A dropped `results.second` yields a
-     * single-element list.
+     * the asserted credential ID and user handle. A dropped
+     * `results.second` yields a single-element list.
      */
 
     private suspend fun assertPrf(
         salts: List<String>,
         allowCredentials: List<ByteArray>,
         preferImmediatelyAvailableCredentials: Boolean,
-    ): Pair<List<ByteArray>, ByteArray?> {
+    ): PrfAssertion {
         val activity = activityProvider()
         // JSONObject (not string interpolation) so integrator-supplied rpId
         // is escaped, not breaking on quotes/backslashes inside Credential
@@ -583,6 +600,15 @@ public class CredentialManagerPrfCore(
         val credentialId = responseJson.optString("rawId", "").takeIf { it.isNotEmpty() }
             ?.let { decodeBase64UrlOrNull(it, "assertion rawId") }
 
+        // Best-effort: a missing, null or malformed handle reads as absent.
+        // `isNull` first, since `optString` turns a JSON null into "null".
+        val userId = responseJson.optJSONObject("response")
+            ?.takeUnless { it.isNull("userHandle") }
+            ?.optString("userHandle", "")
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { decodeBase64UrlOrNull(it, "assertion userHandle") }
+            ?.takeIf { it.isNotEmpty() }
+
         val extensions = responseJson.optJSONObject("clientExtensionResults")
             ?: throw CredentialManagerPrfCoreException(Kind.PrfNotSupported)
         val prf = extensions.optJSONObject("prf")
@@ -603,7 +629,7 @@ public class CredentialManagerPrfCore(
                 ?.let { decodeBase64UrlOrNull(it, "prf.results.second") }
                 ?.let { out.add(it) }
         }
-        return Pair(out, credentialId)
+        return PrfAssertion(out, credentialId, userId)
     }
 
     /**
@@ -912,12 +938,14 @@ public class CredentialManagerPrfCore(
 
 /**
  * Result of [CredentialManagerPrfCore.deriveSeeds]: one 32-byte PRF
- * output per salt (input order) plus the asserted credential ID.
- * [credentialId] is `null` when no assertion ran (empty `salts`).
+ * output per salt (input order) plus the asserted credential ID and user
+ * handle. [credentialId] is `null` when no assertion ran (empty `salts`).
+ * [userId] is also `null` when the authenticator returned no handle.
  */
 public data class PrfDerivation(
     public val seeds: List<ByteArray>,
     public val credentialId: ByteArray?,
+    public val userId: ByteArray? = null,
 )
 
 /**

@@ -114,9 +114,9 @@ impl breez_sdk_spark::passkey::PrfProvider for WasmPrfProvider {
             .await
             .map_err(js_error_to_prf_provider_error)?;
 
-        // The JS provider resolves to `{ seeds, credentialId }`: seeds
-        // in input order plus the credential ID observed in the same
-        // assertion (null when the provider does not surface one).
+        // The JS provider resolves to `{ seeds, credentialId, userId }`:
+        // seeds in input order plus the credential ID and user handle
+        // observed in the same assertion (null when not surfaced).
         let seeds_raw = js_sys::Reflect::get(&result, &JsValue::from_str("seeds"))
             .map_err(js_error_to_prf_provider_error)?;
         let array = js_sys::Array::from(&seeds_raw);
@@ -139,9 +139,24 @@ impl breez_sdk_spark::passkey::PrfProvider for WasmPrfProvider {
             .and_then(|v| (!v.is_null() && !v.is_undefined()).then_some(v))
             .map(|v| js_sys::Uint8Array::new(&v).to_vec());
 
+        // Best-effort: anything but a non-empty byte array reads as absent.
+        let user_id = js_sys::Reflect::get(&result, &JsValue::from_str("userId"))
+            .ok()
+            .and_then(|v| {
+                if let Some(bytes) = v.dyn_ref::<js_sys::Uint8Array>() {
+                    Some(bytes.to_vec())
+                } else if v.is_instance_of::<js_sys::ArrayBuffer>() {
+                    Some(js_sys::Uint8Array::new(&v).to_vec())
+                } else {
+                    None
+                }
+            })
+            .filter(|bytes| !bytes.is_empty());
+
         Ok(DeriveSeedsOutput {
             seeds,
             credential_id,
+            user_id,
         })
     }
 
@@ -304,8 +319,9 @@ export interface PrfProvider {
      * @param salts - Salt strings in caller order
      * @param options - Optional per-call overrides
      * @returns Promise of the 32-byte outputs in input order plus the
-     *   credential ID observed in the same assertion (`null` when the
-     *   provider surfaces none, e.g. sources without an OS picker)
+     *   credential ID and user handle observed in the same assertion
+     *   (`null` when the provider surfaces none, e.g. sources without an
+     *   OS picker)
      */
     deriveSeeds(salts: string[], options?: DeriveSeedOptions): Promise<DeriveSeedsResult>;
 
@@ -368,13 +384,14 @@ export interface DeriveSeedOptions {
 
 /**
  * Returned by {@link PrfProvider.deriveSeeds}: the derived 32-byte outputs
- * in input order plus the credential ID observed in the same assertion.
- * `credentialId` is `null` when the provider does not surface one (custom
- * deterministic sources without an OS picker).
+ * in input order plus the credential ID and user handle observed in the
+ * same assertion. `credentialId` and `userId` are `null` when the provider
+ * does not surface them (custom deterministic sources without an OS picker).
  */
 export interface DeriveSeedsResult {
     seeds: Uint8Array[];
     credentialId?: Uint8Array | null;
+    userId?: Uint8Array | null;
 }"#;
 
 #[wasm_bindgen]

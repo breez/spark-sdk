@@ -46,11 +46,13 @@ function passkeyModuleUnavailableError(operation: string): Error {
 
 /**
  * A passkey credential from a register or sign-in ceremony. `credentialId`
- * is always set; the attestation fields are populated on registration and
- * absent on sign-in (an assertion carries no attestation). Persist
- * `credentialId` to drive `excludeCredentials` / `allowCredentials` on later
- * calls. Treat `aaguid` as an unverified display hint, never a trust decision.
- * `userId` is the user handle minted by the native plugin (never host-supplied).
+ * is always set. `userId` is set on registration, and on sign-in when the
+ * authenticator returns it. The attestation fields are populated on
+ * registration and absent on sign-in (an assertion carries no attestation).
+ * Persist `credentialId` to drive `excludeCredentials` / `allowCredentials`
+ * on later calls. Treat `aaguid` as an unverified display hint, never a trust
+ * decision. `userId` is the user handle minted by the native plugin (never
+ * host-supplied).
  */
 export interface PasskeyCredential {
   credentialId: Uint8Array;
@@ -164,13 +166,14 @@ export class PasskeyProvider {
    * as the platform supports. `allowCredentials` restricts the assertion to
    * specific credential IDs (mainly for reauthentication) when non-empty;
    * `preferImmediatelyAvailableCredentials` overrides the platform default
-   * when set. Returns the seeds plus the asserted credential ID.
+   * when set. Returns the seeds plus the asserted credential ID and user
+   * handle.
    */
   async deriveSeeds(request: {
     salts: string[];
     allowCredentials?: Uint8Array[];
     preferImmediatelyAvailableCredentials?: boolean | null;
-  }): Promise<{ seeds: Uint8Array[]; credentialId?: Uint8Array }> {
+  }): Promise<{ seeds: Uint8Array[]; credentialId?: Uint8Array; userId?: Uint8Array }> {
     if (!BreezSdkSparkPasskey) {
       throw passkeyModuleUnavailableError('deriveSeeds');
     }
@@ -180,7 +183,7 @@ export class PasskeyProvider {
     );
     const preferImmediate = request.preferImmediatelyAvailableCredentials ?? null;
 
-    let result: { seeds: string[]; credentialId?: string | null };
+    let result: { seeds: string[]; credentialId?: string | null; userId?: string | null };
     try {
       result = await BreezSdkSparkPasskey.deriveSeeds(
         request.salts,
@@ -202,14 +205,15 @@ export class PasskeyProvider {
       throw mapNativeError(err);
     }
 
-    // The native module returns the asserted credential ID alongside the
-    // seeds; surface it so the SDK can pin the next derive to this exact
-    // credential.
+    // The native module returns the asserted credential ID and user handle
+    // alongside the seeds; surface them so the SDK can pin the next derive
+    // to this exact credential.
     return {
       seeds: result.seeds.map(b64 => base64ToUint8Array(b64)),
       credentialId: result.credentialId
         ? base64ToUint8Array(result.credentialId)
         : undefined,
+      userId: optionalBase64ToUint8Array(result.userId),
     };
   }
 
@@ -319,6 +323,18 @@ function base64ToUint8Array(base64: string): Uint8Array {
     bytes[i] = binaryString.charCodeAt(i);
   }
   return bytes;
+}
+
+/** Best-effort decode: a missing, empty or malformed value reads as absent. */
+function optionalBase64ToUint8Array(base64: unknown): Uint8Array | undefined {
+  if (typeof base64 !== 'string' || base64.length === 0) {
+    return undefined;
+  }
+  try {
+    return base64ToUint8Array(base64);
+  } catch (_err) {
+    return undefined;
+  }
 }
 
 /** Encode a Uint8Array to base64 string. */

@@ -243,6 +243,7 @@ impl Passkey {
         let DeriveSeedsOutput {
             seeds,
             credential_id,
+            user_id,
         } = self
             .prf_provider
             .derive_seeds(DeriveSeedsRequest {
@@ -259,7 +260,7 @@ impl Passkey {
             ))));
         }
 
-        self.finish_wallet_setup(label, seeds, credential_id, request.publish_label)
+        self.finish_wallet_setup(label, seeds, credential_id, user_id, request.publish_label)
             .await
     }
 
@@ -278,6 +279,7 @@ impl Passkey {
         label: String,
         seeds: Vec<Vec<u8>>,
         credential_id: Option<Vec<u8>>,
+        user_id: Option<Vec<u8>>,
         publish_label: bool,
     ) -> Result<WalletSetup, PasskeyError> {
         // Prime (or rebind) the Nostr client cache with the keys derived
@@ -322,6 +324,7 @@ impl Passkey {
         Ok(WalletSetup {
             wallet,
             credential_id,
+            user_id,
         })
     }
 
@@ -390,6 +393,7 @@ mod tests {
                     .map(|_| self.seed.to_vec())
                     .collect(),
                 credential_id: None,
+                user_id: None,
             })
         }
 

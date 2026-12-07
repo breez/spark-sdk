@@ -133,12 +133,13 @@ class BreezSdkSparkPasskeyPlugin : FlutterPlugin, MethodCallHandler, ActivityAwa
                     preferImmediatelyAvailableCredentials = preferImmediate ?: true,
                 )
                 // Encode each seed as base64 so MethodChannel can carry it.
-                // The asserted credential ID rides alongside (null when no
-                // assertion ran) so the Dart side surfaces it via
+                // The asserted credential ID and user handle ride alongside
+                // (null when not observed) so the Dart side surfaces them via
                 // DeriveSeedsOutput, matching the other bindings.
                 result.success(mapOf(
                     "seeds" to derivation.seeds.map { Base64.encodeToString(it, Base64.NO_WRAP) },
                     "credentialId" to derivation.credentialId?.let { Base64.encodeToString(it, Base64.NO_WRAP) },
+                    "userId" to derivation.userId?.let { Base64.encodeToString(it, Base64.NO_WRAP) },
                 ))
             } catch (e: CredentialManagerPrfCoreException) {
                 result.error(e.errorCode, e.message ?: e.defaultMessage, null)

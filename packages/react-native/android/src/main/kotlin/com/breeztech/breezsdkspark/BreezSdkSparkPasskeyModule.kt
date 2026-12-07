@@ -117,7 +117,7 @@ class BreezSdkSparkPasskeyModule(
                 )
                 // Encode each seed as base64 so the React bridge can carry
                 // them as an array of strings, plus the asserted credential
-                // ID. JS side base64-decodes back to Uint8Array.
+                // ID and user handle. JS side base64-decodes back to Uint8Array.
                 val seedsArr = Arguments.createArray()
                 for (seed in derivation.seeds) {
                     seedsArr.pushString(Base64.encodeToString(seed, Base64.NO_WRAP))
@@ -129,6 +129,12 @@ class BreezSdkSparkPasskeyModule(
                     result.putString("credentialId", Base64.encodeToString(credentialId, Base64.NO_WRAP))
                 } else {
                     result.putNull("credentialId")
+                }
+                val userId = derivation.userId
+                if (userId != null) {
+                    result.putString("userId", Base64.encodeToString(userId, Base64.NO_WRAP))
+                } else {
+                    result.putNull("userId")
                 }
                 promise.resolve(result)
             } catch (e: CredentialManagerPrfCoreException) {

@@ -31,9 +31,9 @@ class PasskeyProvider implements PrfProvider {
       _userDisplayName = options?.userDisplayName ?? options?.userName ?? options?.rpName ?? defaultRpName;
 
   /// Derive one 32-byte seed per salt from passkey PRF, in as few OS prompts
-  /// as the platform supports. Returns the seeds plus the credential ID
-  /// observed in the same assertion (absent when none ran), so a subsequent
-  /// derive can be pinned to the same credential.
+  /// as the platform supports. Returns the seeds plus the credential ID and
+  /// user handle observed in the same assertion (absent when not observed),
+  /// so a subsequent derive can be pinned to the same credential.
   @override
   Future<DeriveSeedsOutput> deriveSeeds(DeriveSeedsRequest request) async {
     final args = <String, Object?>{
@@ -61,6 +61,7 @@ class PasskeyProvider implements PrfProvider {
       return DeriveSeedsOutput(
         seeds: rawSeeds.cast<String>().map(base64Decode).toList(),
         credentialId: credentialIdB64 == null ? null : base64Decode(credentialIdB64),
+        userId: _decodeOptionalBase64(result['userId']),
       );
     } on PlatformException catch (e) {
       throw _mapPlatformException(e);
@@ -133,6 +134,16 @@ class PasskeyProvider implements PrfProvider {
       // Platform exceptions count as Skipped, so the caller has a single
       // contract to handle.
       return SkippedDomainAssociation(e.message ?? e.code);
+    }
+  }
+
+  /// Best-effort decode: a missing, empty or malformed value reads as absent.
+  static Uint8List? _decodeOptionalBase64(Object? value) {
+    if (value is! String || value.isEmpty) return null;
+    try {
+      return base64Decode(value);
+    } on FormatException {
+      return null;
     }
   }
 

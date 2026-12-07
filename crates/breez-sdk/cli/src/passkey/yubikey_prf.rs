@@ -87,6 +87,7 @@ impl PrfProvider for YubiKeyPrfProvider {
         Ok(DeriveSeedsOutput {
             seeds,
             credential_id: None,
+            user_id: None,
         })
     }
 
