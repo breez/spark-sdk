@@ -776,17 +776,19 @@ impl Storage for SqliteStorage {
                         params.push(Box::new(htlc_status.to_string()));
                     }
                 }
-                // Payment type discriminator — always added so the filter
-                // restricts to the correct payment kind even when no
-                // conversion-specific sub-filter is set.
+                // Payment type discriminator: restricts each filter to its own
+                // payment kind even when no sub-filter is set.
                 match payment_details_filter {
                     StoragePaymentDetailsFilter::Spark { .. } => {
                         payment_details_clauses.push("p.spark = 1".to_string());
                     }
                     StoragePaymentDetailsFilter::Token { .. } => {
-                        payment_details_clauses.push("p.spark IS NULL".to_string());
+                        payment_details_clauses
+                            .push("p.spark IS NULL AND t.tx_hash IS NOT NULL".to_string());
                     }
-                    StoragePaymentDetailsFilter::Lightning { .. } => {}
+                    StoragePaymentDetailsFilter::Lightning { .. } => {
+                        payment_details_clauses.push("l.htlc_status IS NOT NULL".to_string());
+                    }
                 }
 
                 // Filter by conversion info type + status
