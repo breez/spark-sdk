@@ -2474,6 +2474,9 @@ pub enum BuyBitcoinRequest {
     CashApp {
         amount_sats: u64,
     },
+    MtPelerin {
+        amount: MtPelerinAmount,
+    },
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::MoonpayDelivery)]
@@ -2485,6 +2488,12 @@ pub enum MoonpayDelivery {
         amount: u128,
         fee_mode: Option<CrossChainFeeMode>,
     },
+}
+
+#[macros::extern_wasm_bindgen(breez_sdk_spark::MtPelerinAmount)]
+pub enum MtPelerinAmount {
+    Destination { amount_sats: u64 },
+    Source { amount: u64, currency: String },
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::BuyBitcoinResponse)]

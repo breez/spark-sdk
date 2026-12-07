@@ -17,14 +17,14 @@ use breez_sdk_spark::{
     FetchConversionLimitsRequest, FetchHtlcPaymentsRequest, FetchLightningSendStatusRequest,
     GetInfoRequest, GetPaymentRequest, GetTokensMetadataRequest, InputType,
     LightningAddressDetails, ListPaymentsRequest, ListUnclaimedDepositsRequest, LnurlPayRequest,
-    LnurlWithdrawRequest, MaxFee, MaxOnchainFee, MoonpayDelivery, OnchainConfirmationSpeed,
-    PaymentDetailsFilter, PaymentRequest, PaymentStatus, PaymentType, PrepareLnurlPayRequest,
-    PreparePullPaymentRequest, PrepareSendBatchRequest, PrepareSendPaymentRequest, PullReceiver,
-    ReceivePaymentMethod, ReceivePaymentRequest, RefundDepositRequest,
-    RegisterLightningAddressRequest, SendBatchRequest, SendPaymentMethod, SendPaymentOptions,
-    SendPaymentRequest, SparkHtlcOptions, SparkHtlcStatus, SparkMasterIdentityPublicKey,
-    SyncWalletRequest, TokenIssuer, TokenTransactionType, TransferAuthorization,
-    UpdateUserSettingsRequest,
+    LnurlWithdrawRequest, MaxFee, MaxOnchainFee, MoonpayDelivery, MtPelerinAmount,
+    OnchainConfirmationSpeed, PaymentDetailsFilter, PaymentRequest, PaymentStatus, PaymentType,
+    PrepareLnurlPayRequest, PreparePullPaymentRequest, PrepareSendBatchRequest,
+    PrepareSendPaymentRequest, PullReceiver, ReceivePaymentMethod, ReceivePaymentRequest,
+    RefundDepositRequest, RegisterLightningAddressRequest, SendBatchRequest, SendPaymentMethod,
+    SendPaymentOptions, SendPaymentRequest, SparkHtlcOptions, SparkHtlcStatus,
+    SparkMasterIdentityPublicKey, SyncWalletRequest, TokenIssuer, TokenTransactionType,
+    TransferAuthorization, UpdateUserSettingsRequest,
 };
 use clap::{Parser, ValueEnum};
 use rand::RngCore;
@@ -477,7 +477,7 @@ pub enum Command {
     ListUnclaimedDeposits,
     /// Buy Bitcoin using an external provider
     BuyBitcoin {
-        /// Provider to use: "moonpay" (default) or "cashapp"
+        /// Provider to use: "moonpay" (default), "cashapp" or "mtpelerin"
         #[arg(long, default_value = "moonpay")]
         provider: String,
 
@@ -493,6 +493,14 @@ pub enum Command {
         /// Deduct the conversion fee from `--amount` instead of adding it on top
         #[arg(long = "fees-included", action = clap::ArgAction::SetTrue, requires = "amount")]
         fees_included: bool,
+
+        /// Fiat to spend, in whole units of `--source-currency` (Mt Pelerin only)
+        #[arg(long, requires = "source_currency", conflicts_with_all = ["amount_sat", "amount"])]
+        source_amount: Option<u64>,
+
+        /// Currency of `--source-amount`, such as EUR (Mt Pelerin only)
+        #[arg(long, requires = "source_amount")]
+        source_currency: Option<String>,
 
         /// Custom redirect URL after purchase completion (`MoonPay` only)
         #[arg(long)]
@@ -799,6 +807,8 @@ pub(crate) async fn execute_command(
             amount_sat,
             amount,
             fees_included,
+            source_amount,
+            source_currency,
             redirect_url,
         } => {
             let request = match provider.to_lowercase().as_str() {
@@ -807,6 +817,22 @@ pub(crate) async fn execute_command(
                         anyhow::anyhow!("--amount-sat is required when --provider is cashapp")
                     })?;
                     BuyBitcoinRequest::CashApp { amount_sats }
+                }
+                "mtpelerin" | "mt_pelerin" | "mt-pelerin" => {
+                    let mt_pelerin_amount = match (amount_sat, source_amount.zip(source_currency)) {
+                        (Some(amount_sats), _) => MtPelerinAmount::Destination { amount_sats },
+                        (None, Some((amount, currency))) => {
+                            MtPelerinAmount::Source { amount, currency }
+                        }
+                        (None, None) => {
+                            return Err(anyhow::anyhow!(
+                                "--amount-sat or --source-amount is required when --provider is mtpelerin"
+                            ));
+                        }
+                    };
+                    BuyBitcoinRequest::MtPelerin {
+                        amount: mt_pelerin_amount,
+                    }
                 }
                 _ => {
                     let delivery = match (amount, amount_sat) {
