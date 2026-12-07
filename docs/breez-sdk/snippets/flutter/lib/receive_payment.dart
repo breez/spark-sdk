@@ -14,13 +14,12 @@ Future<ReceivePaymentResponse> receivePaymentLightning(
   // Create an invoice and set the amount you wish the payer to send
   ReceivePaymentRequest request = ReceivePaymentRequest(
       paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-          description: description,
+          description: Bolt11InvoiceDescription.memo(description),
           amountSats: optionalAmountSats,
           expirySecs: optionalExpirySecs,
           paymentHash: null,
           receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-          preimage: null,
-          descriptionHash: null));
+          preimage: null));
   ReceivePaymentResponse response = await sdk.receivePayment(
     request: request,
   );
@@ -41,13 +40,12 @@ Future<ReceivePaymentResponse> receivePaymentLightningDescriptionHash(
 
   ReceivePaymentRequest request = ReceivePaymentRequest(
       paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-          description: "",
+          description: Bolt11InvoiceDescription.hash(descriptionHash),
           amountSats: BigInt.from(5000),
           expirySecs: null,
           paymentHash: null,
           receiverIdentityPublicKey: null,
-          preimage: null,
-          descriptionHash: descriptionHash));
+          preimage: null));
   ReceivePaymentResponse response = await sdk.receivePayment(
     request: request,
   );

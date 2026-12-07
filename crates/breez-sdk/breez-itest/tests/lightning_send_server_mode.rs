@@ -69,13 +69,14 @@ async fn test_send_bolt11_invoice_server_mode(#[future] env: Result<Environment>
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Server-mode bolt11 send test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Server-mode bolt11 send test".to_string(),
+                },
                 amount_sats: Some(invoice_amount_sats),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?

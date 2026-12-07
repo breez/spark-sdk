@@ -6,6 +6,7 @@ import type {
   PrepareSendPaymentResponse
 } from '@breeztech/breez-sdk-spark-react-native'
 import {
+  Bolt11InvoiceDescription,
   PaymentRequest,
   SendPaymentOptions,
   SparkHtlcOptions,
@@ -69,13 +70,12 @@ const exampleReceiveHodlInvoicePayment = async (sdk: BreezSdk) => {
 
   const response = await sdk.receivePayment({
     paymentMethod: new ReceivePaymentMethod.Bolt11Invoice({
-      description: 'HODL invoice',
+      description: new Bolt11InvoiceDescription.Memo({ memo: 'HODL invoice' }),
       amountSats: BigInt(50_000),
       expirySecs: undefined,
       paymentHash,
       receiverIdentityPublicKey: undefined,
-      preimage: undefined,
-      descriptionHash: undefined
+      preimage: undefined
     })
   })
 

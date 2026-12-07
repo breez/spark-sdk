@@ -15,13 +15,12 @@ namespace BreezSdkSnippets
             var optionalExpirySecs = 3600U;
             string? optionalReceiverIdentityPublicKey = null;
             var paymentMethod = new ReceivePaymentMethod.Bolt11Invoice(
-                description: description,
+                description: new Bolt11InvoiceDescription.Memo(memo: description),
                 amountSats: optionalAmountSats,
                 expirySecs: optionalExpirySecs,
                 paymentHash: null,
                 receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-                preimage: null,
-                descriptionHash: null
+                preimage: null
             );
             var request = new ReceivePaymentRequest(paymentMethod: paymentMethod);
             var response = await sdk.ReceivePayment(request: request);
@@ -39,13 +38,12 @@ namespace BreezSdkSnippets
             // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
             var descriptionHash = "<hex sha256 of the lnurl-pay metadata>";
             var paymentMethod = new ReceivePaymentMethod.Bolt11Invoice(
-                description: "",
+                description: new Bolt11InvoiceDescription.Hash(hash: descriptionHash),
                 amountSats: 5_000UL,
                 expirySecs: null,
                 paymentHash: null,
                 receiverIdentityPublicKey: null,
-                preimage: null,
-                descriptionHash: descriptionHash
+                preimage: null
             );
             var request = new ReceivePaymentRequest(paymentMethod: paymentMethod);
             var response = await sdk.ReceivePayment(request: request);

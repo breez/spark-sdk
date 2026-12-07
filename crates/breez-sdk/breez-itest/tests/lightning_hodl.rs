@@ -35,13 +35,14 @@ async fn test_01_lightning_hodl_success(#[future] env: Result<Environment>) -> R
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "HODL invoice test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "HODL invoice test".to_string(),
+                },
                 amount_sats: Some(10_000),
                 expiry_secs: None,
                 payment_hash: Some(payment_hash.clone()),
                 receiver_identity_public_key: Some(alice_identity_pubkey),
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -239,13 +240,14 @@ async fn test_02_lightning_send_stored_while_in_flight(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "In-flight send test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "In-flight send test".to_string(),
+                },
                 amount_sats: Some(10_000),
                 expiry_secs: None,
                 payment_hash: Some(payment_hash),
                 receiver_identity_public_key: Some(alice_identity_pubkey),
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?

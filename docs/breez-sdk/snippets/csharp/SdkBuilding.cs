@@ -277,13 +277,12 @@ namespace BreezSdkSnippets
             // webhook handlers or reconciliation jobs that need to observe
             // an external state change.
             var paymentMethod = new ReceivePaymentMethod.Bolt11Invoice(
-                description: "<invoice description>",
+                description: new Bolt11InvoiceDescription.Memo(memo: "<invoice description>"),
                 amountSats: 5_000UL,
                 expirySecs: 3600U,
                 paymentHash: null,
                 receiverIdentityPublicKey: null,
-                preimage: null,
-                descriptionHash: null
+                preimage: null
             );
             var response = await sdk.ReceivePayment(
                 request: new ReceivePaymentRequest(paymentMethod: paymentMethod)

@@ -3,6 +3,7 @@ import hashlib
 import logging
 from typing import cast
 from breez_sdk_spark import (
+    Bolt11InvoiceDescription,
     BreezSdk,
     ClaimHtlcPaymentRequest,
     FetchHtlcPaymentsRequest,
@@ -70,13 +71,12 @@ async def receive_hodl_invoice_payment(sdk: BreezSdk):
     response = await sdk.receive_payment(
         request=ReceivePaymentRequest(
             payment_method=ReceivePaymentMethod.BOLT11_INVOICE(
-                description="HODL invoice",
+                description=Bolt11InvoiceDescription.MEMO(memo="HODL invoice"),
                 amount_sats=50_000,
                 expiry_secs=None,
                 payment_hash=payment_hash,
                 receiver_identity_public_key=None,
                 preimage=None,
-                description_hash=None,
             )
         )
     )

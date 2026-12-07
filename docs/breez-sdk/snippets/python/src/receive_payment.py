@@ -1,6 +1,7 @@
 # pylint: disable=duplicate-code
 import logging
 from breez_sdk_spark import (
+    Bolt11InvoiceDescription,
     BreezSdk,
     ReceivePaymentMethod,
     ReceivePaymentRequest,
@@ -18,13 +19,12 @@ async def receive_lightning(sdk: BreezSdk):
         # Set this to create an invoice for another Spark identity
         optional_receiver_identity_public_key = None
         payment_method = ReceivePaymentMethod.BOLT11_INVOICE(
-            description=description,
+            description=Bolt11InvoiceDescription.MEMO(memo=description),
             amount_sats=optional_amount_sats,
             expiry_secs=optional_expiry_secs,
             payment_hash=None,
             receiver_identity_public_key=optional_receiver_identity_public_key,
             preimage=None,
-            description_hash=None,
         )
         request = ReceivePaymentRequest(payment_method=payment_method)
         response = await sdk.receive_payment(request=request)
@@ -46,13 +46,12 @@ async def receive_lightning_description_hash(sdk: BreezSdk):
         # The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
         description_hash = "<hex sha256 of the lnurl-pay metadata>"
         payment_method = ReceivePaymentMethod.BOLT11_INVOICE(
-            description="",
+            description=Bolt11InvoiceDescription.HASH(hash=description_hash),
             amount_sats=5_000,
             expiry_secs=None,
             payment_hash=None,
             receiver_identity_public_key=None,
             preimage=None,
-            description_hash=description_hash,
         )
         request = ReceivePaymentRequest(payment_method=payment_method)
         response = await sdk.receive_payment(request=request)

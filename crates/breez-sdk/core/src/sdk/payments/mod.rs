@@ -2,10 +2,11 @@ use spark_wallet::LightningReceivePayment;
 use tracing::instrument;
 
 use crate::{
-    ClaimHtlcPaymentRequest, ClaimHtlcPaymentResponse, FetchConversionLimitsRequest,
-    FetchConversionLimitsResponse, FetchHtlcPaymentsRequest, FetchHtlcPaymentsResponse,
-    FetchLightningSendStatusRequest, FetchLightningSendStatusResponse, GetPaymentRequest,
-    GetPaymentResponse, RefundPendingConversionsResponse, WaitForPaymentIdentifier,
+    Bolt11InvoiceDescription, ClaimHtlcPaymentRequest, ClaimHtlcPaymentResponse,
+    FetchConversionLimitsRequest, FetchConversionLimitsResponse, FetchHtlcPaymentsRequest,
+    FetchHtlcPaymentsResponse, FetchLightningSendStatusRequest, FetchLightningSendStatusResponse,
+    GetPaymentRequest, GetPaymentResponse, RefundPendingConversionsResponse,
+    WaitForPaymentIdentifier,
     error::SdkError,
     models::{
         BuildUnsignedBatchPackageRequest, BuildUnsignedPullPackageRequest,
@@ -321,16 +322,14 @@ impl BreezSdk {
 
 // Private payment methods
 impl BreezSdk {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn receive_bolt11_invoice_inner(
         &self,
-        description: String,
+        description: Bolt11InvoiceDescription,
         amount_sats: Option<u64>,
         expiry_secs: Option<u32>,
         payment_hash: Option<String>,
         receiver_identity_public_key: Option<String>,
         preimage: Option<String>,
-        description_hash: Option<String>,
     ) -> Result<LightningReceivePayment, SdkError> {
         receive::receive_bolt11_invoice_inner(
             self,
@@ -340,7 +339,6 @@ impl BreezSdk {
             payment_hash,
             receiver_identity_public_key,
             preimage,
-            description_hash,
         )
         .await
     }

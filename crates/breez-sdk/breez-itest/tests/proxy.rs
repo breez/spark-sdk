@@ -37,13 +37,14 @@ async fn request_invoice(sdk: &SdkInstance) -> Result<String> {
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "proxy itest".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "proxy itest".to_string(),
+                },
                 amount_sats: Some(1_000),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?

@@ -404,13 +404,14 @@ async fn test_setup_recovery_wallet(#[future] env: Result<Environment>) -> Resul
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Recovery test lightning payment".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Recovery test lightning payment".to_string(),
+                },
                 amount_sats: Some(1_000),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -447,13 +448,14 @@ async fn test_setup_recovery_wallet(#[future] env: Result<Environment>) -> Resul
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Recovery test lightning receive".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Recovery test lightning receive".to_string(),
+                },
                 amount_sats: Some(800),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?

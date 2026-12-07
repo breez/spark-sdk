@@ -288,13 +288,14 @@ async fn test_03_lightning_invoice_payment(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: format!("Test payment ({})", test_type),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: format!("Test payment ({})", test_type),
+                },
                 amount_sats: invoice_amount_sats,
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -568,13 +569,14 @@ async fn test_04_lightning_invoice_for_external_recipient(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Invoice for an external recipient".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Invoice for an external recipient".to_string(),
+                },
                 amount_sats: Some(invoice_amount_sats),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: Some(alice_identity_pubkey),
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -637,13 +639,14 @@ async fn test_05_lightning_invoice_prefer_spark_fee_path(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Prefer spark test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Prefer spark test".to_string(),
+                },
                 amount_sats: Some(invoice_amount_sats),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -746,13 +749,14 @@ async fn test_06_lightning_send_without_completion_wait(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Timeout test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Timeout test".to_string(),
+                },
                 amount_sats: None,
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -1004,13 +1008,14 @@ async fn test_08_lightning_invoice_expiry_secs(#[future] env: Result<Environment
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Test invoice with custom expiry".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Test invoice with custom expiry".to_string(),
+                },
                 amount_sats: Some(invoice_amount_sats),
                 expiry_secs: Some(custom_expiry_secs),
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?;
@@ -1164,13 +1169,14 @@ async fn test_09_bolt11_send_all_with_fee_overpayment(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Bolt11 FeesIncluded overpayment test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Bolt11 FeesIncluded overpayment test".to_string(),
+                },
                 amount_sats: None,
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -1461,13 +1467,14 @@ async fn test_10_lightning_completion_timeout_resolves_to_completed(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Completion-timeout regression".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Completion-timeout regression".to_string(),
+                },
                 amount_sats: Some(invoice_amount_sats),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
@@ -1539,13 +1546,14 @@ async fn test_11_lightning_invoice_with_caller_preimage(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Invoice on a caller preimage".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Invoice on a caller preimage".to_string(),
+                },
                 amount_sats: Some(invoice_amount_sats),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: Some(preimage.clone()),
-                description_hash: None,
             },
         })
         .await?
@@ -1616,13 +1624,14 @@ async fn test_12_lightning_invoice_refuses_invalid_caller_preimage(
     let alice = env.create_wallet().await?;
     let bolt11 = |payment_hash: Option<String>, preimage: String| ReceivePaymentRequest {
         payment_method: ReceivePaymentMethod::Bolt11Invoice {
-            description: "Invalid caller preimage".to_string(),
+            description: Bolt11InvoiceDescription::Memo {
+                memo: "Invalid caller preimage".to_string(),
+            },
             amount_sats: Some(1_000),
             expiry_secs: None,
             payment_hash,
             receiver_identity_public_key: None,
             preimage: Some(preimage),
-            description_hash: None,
         },
     };
 

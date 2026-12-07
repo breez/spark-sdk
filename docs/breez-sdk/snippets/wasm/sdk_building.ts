@@ -210,13 +210,12 @@ const exampleServerModeRequestHandler = async (sdk: BreezSdk): Promise<string> =
   const response = await sdk.receivePayment({
     paymentMethod: {
       type: 'bolt11Invoice',
-      description: '<invoice description>',
+      description: { type: 'memo', memo: '<invoice description>' },
       amountSats: 5_000,
       expirySecs: 3600,
       paymentHash: undefined,
       receiverIdentityPublicKey: undefined,
-      preimage: undefined,
-      descriptionHash: undefined
+      preimage: undefined
     }
   })
 

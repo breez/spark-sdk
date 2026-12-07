@@ -2098,6 +2098,18 @@ pub struct SyncWalletResponse {
     pub last_synced_at: Option<u64>,
 }
 
+/// What a BOLT11 invoice carries as its description.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Bolt11InvoiceDescription {
+    /// A text description, shown to the payer.
+    Memo { memo: String },
+    /// The hex-encoded SHA-256 (32 bytes) of a description the payer gets
+    /// elsewhere. For an LNURL-pay (LUD-06) invoice, the SHA-256 of the
+    /// metadata sent to the payer.
+    Hash { hash: String },
+}
+
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReceivePaymentMethod {
@@ -2122,8 +2134,7 @@ pub enum ReceivePaymentMethod {
         new_address: Option<bool>,
     },
     Bolt11Invoice {
-        /// The invoice description. Must be empty when `description_hash` is set.
-        description: String,
+        description: Bolt11InvoiceDescription,
         amount_sats: Option<u64>,
         /// The expiry of the invoice as a duration in seconds
         expiry_secs: Option<u32>,
@@ -2141,11 +2152,6 @@ pub enum ReceivePaymentMethod {
         /// invoice never includes a Spark address. Set at most one of this and
         /// `payment_hash`.
         preimage: Option<String>,
-        /// If set, the invoice commits to this hash (hex-encoded SHA-256, 32 bytes)
-        /// instead of carrying `description`, which must then be empty. Use it to
-        /// answer an LNURL-pay (LUD-06) callback, where the hash is the SHA-256 of
-        /// the metadata sent to the payer.
-        description_hash: Option<String>,
     },
     CrossChain {
         /// The selected cross-chain route in the receive direction.
@@ -2216,7 +2222,6 @@ impl fmt::Debug for ReceivePaymentMethod {
                 payment_hash,
                 receiver_identity_public_key,
                 preimage,
-                description_hash,
             } => f
                 .debug_struct("Bolt11Invoice")
                 .field("description", description)
@@ -2225,7 +2230,6 @@ impl fmt::Debug for ReceivePaymentMethod {
                 .field("payment_hash", payment_hash)
                 .field("receiver_identity_public_key", receiver_identity_public_key)
                 .field("preimage", &preimage.as_ref().map(|_| "<redacted>"))
-                .field("description_hash", description_hash)
                 .finish(),
             ReceivePaymentMethod::CrossChain {
                 route,
@@ -4042,13 +4046,14 @@ mod tests {
     fn debug_fmt_redacts_the_preimage_of_a_bolt11_receive() {
         let preimage = "ab".repeat(32);
         let method = ReceivePaymentMethod::Bolt11Invoice {
-            description: "test".to_string(),
+            description: Bolt11InvoiceDescription::Memo {
+                memo: "test".to_string(),
+            },
             amount_sats: Some(1_000),
             expiry_secs: None,
             payment_hash: None,
             receiver_identity_public_key: None,
             preimage: Some(preimage.clone()),
-            description_hash: None,
         };
 
         let written = format!("{method:?}");
@@ -4058,27 +4063,6 @@ mod tests {
             "{written}"
         );
         assert!(!written.contains(&preimage), "{written}");
-    }
-
-    #[test_all]
-    fn debug_fmt_shows_the_description_hash_of_a_bolt11_receive() {
-        let hash = "ab".repeat(32);
-        let method = ReceivePaymentMethod::Bolt11Invoice {
-            description: String::new(),
-            amount_sats: None,
-            expiry_secs: None,
-            payment_hash: None,
-            receiver_identity_public_key: None,
-            preimage: None,
-            description_hash: Some(hash.clone()),
-        };
-
-        let written = format!("{method:?}");
-
-        assert!(
-            written.contains(&format!(r#"description_hash: Some("{hash}")"#)),
-            "{written}"
-        );
     }
 
     #[test_all]

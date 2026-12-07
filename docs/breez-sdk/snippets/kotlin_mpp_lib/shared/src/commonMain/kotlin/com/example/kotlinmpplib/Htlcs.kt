@@ -71,13 +71,12 @@ class Htlcs {
             val response = sdk.receivePayment(
                 ReceivePaymentRequest(
                     paymentMethod = ReceivePaymentMethod.Bolt11Invoice(
-                        description = "HODL invoice",
+                        description = Bolt11InvoiceDescription.Memo("HODL invoice"),
                         amountSats = 50_000u,
                         expirySecs = null,
                         paymentHash = paymentHash,
                         receiverIdentityPublicKey = null,
-                        preimage = null,
-                        descriptionHash = null
+                        preimage = null
                     )
                 )
             )

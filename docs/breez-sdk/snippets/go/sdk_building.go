@@ -301,7 +301,7 @@ func ServerModeRequestHandler(sdk *breez_sdk_spark.BreezSdk) (string, error) {
 	expirySecs := uint32(3600)
 	response, err := sdk.ReceivePayment(breez_sdk_spark.ReceivePaymentRequest{
 		PaymentMethod: breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
-			Description: "<invoice description>",
+			Description: breez_sdk_spark.Bolt11InvoiceDescriptionMemo{Memo: "<invoice description>"},
 			AmountSats:  &amountSats,
 			ExpirySecs:  &expirySecs,
 			PaymentHash: nil,

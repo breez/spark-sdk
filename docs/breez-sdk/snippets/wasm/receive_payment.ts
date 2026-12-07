@@ -13,13 +13,12 @@ const exampleReceiveLightningPayment = async (sdk: BreezSdk) => {
   const response = await sdk.receivePayment({
     paymentMethod: {
       type: 'bolt11Invoice',
-      description,
+      description: { type: 'memo', memo: description },
       amountSats: optionalAmountSats,
       expirySecs: optionalExpirySecs,
       paymentHash: undefined,
       receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-      preimage: undefined,
-      descriptionHash: undefined
+      preimage: undefined
     }
   })
 
@@ -38,13 +37,12 @@ const exampleReceiveLightningPaymentDescriptionHash = async (sdk: BreezSdk) => {
   const response = await sdk.receivePayment({
     paymentMethod: {
       type: 'bolt11Invoice',
-      description: '',
+      description: { type: 'hash', hash: descriptionHash },
       amountSats: 5_000,
       expirySecs: undefined,
       paymentHash: undefined,
       receiverIdentityPublicKey: undefined,
-      preimage: undefined,
-      descriptionHash
+      preimage: undefined
     }
   })
 

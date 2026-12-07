@@ -1,4 +1,5 @@
 import {
+  Bolt11InvoiceDescription,
   ReceivePaymentMethod,
   type BreezSdk
 } from '@breeztech/breez-sdk-spark-react-native'
@@ -15,13 +16,12 @@ const exampleReceiveLightningPayment = async (sdk: BreezSdk) => {
 
   const response = await sdk.receivePayment({
     paymentMethod: new ReceivePaymentMethod.Bolt11Invoice({
-      description,
+      description: new Bolt11InvoiceDescription.Memo({ memo: description }),
       amountSats: optionalAmountSats,
       expirySecs: optionalExpirySecs,
       paymentHash: undefined,
       receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-      preimage: undefined,
-      descriptionHash: undefined
+      preimage: undefined
     })
   })
 
@@ -39,13 +39,12 @@ const exampleReceiveLightningPaymentDescriptionHash = async (sdk: BreezSdk) => {
 
   const response = await sdk.receivePayment({
     paymentMethod: new ReceivePaymentMethod.Bolt11Invoice({
-      description: '',
+      description: new Bolt11InvoiceDescription.Hash({ hash: descriptionHash }),
       amountSats: BigInt(5_000),
       expirySecs: undefined,
       paymentHash: undefined,
       receiverIdentityPublicKey: undefined,
-      preimage: undefined,
-      descriptionHash
+      preimage: undefined
     })
   })
 

@@ -20,7 +20,7 @@ func ReceiveLightningBolt11(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.Rec
 
 	request := breez_sdk_spark.ReceivePaymentRequest{
 		PaymentMethod: breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
-			Description: description,
+			Description: breez_sdk_spark.Bolt11InvoiceDescriptionMemo{Memo: description},
 			AmountSats:  &optionalAmountSats,
 			ExpirySecs:  &optionalExpirySecs,
 			PaymentHash: nil,
@@ -56,12 +56,11 @@ func ReceiveLightningBolt11DescriptionHash(sdk *breez_sdk_spark.BreezSdk) (*bree
 
 	request := breez_sdk_spark.ReceivePaymentRequest{
 		PaymentMethod: breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
-			Description:     "",
-			AmountSats:      &amountSats,
-			ExpirySecs:      nil,
-			PaymentHash:     nil,
-			Preimage:        nil,
-			DescriptionHash: &descriptionHash,
+			Description: breez_sdk_spark.Bolt11InvoiceDescriptionHash{Hash: descriptionHash},
+			AmountSats:  &amountSats,
+			ExpirySecs:  nil,
+			PaymentHash: nil,
+			Preimage:    nil,
 		},
 	}
 

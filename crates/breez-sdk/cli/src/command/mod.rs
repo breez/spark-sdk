@@ -10,8 +10,8 @@ mod webhooks;
 
 use bitcoin::hashes::{Hash, sha256};
 use breez_sdk_spark::{
-    AssetFilter, AuthorizeTransferRequest, BatchRecipient, BreezSdk, BuyBitcoinRequest,
-    CheckLightningAddressRequest, ClaimDepositRequest, ClaimHtlcPaymentRequest,
+    AssetFilter, AuthorizeTransferRequest, BatchRecipient, Bolt11InvoiceDescription, BreezSdk,
+    BuyBitcoinRequest, CheckLightningAddressRequest, ClaimDepositRequest, ClaimHtlcPaymentRequest,
     ClaimTransferRequest, ConversionOptions, ConversionType, CrossChainRouteFilter,
     CrossChainRoutePair, Fee, FeePolicy, FetchClaimDepositQuoteRequest,
     FetchConversionLimitsRequest, FetchHtlcPaymentsRequest, FetchLightningSendStatusRequest,
@@ -916,14 +916,19 @@ pub(crate) async fn execute_command(
                         None
                     };
 
+                    let description = match description_hash {
+                        Some(hash) => Bolt11InvoiceDescription::Hash { hash },
+                        None => Bolt11InvoiceDescription::Memo {
+                            memo: description.unwrap_or_default(),
+                        },
+                    };
                     ReceivePaymentMethod::Bolt11Invoice {
-                        description: description.unwrap_or_default(),
+                        description,
                         amount_sats: amount.map(TryInto::try_into).transpose()?,
                         expiry_secs,
                         payment_hash,
                         receiver_identity_public_key: None,
                         preimage,
-                        description_hash,
                     }
                 }
                 ReceivePaymentMethodArg::CrossChain => {

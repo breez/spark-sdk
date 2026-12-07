@@ -16,12 +16,11 @@ class ReceivePayment {
 
             val request = ReceivePaymentRequest(
                 ReceivePaymentMethod.Bolt11Invoice(
-                    description,
+                    Bolt11InvoiceDescription.Memo(description),
                     optionalAmountSats,
                     optionalExpirySecs,
                     null,
                     optionalReceiverIdentityPublicKey,
-                    null,
                     null
                 )
             )
@@ -45,13 +44,12 @@ class ReceivePayment {
 
             val request = ReceivePaymentRequest(
                 ReceivePaymentMethod.Bolt11Invoice(
-                    "",
+                    Bolt11InvoiceDescription.Hash(descriptionHash),
                     5_000.toULong(),
                     null,
                     null,
                     null,
-                    null,
-                    descriptionHash
+                    null
                 )
             )
             val response = sdk.receivePayment(request)

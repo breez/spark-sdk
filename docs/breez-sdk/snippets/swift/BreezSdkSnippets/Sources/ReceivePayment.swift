@@ -14,13 +14,12 @@ func receiveLightning(sdk: BreezSdk) async throws -> ReceivePaymentResponse {
         .receivePayment(
             request: ReceivePaymentRequest(
                 paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-                    description: description,
+                    description: Bolt11InvoiceDescription.memo(memo: description),
                     amountSats: optionalAmountSats,
                     expirySecs: optionalExpirySecs,
                     paymentHash: nil,
                     receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-                    preimage: nil,
-                    descriptionHash: nil
+                    preimage: nil
                 )
             ))
 
@@ -42,13 +41,12 @@ func receiveLightningDescriptionHash(sdk: BreezSdk) async throws -> ReceivePayme
         .receivePayment(
             request: ReceivePaymentRequest(
                 paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-                    description: "",
+                    description: Bolt11InvoiceDescription.hash(hash: descriptionHash),
                     amountSats: 5_000,
                     expirySecs: nil,
                     paymentHash: nil,
                     receiverIdentityPublicKey: nil,
-                    preimage: nil,
-                    descriptionHash: descriptionHash
+                    preimage: nil
                 )
             ))
 

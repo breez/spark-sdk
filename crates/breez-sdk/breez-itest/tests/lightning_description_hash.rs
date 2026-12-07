@@ -25,13 +25,12 @@ async fn test_01_description_hash_invoice_is_paid(
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: String::new(),
+                description: Bolt11InvoiceDescription::Hash { hash: hash.clone() },
                 amount_sats: Some(5_000),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: Some(hash.clone()),
             },
         })
         .await?

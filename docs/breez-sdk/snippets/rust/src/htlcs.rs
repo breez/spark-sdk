@@ -57,13 +57,14 @@ async fn receive_hodl_invoice_payment(sdk: &BreezSdk) -> Result<()> {
     let response = sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "HODL invoice".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "HODL invoice".to_string(),
+                },
                 amount_sats: Some(50_000),
                 expiry_secs: None,
                 payment_hash: Some(payment_hash),
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?;

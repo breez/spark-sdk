@@ -252,10 +252,9 @@ class SdkBuilding {
         val response = sdk.receivePayment(
             ReceivePaymentRequest(
                 ReceivePaymentMethod.Bolt11Invoice(
-                    "<invoice description>",
+                    Bolt11InvoiceDescription.Memo("<invoice description>"),
                     5_000.toULong(),
                     3600.toUInt(),
-                    null,
                     null,
                     null,
                     null,

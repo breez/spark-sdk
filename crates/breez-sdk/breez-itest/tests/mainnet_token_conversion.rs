@@ -259,13 +259,14 @@ async fn test_token_conversion_success() -> Result<()> {
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Token to Bitcoin test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Token to Bitcoin test".to_string(),
+                },
                 amount_sats: Some(invoice_sats),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?

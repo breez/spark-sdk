@@ -114,7 +114,11 @@ test('npm API smoke: connect, receive, parse, pay, list, lnurl-pay', async (t) =
 
     // Receive requests and parsing.
     const bolt11 = await alice.sdk.receivePayment({
-      paymentMethod: { type: 'bolt11Invoice', description: 'smoke test', amountSats: 2500 }
+      paymentMethod: {
+        type: 'bolt11Invoice',
+        description: { type: 'memo', memo: 'smoke test' },
+        amountSats: 2500
+      }
     })
     const parsed = await alice.sdk.parse(bolt11.paymentRequest)
     assert.equal(parsed.type, 'bolt11Invoice')

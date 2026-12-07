@@ -59,13 +59,12 @@ namespace BreezSdkSnippets
             var response = await sdk.ReceivePayment(
                 request: new ReceivePaymentRequest(
                     paymentMethod: new ReceivePaymentMethod.Bolt11Invoice(
-                        description: "HODL invoice",
+                        description: new Bolt11InvoiceDescription.Memo(memo: "HODL invoice"),
                         amountSats: 50_000UL,
                         expirySecs: null,
                         paymentHash: paymentHash,
                         receiverIdentityPublicKey: null,
-                        preimage: null,
-                        descriptionHash: null
+                        preimage: null
                     )
                 )
             );

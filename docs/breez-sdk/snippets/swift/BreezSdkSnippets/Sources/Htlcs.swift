@@ -74,13 +74,12 @@ func receiveHodlInvoicePayment(sdk: BreezSdk) async throws {
     let response = try await sdk.receivePayment(
         request: ReceivePaymentRequest(
             paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-                description: "HODL invoice",
+                description: Bolt11InvoiceDescription.memo(memo: "HODL invoice"),
                 amountSats: 50_000,
                 expirySecs: nil,
                 paymentHash: paymentHash,
                 receiverIdentityPublicKey: nil,
-                preimage: nil,
-                descriptionHash: nil
+                preimage: nil
             )
         )
     )

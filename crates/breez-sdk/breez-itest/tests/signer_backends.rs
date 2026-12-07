@@ -159,13 +159,14 @@ async fn lightning_receive(#[case] backend: SignerBackend) -> Result<()> {
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "turnkey itest".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "turnkey itest".to_string(),
+                },
                 amount_sats: Some(100),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
-                description_hash: None,
             },
         })
         .await?
