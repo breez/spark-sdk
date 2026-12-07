@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use bitcoin::hashes::sha256;
+use bitcoin::hashes::{Hash, sha256};
 use bitcoin::secp256k1::PublicKey;
 use platform_utils::time::{Duration, SystemTime};
 use spark_wallet::{InvoiceDescription, InvoicePreimage, LightningReceivePayment, Preimage};
@@ -474,9 +474,8 @@ fn resolve_invoice_description(
             "Invalid description hash: expected 32 hex-encoded bytes".to_string(),
         )
     };
-    let bytes = hex::decode(description_hash).map_err(|_| invalid_hash())?;
-    let hash = <[u8; 32]>::try_from(bytes).map_err(|_| invalid_hash())?;
-    Ok(InvoiceDescription::DescriptionHash(hash))
+    let hash = sha256::Hash::from_str(&description_hash).map_err(|_| invalid_hash())?;
+    Ok(InvoiceDescription::DescriptionHash(hash.to_byte_array()))
 }
 
 #[cfg(test)]
