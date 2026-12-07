@@ -1241,11 +1241,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cross_chain_swap_sync_round_trip_boltz() {
-        run_cross_chain_swap_round_trip("boltz", "swap-1").await;
-    }
-
-    #[tokio::test]
     async fn test_cross_chain_swap_sync_round_trip_orchestra() {
         run_cross_chain_swap_round_trip("orchestra", "quote-1").await;
     }

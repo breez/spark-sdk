@@ -138,10 +138,7 @@ pub struct BreezSdk {
     /// The wallet-backed Orchestra service, built whether or not cross-chain
     /// payments are enabled. Set on mainnet with background tasks on.
     pub(crate) orchestra: Option<Arc<crate::cross_chain::OrchestraService>>,
-    /// Shared helper for paying LN invoices and persisting the resulting
-    /// payment rows. Reused by cross-chain providers (e.g. Boltz) that
-    /// need to pay an LN invoice as part of a larger flow.
-    #[allow(dead_code)]
+    /// Pays LN invoices and persists the resulting payment rows.
     pub(crate) lightning_sender: Arc<LightningSender>,
     /// Shared by the copies the app holds and absent from the copies background
     /// tasks hold (see [`BreezSdk::background_clone`]), so the SDK stops when

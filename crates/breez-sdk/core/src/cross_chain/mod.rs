@@ -1,15 +1,8 @@
 //! Cross-chain payment providers.
 //!
 //! The [`CrossChainService`] trait abstracts route discovery, quoting, and
-//! sending. Each provider module (e.g. `orchestra`, `boltz`) implements it.
+//! sending. Each provider module (e.g. `orchestra`) implements it.
 
-// Boltz is not registered as a provider (see `sdk_builder`): the service is not
-// operational, and it is unclear when or whether it will be again. The modules
-// stay in the tree behind the `boltz` feature so the wiring can be restored in
-// one place.
-#[cfg(feature = "boltz")]
-#[allow(dead_code)]
-pub(crate) mod boltz;
 mod cached_fiat;
 mod orchestra;
 
@@ -1156,15 +1149,6 @@ mod tests {
         let a = derive_btc_leg_transfer_id(None, "cross_chain:orchestra:quote-1").unwrap();
         let b = derive_btc_leg_transfer_id(None, "cross_chain:orchestra:quote-2").unwrap();
         assert_ne!(a, b);
-    }
-
-    #[test_all]
-    fn derive_btc_leg_transfer_id_orchestra_and_boltz_seeds_collide_only_on_id() {
-        // The provider tag in the seed prevents an Orchestra `quote-1` and a
-        // hypothetical Boltz `quote-1` from colliding on the same TransferId.
-        let orchestra = derive_btc_leg_transfer_id(None, "cross_chain:orchestra:abc").unwrap();
-        let boltz = derive_btc_leg_transfer_id(None, "cross_chain:boltz:abc").unwrap();
-        assert_ne!(orchestra, boltz);
     }
 
     #[test_all]
