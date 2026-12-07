@@ -43,5 +43,36 @@ class Place(unittest.TestCase):
         self.assertEqual(pr.place([f], VALID, REPO, HEAD), ([], [f]))
 
 
+
+class FileIssues(unittest.TestCase):
+    F = finding(path="crates/core/src/helpers.rs", line=110, title="Payment reported failed")
+
+    def test_files_a_new_finding_once(self):
+        made, filed = [], set()
+        create = lambda p: made.append(p) or "https://example.test/issues/9"
+        done, failed = pr.file_issues([self.F, dict(self.F, line=120)], REPO, 1408, HEAD, filed, create)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0]["title"], "Review finding: Payment reported failed")
+        self.assertIn(f"<!-- breez-review issue={pr.issue_key(self.F)} -->", made[0]["body"])
+        self.assertIn("#1408", made[0]["body"])
+        self.assertEqual([u for _, u in done], ["https://example.test/issues/9", None])
+        self.assertEqual(failed, [])
+
+    def test_a_finding_filed_before_is_not_filed_again(self):
+        def create(p):
+            raise AssertionError("filed again")
+        done, _ = pr.file_issues([self.F], REPO, 1408, HEAD, {pr.issue_key(self.F)}, create)
+        self.assertEqual(done, [(self.F, None)])
+
+    def test_a_failed_filing_is_returned(self):
+        def create(p):
+            raise pr.urllib.error.URLError("down")
+        self.assertEqual(pr.file_issues([self.F], REPO, 1408, HEAD, set(), create), ([], [self.F]))
+
+    def test_the_key_ignores_the_line_and_case(self):
+        self.assertEqual(pr.issue_key(self.F), pr.issue_key(dict(self.F, line=1, title="payment REPORTED failed")))
+        self.assertNotEqual(pr.issue_key(self.F), pr.issue_key(dict(self.F, path="other.rs")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -106,6 +106,10 @@ class ReviewAsAStage(unittest.TestCase):
         self.assertEqual(self.wf["jobs"]["claude-review"]["permissions"],
                          {"contents": "read", "pull-requests": "read", "issues": "read"})
 
+    def test_only_the_publish_job_files_issues(self):
+        self.assertEqual(self.wf["jobs"]["publish"]["permissions"],
+                         {"contents": "read", "pull-requests": "write", "issues": "write"})
+
     def test_a_called_review_is_posted(self):
         s = step(REVIEW, "publish", "Publish the review")
         self.assertEqual(s["env"]["POST"],
@@ -386,7 +390,7 @@ class LoopShape(unittest.TestCase):
                       cond["ci"])
 
     def test_tokens(self):
-        review = {"contents": "read", "pull-requests": "write", "issues": "read"}
+        review = {"contents": "read", "pull-requests": "write", "issues": "write"}
         fix = {"contents": "write", "pull-requests": "write", "issues": "write"}
         want = {"start": {"contents": "read", "pull-requests": "write"},
                 "review-1": review, "review-2": review, "review-3": review,
