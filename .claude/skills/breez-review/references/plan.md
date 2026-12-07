@@ -16,9 +16,12 @@ the changed files, and `REVIEW.md`, then the files that carry the change. Produc
      validation, amount and fee math, side effects (events, observers, renewals),
      persisted values, retries, post-conditions.
    - **Parallel implementations:** the change touches one of N implementations of
-     an interface (Storage backends, tree stores, bindings, language CLIs, mirrored
-     models). Every implementation needs the same semantics, and new shared tests
-     need wiring into every harness.
+     an interface (Storage backends, tree stores, bindings, mirrored models). Every
+     implementation needs the same semantics, and new shared tests need wiring into
+     every harness. The language CLIs under
+     `crates/breez-sdk/bindings/examples/cli/langs/` are not one of them: the CLI
+     sync workflow (`sync-cli.yml`) ports Rust CLI changes there, so a language CLI
+     the change leaves behind is not a finding.
    - **Two-phase flows:** something built in one call is used in a later call,
      possibly after a round trip through a client. Re-check time-sensitive facts
      at the second phase, define retry and replay, and treat returned data as
