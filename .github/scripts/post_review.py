@@ -287,8 +287,8 @@ def main():
                 where = f"[`{f['path']}:{f['line']}`]({url})"
             summary += f"- **{f['severity']}: {f['title']}** ({where}). {f['body'].strip()}\n"
     if general or outside:
-        summary += ("\nThe fixer cannot see the findings in this summary. To have one fixed, copy it into a "
-                    "comment on a changed line or file, give that a thumbs-up and comment `@claude fix`.\n")
+        summary += ("\nThese findings have no thread, so the fix stage does not see them. They are left for "
+                    "a person.\n")
 
     if issues:
         summary += "\n\n### In code this PR does not change\n\n" + "".join(

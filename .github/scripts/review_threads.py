@@ -355,8 +355,8 @@ def check_note(check):
 
 def summary_note(urls):
     links = ", ".join(f"[review]({u})" for u in urls)
-    return (f"Not looked at: findings that are only in a review's summary ({links}). To have one fixed, copy it "
-            "into a comment on a changed line or file, give that a thumbs-up and comment `@claude fix`.")
+    return (f"Not looked at: findings that are only in a review's summary ({links}). They have no thread "
+            "to fix from, so they are left for a person.")
 
 
 def publish(a):
