@@ -124,11 +124,13 @@ cli-itest:
 	cargo xtask test --package cli --test scenarios -- --test-threads=2
 
 # WASM binding e2e tests: the shared CLI scenarios driven through the wasm
-# CLI port, plus an npm-API smoke suite. Builds the local npm package first.
+# CLI port, plus an npm-API smoke suite. Builds the local npm package first,
+# with the web target, which holds the passkey-prf-provider sub-export.
 # Same gating as cli-itest. Requires Node 22 or later. Test files run one at a time:
 # parallel files would race on the faucet and the lnurl image build.
 wasm-itest:
 	$(MAKE) -C crates/breez-sdk/bindings/examples/cli/langs/wasm setup
+	$(MAKE) -C packages/wasm build-web
 	cd packages/wasm/itest && npm install && npm test
 
 # Swift binding e2e tests: the shared CLI scenarios driven through the swift
