@@ -73,7 +73,8 @@ most, wherever it is written, and has four parts:
 3. **Why**, 1 to 3 short sentences, 50 words at most: what goes wrong for the app or the
    user, and an example of when. Start with what goes wrong, not with what the code
    should do.
-4. **Fix**, 1 or 2 sentences or a short code block. With no fix to propose, say why in
+4. **Fix**, 1 or 2 sentences or a short code block, exact enough for the fix stage to
+   apply without a person. When the edit is in another file, name the file and line. With no fix to propose, say why in
    one sentence, such as the choice the author has to make.
 
 Names of functions, types, fields and files appear only in the issue and the fix. Every
@@ -99,13 +100,20 @@ In CI, write two files at the repo root instead of the format above.
 
 ```json
 [{"severity": "Should-fix", "title": "<one line>", "path": "crates/x/src/y.rs",
-  "line": 120, "start_line": 112, "body": "**Issue:** <...>\n\n**Why:** <...>\n\n**Fix:** <...>"}]
+  "line": 120, "start_line": 112, "body": "**Issue:** <...>\n\n**Why:** <...>\n\n**Fix:** <...>"},
+ {"severity": "Should-fix", "title": "<one line>", "path": "regtest/local/README.md",
+  "line": 47, "anchor_path": "crates/x/src/models.rs", "anchor_line": 88, "body": "<...>"}]
 ```
 
 - `path` is repo-relative. `line` is a line in the PR head version of the file, the
   last line of the range. `start_line` is optional, for a range of up to 15 lines.
 - Point at the line that has the problem, in the changed code when there is one. Read
   the file to confirm the number; do not copy a number you have not checked.
+- A finding in a file the PR does not change (a doc, example or caller the change
+  broke) also names its anchor: `"anchor_path"` and `"anchor_line"`, the changed line
+  that causes it, such as the new field the example lacks. The finding is posted there,
+  so the fix stage sees it. Without an anchor it has no thread, and only a person can
+  act on it. Read the diff to confirm the anchor line is one the PR adds or changes.
 - `"duplicate_of": <id>` marks a finding that repeats the comment with that `id` in
   `existing-comments.json`. Keep the finding in the list: the script checks the mark and
   lists it as already raised. Leave it out of the counts and the table in `review.md`.
