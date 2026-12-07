@@ -251,6 +251,10 @@ pub enum Command {
         #[arg(long, conflicts_with = "hodl")]
         preimage: Option<String>,
 
+        /// Description hash (hex SHA-256) for the bolt11 invoice, instead of a description.
+        #[arg(long, conflicts_with = "description")]
+        description_hash: Option<String>,
+
         /// Request a new bitcoin deposit address instead of reusing the current one.
         #[arg(long)]
         new_address: bool,
@@ -868,6 +872,7 @@ pub(crate) async fn execute_command(
             sender_public_key,
             hodl,
             preimage,
+            description_hash,
             new_address,
             cross_chain_max_slippage_bps,
             cross_chain_fees_included,
@@ -918,7 +923,7 @@ pub(crate) async fn execute_command(
                         payment_hash,
                         receiver_identity_public_key: None,
                         preimage,
-                        description_hash: None,
+                        description_hash,
                     }
                 }
                 ReceivePaymentMethodArg::CrossChain => {
