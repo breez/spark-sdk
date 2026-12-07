@@ -114,7 +114,7 @@ class FilePrfProvider {
       hmac.update(salt)
       return new Uint8Array(hmac.digest())
     })
-    return { seeds, credentialId: null }
+    return { seeds, credentialId: null, userId: null }
   }
 
   /**

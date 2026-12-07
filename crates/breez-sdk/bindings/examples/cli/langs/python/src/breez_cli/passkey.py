@@ -45,7 +45,7 @@ class FilePrfProvider(PrfProvider):
 
     async def derive_seeds(self, request: DeriveSeedsRequest) -> DeriveSeedsOutput:
         seeds = [self._derive_one(s) for s in request.salts]
-        return DeriveSeedsOutput(seeds=seeds, credential_id=None)
+        return DeriveSeedsOutput(seeds=seeds, credential_id=None, user_id=None)
 
     async def is_supported(self) -> bool:
         return True

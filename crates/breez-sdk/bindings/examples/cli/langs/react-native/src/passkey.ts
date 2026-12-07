@@ -200,7 +200,7 @@ class FilePrfProvider implements PrfProvider {
       const result = hmacSha256(this.secret, new TextEncoder().encode(salt))
       return (result.buffer as ArrayBuffer).slice(result.byteOffset, result.byteOffset + result.byteLength)
     })
-    return { seeds, credentialId: undefined }
+    return { seeds, credentialId: undefined, userId: undefined }
   }
 
   /** File-based PRF is always available once initialized. */
