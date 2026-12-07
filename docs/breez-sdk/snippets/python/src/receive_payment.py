@@ -24,6 +24,7 @@ async def receive_lightning(sdk: BreezSdk):
             payment_hash=None,
             receiver_identity_public_key=optional_receiver_identity_public_key,
             preimage=None,
+            description_hash=None,
         )
         request = ReceivePaymentRequest(payment_method=payment_method)
         response = await sdk.receive_payment(request=request)
@@ -37,6 +38,32 @@ async def receive_lightning(sdk: BreezSdk):
         logging.error(error)
         raise
     # ANCHOR_END: receive-payment-lightning-bolt11
+
+
+async def receive_lightning_description_hash(sdk: BreezSdk):
+    # ANCHOR: receive-payment-lightning-bolt11-description-hash
+    try:
+        # The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+        description_hash = "<hex sha256 of the lnurl-pay metadata>"
+        payment_method = ReceivePaymentMethod.BOLT11_INVOICE(
+            description="",
+            amount_sats=5_000,
+            expiry_secs=None,
+            payment_hash=None,
+            receiver_identity_public_key=None,
+            preimage=None,
+            description_hash=description_hash,
+        )
+        request = ReceivePaymentRequest(payment_method=payment_method)
+        response = await sdk.receive_payment(request=request)
+
+        payment_request = response.payment_request
+        logging.debug(f"Payment Request: {payment_request}")
+        return response
+    except Exception as error:
+        logging.error(error)
+        raise
+    # ANCHOR_END: receive-payment-lightning-bolt11-description-hash
 
 
 async def receive_onchain(sdk: BreezSdk):

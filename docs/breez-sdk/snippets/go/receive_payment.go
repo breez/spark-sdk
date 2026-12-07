@@ -48,6 +48,33 @@ func ReceiveLightningBolt11(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.Rec
 	return &response, nil
 }
 
+func ReceiveLightningBolt11DescriptionHash(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.ReceivePaymentResponse, error) {
+	// ANCHOR: receive-payment-lightning-bolt11-description-hash
+	// The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+	descriptionHash := "<hex sha256 of the lnurl-pay metadata>"
+	amountSats := uint64(5_000)
+
+	request := breez_sdk_spark.ReceivePaymentRequest{
+		PaymentMethod: breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
+			Description:     "",
+			AmountSats:      &amountSats,
+			ExpirySecs:      nil,
+			PaymentHash:     nil,
+			Preimage:        nil,
+			DescriptionHash: &descriptionHash,
+		},
+	}
+
+	response, err := sdk.ReceivePayment(request)
+	if err != nil {
+		return nil, err
+	}
+
+	log.Printf("Payment request: %v", response.PaymentRequest)
+	// ANCHOR_END: receive-payment-lightning-bolt11-description-hash
+	return &response, nil
+}
+
 func ReceiveOnchain(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.ReceivePaymentResponse, error) {
 	// ANCHOR: receive-payment-onchain
 	var newAddress *bool // To get a new address: t := true; newAddress = &t

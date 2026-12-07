@@ -18,7 +18,8 @@ const exampleReceiveLightningPayment = async (sdk: BreezSdk) => {
       expirySecs: optionalExpirySecs,
       paymentHash: undefined,
       receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-      preimage: undefined
+      preimage: undefined,
+      descriptionHash: undefined
     }
   })
 
@@ -27,6 +28,29 @@ const exampleReceiveLightningPayment = async (sdk: BreezSdk) => {
   const receiveFeeSats = response.fee
   console.log(`Fees: ${receiveFeeSats} sats`)
   // ANCHOR_END: receive-payment-lightning-bolt11
+}
+
+const exampleReceiveLightningPaymentDescriptionHash = async (sdk: BreezSdk) => {
+  // ANCHOR: receive-payment-lightning-bolt11-description-hash
+  // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+  const descriptionHash = '<hex sha256 of the lnurl-pay metadata>'
+
+  const response = await sdk.receivePayment({
+    paymentMethod: {
+      type: 'bolt11Invoice',
+      description: '',
+      amountSats: 5_000,
+      expirySecs: undefined,
+      paymentHash: undefined,
+      receiverIdentityPublicKey: undefined,
+      preimage: undefined,
+      descriptionHash
+    }
+  })
+
+  const paymentRequest = response.paymentRequest
+  console.log(`Payment Request: ${paymentRequest}`)
+  // ANCHOR_END: receive-payment-lightning-bolt11-description-hash
 }
 
 const exampleReceiveOnchainPayment = async (sdk: BreezSdk) => {

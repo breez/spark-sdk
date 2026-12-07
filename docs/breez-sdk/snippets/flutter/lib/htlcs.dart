@@ -55,7 +55,8 @@ Future<void> receiveHodlInvoicePayment(BreezSdk sdk) async {
               expirySecs: null,
               paymentHash: paymentHash,
               receiverIdentityPublicKey: null,
-              preimage: null)));
+              preimage: null,
+              descriptionHash: null)));
 
   final invoice = response.paymentRequest;
   print("HODL invoice: $invoice");

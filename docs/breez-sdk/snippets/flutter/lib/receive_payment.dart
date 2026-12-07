@@ -19,7 +19,8 @@ Future<ReceivePaymentResponse> receivePaymentLightning(
           expirySecs: optionalExpirySecs,
           paymentHash: null,
           receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-          preimage: null));
+          preimage: null,
+          descriptionHash: null));
   ReceivePaymentResponse response = await sdk.receivePayment(
     request: request,
   );
@@ -29,6 +30,31 @@ Future<ReceivePaymentResponse> receivePaymentLightning(
   BigInt receiveFeeSats = response.fee;
   print("Fees: $receiveFeeSats sats");
   // ANCHOR_END: receive-payment-lightning-bolt11
+  return response;
+}
+
+Future<ReceivePaymentResponse> receivePaymentLightningDescriptionHash(
+    BreezSdk sdk) async {
+  // ANCHOR: receive-payment-lightning-bolt11-description-hash
+  // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+  String descriptionHash = "<hex sha256 of the lnurl-pay metadata>";
+
+  ReceivePaymentRequest request = ReceivePaymentRequest(
+      paymentMethod: ReceivePaymentMethod.bolt11Invoice(
+          description: "",
+          amountSats: BigInt.from(5000),
+          expirySecs: null,
+          paymentHash: null,
+          receiverIdentityPublicKey: null,
+          preimage: null,
+          descriptionHash: descriptionHash));
+  ReceivePaymentResponse response = await sdk.receivePayment(
+    request: request,
+  );
+
+  String paymentRequest = response.paymentRequest;
+  print("Payment request: $paymentRequest");
+  // ANCHOR_END: receive-payment-lightning-bolt11-description-hash
   return response;
 }
 

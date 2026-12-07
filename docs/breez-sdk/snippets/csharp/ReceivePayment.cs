@@ -20,7 +20,8 @@ namespace BreezSdkSnippets
                 expirySecs: optionalExpirySecs,
                 paymentHash: null,
                 receiverIdentityPublicKey: optionalReceiverIdentityPublicKey,
-                preimage: null
+                preimage: null,
+                descriptionHash: null
             );
             var request = new ReceivePaymentRequest(paymentMethod: paymentMethod);
             var response = await sdk.ReceivePayment(request: request);
@@ -30,6 +31,28 @@ namespace BreezSdkSnippets
             var receiveFeeSats = response.fee;
             Console.WriteLine($"Fees: {receiveFeeSats} sats");
             // ANCHOR_END: receive-payment-lightning-bolt11
+        }
+
+        async Task ReceiveLightningDescriptionHash(BreezSdk sdk)
+        {
+            // ANCHOR: receive-payment-lightning-bolt11-description-hash
+            // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+            var descriptionHash = "<hex sha256 of the lnurl-pay metadata>";
+            var paymentMethod = new ReceivePaymentMethod.Bolt11Invoice(
+                description: "",
+                amountSats: 5_000UL,
+                expirySecs: null,
+                paymentHash: null,
+                receiverIdentityPublicKey: null,
+                preimage: null,
+                descriptionHash: descriptionHash
+            );
+            var request = new ReceivePaymentRequest(paymentMethod: paymentMethod);
+            var response = await sdk.ReceivePayment(request: request);
+
+            var paymentRequest = response.paymentRequest;
+            Console.WriteLine($"Payment Request: {paymentRequest}");
+            // ANCHOR_END: receive-payment-lightning-bolt11-description-hash
         }
 
         async Task ReceiveOnchain(BreezSdk sdk)

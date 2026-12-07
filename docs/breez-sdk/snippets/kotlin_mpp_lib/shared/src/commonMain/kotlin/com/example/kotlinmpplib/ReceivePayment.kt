@@ -21,6 +21,7 @@ class ReceivePayment {
                     optionalExpirySecs,
                     null,
                     optionalReceiverIdentityPublicKey,
+                    null,
                     null
                 )
             )
@@ -34,6 +35,33 @@ class ReceivePayment {
             // handle error
         }
         // ANCHOR_END: receive-payment-lightning-bolt11
+    }
+
+    suspend fun receiveLightningDescriptionHash(sdk: BreezSdk) {
+        // ANCHOR: receive-payment-lightning-bolt11-description-hash
+        try {
+            // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+            val descriptionHash = "<hex sha256 of the lnurl-pay metadata>"
+
+            val request = ReceivePaymentRequest(
+                ReceivePaymentMethod.Bolt11Invoice(
+                    "",
+                    5_000.toULong(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    descriptionHash
+                )
+            )
+            val response = sdk.receivePayment(request)
+
+            val paymentRequest = response.paymentRequest
+            // Log.v("Breez", "Payment Request: ${paymentRequest}")
+        } catch (e: Exception) {
+            // handle error
+        }
+        // ANCHOR_END: receive-payment-lightning-bolt11-description-hash
     }
 
     suspend fun receiveOnchain(sdk: BreezSdk) {
