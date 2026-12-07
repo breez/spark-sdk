@@ -321,6 +321,7 @@ impl BreezSdk {
 
 // Private payment methods
 impl BreezSdk {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn receive_bolt11_invoice_inner(
         &self,
         description: String,
@@ -329,6 +330,7 @@ impl BreezSdk {
         payment_hash: Option<String>,
         receiver_identity_public_key: Option<String>,
         preimage: Option<String>,
+        description_hash: Option<String>,
     ) -> Result<LightningReceivePayment, SdkError> {
         receive::receive_bolt11_invoice_inner(
             self,
@@ -338,6 +340,7 @@ impl BreezSdk {
             payment_hash,
             receiver_identity_public_key,
             preimage,
+            description_hash,
         )
         .await
     }

@@ -259,6 +259,7 @@ async fn main() -> Result<()> {
                     payment_hash: None,
                     receiver_identity_public_key: None,
                     preimage: None,
+                    description_hash: None,
                 },
             })
             .await?

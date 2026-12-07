@@ -918,6 +918,7 @@ pub(crate) async fn execute_command(
                         payment_hash,
                         receiver_identity_public_key: None,
                         preimage,
+                        description_hash: None,
                     }
                 }
                 ReceivePaymentMethodArg::CrossChain => {

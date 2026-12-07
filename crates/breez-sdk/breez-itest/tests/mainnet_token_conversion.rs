@@ -265,6 +265,7 @@ async fn test_token_conversion_success() -> Result<()> {
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
+                description_hash: None,
             },
         })
         .await?

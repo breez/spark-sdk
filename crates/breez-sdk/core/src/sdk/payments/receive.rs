@@ -92,6 +92,7 @@ pub(super) async fn receive_payment(
             payment_hash,
             receiver_identity_public_key,
             preimage,
+            description_hash,
         } => {
             receive_bolt11_invoice(
                 sdk,
@@ -101,6 +102,7 @@ pub(super) async fn receive_payment(
                 payment_hash,
                 receiver_identity_public_key,
                 preimage,
+                description_hash,
             )
             .await
         }
@@ -371,6 +373,7 @@ pub(in crate::sdk) fn validate_receive_destination(
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn receive_bolt11_invoice(
     sdk: &BreezSdk,
     description: String,
@@ -379,6 +382,7 @@ pub(super) async fn receive_bolt11_invoice(
     payment_hash: Option<String>,
     receiver_identity_public_key: Option<String>,
     preimage: Option<String>,
+    description_hash: Option<String>,
 ) -> Result<ReceivePaymentResponse, SdkError> {
     let receive = receive_bolt11_invoice_inner(
         sdk,
@@ -388,6 +392,7 @@ pub(super) async fn receive_bolt11_invoice(
         payment_hash,
         receiver_identity_public_key,
         preimage,
+        description_hash,
     )
     .await?;
     Ok(ReceivePaymentResponse {
@@ -401,6 +406,7 @@ pub(super) async fn receive_bolt11_invoice(
 /// full SSP receive object (id + invoice + status + …). Used by
 /// `lnurl_withdraw` to get the SSP id for the synchronous wait via
 /// `WaitForPaymentIdentifier::LightningReceive`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn receive_bolt11_invoice_inner(
     sdk: &BreezSdk,
     description: String,
@@ -409,6 +415,7 @@ pub(super) async fn receive_bolt11_invoice_inner(
     payment_hash: Option<String>,
     receiver_identity_public_key: Option<String>,
     preimage: Option<String>,
+    description_hash: Option<String>,
 ) -> Result<LightningReceivePayment, SdkError> {
     let receiver_identity_public_key = receiver_identity_public_key
         .map(|key| PublicKey::from_str(&key))
@@ -436,15 +443,123 @@ pub(super) async fn receive_bolt11_invoice_inner(
             sdk.config.prefer_spark_over_lightning,
         )
     };
+    let invoice_description = resolve_invoice_description(description, description_hash)?;
     Ok(sdk
         .spark_wallet
         .create_lightning_invoice(
             amount_sats.unwrap_or_default(),
-            Some(InvoiceDescription::Memo(description)),
+            Some(invoice_description),
             invoice_preimage,
             receiver_identity_public_key,
             expiry_secs,
             include_spark_address,
         )
         .await?)
+}
+
+fn resolve_invoice_description(
+    description: String,
+    description_hash: Option<String>,
+) -> Result<InvoiceDescription, SdkError> {
+    let Some(description_hash) = description_hash else {
+        return Ok(InvoiceDescription::Memo(description));
+    };
+    if !description.is_empty() {
+        return Err(SdkError::InvalidInput(
+            "Set either a description or a description hash, not both".to_string(),
+        ));
+    }
+    let invalid_hash = || {
+        SdkError::InvalidInput(
+            "Invalid description hash: expected 32 hex-encoded bytes".to_string(),
+        )
+    };
+    let bytes = hex::decode(description_hash).map_err(|_| invalid_hash())?;
+    let hash = <[u8; 32]>::try_from(bytes).map_err(|_| invalid_hash())?;
+    Ok(InvoiceDescription::DescriptionHash(hash))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use macros::test_all;
+
+    #[cfg(feature = "browser-tests")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    const BOTH_ERROR: &str = "Set either a description or a description hash, not both";
+    const HASH_ERROR: &str = "Invalid description hash: expected 32 hex-encoded bytes";
+
+    fn assert_invalid_input(result: Result<InvoiceDescription, SdkError>, expected: &str) {
+        assert!(matches!(result, Err(SdkError::InvalidInput(msg)) if msg == expected));
+    }
+
+    #[test_all]
+    fn resolve_description_uses_memo_without_hash() {
+        let d = resolve_invoice_description("coffee".to_string(), None).unwrap();
+        assert!(matches!(d, InvoiceDescription::Memo(m) if m == "coffee"));
+    }
+
+    #[test_all]
+    fn resolve_description_uses_hash_with_empty_description() {
+        let d = resolve_invoice_description(String::new(), Some("ab".repeat(32))).unwrap();
+        assert!(matches!(d, InvoiceDescription::DescriptionHash(b) if b == [0xab; 32]));
+    }
+
+    #[test_all]
+    fn resolve_description_accepts_uppercase_hash() {
+        let d = resolve_invoice_description(String::new(), Some("AB".repeat(32))).unwrap();
+        assert!(matches!(d, InvoiceDescription::DescriptionHash(b) if b == [0xab; 32]));
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_hash_with_description() {
+        let result = resolve_invoice_description("coffee".to_string(), Some("ab".repeat(32)));
+        assert_invalid_input(result, BOTH_ERROR);
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_whitespace_description_with_hash() {
+        let result = resolve_invoice_description(" ".to_string(), Some("ab".repeat(32)));
+        assert_invalid_input(result, BOTH_ERROR);
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_short_hash() {
+        let result = resolve_invoice_description(String::new(), Some("ab".repeat(31)));
+        assert_invalid_input(result, HASH_ERROR);
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_long_hash() {
+        let result = resolve_invoice_description(String::new(), Some("ab".repeat(33)));
+        assert_invalid_input(result, HASH_ERROR);
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_odd_length_hash() {
+        let result =
+            resolve_invoice_description(String::new(), Some(format!("{}a", "ab".repeat(32))));
+        assert_invalid_input(result, HASH_ERROR);
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_non_hex_hash() {
+        let result = resolve_invoice_description(String::new(), Some("zz".repeat(32)));
+        assert_invalid_input(result, HASH_ERROR);
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_prefixed_hash() {
+        let result =
+            resolve_invoice_description(String::new(), Some(format!("0x{}", "ab".repeat(32))));
+        assert_invalid_input(result, HASH_ERROR);
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_hash_with_whitespace() {
+        let result =
+            resolve_invoice_description(String::new(), Some(format!("{}\n", "ab".repeat(32))));
+        assert_invalid_input(result, HASH_ERROR);
+    }
 }

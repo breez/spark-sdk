@@ -1068,6 +1068,7 @@ async fn test_client_signing_lightning_send() -> Result<()> {
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
+                description_hash: None,
             },
         })
         .await?
@@ -1195,6 +1196,7 @@ async fn test_client_signing_lightning_send_fees_included() -> Result<()> {
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
+                description_hash: None,
             },
         })
         .await?

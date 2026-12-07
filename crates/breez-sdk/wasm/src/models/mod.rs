@@ -1308,6 +1308,7 @@ pub enum ReceivePaymentMethod {
         payment_hash: Option<String>,
         receiver_identity_public_key: Option<String>,
         preimage: Option<String>,
+        description_hash: Option<String>,
     },
     CrossChain {
         route: CrossChainRoutePair,
