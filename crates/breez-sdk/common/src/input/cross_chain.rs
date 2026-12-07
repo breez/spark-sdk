@@ -188,7 +188,7 @@ fn is_xrp_classic_address(input: &str) -> bool {
 /// Parsed representation of a cross-chain URI.
 ///
 /// Supports:
-/// - **EIP-681** (EVM): `ethereum:<address>[@<chain_id>][/transfer?address=<to>&uint256=<amount>]`
+/// - **EIP-681** (EVM): `ethereum:[pay-]<address>[@<chain_id>][/transfer?address=<to>&uint256=<amount>]`
 /// - **Solana**: `solana:<address>?amount=<amount>&spl-token=<mint>`
 /// - **Tron**: `tron:<address>?amount=<amount>&token=<contract>`
 ///
@@ -206,21 +206,22 @@ pub struct ParsedCrossChainUri {
     /// EIP-681 chain ID parsed from `@<chain_id>` suffix on the address.
     pub chain_id: Option<u64>,
     /// Base units from EIP-681's `value=` or `uint256=` (or `amount=` in their
-    /// place), or a decimal number from Solana's and Tron's `amount=`.
+    /// place), scientific notation expanded, or a decimal number from Solana's
+    /// and Tron's `amount=`.
     pub amount: Option<CrossChainAmount>,
 }
 
 /// Attempt to parse a cross-chain URI. Supports:
 ///
-/// - **EIP-681** (EVM): `ethereum:<addr>[@<chain_id>]?value=<wei>&...`
-///   or ERC-20 transfer: `ethereum:<contract>[@<chain_id>]/transfer?address=<to>&uint256=<amount>`
+/// - **EIP-681** (EVM): `ethereum:[pay-]<addr>[@<chain_id>]?value=<wei>&...`
+///   or ERC-20 transfer: `ethereum:[pay-]<contract>[@<chain_id>]/transfer?address=<to>&uint256=<amount>`
 /// - **Solana**: `solana:<addr>?amount=<amount>&spl-token=<mint>`
 /// - **Tron**: `tron:<addr>?amount=<amount>&token=<contract>`
 ///
 /// Returns `Ok(None)` if the input is not a recognized cross-chain URI, as when
-/// a Solana or Tron URI's address isn't one of its chain's. Returns an error if
-/// it is one that can't be paid: a Solana or Tron URI with a malformed
-/// `amount=`, or a Solana Pay request with a `reference=` or `memo=`.
+/// the recipient isn't an address on the scheme's chain. Returns an error if it
+/// is one that can't be paid: a malformed amount, or a Solana Pay request with
+/// a `reference=` or `memo=`.
 pub fn parse_cross_chain_uri(
     input: &str,
 ) -> Result<Option<ParsedCrossChainUri>, CrossChainUriError> {
@@ -239,7 +240,7 @@ pub fn parse_cross_chain_uri(
     let params = parse_query_params(query_part);
 
     match scheme {
-        "ethereum" => Ok(parse_evm_uri(scheme, path_part, &params)),
+        "ethereum" => parse_evm_uri(scheme, path_part, &params),
         // Checked before the parameters, so a link that isn't a payment to this
         // chain, such as a Solana Pay transaction request, is left to other parsers.
         "solana" | "tron" if detect_address_family(path_part) != family_from_scheme(scheme) => {
@@ -278,42 +279,95 @@ fn parse_query_params(query_part: Option<&str>) -> QueryParams {
     params
 }
 
-/// EIP-681: `ethereum:<addr>[@<chain_id>]?value=<wei>`
-/// or ERC-20: `ethereum:<contract>[@<chain_id>]/transfer?address=<to>&uint256=<amount>`
-fn parse_evm_uri(scheme: &str, path: &str, params: &QueryParams) -> Option<ParsedCrossChainUri> {
+/// EIP-681: `ethereum:[pay-]<addr>[@<chain_id>]?value=<wei>`
+/// or ERC-20: `ethereum:[pay-]<contract>[@<chain_id>]/transfer?address=<to>&uint256=<amount>`
+fn parse_evm_uri(
+    scheme: &str,
+    path: &str,
+    params: &QueryParams,
+) -> Result<Option<ParsedCrossChainUri>, CrossChainUriError> {
+    // The optional `pay-` prefix is an ABNF literal, so case-insensitive.
+    let path = path
+        .get(..4)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("pay-"))
+        .and_then(|_| path.get(4..))
+        .unwrap_or(path);
+
     // ERC-20 transfer: `<contract>/transfer?address=<to>&uint256=<amount>`
     if let Some((addr_or_contract, function)) = path.split_once('/') {
         if function == "transfer" {
             let (contract, chain_id) = parse_evm_address_and_chain_id(addr_or_contract);
-            let recipient = params.get("address").cloned()?;
-            let amount = params
-                .get("uint256")
-                .or(params.get("amount"))
-                .and_then(|s| s.parse::<u128>().ok());
-            return Some(ParsedCrossChainUri {
+            let Some(recipient) = params.get("address").cloned() else {
+                return Ok(None);
+            };
+            // Checked before the amount, so a link that isn't a payment to an
+            // EVM address is left to other parsers.
+            if detect_address_family(&recipient) != Some(CrossChainAddressFamily::Evm) {
+                return Ok(None);
+            }
+            let amount = parse_evm_amount(params.get("uint256").or(params.get("amount")))?;
+            return Ok(Some(ParsedCrossChainUri {
                 scheme: scheme.to_string(),
                 address: recipient,
                 contract_address: Some(contract),
                 chain_id,
-                amount: amount.map(|amount| CrossChainAmount::BaseUnits { amount }),
-            });
+                amount,
+            }));
         }
-        return None; // Unknown function
+        return Ok(None); // Unknown function
     }
 
     // Simple send: `ethereum:<addr>[@<chain_id>]?value=<wei>`
     let (address, chain_id) = parse_evm_address_and_chain_id(path);
-    let amount = params
-        .get("value")
-        .or(params.get("amount"))
-        .and_then(|s| s.parse::<u128>().ok());
-    Some(ParsedCrossChainUri {
+    if detect_address_family(&address) != Some(CrossChainAddressFamily::Evm) {
+        return Ok(None);
+    }
+    let amount = parse_evm_amount(params.get("value").or(params.get("amount")))?;
+    Ok(Some(ParsedCrossChainUri {
         scheme: scheme.to_string(),
         address,
         contract_address: None,
         chain_id,
-        amount: amount.map(|amount| CrossChainAmount::BaseUnits { amount }),
-    })
+        amount,
+    }))
+}
+
+fn parse_evm_amount(
+    value: Option<&String>,
+) -> Result<Option<CrossChainAmount>, CrossChainUriError> {
+    value
+        .map(|value| {
+            parse_eip681_integer(value)
+                .map(|amount| CrossChainAmount::BaseUnits { amount })
+                .ok_or_else(|| CrossChainUriError::InvalidAmount(value.clone()))
+        })
+        .transpose()
+}
+
+/// Reads an EIP-681 `number` as an exact integer, expanding scientific
+/// notation (`2.014e18`). `None` if it is malformed, negative or over u128,
+/// or has more decimal places than its exponent, which EIP-681 forbids.
+fn parse_eip681_integer(value: &str) -> Option<u128> {
+    let unsigned = value.strip_prefix('+').unwrap_or(value);
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, ""));
+    if !exponent.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let exponent: u32 = if exponent.is_empty() {
+        0
+    } else {
+        exponent.parse().ok()?
+    };
+    let mantissa = if mantissa.starts_with('.') {
+        format!("0{mantissa}")
+    } else {
+        mantissa.to_string()
+    };
+    let (_, fraction) = split_decimal(&mantissa)?;
+    if u32::try_from(fraction.len()).ok()? > exponent {
+        return None;
+    }
+    decimal_to_base_units(&mantissa, exponent)
 }
 
 /// Solana Pay transfer request (`solana:<addr>?amount=<amount>&spl-token=<mint>`)
@@ -513,6 +567,13 @@ mod tests {
         try_parse_cross_chain_address(input).unwrap()
     }
 
+    fn rejects_amount(input: &str, value: &str) -> bool {
+        matches!(
+            parse_cross_chain_uri(input),
+            Err(CrossChainUriError::InvalidAmount(v)) if v == value
+        )
+    }
+
     // -- Address detection --------------------------------------------------
 
     #[test]
@@ -697,6 +758,214 @@ mod tests {
         assert!(parsed.chain_id.is_none());
     }
 
+    #[test]
+    fn evm_amount_in_scientific_notation_is_expanded() {
+        // EIP-681's own example: 2.014 ETH in wei.
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?value=2.014e18")).unwrap();
+        assert_eq!(parsed.amount, Some(base_units(2_014_000_000_000_000_000)));
+        // MetaMask's send deeplink.
+        let parsed = parse_uri(&format!(
+            "ethereum:{USDC_CONTRACT}/transfer?address={EVM_ADDR}&uint256=1e6"
+        ))
+        .unwrap();
+        assert_eq!(parsed.amount, Some(base_units(1_000_000)));
+
+        for (value, expected) in [
+            ("1E6", 1_000_000),
+            ("+5", 5),
+            (".5e1", 5),
+            ("1e", 1),
+            ("0", 0),
+            ("100", 100),
+            ("1e38", 100_000_000_000_000_000_000_000_000_000_000_000_000),
+        ] {
+            let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?value={value}")).unwrap();
+            assert_eq!(parsed.amount, Some(base_units(expected)), "{value}");
+        }
+    }
+
+    #[test]
+    fn evm_amount_that_is_not_an_integer_rejects_the_uri() {
+        for value in [
+            // More decimal places than the exponent, even when only zeros.
+            "2.014e2",
+            "1.50e1",
+            "1.5",
+            "-1",
+            "1e-3",
+            "e5",
+            "1.e3",
+            "abc",
+            // Over u128, and an exponent over u32.
+            "1e39",
+            "1e99999999999",
+        ] {
+            assert!(
+                rejects_amount(&format!("ethereum:{EVM_ADDR}?value={value}"), value),
+                "{value}"
+            );
+            assert!(
+                rejects_amount(
+                    &format!(
+                        "ethereum:{USDC_CONTRACT}/transfer?address={EVM_ADDR}&uint256={value}"
+                    ),
+                    value
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn evm_pay_prefix_is_stripped() {
+        let parsed = parse_uri(&format!("ethereum:pay-{EVM_ADDR}?value=1")).unwrap();
+        assert_eq!(parsed.address, EVM_ADDR);
+        let parsed = parse_uri(&format!("ethereum:PAY-{EVM_ADDR}@8453")).unwrap();
+        assert_eq!(parsed.address, EVM_ADDR);
+        assert_eq!(parsed.chain_id, Some(8453));
+        let parsed = parse_uri(&format!(
+            "ethereum:pay-{USDC_CONTRACT}@8453/transfer?address={EVM_ADDR}&uint256=1e6"
+        ))
+        .unwrap();
+        assert_eq!(parsed.contract_address.as_deref(), Some(USDC_CONTRACT));
+        assert_eq!(parsed.address, EVM_ADDR);
+        assert_eq!(parsed.amount, Some(base_units(1_000_000)));
+
+        let details = try_parse(&format!("ethereum:pay-{EVM_ADDR}")).unwrap();
+        assert_eq!(details.address_family, CrossChainAddressFamily::Evm);
+        assert_eq!(details.address, EVM_ADDR);
+    }
+
+    #[test]
+    fn evm_pay_prefix_edge_cases() {
+        let parsed = parse_uri(&format!("ethereum:Pay-{EVM_ADDR}")).unwrap();
+        assert_eq!(parsed.address, EVM_ADDR);
+        // Stripped once, so a doubled prefix leaves no EVM address.
+        assert!(parse_uri(&format!("ethereum:pay-pay-{EVM_ADDR}")).is_none());
+        assert!(parse_uri("ethereum:pay-").is_none());
+        // Too short for the prefix, or a character straddling its fourth byte:
+        // no panic, and no EVM address.
+        assert!(parse_uri("ethereum:pay").is_none());
+        assert!(parse_uri("ethereum:€€").is_none());
+    }
+
+    #[test]
+    fn evm_amount_params_read_eip681_numbers() {
+        // `amount=` stands in for a missing `value=` or `uint256=`.
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?amount=1e6")).unwrap();
+        assert_eq!(parsed.amount, Some(base_units(1_000_000)));
+        let parsed = parse_uri(&format!(
+            "ethereum:{USDC_CONTRACT}/transfer?address={EVM_ADDR}&amount=1e6"
+        ))
+        .unwrap();
+        assert_eq!(parsed.amount, Some(base_units(1_000_000)));
+        assert!(rejects_amount(
+            &format!("ethereum:{EVM_ADDR}?amount=1.5"),
+            "1.5"
+        ));
+
+        // Only the parameter read decides.
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?value=5&amount=abc")).unwrap();
+        assert_eq!(parsed.amount, Some(base_units(5)));
+        assert!(rejects_amount(
+            &format!("ethereum:{EVM_ADDR}?value=abc&amount=5"),
+            "abc"
+        ));
+        let parsed = parse_uri(&format!(
+            "ethereum:{USDC_CONTRACT}/transfer?address={EVM_ADDR}&uint256=7&amount=abc"
+        ))
+        .unwrap();
+        assert_eq!(parsed.amount, Some(base_units(7)));
+
+        assert!(rejects_amount(&format!("ethereum:{EVM_ADDR}?value="), ""));
+        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?value=2.014%6518")).unwrap();
+        assert_eq!(parsed.amount, Some(base_units(2_014_000_000_000_000_000)));
+    }
+
+    #[test]
+    fn eip681_integer_round_trips_through_scientific_notation() {
+        for n in [1u128, 7, 15, 2014, 1_000_000, 123_456_789, u128::MAX] {
+            let digits = n.to_string();
+            assert_eq!(parse_eip681_integer(&digits), Some(n), "{digits}");
+            // The point at every position, the exponent moving it back.
+            for places in 0..=digits.len() {
+                let (whole, fraction) = digits.split_at(digits.len() - places);
+                if places == 0 {
+                    let value = format!("{whole}e0");
+                    assert_eq!(parse_eip681_integer(&value), Some(n), "{value}");
+                    continue;
+                }
+                let exact = format!("{whole}.{fraction}e{places}");
+                assert_eq!(parse_eip681_integer(&exact), Some(n), "{exact}");
+                let scaled = format!("{whole}.{fraction}00e{}", places + 2);
+                assert_eq!(
+                    parse_eip681_integer(&scaled),
+                    n.checked_mul(100),
+                    "{scaled}"
+                );
+                let short = format!("{whole}.{fraction}e{}", places - 1);
+                assert_eq!(parse_eip681_integer(&short), None, "{short}");
+                let zero_padded = format!("{whole}.{fraction}0e{places}");
+                assert_eq!(parse_eip681_integer(&zero_padded), None, "{zero_padded}");
+            }
+            // Scaling up to and past u128::MAX.
+            for exponent in 0..=40 {
+                let expected = 10u128.checked_pow(exponent).and_then(|p| n.checked_mul(p));
+                let value = format!("{n}e{exponent}");
+                assert_eq!(parse_eip681_integer(&value), expected, "{value}");
+            }
+        }
+    }
+
+    #[test]
+    fn eip681_integer_reads_leading_zeros_and_signs() {
+        let tiny = format!("0.{}1e51", "0".repeat(50));
+        for (value, expected) in [
+            ("007", 7),
+            ("0e0", 0),
+            ("0.5e1", 5),
+            ("00.50e2", 50),
+            ("+.5e1", 5),
+            ("+0", 0),
+            (tiny.as_str(), 1),
+        ] {
+            assert_eq!(parse_eip681_integer(value), Some(expected), "{value}");
+        }
+    }
+
+    #[test]
+    fn eip681_integer_rejects_what_is_not_a_number() {
+        for value in [
+            "",
+            "+",
+            "-",
+            "e",
+            ".",
+            ".e1",
+            "1.",
+            "++5",
+            "+-5",
+            "-+5",
+            "-0",
+            "1e2e3",
+            "1e+3",
+            "1.5.5",
+            " 1",
+            "1 ",
+            "1_000",
+            "0x10",
+            "1,5",
+            "NaN",
+            "inf",
+            "１",
+            "1e٣",
+            "340282366920938463463374607431768211456",
+            "3.40282366920938463463374607431768211456e38",
+        ] {
+            assert_eq!(parse_eip681_integer(value), None, "{value:?}");
+        }
+    }
+
     // -- URI parsing: Solana ------------------------------------------------
 
     #[test]
@@ -827,6 +1096,9 @@ mod tests {
             // A Solana Pay transaction request whose link isn't URL-encoded.
             "solana:https://shop.example/pay?reference=abc&amount=abc".to_string(),
             format!("tron:{SOLANA_ADDR}?amount=abc"),
+            format!("ethereum:{SOLANA_ADDR}?value=abc"),
+            format!("ethereum:pay-{TRON_ADDR}?value=1.5"),
+            format!("ethereum:{USDC_CONTRACT}/transfer?address={SOLANA_ADDR}&uint256=abc"),
         ] {
             assert!(parse_uri(&uri).is_none(), "{uri}");
             assert!(try_parse(&uri).is_none(), "{uri}");
@@ -949,9 +1221,11 @@ mod tests {
     }
 
     #[test]
-    fn uri_malformed_amount_is_dropped() {
-        let parsed = parse_uri(&format!("ethereum:{EVM_ADDR}?value=notanumber")).unwrap();
-        assert!(parsed.amount.is_none());
+    fn uri_malformed_amount_rejects_the_uri() {
+        assert!(matches!(
+            parse_cross_chain_uri(&format!("ethereum:{EVM_ADDR}?value=notanumber")),
+            Err(CrossChainUriError::InvalidAmount(v)) if v == "notanumber"
+        ));
     }
 
     #[test]
