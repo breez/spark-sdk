@@ -295,8 +295,8 @@ class PostgresStorage {
               paymentDetailsFilter.type === "lightning") &&
             paymentDetailsFilter.conversionFilter !== undefined
           ) {
-            // Lightning carries the Boltz conversion; its `conversion_info.type`
-            // is the authoritative discriminator, so no payment-type column check.
+            // For Lightning, `conversion_info.type` is the discriminator, so there
+            // is no payment-type column check.
             const typeCheck =
               paymentDetailsFilter.type === "spark"
                 ? "p.spark = true"
@@ -308,8 +308,6 @@ class PostgresStorage {
               statusClause = "pm.conversion_info::jsonb->>'type' = 'amm' AND pm.conversion_info::jsonb->>'status' = 'refundNeeded'";
             } else if (paymentDetailsFilter.conversionFilter === "orchestraPending") {
               statusClause = "pm.conversion_info::jsonb->>'type' = 'orchestra' AND pm.conversion_info::jsonb->>'status' NOT IN ('completed', 'failed', 'refunded')";
-            } else if (paymentDetailsFilter.conversionFilter === "boltzPending") {
-              statusClause = "pm.conversion_info::jsonb->>'type' = 'boltz' AND pm.conversion_info::jsonb->>'status' NOT IN ('completed', 'failed', 'refunded')";
             }
             if (statusClause) {
               const prefix = typeCheck ? `${typeCheck} AND ` : "";

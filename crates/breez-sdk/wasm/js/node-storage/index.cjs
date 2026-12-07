@@ -258,8 +258,8 @@ class SqliteStorage {
               paymentDetailsFilter.type === "lightning") &&
               paymentDetailsFilter.conversionFilter !== undefined
           ) {
-            // Lightning carries the Boltz conversion; its `conversion_info.type`
-            // is the authoritative discriminator, so no payment-type column check.
+            // For Lightning, `conversion_info.type` is the discriminator, so there
+            // is no payment-type column check.
             const typeCheck =
               paymentDetailsFilter.type === "spark"
                 ? "p.spark = 1"
@@ -271,8 +271,6 @@ class SqliteStorage {
               statusClause = "json_extract(pm.conversion_info, '$.type') = 'amm' AND json_extract(pm.conversion_info, '$.status') = 'refundNeeded'";
             } else if (paymentDetailsFilter.conversionFilter === "orchestraPending") {
               statusClause = "json_extract(pm.conversion_info, '$.type') = 'orchestra' AND json_extract(pm.conversion_info, '$.status') NOT IN ('completed', 'failed', 'refunded')";
-            } else if (paymentDetailsFilter.conversionFilter === "boltzPending") {
-              statusClause = "json_extract(pm.conversion_info, '$.type') = 'boltz' AND json_extract(pm.conversion_info, '$.status') NOT IN ('completed', 'failed', 'refunded')";
             }
             if (statusClause) {
               const prefix = typeCheck ? `${typeCheck} AND ` : "";
