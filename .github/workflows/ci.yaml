@@ -415,6 +415,11 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    # Most of the test time goes to the SQL store tests, which spend it waiting
+    # for a database container of their own, so the runner takes more of them
+    # at once than it has CPUs.
+    env:
+      NEXTEST_TEST_THREADS: "12"
     steps:
       - uses: actions/checkout@v4
 
