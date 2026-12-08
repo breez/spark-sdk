@@ -127,11 +127,6 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install cargo-machete and cargo-deny
-        run: |
-          which cargo-machete || cargo install cargo-machete --version 0.9.1 --locked
-          which cargo-deny || cargo install cargo-deny --version 0.22.3 --locked
-
       - name: Check the dependencies
         run: make deps-check
 
@@ -145,11 +140,6 @@ jobs:
         uses: ./.github/actions/setup-build
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install typos and lychee
-        run: |
-          which typos || cargo install typos-cli --version 1.53.0 --locked
-          which lychee || cargo install lychee --version 0.24.2 --locked
 
       - name: Check spelling, markdown and links
         run: make docs-lint
