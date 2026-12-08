@@ -31,6 +31,7 @@ use crate::ssp::{
     RequestCoopExitInput, RequestLightningReceiveInput, RequestLightningSendInput,
     RequestSwapInput, RetryConfig, SspTransfer,
 };
+use crate::utils::backoff_delay_ms;
 
 pub(crate) async fn post_graphql_query<Q: GraphQLQuery, T>(
     client: &dyn HttpClient,
@@ -174,11 +175,11 @@ impl GraphQLClient {
             }
 
             if (500..600).contains(status_code) && server_attempt < self.retry_config.max_retries {
-                let base = self
-                    .retry_config
-                    .base_delay_ms
-                    .saturating_mul(1u64 << server_attempt)
-                    .min(self.retry_config.max_delay_ms);
+                let base = backoff_delay_ms(
+                    self.retry_config.base_delay_ms,
+                    server_attempt.saturating_add(1),
+                    self.retry_config.max_delay_ms,
+                );
                 let jitter = rand::thread_rng().gen_range(0..=base / 2);
                 let delay_ms = base.saturating_add(jitter);
                 warn!(
