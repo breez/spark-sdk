@@ -15,9 +15,25 @@ use crate::{
 use super::OperatorError;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "OperatorPoolConfigData")]
 pub struct OperatorPoolConfig {
     coordinator_index: usize,
     operators: Vec<OperatorConfig>,
+}
+
+/// The serialized form, read through `OperatorPoolConfig::new` so a config file is checked too.
+#[derive(Deserialize)]
+struct OperatorPoolConfigData {
+    coordinator_index: usize,
+    operators: Vec<OperatorConfig>,
+}
+
+impl TryFrom<OperatorPoolConfigData> for OperatorPoolConfig {
+    type Error = OperatorError;
+
+    fn try_from(data: OperatorPoolConfigData) -> Result<Self, Self::Error> {
+        Self::new(data.coordinator_index, data.operators)
+    }
 }
 
 impl OperatorPoolConfig {
@@ -142,7 +158,7 @@ impl OperatorPool {
         })
     }
     /// Returns the coordinator operator.
-    #[expect(clippy::unwrap_used)] // `new` checks the index
+    #[expect(clippy::unwrap_used)] // `connect` copies the index `OperatorPoolConfig` checked
     pub fn get_coordinator(&self) -> &Operator {
         self.operators.get(self.coordinator_index).unwrap()
     }
@@ -177,5 +193,36 @@ impl OperatorPool {
 
     pub fn len(&self) -> usize {
         self.operators.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use super::*;
+
+    #[test]
+    fn test_deserialize_checks_the_coordinator_index() {
+        let config = OperatorPoolConfig::new(
+            0,
+            vec![OperatorConfig {
+                id: 0,
+                identifier: Identifier::try_from(1u16).unwrap(),
+                address: "http://127.0.0.1:1".to_string(),
+                ca_cert: None,
+                identity_public_key: PublicKey::from_str(
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                )
+                .unwrap(),
+                user_agent: None,
+            }],
+        )
+        .unwrap();
+        let mut value = serde_json::to_value(config).unwrap();
+        assert!(serde_json::from_value::<OperatorPoolConfig>(value.clone()).is_ok());
+
+        value["coordinator_index"] = 1.into();
+        assert!(serde_json::from_value::<OperatorPoolConfig>(value).is_err());
     }
 }
