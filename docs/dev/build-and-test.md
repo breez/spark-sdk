@@ -60,7 +60,6 @@ them on Node 24. `better-sqlite3` stays on 12.x: with 13.x, Node 22.0 to 22.13
 crashes at the first open, Linux needs glibc 2.34, and npm drops the library on
 lockfile installs without a C++ toolchain (npm/cli#9837).
 
-
 ## Code Quality
 
 ```bash

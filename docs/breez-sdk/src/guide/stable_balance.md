@@ -78,7 +78,7 @@ You can still explicitly specify `conversion options` in your request if you nee
 
 ## Sending entire balance
 
-When Stable Balance is active, you can send your entire balance, both the token balance and any remaining bitcoin, in a single payment. 
+When Stable Balance is active, you can send your entire balance, both the token balance and any remaining bitcoin, in a single payment.
 
 To send all, provide the full token balance as the amount along with {{#enum FeePolicy::FeesIncluded}} and {{#enum ConversionType::ToBitcoin}} conversion options. The SDK converts all specified tokens to bitcoin, combines the result with any existing bitcoin balance, and deducts payment fees from the total.
 

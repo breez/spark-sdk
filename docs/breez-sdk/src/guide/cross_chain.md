@@ -214,4 +214,3 @@ Either way nothing arrives over Spark, so the SDK records a receive {{#name Paym
 | Solana | USDC | |
 | Solana | USDT | |
 | Tron   | USDT | |
-

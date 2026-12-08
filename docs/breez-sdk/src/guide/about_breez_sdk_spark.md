@@ -39,7 +39,7 @@ The Breez SDK is a nodeless integration that utilizes the Bitcoin-native Layer 2
 
 ## Pricing
 
-The Breez SDK is **free** for developers. 
+The Breez SDK is **free** for developers.
 
 ## Support
 
@@ -58,11 +58,9 @@ curl -d "fullname=<full name>" -d "company=<company>" -d "email=<email>" -d "mes
 
 The API key is sent to the provided email address.
 
-
 ## Repository
 
 Head over to the <a href="https://github.com/breez/spark-sdk" target="_blank">Breez SDK</a> repo.
-
 
 ## Next Steps
 Follow our step-by-step guide to add the Breez SDK to your app or service.

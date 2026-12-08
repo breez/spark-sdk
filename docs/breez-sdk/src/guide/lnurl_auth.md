@@ -63,4 +63,4 @@ Your application can use the `action` field to provide appropriate UI feedback t
 - [LUD-01](https://github.com/lnurl/luds/blob/luds/01.md) LNURL bech32 encoding
 - [LUD-04](https://github.com/lnurl/luds/blob/luds/04.md) `auth` base spec
 - [LUD-05](https://github.com/lnurl/luds/blob/luds/05.md) BIP32-based seed generation for `auth`
-- [LUD-17](https://github.com/lnurl/luds/blob/luds/17.md) Support for lnurl auth 
+- [LUD-17](https://github.com/lnurl/luds/blob/luds/17.md) Support for lnurl auth
