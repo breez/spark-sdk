@@ -24,6 +24,14 @@ Call {{#name get_info}} after each {{#enum SdkEvent::Synced}} event.
 
 See [snippets-processor/src/main.rs](../breez-sdk/snippets-processor/src/main.rs) for transformation rules.
 
+## Snippets in Every Language
+
+`{{#tabs file:anchor}}` shows the anchored region from each language's snippet file,
+and silently leaves out a language that lacks it. Add every snippet in all nine
+languages. When a platform cannot do it, say so in the guide and list the language in
+`SNIPPET_GAPS` in `crates/xtask/src/rules.rs`. `cargo xtask check-rules` fails on any
+other missing anchor.
+
 ## Snippet Line Length
 
 Anchored snippet regions (the code between `// ANCHOR:` and `// ANCHOR_END:`) render verbatim in the docs and clip on narrow viewports past ~100 columns. Keep those lines within ~100 cols. Helper code outside anchors is not rendered and may run long.

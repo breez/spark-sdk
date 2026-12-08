@@ -28,6 +28,10 @@ impl breez_sdk_spark::SessionStore for WasmSessionStore {
         let result = JsFuture::from(promise)
             .await
             .map_err(js_error_to_session_store_error)?;
+        // The bundled stores resolve to null when no session is stored.
+        if result.is_null() || result.is_undefined() {
+            return Err(breez_sdk_spark::SessionStoreError::NotFound);
+        }
         let session: Session = serde_wasm_bindgen::from_value(result).map_err(|e| {
             breez_sdk_spark::SessionStoreError::Generic(format!(
                 "Failed to deserialize session: {e}"

@@ -571,3 +571,9 @@ async fn test_reparented_leaf_needs_its_chain_again() {
     let store = create_test_tree_store("wtree_test_reparented_leaf_needs_its_chain_again").await;
     breez_sdk_spark::tree_store_tests::test_reparented_leaf_needs_its_chain_again(&store).await;
 }
+
+#[wasm_bindgen_test]
+async fn test_set_leaves_across_chunk_boundary() {
+    let store = create_test_tree_store("wtree_test_set_leaves_across_chunk_boundary").await;
+    breez_sdk_spark::tree_store_tests::test_set_leaves_across_chunk_boundary(&store).await;
+}

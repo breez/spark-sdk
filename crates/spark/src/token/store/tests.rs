@@ -193,28 +193,7 @@ async fn test_reserve_token_outputs_and_set_remove_reserved_output() {
 #[async_test_all]
 async fn test_set_reconciles_reservation_with_empty_outputs() {
     let store = InMemoryTokenOutputStore::default();
-
-    let token1 = create_token_outputs(1, vec![100, 200, 300]);
-
-    let result = store
-        .set_tokens_outputs(&token1, future_refresh_start())
-        .await;
-    assert!(result.is_ok());
-
-    let _reservation = store
-        .reserve_token_outputs(
-            &[("token-1".to_string(), ReservationTarget::MinTotalValue(300))],
-            ReservationPurpose::Payment,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-
-    let result = store
-        .set_tokens_outputs(&TokenOutputs::default(), future_refresh_start())
-        .await;
-    assert!(result.is_ok());
+    shared_tests::test_set_reconciles_reservation_with_empty_outputs(&store).await;
 
     // InMemory-specific: check internal state
     let token_outputs_state = store.token_outputs.lock().await;
