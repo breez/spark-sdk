@@ -35,7 +35,7 @@ use super::models::LightningSendRequestStatus;
 
 const DEFAULT_RECEIVE_EXPIRY_SECS: u32 = 60 * 60 * 24 * 30; // 30 days
 const DEFAULT_SEND_EXPIRY_SECS: u64 = 60 * 60 * 24 * 16; // 16 days
-const RECEIVER_IDENTITY_PUBLIC_KEY_SHORT_CHANNEL_ID: u64 = 17592187092992000001;
+const RECEIVER_IDENTITY_PUBLIC_KEY_SHORT_CHANNEL_ID: u64 = 17_592_187_092_992_000_001;
 
 /// Splits `preimage` into verifiable secret shares, encrypts each for its operator,
 /// and stores them at the coordinator under its payment hash. Storing the shares is
@@ -600,6 +600,7 @@ impl LightningService {
         prepared: Option<PreparedTransfer>,
     ) -> Result<PayLightningResult, ServiceError> {
         let ssp_identity_public_key = self.ssp_client.identity_public_key();
+        #[allow(clippy::arithmetic_side_effects)] // now plus a constant expiry
         let expiry_time = SystemTime::now() + Duration::from_secs(DEFAULT_SEND_EXPIRY_SECS);
         let decoded_invoice = Bolt11Invoice::from_str(invoice)
             .map_err(|err| ServiceError::InvoiceDecodingError(err.to_string()))?;
@@ -764,8 +765,8 @@ impl LightningService {
         }
 
         Ok(PayLightningResult {
-            lightning_send_payment,
             transfer,
+            lightning_send_payment,
             payment_hash,
         })
     }
@@ -855,7 +856,7 @@ impl LightningService {
             )));
         }
 
-        Ok((fee_sat + to_pay_sat, None))
+        Ok((fee_sat.saturating_add(to_pay_sat), None))
     }
 
     pub fn extract_spark_address_from_invoice(
@@ -1007,7 +1008,7 @@ mod validate_received_invoice_tests {
                 .payment_secret(PaymentSecret([0x22; 32]))
                 .duration_since_epoch(std::time::Duration::from_secs(1_700_000_000))
                 .min_final_cltv_expiry_delta(144)
-                .expiry_time(std::time::Duration::from_secs(EXPIRY_SECS as u64))
+                .expiry_time(std::time::Duration::from_secs(u64::from(EXPIRY_SECS)))
                 .amount_milli_satoshis(amt)
                 .build_signed(sign)
                 .unwrap(),
@@ -1017,7 +1018,7 @@ mod validate_received_invoice_tests {
                 .payment_secret(PaymentSecret([0x22; 32]))
                 .duration_since_epoch(std::time::Duration::from_secs(1_700_000_000))
                 .min_final_cltv_expiry_delta(144)
-                .expiry_time(std::time::Duration::from_secs(EXPIRY_SECS as u64))
+                .expiry_time(std::time::Duration::from_secs(u64::from(EXPIRY_SECS)))
                 .build_signed(sign)
                 .unwrap(),
             (None, Some(amt)) => InvoiceBuilder::new(currency)
@@ -1026,7 +1027,7 @@ mod validate_received_invoice_tests {
                 .payment_secret(PaymentSecret([0x22; 32]))
                 .duration_since_epoch(std::time::Duration::from_secs(1_700_000_000))
                 .min_final_cltv_expiry_delta(144)
-                .expiry_time(std::time::Duration::from_secs(EXPIRY_SECS as u64))
+                .expiry_time(std::time::Duration::from_secs(u64::from(EXPIRY_SECS)))
                 .amount_milli_satoshis(amt)
                 .build_signed(sign)
                 .unwrap(),
@@ -1036,7 +1037,7 @@ mod validate_received_invoice_tests {
                 .payment_secret(PaymentSecret([0x22; 32]))
                 .duration_since_epoch(std::time::Duration::from_secs(1_700_000_000))
                 .min_final_cltv_expiry_delta(144)
-                .expiry_time(std::time::Duration::from_secs(EXPIRY_SECS as u64))
+                .expiry_time(std::time::Duration::from_secs(u64::from(EXPIRY_SECS)))
                 .build_signed(sign)
                 .unwrap(),
         }

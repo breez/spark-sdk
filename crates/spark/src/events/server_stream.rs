@@ -15,6 +15,7 @@ use crate::{
     tree::TreeNode,
 };
 
+#[expect(clippy::too_many_lines)]
 pub async fn subscribe_server_events(
     identity_public_key: PublicKey,
     operator_pool: Arc<OperatorPool>,
@@ -52,7 +53,7 @@ pub async fn subscribe_server_events(
                         info!("Cancellation token changed during backoff, stopping event subscription");
                         return;
                     }
-                    _ = sleep(reconnect_interval) => {}
+                    () = sleep(reconnect_interval) => {}
                 }
                 continue;
             }

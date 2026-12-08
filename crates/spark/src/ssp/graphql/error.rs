@@ -2,10 +2,10 @@ use thiserror::Error;
 
 use crate::{session_store::SessionStoreError, signer::SignerError};
 
-/// Alias for Result with GraphQLError as the error type
-pub type GraphQLResult<T> = std::result::Result<T, GraphQLError>;
+/// Alias for Result with `GraphQLError` as the error type
+pub(crate) type GraphQLResult<T> = std::result::Result<T, GraphQLError>;
 
-/// GraphQLError represents all the possible errors that can occur when using the GraphQL client
+/// `GraphQLError` represents all the possible errors that can occur when using the GraphQL client
 #[derive(Clone, Error, Debug)]
 pub(crate) enum GraphQLError {
     /// Error that occurs during authentication
@@ -36,12 +36,12 @@ pub(crate) enum GraphQLError {
 
 impl GraphQLError {
     /// Creates a new serialization error
-    pub fn serialization<S: Into<String>>(reason: S) -> Self {
+    pub(crate) fn serialization<S: Into<String>>(reason: S) -> Self {
         Self::Serialization(reason.into())
     }
 
     /// Creates a new GraphQL error from GraphQL error objects
-    pub fn from_graphql_errors(errors: &[graphql_client::Error]) -> Self {
+    pub(crate) fn from_graphql_errors(errors: &[graphql_client::Error]) -> Self {
         let error_messages: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
         let message = error_messages.join(", ");
         if errors.iter().any(is_deposit_below_dust_limit) {

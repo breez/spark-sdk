@@ -59,7 +59,7 @@ struct ReservationEntry {
     purpose: ReservationPurpose,
     /// Semaphore permit held for the duration of this reservation.
     /// Dropped automatically when the reservation is cancelled or finalized.
-    _permit: OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
     /// Expected change amount that will become available after swap completes.
     /// Used for calculating pending balance.
     pending_change_amount: u64,
@@ -245,6 +245,7 @@ impl InMemoryTreeStore {
     }
 
     /// Main processor loop that handles all commands sequentially.
+    #[expect(clippy::too_many_lines)]
     async fn run_processor(
         mut command_rx: mpsc::Receiver<StoreCommand>,
         balance_changed_tx: watch::Sender<()>,
@@ -262,19 +263,18 @@ impl InMemoryTreeStore {
                     leaves,
                     response_tx,
                 } => {
-                    let result = Self::process_add_leaves(&mut state, &leaves);
-                    let _ = response_tx.send(result);
+                    Self::process_add_leaves(&mut state, &leaves);
+                    let _ = response_tx.send(Ok(()));
                 }
                 StoreCommand::StoreAncestors {
                     pedigrees,
                     response_tx,
                 } => {
-                    let result = Self::process_store_ancestors(&mut state, &pedigrees);
-                    let _ = response_tx.send(result);
+                    Self::process_store_ancestors(&mut state, &pedigrees);
+                    let _ = response_tx.send(Ok(()));
                 }
                 StoreCommand::GetLeaves { response_tx } => {
-                    let result = Self::process_get_leaves(&state);
-                    let _ = response_tx.send(result);
+                    let _ = response_tx.send(Ok(Self::process_get_leaves(&state)));
                 }
                 StoreCommand::GetLeavesWithStatus {
                     statuses,
@@ -287,8 +287,7 @@ impl InMemoryTreeStore {
                     leaf_ids,
                     response_tx,
                 } => {
-                    let result = Self::process_get_exit_chains(&state, &leaf_ids);
-                    let _ = response_tx.send(result);
+                    let _ = response_tx.send(Ok(Self::process_get_exit_chains(&state, &leaf_ids)));
                 }
                 StoreCommand::LeavesMissingExitChains { response_tx } => {
                     let _ = response_tx.send(Ok(Self::process_leaves_missing_exit_chains(&state)));
@@ -299,13 +298,13 @@ impl InMemoryTreeStore {
                     refresh_started_at,
                     response_tx,
                 } => {
-                    let result = Self::process_set_leaves(
+                    Self::process_set_leaves(
                         &mut state,
                         &leaves,
                         &missing_operators_leaves,
                         refresh_started_at,
                     );
-                    let _ = response_tx.send(result);
+                    let _ = response_tx.send(Ok(()));
                 }
                 StoreCommand::TryReserveLeaves {
                     target_amounts,
@@ -328,8 +327,8 @@ impl InMemoryTreeStore {
                     leaves_to_keep,
                     response_tx,
                 } => {
-                    let result = Self::process_cancel_reservation(&mut state, &id, &leaves_to_keep);
-                    let _ = response_tx.send(result);
+                    Self::process_cancel_reservation(&mut state, &id, &leaves_to_keep);
+                    let _ = response_tx.send(Ok(()));
                 }
                 StoreCommand::FinalizeReservation {
                     id,
@@ -337,9 +336,8 @@ impl InMemoryTreeStore {
                     response_tx,
                 } => {
                     // Permit is automatically released when ReservationEntry is dropped
-                    let result =
-                        Self::process_finalize_reservation(&mut state, &id, new_leaves.as_deref());
-                    let _ = response_tx.send(result);
+                    Self::process_finalize_reservation(&mut state, &id, new_leaves.as_deref());
+                    let _ = response_tx.send(Ok(()));
                 }
                 StoreCommand::UpdateReservation {
                     reservation_id,
@@ -396,10 +394,7 @@ impl InMemoryTreeStore {
         }
     }
 
-    fn process_add_leaves(
-        state: &mut LeavesState,
-        leaves: &[TreeNode],
-    ) -> Result<(), TreeServiceError> {
+    fn process_add_leaves(state: &mut LeavesState, leaves: &[TreeNode]) {
         let now = SystemTime::now();
         for leaf in leaves {
             let mut updated_in_reservation: Option<LeavesReservationId> = None;
@@ -426,10 +421,9 @@ impl InMemoryTreeStore {
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
         }
-        Ok(())
     }
 
-    fn process_get_leaves(state: &LeavesState) -> Result<Leaves, TreeServiceError> {
+    fn process_get_leaves(state: &LeavesState) -> Leaves {
         // Separate reserved leaves by purpose
         let mut reserved_for_payment = Vec::new();
         let mut reserved_for_swap = Vec::new();
@@ -458,13 +452,13 @@ impl InMemoryTreeStore {
             }
         }
 
-        Ok(Leaves {
+        Leaves {
             available,
             not_available,
             available_missing_from_operators,
             reserved_for_payment,
             reserved_for_swap,
-        })
+        }
     }
 
     fn process_get_leaves_with_status(
@@ -490,18 +484,13 @@ impl InMemoryTreeStore {
     /// means the chain is unknown and leaves any already-stored chain alone; a
     /// non-empty chain replaces the previous one wholesale, so a leaf reparented
     /// onto a new branch does not keep nodes it no longer descends from.
-    fn upsert_ancestors(
-        state: &mut LeavesState,
-        leaf_id: &TreeNodeId,
-        nodes: &[TreeNode],
-    ) -> Result<(), TreeServiceError> {
+    fn upsert_ancestors(state: &mut LeavesState, leaf_id: &TreeNodeId, nodes: &[TreeNode]) {
         if nodes.is_empty() {
-            return Ok(());
+            return;
         }
         // Replaced wholesale rather than merged: a chain is one walk, and a node
         // stored under another leaf backs only that leaf's exit.
         state.ancestors.insert(leaf_id.clone(), nodes.to_vec());
-        Ok(())
     }
 
     /// Looks up a leaf by id in the pool or a reservation, without considering
@@ -540,10 +529,7 @@ impl InMemoryTreeStore {
             .collect()
     }
 
-    fn process_get_exit_chains(
-        state: &LeavesState,
-        leaf_ids: &[TreeNodeId],
-    ) -> Result<Vec<LeafPedigree>, TreeServiceError> {
+    fn process_get_exit_chains(state: &LeavesState, leaf_ids: &[TreeNodeId]) -> Vec<LeafPedigree> {
         // Each leaf's chain is assembled from only its own ancestor rows, so a
         // node id shared with another leaf's chain cannot cross-contaminate.
         let mut pedigrees = Vec::with_capacity(leaf_ids.len());
@@ -561,7 +547,7 @@ impl InMemoryTreeStore {
             nodes.insert(leaf.id.clone(), leaf);
             pedigrees.extend(assemble_exit_chains(&nodes, std::slice::from_ref(leaf_id)));
         }
-        Ok(pedigrees)
+        pedigrees
     }
 
     fn process_set_leaves(
@@ -569,7 +555,7 @@ impl InMemoryTreeStore {
         leaves: &[TreeNode],
         missing_operators_leaves: &[TreeNode],
         refresh_started_at: SystemTime,
-    ) -> Result<(), TreeServiceError> {
+    ) {
         let has_active_swap = state
             .leaves_reservations
             .values()
@@ -585,7 +571,7 @@ impl InMemoryTreeStore {
                  last_swap_completed_at={:?}",
                 state.last_swap_completed_at
             );
-            return Ok(());
+            return;
         }
         info!(
             "leaf_lifecycle set_leaves: PROCEED refresh_started_at={refresh_started_at:?} \
@@ -615,7 +601,12 @@ impl InMemoryTreeStore {
 
         let now = SystemTime::now();
         for leaf in leaves {
-            if !state.spent_leaf_ids.contains_key(&leaf.id) {
+            if state.spent_leaf_ids.contains_key(&leaf.id) {
+                trace!(
+                    "leaf_lifecycle set_leaves: skipped leaf={} (in spent_leaf_ids)",
+                    leaf.id
+                );
+            } else {
                 let was_present = old_leaves.contains_key(&leaf.id);
                 if !was_present {
                     info!(
@@ -626,11 +617,6 @@ impl InMemoryTreeStore {
                 state
                     .leaves
                     .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
-            } else {
-                trace!(
-                    "leaf_lifecycle set_leaves: skipped leaf={} (in spent_leaf_ids)",
-                    leaf.id
-                );
             }
         }
         // Applied after the available leaves so that a leaf the coordinator
@@ -652,7 +638,7 @@ impl InMemoryTreeStore {
                     id, stored.node.value, stored.missing_from_operators
                 );
                 state.leaves.insert(id, stored);
-                preserved_count += 1;
+                preserved_count = preserved_count.saturating_add(1);
             }
         }
 
@@ -684,16 +670,11 @@ impl InMemoryTreeStore {
                 .count(),
             preserved_count
         );
-
-        Ok(())
     }
 
     /// Writes only the ancestor chain of each pedigree: unlike `process_add_leaves`,
     /// the leaf itself is never touched, so a spent leaf stays spent.
-    fn process_store_ancestors(
-        state: &mut LeavesState,
-        pedigrees: &[LeafPedigree],
-    ) -> Result<(), TreeServiceError> {
+    fn process_store_ancestors(state: &mut LeavesState, pedigrees: &[LeafPedigree]) {
         for pedigree in pedigrees {
             // The leaf can be spent between its chain being resolved and this write,
             // and a chain is only ever removed with its leaf. Writing one for a leaf
@@ -701,9 +682,8 @@ impl InMemoryTreeStore {
             if Self::find_stored_leaf(state, &pedigree.leaf.id).is_none() {
                 continue;
             }
-            Self::upsert_ancestors(state, &pedigree.leaf.id, &pedigree.ancestors)?;
+            Self::upsert_ancestors(state, &pedigree.leaf.id, &pedigree.ancestors);
         }
-        Ok(())
     }
 
     /// Try to reserve - returns `WaitForPending` if should wait.
@@ -717,7 +697,7 @@ impl InMemoryTreeStore {
         purpose: ReservationPurpose,
         permit: OwnedSemaphorePermit,
     ) -> Result<ReserveResult, TreeServiceError> {
-        let target_amount = target_amounts.map_or(0, |ta| ta.total_sats());
+        let target_amount = target_amounts.map_or(0, super::TargetAmounts::total_sats);
         let available = state.available_balance();
         let pending = state.pending_balance();
 
@@ -748,12 +728,11 @@ impl InMemoryTreeStore {
                     let reserved_amount: u64 = selected.iter().map(|l| l.value).sum();
 
                     // Calculate pending change if we reserved more than needed
-                    let pending_change_amount =
-                        if reserved_amount > target_amount && target_amount > 0 {
-                            reserved_amount - target_amount
-                        } else {
-                            0
-                        };
+                    let pending_change_amount = if target_amount > 0 {
+                        reserved_amount.saturating_sub(target_amount)
+                    } else {
+                        0
+                    };
 
                     let id = Self::reserve_internal(
                         state,
@@ -768,7 +747,7 @@ impl InMemoryTreeStore {
 
                 // Can't satisfy now - check if waiting would help
                 // Permit is dropped here, releasing the semaphore slot
-                if available + pending >= target_amount {
+                if available.saturating_add(pending) >= target_amount {
                     Ok(ReserveResult::WaitForPending {
                         needed: target_amount,
                         available,
@@ -781,7 +760,7 @@ impl InMemoryTreeStore {
             Err(_) => {
                 // Exact only and can't satisfy
                 // Permit is dropped here, releasing the semaphore slot
-                if available + pending >= target_amount {
+                if available.saturating_add(pending) >= target_amount {
                     Ok(ReserveResult::WaitForPending {
                         needed: target_amount,
                         available,
@@ -803,22 +782,20 @@ impl InMemoryTreeStore {
             .map(|stored| stored.node.clone())
             .collect();
 
-        match select_helper::select_leaves_by_target_amounts(&leaves, target_amounts) {
-            Ok(target_leaves) => {
-                let selected = [
-                    target_leaves.amount_leaves,
-                    target_leaves.fee_leaves.unwrap_or_default(),
-                ]
-                .concat();
-                Ok(LeafSelection::Exact(selected))
-            }
-            Err(_) => {
-                let target_amount = target_amounts.map_or(0, |ta| ta.total_sats());
-                match select_helper::select_leaves_by_minimum_amount(&leaves, target_amount) {
-                    Ok(Some(selected)) => Ok(LeafSelection::SwapNeeded(selected)),
-                    _ => Err(TreeServiceError::InsufficientFunds),
-                }
-            }
+        if let Ok(target_leaves) =
+            select_helper::select_leaves_by_target_amounts(&leaves, target_amounts)
+        {
+            let selected = [
+                target_leaves.amount_leaves,
+                target_leaves.fee_leaves.unwrap_or_default(),
+            ]
+            .concat();
+            return Ok(LeafSelection::Exact(selected));
+        }
+        let target_amount = target_amounts.map_or(0, super::TargetAmounts::total_sats);
+        match select_helper::select_leaves_by_minimum_amount(&leaves, target_amount) {
+            Ok(Some(selected)) => Ok(LeafSelection::SwapNeeded(selected)),
+            _ => Err(TreeServiceError::InsufficientFunds),
         }
     }
 
@@ -830,7 +807,7 @@ impl InMemoryTreeStore {
         state: &mut LeavesState,
         id: &LeavesReservationId,
         leaves_to_keep: &[TreeNode],
-    ) -> Result<(), TreeServiceError> {
+    ) {
         let removed = state.leaves_reservations.remove(id);
         let purpose = removed.as_ref().map(|e| e.purpose);
         let prior_ids: Vec<TreeNodeId> = removed
@@ -858,16 +835,15 @@ impl InMemoryTreeStore {
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
         }
-        Ok(())
     }
 
     /// Finalize a reservation (leaves are consumed) and optionally add new leaves.
-    /// The permit is automatically released when the ReservationEntry is dropped.
+    /// The permit is automatically released when the `ReservationEntry` is dropped.
     fn process_finalize_reservation(
         state: &mut LeavesState,
         id: &LeavesReservationId,
         new_leaves: Option<&[TreeNode]>,
-    ) -> Result<(), TreeServiceError> {
+    ) {
         let removed = state.leaves_reservations.remove(id);
         if let Some(entry) = &removed {
             let now = SystemTime::now();
@@ -900,7 +876,6 @@ impl InMemoryTreeStore {
             }
         }
         trace!("Finalized leaves reservation: {}", id);
-        Ok(())
     }
 
     /// Updates a reservation after a swap operation.
@@ -918,10 +893,10 @@ impl InMemoryTreeStore {
             .leaves_reservations
             .remove(reservation_id)
             .ok_or_else(|| {
-                TreeServiceError::Generic(format!("Reservation {} not found", reservation_id))
+                TreeServiceError::Generic(format!("Reservation {reservation_id} not found"))
             })?;
         let purpose = old_entry.purpose;
-        let permit = old_entry._permit;
+        let permit = old_entry.permit;
         // The pre-swap reserved leaves are consumed; their chains go with them.
         for stored in &old_entry.leaves {
             state.ancestors.remove(&stored.node.id);
@@ -949,7 +924,7 @@ impl InMemoryTreeStore {
             ReservationEntry {
                 leaves: reserved.clone(),
                 purpose,
-                _permit: permit,
+                permit,
                 pending_change_amount: 0,
             },
         );
@@ -1001,7 +976,7 @@ impl InMemoryTreeStore {
             ReservationEntry {
                 leaves: stored_leaves,
                 purpose,
-                _permit: permit,
+                permit,
                 pending_change_amount,
             },
         );

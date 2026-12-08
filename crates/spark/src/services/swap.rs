@@ -24,7 +24,7 @@ use crate::{
     },
     ssp::{RequestSwapInput, ServiceProvider, ServiceProviderError, UserLeafInput},
     tree::{TreeNode, TreeNodeId},
-    utils::{frost::aggregate_frost, transactions::first_output},
+    utils::{backoff_delay_ms, frost::aggregate_frost, transactions::first_output},
 };
 
 const SWAP_EXPIRY_DURATION: Duration = Duration::from_secs(2 * 60);
@@ -76,6 +76,7 @@ impl Swap {
             .await
     }
 
+    #[expect(clippy::needless_pass_by_value)]
     pub fn prepare_swap(
         &self,
         leaves: &[LeafKeyTweak],
@@ -103,8 +104,7 @@ impl Swap {
 
         let target_sum: u64 = maybe_target_amounts
             .as_ref()
-            .map(|target_amounts| target_amounts.iter().sum())
-            .unwrap_or(leaf_sum);
+            .map_or(leaf_sum, |target_amounts| target_amounts.iter().sum());
 
         if leaf_sum < target_sum {
             return Err(ServiceError::InsufficientFunds);
@@ -120,6 +120,7 @@ impl Swap {
         ))
     }
 
+    #[expect(clippy::too_many_lines)]
     pub async fn submit_swap(
         &self,
         transfer_id: TransferId,
@@ -313,14 +314,17 @@ impl Swap {
                         if attempt < SSP_REQUEST_SWAP_MAX_ATTEMPTS
                             && is_retryable_ssp_error(&e) =>
                     {
-                        let delay_ms = (SSP_REQUEST_SWAP_BASE_DELAY_MS * 2u64.pow(attempt - 1))
-                            .min(SSP_REQUEST_SWAP_MAX_DELAY_MS);
+                        let delay_ms = backoff_delay_ms(
+                            SSP_REQUEST_SWAP_BASE_DELAY_MS,
+                            attempt,
+                            SSP_REQUEST_SWAP_MAX_DELAY_MS,
+                        );
                         warn!(
                             "leaf_lifecycle swap_ssp_retry: transfer_id={} attempt={}/{} delay_ms={} error={:?}",
                             transfer_id, attempt, SSP_REQUEST_SWAP_MAX_ATTEMPTS, delay_ms, e
                         );
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                        attempt += 1;
+                        attempt = attempt.saturating_add(1);
                     }
                     Err(e) => {
                         warn!(

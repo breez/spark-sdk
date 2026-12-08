@@ -204,18 +204,24 @@ impl TryFrom<SparkInvoiceFields> for ProtoSparkInvoiceFields {
     fn try_from(val: SparkInvoiceFields) -> Result<Self, Self::Error> {
         let id = val.id.as_bytes().to_vec();
 
-        let payment_type = val.payment_type.map(|pt| pt.try_into()).transpose()?;
+        let payment_type = val
+            .payment_type
+            .map(std::convert::TryInto::try_into)
+            .transpose()?;
 
         Ok(ProtoSparkInvoiceFields {
             id,
             version: val.version,
             sender_public_key: val.sender_public_key.map(|pk| pk.serialize().to_vec()),
             expiry_time: val.expiry_time.map(|t| ::prost_types::Timestamp {
-                seconds: t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64,
-                nanos: t
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .subsec_nanos() as i32,
+                seconds: i64::try_from(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
+                    .unwrap_or(i64::MAX),
+                nanos: i32::try_from(
+                    t.duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .subsec_nanos(),
+                )
+                .unwrap_or_default(),
             }),
             payment_type,
             memo: val.memo.clone(),
@@ -236,7 +242,7 @@ impl SparkAddress {
         }
     }
 
-    fn network_to_hrp(network: &Network) -> Hrp {
+    fn network_to_hrp(network: Network) -> Hrp {
         match network {
             Network::Mainnet => HRP_MAINNET,
             Network::Testnet => HRP_TESTNET,
@@ -274,11 +280,10 @@ impl SparkAddress {
 
         let payload_bytes = encode_spark_address_canonical(&proto_address);
 
-        let hrp = Self::network_to_hrp(&self.network);
+        let hrp = Self::network_to_hrp(self.network);
 
-        // This is safe to unwrap, because we are using a valid HRP and payload
-        let address = bech32::encode::<Bech32m>(hrp, &payload_bytes).unwrap();
-        Ok(address)
+        bech32::encode::<Bech32m>(hrp, &payload_bytes)
+            .map_err(|e| AddressError::Bech32EncodeError(e.to_string()))
     }
 
     pub async fn to_invoice_string(
@@ -326,8 +331,14 @@ impl SparkAddress {
                 };
 
                 let payload_bytes = encode_spark_address_canonical(&proto_address);
-                let hrp = Self::network_to_hrp(&self.network);
-                Ok(bech32::encode::<Bech32m>(hrp, &payload_bytes).unwrap())
+                let hrp = Self::network_to_hrp(self.network);
+                bech32::encode::<Bech32m>(hrp, &payload_bytes).map_err(|e| match e {
+                    // Only a long memo makes an invoice too long for bech32m.
+                    bech32::EncodeError::TooLong(_) => AddressError::Bech32EncodeError(
+                        "the invoice is too long, shorten its description".to_string(),
+                    ),
+                    e => AddressError::Bech32EncodeError(e.to_string()),
+                })
             }
             None => Err(AddressError::Other("No payment type".to_string())),
         }
@@ -389,10 +400,9 @@ impl SparkAddress {
             all_hashes.push(sha256::Hash::hash(&[0; 33]).to_byte_array().to_vec());
         }
 
-        let expiry = invoice_fields
-            .expiry_time
-            .map(|t| t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
-            .unwrap_or(0);
+        let expiry = invoice_fields.expiry_time.map_or(0, |t| {
+            t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+        });
         all_hashes.push(
             sha256::Hash::hash(&expiry.to_be_bytes())
                 .to_byte_array()
@@ -426,10 +436,10 @@ pub(crate) async fn sign_invoice(
 /// Returns 4 bytes of the magic network identifier for the given network.
 fn get_magic_network_identifier(network: Network) -> Vec<u8> {
     let magic: i64 = match network {
-        Network::Mainnet => 0xd9b4bef9,
-        Network::Regtest => 0xdab5bffa,
-        Network::Testnet => 0x0709110b,
-        Network::Signet => 0x40cf030a,
+        Network::Mainnet => 0xd9b4_bef9,
+        Network::Regtest => 0xdab5_bffa,
+        Network::Testnet => 0x0709_110b,
+        Network::Signet => 0x40cf_030a,
     };
     magic.to_be_bytes()[4..].to_vec()
 }
@@ -484,8 +494,8 @@ impl FromStr for SparkAddress {
     }
 }
 
-/// Encodes SparkInvoiceFields in canonical field order for server compatibility.
-/// Canonical order: version(1), id(2), memo(5), sender_public_key(6), expiry_time(7), payment_type(3 or 4) last
+/// Encodes `SparkInvoiceFields` in canonical field order for server compatibility.
+/// Canonical order: version(1), id(2), memo(5), `sender_public_key(6)`, `expiry_time(7)`, `payment_type(3` or 4) last
 fn encode_spark_invoice_fields_canonical(fields: &ProtoSparkInvoiceFields) -> Vec<u8> {
     let mut buf = BytesMut::new();
 
@@ -529,7 +539,7 @@ fn encode_spark_invoice_fields_canonical(fields: &ProtoSparkInvoiceFields) -> Ve
     buf.to_vec()
 }
 
-/// Encodes SparkAddress with canonical inner SparkInvoiceFields encoding.
+/// Encodes `SparkAddress` with canonical inner `SparkInvoiceFields` encoding.
 fn encode_spark_address_canonical(address: &ProtoSparkAddress) -> Vec<u8> {
     let mut buf = BytesMut::new();
 
@@ -678,7 +688,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_secs(),
-            1761061260
+            1_761_061_260
         );
         assert_eq!(invoice_fields.memo, Some("memo".to_string()));
         assert_eq!(
@@ -725,6 +735,30 @@ mod tests {
             }
             _ => panic!("Expected UnknownHrp error"),
         }
+    }
+
+    #[async_test_all]
+    async fn test_invoice_with_a_too_long_memo_names_the_description() {
+        let signer = std::sync::Arc::new(create_test_signer());
+        let spark_signer = SparkSignerAdapter::new(signer.clone());
+        let public_key = spark_signer.get_identity_public_key().await.unwrap();
+        let invoice_fields = SparkInvoiceFields {
+            id: uuid::Uuid::now_v7(),
+            version: 1,
+            sender_public_key: None,
+            expiry_time: None,
+            payment_type: Some(SparkAddressPaymentType::SatsPayment(SatsPayment {
+                amount: Some(500),
+            })),
+            memo: Some("a".repeat(1000)),
+        };
+        let address = SparkAddress::new(public_key, Network::Testnet, Some(invoice_fields));
+
+        let error = address.to_invoice_string(&spark_signer).await.unwrap_err();
+        assert!(
+            error.to_string().contains("shorten its description"),
+            "{error}"
+        );
     }
 
     #[async_test_all]

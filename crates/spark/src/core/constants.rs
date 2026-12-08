@@ -63,7 +63,7 @@ pub fn enforce_timelock(sequence: Sequence) -> Sequence {
     let timelock = (sequence.to_consensus_u32() & TIMELOCK_MASK) as u16;
 
     // Round down to nearest TIME_LOCK_INTERVAL
-    let enforced_timelock = timelock - (timelock % TIME_LOCK_INTERVAL);
+    let enforced_timelock = timelock.saturating_sub(timelock % TIME_LOCK_INTERVAL);
 
     let spark_flag = spark_sequence_flag(sequence);
     to_sequence(enforced_timelock, spark_flag)
@@ -95,7 +95,10 @@ pub fn next_sequence(current_sequence: Sequence) -> Option<(Sequence, Sequence)>
     let spark_sequence_flag = spark_sequence_flag(current_sequence);
     Some((
         to_sequence(next_timelock, spark_sequence_flag),
-        to_sequence(next_timelock + DIRECT_TIME_LOCK_OFFSET, spark_sequence_flag),
+        to_sequence(
+            next_timelock.saturating_add(DIRECT_TIME_LOCK_OFFSET),
+            spark_sequence_flag,
+        ),
     ))
 }
 
@@ -126,9 +129,12 @@ pub fn next_lightning_htlc_sequence(current_sequence: Sequence) -> Option<(Seque
     let next_timelock = check_next_timelock(current_sequence)?;
     let spark_sequence_flag = spark_sequence_flag(current_sequence);
     Some((
-        to_sequence(next_timelock + HTLC_TIME_LOCK_OFFSET, spark_sequence_flag),
         to_sequence(
-            next_timelock + DIRECT_HTLC_TIME_LOCK_OFFSET,
+            next_timelock.saturating_add(HTLC_TIME_LOCK_OFFSET),
+            spark_sequence_flag,
+        ),
+        to_sequence(
+            next_timelock.saturating_add(DIRECT_HTLC_TIME_LOCK_OFFSET),
             spark_sequence_flag,
         ),
     ))
@@ -249,7 +255,7 @@ mod tests {
 
     #[test_all]
     fn test_with_spark_sequence_flag() {
-        let sequence = Sequence::from_consensus(INITIAL_TIME_LOCK as u32 | SPARK_SEQUENCE_FLAG);
+        let sequence = Sequence::from_consensus(u32::from(INITIAL_TIME_LOCK) | SPARK_SEQUENCE_FLAG);
         let (next_cpfp, next_direct) = next_sequence(sequence).unwrap();
 
         assert_eq!(
@@ -264,7 +270,7 @@ mod tests {
 
     #[test_all]
     fn test_without_spark_sequence_flag() {
-        let sequence = Sequence::from_consensus(INITIAL_TIME_LOCK as u32);
+        let sequence = Sequence::from_consensus(u32::from(INITIAL_TIME_LOCK));
         let (next_cpfp, next_direct) = next_sequence(sequence).unwrap();
 
         assert_eq!(next_cpfp.to_consensus_u32() & SPARK_SEQUENCE_FLAG, 0);
@@ -399,6 +405,7 @@ mod tests {
     }
 
     #[test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     fn test_enforce_timelock_rounds_down() {
         // 1950 should round down to 1900
         let sequence = Sequence::from_consensus(1950 | SPARK_SEQUENCE_FLAG);
@@ -417,6 +424,7 @@ mod tests {
     }
 
     #[test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     fn test_enforce_timelock_already_aligned() {
         // 1900 should stay 1900
         let sequence = Sequence::from_consensus(1900 | SPARK_SEQUENCE_FLAG);
@@ -429,6 +437,7 @@ mod tests {
     }
 
     #[test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     fn test_enforce_timelock_edge_case() {
         // 99 should round down to 0
         let sequence = Sequence::from_consensus(99 | SPARK_SEQUENCE_FLAG);

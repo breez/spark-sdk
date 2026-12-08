@@ -116,7 +116,7 @@ pub struct ExitTx {
     pub node_id: Option<TreeNodeId>,
     pub txid: bitcoin::Txid,
     /// Broadcast unless `status` marks it already-on-chain. The pre-signed exit tx
-    /// for Node/Refund, the unsigned fan-out for FanOut.
+    /// for Node/Refund, the unsigned fan-out for `FanOut`.
     pub base_tx: Transaction,
     /// The unsigned PSBT the caller signs; `None` when nothing needs signing (an
     /// adopted fan-out, an already-confirmed step, or a self-fee `direct` tx).
@@ -881,6 +881,7 @@ fn restore_exit_chain_walk(state: &ExitChainState, leaf_ids: &[TreeNodeId]) -> E
 /// address is read off the tree rather than derived from the signer.
 ///
 /// A leaf with no `refund_tx` is unexitable and is left out.
+#[expect(clippy::implicit_hasher)]
 pub fn leaf_refund_addresses(
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -913,6 +914,7 @@ pub fn refund_sweep_input_fee(fee_rate: FeeRate) -> Option<Amount> {
 /// A step the lookups could not resolve is left out of the state rather than
 /// guessed, so an unreadable chain reports less progress than there is, never
 /// more.
+#[expect(clippy::implicit_hasher)]
 pub fn scan_exit_chain(
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -997,6 +999,7 @@ pub fn scan_exit_chain(
 /// Looks up whether a sweep of each leaf's refund is in a block, from the
 /// leaf's refund address alone. Run it again with the results of `pending`
 /// until none is left.
+#[expect(clippy::implicit_hasher)]
 pub fn scan_refund_sweeps(
     refund_addresses: &HashMap<TreeNodeId, Address>,
     observed: &[Observation],
@@ -1206,6 +1209,7 @@ enum ResumePoint {
 /// Follows the confirmed spender from the deposit down one branch, classifying
 /// each node into `nodes`/`refunds`. Stops (emitting the next lookup into
 /// `pending`) at the first output whose spender is not yet observed.
+#[expect(clippy::too_many_lines)]
 fn walk_branch(
     node_map: &HashMap<TreeNodeId, TreeNode>,
     leaf_id: &TreeNodeId,
@@ -1253,18 +1257,18 @@ fn walk_branch(
             }
             // The leaf itself was the confirmed one, so its refund is all that is
             // left, and that is read separately.
-            if index + 1 >= chain_nodes.len() {
+            if index.saturating_add(1) >= chain_nodes.len() {
                 return;
             }
-            index + 1
+            index.saturating_add(1)
         }
     };
 
     // Confirmed parent's node_tx txid; `None` at the root (spends the deposit).
-    let mut prev_confirmed_txid: Option<Txid> = match start {
-        0 => None,
-        i => Some(chain_nodes[i - 1].node_tx.compute_txid()),
-    };
+    let mut prev_confirmed_txid: Option<Txid> = start
+        .checked_sub(1)
+        .and_then(|i| chain_nodes.get(i))
+        .map(|node| node.node_tx.compute_txid());
     for node in &chain_nodes[start..] {
         let is_leaf = &node.id == leaf_id;
         let live_outpoint = match prev_confirmed_txid {
@@ -1424,11 +1428,11 @@ fn follow_refund(
     let Some(mut txo) = txos.iter().filter(|t| t.confirmed).max_by_key(|t| t.value) else {
         return RefundTrail::NotOnChain;
     };
-    let mut steps = 0;
+    let mut steps: usize = 0;
     loop {
         // Each step moves to another listed output, so more steps than outputs
         // means the listing contradicts itself.
-        steps += 1;
+        steps = steps.saturating_add(1);
         if steps > txos.len() {
             return RefundTrail::Unreadable;
         }
@@ -1562,6 +1566,7 @@ fn flag_unverified_txs(build: &mut UnilateralExitBuild, interpretation: &ChainIn
 
 /// Assembles the unsigned transactions from a `plan` and a `resolved` on-chain
 /// state, chain-independently. See [`build_unilateral_exit`].
+#[expect(clippy::too_many_lines)]
 pub(crate) fn build_exit(
     plan: &UnilateralExitPlan,
     resolved: &ResolvedExitState,
@@ -1751,7 +1756,6 @@ pub(crate) fn build_exit(
                     status: ExitTxStatus::Unconfirmed,
                 });
             }
-            Some(RefundState::Swept) => {}
             // Drive the cpfp refund with a fresh child; skipped on a stopped branch.
             None if !stopped => {
                 let refund_tx = leaf.refund_tx.clone().ok_or_else(|| {
@@ -1762,31 +1766,7 @@ pub(crate) fn build_exit(
                 let refund_txid = refund_tx.compute_txid();
                 let refund_value = refund_output_value(&refund_tx, leaf_id)?;
                 let refund_csv = csv_timelock(&refund_tx);
-                if !has_anchor(&refund_tx) {
-                    let child = build_anchorless_refund_child(&refund_tx, fee_rate_sat_per_kw)?;
-                    refund_outputs.push(RefundOutput {
-                        outpoint: OutPoint {
-                            txid: child.tx.compute_txid(),
-                            vout: 0,
-                        },
-                        leaf_id: leaf_id.clone(),
-                        value: refund_value.saturating_sub(child.fee_sat),
-                        signing_key: LeafSigningKey {
-                            derived_from: leaf_id.clone(),
-                        },
-                    });
-                    txs.push(ExitTx {
-                        kind: ExitTxKind::Refund,
-                        node_id: Some(leaf_id.clone()),
-                        txid: refund_txid,
-                        base_tx: refund_tx,
-                        to_sign: None,
-                        cpfp_tx: Some(child.tx),
-                        csv_timelock_blocks: refund_csv,
-                        depends_on: leaf_node_txid.into_iter().collect(),
-                        status: ExitTxStatus::Unconfirmed,
-                    });
-                } else {
+                if has_anchor(&refund_tx) {
                     let child = children.child_for(&refund_tx)?;
                     cpfp_fee_sat = cpfp_fee_sat.saturating_add(child.fee_sat);
                     refund_outputs.push(RefundOutput {
@@ -1813,9 +1793,33 @@ pub(crate) fn build_exit(
                         depends_on,
                         status: ExitTxStatus::Unconfirmed,
                     });
+                } else {
+                    let child = build_anchorless_refund_child(&refund_tx, fee_rate_sat_per_kw)?;
+                    refund_outputs.push(RefundOutput {
+                        outpoint: OutPoint {
+                            txid: child.tx.compute_txid(),
+                            vout: 0,
+                        },
+                        leaf_id: leaf_id.clone(),
+                        value: refund_value.saturating_sub(child.fee_sat),
+                        signing_key: LeafSigningKey {
+                            derived_from: leaf_id.clone(),
+                        },
+                    });
+                    txs.push(ExitTx {
+                        kind: ExitTxKind::Refund,
+                        node_id: Some(leaf_id.clone()),
+                        txid: refund_txid,
+                        base_tx: refund_tx,
+                        to_sign: None,
+                        cpfp_tx: Some(child.tx),
+                        csv_timelock_blocks: refund_csv,
+                        depends_on: leaf_node_txid.into_iter().collect(),
+                        status: ExitTxStatus::Unconfirmed,
+                    });
                 }
             }
-            None => {}
+            Some(RefundState::Swept) | None => {}
         }
 
         branches.push(ExitBranch {
@@ -4819,7 +4823,7 @@ mod interpret_tests {
 
     /// The scan answers what the chain has already done from the tree alone: no
     /// plan, no funding, and the refund address read off the leaf's own
-    /// refund_tx rather than derived from the signer.
+    /// `refund_tx` rather than derived from the signer.
     #[test]
     fn scan_reads_a_landed_refund_without_any_funding() {
         let deposit = OutPoint {
@@ -4903,11 +4907,8 @@ mod interpret_tests {
 
     /// Every lookup reading the tree still needs. The build asks for none: its
     /// funding was resolved before the plan was made.
-    fn next_chain_queries(
-        plan: &UnilateralExitPlan,
-        observed: &[Observation],
-    ) -> Result<Vec<ChainQuery>, SparkWalletError> {
-        Ok(scan_of(plan, observed).pending)
+    fn next_chain_queries(plan: &UnilateralExitPlan, observed: &[Observation]) -> Vec<ChainQuery> {
+        scan_of(plan, observed).pending
     }
 
     fn refund_scan(leaf_id: &TreeNodeId, refund_txid: Txid, value: u64) -> Observation {
@@ -4965,7 +4966,7 @@ mod interpret_tests {
         );
         let prepared = prepared_of(root, leaf);
 
-        let queries = next_chain_queries(&prepared, &[]).unwrap();
+        let queries = next_chain_queries(&prepared, &[]);
         assert!(queries.contains(&ChainQuery::Outspend(deposit)));
         assert!(
             queries
@@ -5591,8 +5592,7 @@ mod interpret_tests {
         // Once a confirmed refund output is found, its spend is probed to tell an
         // adoptable refund from an already-swept one.
         let refund_txid = Txid::from_byte_array([5u8; 32]);
-        let queries =
-            next_chain_queries(&prepared, &[refund_scan(&leaf_id, refund_txid, 42_000)]).unwrap();
+        let queries = next_chain_queries(&prepared, &[refund_scan(&leaf_id, refund_txid, 42_000)]);
         assert!(queries.contains(&ChainQuery::Outspend(OutPoint {
             txid: refund_txid,
             vout: 0,
@@ -5896,6 +5896,7 @@ mod per_node_build_tests {
     /// every state the chain can leave an exit in. One named and not built sits
     /// idle; one built and not named has no input and fails the build.
     #[test]
+    #[expect(clippy::too_many_lines)]
     fn the_plan_funds_exactly_what_the_build_bumps() {
         let root_and_leaf = || {
             vec![

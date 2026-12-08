@@ -51,7 +51,7 @@ pub trait Signer: Send + Sync + 'static {
     ) -> Result<schnorr::Signature, SignerError>;
 
     /// Signs a hash with a key derived from a `SecretSource`, applying the
-    /// BIP341 tap_tweak. `tap_tweak` is the optional merkle root of the taproot
+    /// BIP341 `tap_tweak`. `tap_tweak` is the optional merkle root of the taproot
     /// script tree; pass `None` for key-path-only spends (no script tree).
     async fn sign_hash_schnorr_with_tweak(
         &self,

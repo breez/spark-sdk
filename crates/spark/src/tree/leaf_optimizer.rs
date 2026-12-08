@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use platform_utils::tokio;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,12 @@ impl LeafOptimizationOptions {
 #[derive(Clone, Debug, Default)]
 struct RunState {
     is_running: bool,
+}
+
+/// Locks the run state. A panic aborts a release build, so the lock is never
+/// poisoned there.
+fn lock_state(state: &Mutex<RunState>) -> MutexGuard<'_, RunState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Events emitted during the lifecycle of a background ("auto")
@@ -166,7 +172,7 @@ impl RunningGuard {
 
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_state(&self.state);
         state.is_running = false;
         drop(state);
 
@@ -213,7 +219,7 @@ impl LeafOptimizer {
     /// Checks if optimization is currently running and may have leaves in use.
     /// Used to determine if optimization should be cancelled when payments fail.
     pub fn is_running(&self) -> bool {
-        self.state.lock().unwrap().is_running
+        lock_state(&self.state).is_running
     }
 
     fn should_optimize(&self, leaves: &[TreeNode]) -> bool {
@@ -238,9 +244,9 @@ impl LeafOptimizer {
     /// delivered to the configured handler.
     ///
     /// Returns early (without spawning) if optimization is already running.
-    pub async fn start(self: &Arc<Self>) {
+    pub fn start(self: &Arc<Self>) {
         let running_guard = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = lock_state(&self.state);
             if state.is_running {
                 trace!("Optimization already running, skipping");
                 return;
@@ -291,7 +297,7 @@ impl LeafOptimizer {
         // under the same lock so a concurrent `cancel()` can't be
         // clobbered (see `start` for the same pattern).
         let running_guard = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = lock_state(&self.state);
             if state.is_running {
                 return Err(OptimizationError::AlreadyRunning);
             }
@@ -319,6 +325,7 @@ impl LeafOptimizer {
     /// `fully_converges = false` from the give-too-big / receive-too-big
     /// split branches), we return `InProgress` and let the caller's next
     /// call discover the terminal state.
+    #[expect(clippy::too_many_lines)]
     async fn run_inner(
         &self,
         max_rounds: Option<u32>,
@@ -365,12 +372,12 @@ impl LeafOptimizer {
                 break;
             }
 
-            let rounds_in_iter = swaps.len() as u32;
+            let rounds_in_iter = u32::try_from(swaps.len()).unwrap_or(u32::MAX);
             // A single-swap, fully-converging plan means executing this
             // swap leaves the wallet optimal — capped runs use this to
             // return `Completed` in the same call.
             let plan_is_terminal = rounds_in_iter == 1 && plan_fully_converges;
-            let last_total_estimate = rounds_this_call + rounds_in_iter;
+            let last_total_estimate = rounds_this_call.saturating_add(rounds_in_iter);
 
             info!(
                 "Optimization iteration {iteration}: {} rounds, {} input leaves, {} output leaves",
@@ -398,13 +405,13 @@ impl LeafOptimizer {
                     return Err(OptimizationError::Cancelled);
                 }
 
-                let round_number = rounds_this_call + 1;
+                let round_number = rounds_this_call.saturating_add(1);
                 match self
                     .execute_one_swap(swap, round_number, last_total_estimate, emit_events)
                     .await
                 {
                     Ok(true) => {
-                        rounds_this_call += 1;
+                        rounds_this_call = rounds_this_call.saturating_add(1);
                     }
                     Ok(false) => {
                         // Round skipped (insufficient funds / busy);
@@ -460,7 +467,7 @@ impl LeafOptimizer {
     /// round will complete before stopping. Blocks until the run has fully
     /// stopped and leaves reserved for swaps are released.
     pub async fn cancel(&self) -> Result<(), TreeServiceError> {
-        if !self.state.lock().unwrap().is_running {
+        if !lock_state(&self.state).is_running {
             debug!("No optimization running to cancel");
             return Ok(());
         }
@@ -474,7 +481,7 @@ impl LeafOptimizer {
 
         // Double-check: if optimization already stopped between our first check
         // and creating the notified future, we can return early
-        if !self.state.lock().unwrap().is_running {
+        if !lock_state(&self.state).is_running {
             debug!("Optimization already stopped");
             return Ok(());
         }
@@ -643,7 +650,7 @@ fn maximize_unilateral_exit(
 
     // Sort leaves ascending
     let mut leaves: Vec<u64> = input_leave_amounts.to_vec();
-    leaves.sort();
+    leaves.sort_unstable();
     let fully_converges = leaves.len() <= max_leaves_per_swap_usize;
 
     // Process leaves in batches of up to approximately max_leaves_per_swap
@@ -766,7 +773,7 @@ fn minimize_transfer_swap(
                 let mut found_valid_cutoff = false;
                 for cutoff in (1..=max_leaves).rev() {
                     let sum_cut: u64 = to_receive_batch.iter().take(cutoff).sum();
-                    let remainder = give_sum - sum_cut;
+                    let remainder = give_sum.saturating_sub(sum_cut);
                     let mut alternate_batch: Vec<u64> =
                         to_receive_batch.iter().take(cutoff).copied().collect();
                     alternate_batch.extend(greedy_leaves(remainder));
@@ -817,22 +824,21 @@ fn swap_minimizing_leaves(amount: u64, multiplicity: u8) -> Vec<u64> {
     let mut power = 1u64;
     while power <= amount {
         for _ in 0..multiplicity {
-            if remaining >= power {
-                remaining -= power;
+            if let Some(rest) = remaining.checked_sub(power) {
+                remaining = rest;
                 result.push(power);
             }
         }
-        // Prevent overflow
-        if power > u64::MAX / 2 {
+        let Some(next) = power.checked_mul(2) else {
             break;
-        }
-        power *= 2;
+        };
+        power = next;
     }
 
     // Handle any remaining balance with greedy decomposition
     result.extend(greedy_leaves(remaining));
 
-    result.sort();
+    result.sort_unstable();
     result
 }
 
@@ -843,21 +849,22 @@ fn greedy_leaves(mut value: u64) -> Vec<u64> {
     let mut power = 1u64 << 63; // Start from highest power of 2
 
     while value > 0 && power > 0 {
-        while value >= power {
+        while let Some(rest) = value.checked_sub(power) {
             result.push(power);
-            value -= power;
+            value = rest;
         }
         power /= 2;
     }
 
-    result.sort();
+    result.sort_unstable();
     result
 }
 
 fn count_occurrences(values: &[u64]) -> std::collections::HashMap<u64, u64> {
     let mut counter = std::collections::HashMap::new();
     for &v in values {
-        *counter.entry(v).or_insert(0) += 1;
+        let count = counter.entry(v).or_insert(0);
+        *count = u64::saturating_add(*count, 1);
     }
     counter
 }
@@ -869,8 +876,8 @@ fn subtract_counters(
     let mut result = std::collections::HashMap::new();
     for (&k, &v) in a {
         let b_count = b.get(&k).copied().unwrap_or(0);
-        if v > b_count {
-            result.insert(k, v - b_count);
+        if let Some(diff) = v.checked_sub(b_count).filter(|d| *d > 0) {
+            result.insert(k, diff);
         }
     }
     result
@@ -954,10 +961,10 @@ mod tests {
             }
         );
         assert_eq!(
-            calculate_optimization_swaps(&[100000], 0, DEFAULT_MAX_LEAVES_PER_SWAP),
+            calculate_optimization_swaps(&[100_000], 0, DEFAULT_MAX_LEAVES_PER_SWAP),
             OptimizationPlan {
                 swaps: vec![SwapPlan {
-                    leaves_to_give: vec![100000],
+                    leaves_to_give: vec![100_000],
                     leaves_to_receive: vec![32, 128, 512, 1024, 32768, 65536],
                 }],
                 fully_converges: true,
@@ -1202,23 +1209,24 @@ mod tests {
 
     /// Analysis of unilateral exit trade-offs across different multiplicities
     /// This analysis explores how multiplicity affects unilateral exit capability under various fee scenarios
-    /// Run with: cargo test --package spark --lib leaf_optimizer::tests::unilateral_exit_trade_off_analysis -- --nocapture --ignored
-    #[ignore]
+    /// Run with: cargo test --package spark --lib `leaf_optimizer::tests::unilateral_exit_trade_off_analysis` -- --nocapture --ignored
+    #[ignore = "prints an analysis table rather than asserting"]
     #[test_all]
+    #[expect(clippy::cast_precision_loss)]
     fn unilateral_exit_trade_off_analysis() {
         println!("=== Systematic Unilateral Exit Analysis ===");
         println!("Exploring multiplicity impact across fees and fund sizes\n");
 
         // Fees per leaf (sats)
         let fee_values = vec![5000, 10000, 20000, 40000];
-        let total_funds_values = vec![10000, 100000, 1000000, 10000000];
+        let total_funds_values = vec![10000, 100_000, 1_000_000, 10_000_000];
         let multiplicities = vec![0, 1, 2, 3, 4, 5];
 
         for &fee_per_leaf in &fee_values {
             println!(
                 "══════════════════════════════════════════════════════════════════════════════════════════════"
             );
-            println!("FEE PER LEAF: {} SATS", fee_per_leaf);
+            println!("FEE PER LEAF: {fee_per_leaf} SATS");
             println!(
                 "══════════════════════════════════════════════════════════════════════════════════════════════"
             );

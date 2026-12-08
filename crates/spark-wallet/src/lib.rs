@@ -1,3 +1,12 @@
+// A release build aborts on panic, so code that can panic is not allowed.
+#![warn(
+    unreachable_pub,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+// An overflow in a test is a failed assertion, as with a panic.
+#![cfg_attr(test, allow(clippy::arithmetic_side_effects))]
 mod config;
 mod deployment;
 mod error;

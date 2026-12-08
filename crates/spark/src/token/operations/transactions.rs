@@ -56,9 +56,10 @@ fn reservation_targets(
 fn most_common_token(inputs: &[TokenOutputWithPrevOut]) -> Option<String> {
     let mut counts = BTreeMap::<&str, usize>::new();
     for input in inputs {
-        *counts
+        let count = counts
             .entry(input.output.token_identifier.as_str())
-            .or_default() += 1;
+            .or_default();
+        *count = count.saturating_add(1);
     }
     counts
         .into_iter()
@@ -103,11 +104,12 @@ fn build_consolidation_outputs(
         }];
     }
 
+    #[allow(clippy::arithmetic_side_effects)] // n > 1 here
     let per_output = amount / n;
     // Emit (n - 1) explicit outputs of `per_output`. The remainder
     // (amount - (n - 1) * per_output) becomes the change output added by the transfer builder,
     // also routed back to receiver_address, landing us at exactly `target_output_count` outputs.
-    (0..(target_output_count - 1))
+    (1..target_output_count)
         .map(|_| TransferTokenOutput {
             token_id: token_id.to_string(),
             amount: per_output,
@@ -166,7 +168,7 @@ impl TokenService {
                 // Absent and empty select different token identifier formats on the operator, so
                 // empty is sent as absent to keep the format of tokens created without metadata.
                 extra_metadata: extra_metadata.filter(|m| !m.is_empty()),
-                operator_identity_public_keys: self.get_operator_identity_public_keys()?,
+                operator_identity_public_keys: self.get_operator_identity_public_keys(),
                 network: self.proto_network()?,
                 validity_duration_seconds: self.tokens_config.transaction_validity_duration_seconds,
                 client_created_timestamp_unix_micros: unix_micros(now)?,
@@ -194,7 +196,7 @@ impl TokenService {
                 token_amount: amount.to_be_bytes().to_vec(),
                 // Mint to the issuer itself.
                 receiver_public_key: None,
-                operator_identity_public_keys: self.get_operator_identity_public_keys()?,
+                operator_identity_public_keys: self.get_operator_identity_public_keys(),
                 network: self.proto_network()?,
                 validity_duration_seconds: self.tokens_config.transaction_validity_duration_seconds,
                 client_created_timestamp_unix_micros: unix_micros(now)?,
@@ -400,20 +402,18 @@ impl TokenService {
                     if let Some(token_id) = &heaviest_token {
                         self.optimize_token_outputs(Some(token_id), 2, 1).await?;
                     }
-                    attempt += 1;
-                    continue;
+                    attempt = attempt.saturating_add(1);
                 }
                 Err(ServiceError::ServiceConnectionError(ref e))
                     if is_transaction_preempted_error(e)
                         && preempted_attempt < MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS - 1 =>
                 {
-                    preempted_attempt += 1;
+                    preempted_attempt = preempted_attempt.saturating_add(1);
                     warn!(
                         "Token transfer preempted (attempt {preempted_attempt}/{}), refreshing token outputs and retrying",
                         MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS
                     );
                     self.refresh_tokens_outputs().await?;
-                    continue;
                 }
                 Err(e) => return Err(e),
             }
@@ -427,7 +427,7 @@ impl TokenService {
             .map(|(vout, output)| TokenOutputWithPrevOut {
                 output: output.clone(),
                 prev_tx_hash: token_transaction.hash.clone(),
-                prev_tx_vout: vout as u32,
+                prev_tx_vout: crate::utils::index_u32(vout),
             })
             .collect::<Vec<_>>();
         let outputs_to_add = TokenOutputs {
@@ -452,14 +452,12 @@ impl TokenService {
         receiver_outputs: Vec<TransferTokenOutput>,
         execute_before_unix_micros: Option<i64>,
     ) -> Result<TokenTransaction, ServiceError> {
-        let prepared = self
-            .build_partial_token_transfer(
-                identity_public_key,
-                inputs,
-                receiver_outputs,
-                execute_before_unix_micros,
-            )
-            .await?;
+        let prepared = self.build_partial_token_transfer(
+            identity_public_key,
+            inputs,
+            receiver_outputs,
+            execute_before_unix_micros,
+        )?;
         let signature = self
             .sign_token_digest(
                 TokenTransactionKind::Partial,
@@ -470,7 +468,8 @@ impl TokenService {
             .await
     }
 
-    async fn build_partial_token_transfer(
+    #[expect(clippy::needless_pass_by_value)]
+    fn build_partial_token_transfer(
         &self,
         identity_public_key: PublicKey,
         inputs: Vec<TokenOutputWithPrevOut>,
@@ -555,7 +554,7 @@ impl TokenService {
                 identity_public_key: identity_public_key_bytes,
                 selected_outputs,
                 receiver_outputs: prim_receiver_outputs,
-                operator_identity_public_keys: self.get_operator_identity_public_keys()?,
+                operator_identity_public_keys: self.get_operator_identity_public_keys(),
                 network: self.proto_network()?,
                 validity_duration_seconds: self.tokens_config.transaction_validity_duration_seconds,
                 client_created_timestamp_unix_micros,
@@ -586,6 +585,7 @@ impl TokenService {
         })
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn broadcast_token_transfer(
         &self,
         identity_public_key: PublicKey,
@@ -605,7 +605,7 @@ impl TokenService {
             .iter()
             .enumerate()
             .map(|(i, _)| spark_primitives::SignatureWithIndexInput {
-                input_index: i as u32,
+                input_index: crate::utils::index_u32(i),
                 public_key: identity_public_key_bytes.clone(),
                 signature: signature.clone(),
             })
@@ -802,14 +802,12 @@ impl TokenService {
             return Ok(PreparedTokenPackage::Consolidation(prepared));
         }
 
-        let prepared = self
-            .build_partial_token_transfer(
-                identity_public_key,
-                inputs,
-                receiver_outputs,
-                execute_before_unix_micros,
-            )
-            .await?;
+        let prepared = self.build_partial_token_transfer(
+            identity_public_key,
+            inputs,
+            receiver_outputs,
+            execute_before_unix_micros,
+        )?;
         Ok(PreparedTokenPackage::Ready(prepared))
     }
 
@@ -846,7 +844,6 @@ impl TokenService {
             receiver_outputs,
             None,
         )
-        .await
     }
 
     pub async fn submit_token_transfer(
@@ -991,7 +988,7 @@ impl TokenService {
                 .map(|(vout, output)| TokenOutputWithPrevOut {
                     output: output.clone(),
                     prev_tx_hash: token_transaction.hash.clone(),
-                    prev_tx_vout: vout as u32,
+                    prev_tx_vout: crate::utils::index_u32(vout),
                 })
                 .collect::<Vec<_>>();
             self.token_output_service
@@ -1012,12 +1009,11 @@ impl TokenService {
         Ok(())
     }
 
-    fn get_operator_identity_public_keys(&self) -> Result<Vec<Vec<u8>>, ServiceError> {
-        let operators = self.operator_pool.get_all_operators();
-        let keys = operators
+    fn get_operator_identity_public_keys(&self) -> Vec<Vec<u8>> {
+        self.operator_pool
+            .get_all_operators()
             .map(|o| o.identity_public_key.serialize().to_vec())
-            .collect();
-        Ok(keys)
+            .collect()
     }
 }
 

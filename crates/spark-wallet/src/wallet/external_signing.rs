@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    CoopExitFeeQuote, CoopExitParams, ExitSpeed, LeafSelection, PayLightningInvoiceResult,
+    PreparedTransfer, PublicKey, ReservationPurpose, SendPackagePreparation, SparkAddress,
+    SparkWallet, SparkWalletError, TargetAmounts, TransferId, TreeNode, TreeNodeId, WalletTransfer,
+    create_transfer, debug, error, select_leaves_by_target_amounts, with_node_id_keys,
+    with_reserved_leaves,
+};
 
 impl SparkWallet {
     /// Like the normal send path's selection, cancels an in-progress leaf
@@ -110,7 +116,7 @@ impl SparkWallet {
         )
         .await?;
 
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         Ok(WalletTransfer::from_transfer(
             transfer,
@@ -194,7 +200,7 @@ impl SparkWallet {
         {
             error!("Failed to finalize reservation: {e:?}");
         }
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
         Ok(())
     }
 
@@ -248,7 +254,7 @@ impl SparkWallet {
             .await?;
 
         let leaves = with_node_id_keys(reservation.leaves.clone());
-        let lightning_payment = with_reserved_leaves(
+        let lightning_payment = Box::pin(with_reserved_leaves(
             self.tree_service.as_ref(),
             self.lightning_service.submit_lightning_send(
                 transfer_id,
@@ -258,10 +264,10 @@ impl SparkWallet {
                 approved_transfer,
             ),
             &reservation,
-        )
+        ))
         .await?;
 
-        self.finalize_pay_lightning(lightning_payment).await
+        self.finalize_pay_lightning(lightning_payment)
     }
 
     pub async fn prepare_coop_exit_package(
@@ -379,7 +385,7 @@ impl SparkWallet {
         {
             error!("Failed to finalize reservation: {e:?}");
         }
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         create_transfer(
             transfer,

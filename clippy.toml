@@ -21,6 +21,9 @@ disallowed-methods = [
   { path = "reqwest::ClientBuilder::new", reason = "build clients via platform_utils::create_http_client_with_proxy so they honour Config.proxy" },
 ]
 
-# `crates/spark` denies `indexing_slicing` so wire data cannot panic the wallet.
-# Tests index freely: a panic there is a failed assertion.
+# `crates/spark` and `crates/spark-wallet` warn on code that can panic, so wire
+# data cannot abort the wallet. Tests may panic: that is a failed assertion.
 allow-indexing-slicing-in-tests = true
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

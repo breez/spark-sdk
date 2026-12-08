@@ -11,26 +11,26 @@ pub use spark_rpc_client::*;
 pub use transport::grpc_client::Transport;
 
 pub mod spark {
-    #![allow(clippy::all)]
+    #![allow(clippy::all, clippy::pedantic, unreachable_pub)]
     tonic::include_proto!("spark");
 }
 
 pub mod spark_authn {
-    #![allow(clippy::all)]
+    #![allow(clippy::all, clippy::pedantic, unreachable_pub)]
     tonic::include_proto!("spark_authn");
 }
 
 pub mod common {
-    #![allow(clippy::all)]
+    #![allow(clippy::all, clippy::pedantic, unreachable_pub)]
     tonic::include_proto!("common");
 }
 
 pub mod spark_token {
-    #![allow(clippy::all)]
+    #![allow(clippy::all, clippy::pedantic, unreachable_pub)]
     tonic::include_proto!("spark_token");
 }
 
 pub mod multisig {
-    #![allow(clippy::all)]
+    #![allow(clippy::all, clippy::pedantic, unreachable_pub)]
     tonic::include_proto!("multisig");
 }

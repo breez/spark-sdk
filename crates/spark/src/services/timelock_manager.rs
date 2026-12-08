@@ -139,7 +139,7 @@ impl TimelockManager {
             .client
             .get_signing_commitments(GetSigningCommitmentsRequest {
                 node_ids: vec![node_id.to_string()],
-                count: signing_jobs_count as u32,
+                count: u32::try_from(signing_jobs_count).unwrap_or(u32::MAX),
                 node_id_count: 0,
             })
             .await?
@@ -279,15 +279,19 @@ impl TimelockManager {
             .collect();
 
         let (renewed_leaf, split_node) = match RenewalArm::for_leaf(leaf) {
-            RenewalArm::DecrementRefund => self.decrement_refund(leaf, signing_key).await?,
-            RenewalArm::ZeroTimelock => self.renew_zero_timelock(leaf, signing_key).await?,
+            RenewalArm::DecrementRefund => {
+                Box::pin(self.decrement_refund(leaf, signing_key)).await?
+            }
+            RenewalArm::ZeroTimelock => {
+                Box::pin(self.renew_zero_timelock(leaf, signing_key)).await?
+            }
             RenewalArm::Node => {
                 let parent = Self::resolve_renewal_parent(leaf, &mut nodes, fetched)?;
-                self.renew_node(leaf, signing_key, &parent).await?
+                Box::pin(self.renew_node(leaf, signing_key, &parent)).await?
             }
             RenewalArm::Refund => {
                 let parent = Self::resolve_renewal_parent(leaf, &mut nodes, fetched)?;
-                self.renew_refund(leaf, signing_key, &parent).await?
+                Box::pin(self.renew_refund(leaf, signing_key, &parent)).await?
             }
         };
 
@@ -332,14 +336,14 @@ impl TimelockManager {
         if !nodes.contains_key(&parent_id) {
             // Only this leaf's own line, not every node the batch returned.
             let mut current = Some(parent_id.clone());
-            while let Some(id) = current {
+            while let Some(id) = current.take() {
                 if nodes.contains_key(&id) {
                     break;
                 }
                 let Some(ancestor) = fetched.get(&id) else {
                     break;
                 };
-                current = ancestor.parent_node_id.clone();
+                current.clone_from(&ancestor.parent_node_id);
                 nodes.insert(id, ancestor.clone());
             }
         }
@@ -348,6 +352,7 @@ impl TimelockManager {
         })
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn renew_node(
         &self,
         node: &TreeNode,
@@ -467,11 +472,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -518,8 +520,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            )
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::RenewNodeTimelockResult(renew_result)) = response.renew_result else {
             return Err(ServiceError::Generic(
@@ -539,6 +542,7 @@ impl TimelockManager {
         Ok((node, split_node))
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn renew_refund(
         &self,
         node: &TreeNode,
@@ -665,11 +669,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -706,8 +707,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            )
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::RenewRefundTimelockResult(renew_result)) = response.renew_result
         else {
@@ -757,11 +759,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -786,8 +785,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            )
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::DecrementRefundTimelockResult(renew_result)) = response.renew_result
         else {
@@ -806,6 +806,7 @@ impl TimelockManager {
         Ok((node, None))
     }
 
+    #[expect(clippy::too_many_lines)]
     pub async fn renew_zero_timelock(
         &self,
         node: &TreeNode,
@@ -890,11 +891,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -926,8 +924,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            )
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::RenewNodeZeroTimelockResult(renew_result)) = response.renew_result
         else {
@@ -1120,6 +1119,7 @@ mod tests {
 
     /// A returned leaf with a refund at `refund_timelock` and, as most leaves
     /// have, a direct tx with both direct refunds.
+    #[expect(clippy::decimal_bitwise_operands)]
     fn returned_leaf(user_key: bitcoin::secp256k1::PublicKey, refund_timelock: u32) -> TreeNode {
         let mut leaf = create_test_leaf_held_under("leaf", user_key);
         leaf.status = TreeNodeStatus::Returned;
@@ -1181,6 +1181,7 @@ mod tests {
     /// The refunds land one interval lower, where the operators expect them,
     /// each spending the node tx it spent before.
     #[async_test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     async fn a_decrement_re_signs_every_refund_one_interval_lower() {
         let (_, signer) = timelock_manager().await;
         let key = signer
@@ -1229,6 +1230,7 @@ mod tests {
     /// An unaligned refund lands on the interval boundary at or below one
     /// interval lower, as the operators compute it.
     #[async_test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     async fn a_decrement_of_an_unaligned_refund_rounds_down() {
         let (_, signer) = timelock_manager().await;
         let key = signer

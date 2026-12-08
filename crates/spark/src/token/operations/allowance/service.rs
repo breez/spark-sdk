@@ -114,7 +114,9 @@ impl TokenAllowanceService {
                 .await
             {
                 Ok(response) => break response,
-                Err(e) if is_transient(&e) && attempt < CREATE_ATTEMPTS => attempt += 1,
+                Err(e) if is_transient(&e) && attempt < CREATE_ATTEMPTS => {
+                    attempt = usize::saturating_add(attempt, 1);
+                }
                 Err(e) => return Err(classify_allowance_error(e.into())),
             }
         };
@@ -324,6 +326,7 @@ mod tests {
 
     type Page = Result<QueryTokenAllowancesResponse, ServiceError>;
 
+    #[expect(clippy::unnecessary_wraps)]
     fn page(allowances: Vec<TokenAllowanceInfo>, offset: i64) -> Page {
         Ok(QueryTokenAllowancesResponse { allowances, offset })
     }

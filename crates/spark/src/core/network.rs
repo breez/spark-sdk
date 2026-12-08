@@ -63,7 +63,7 @@ impl Network {
             operator_rpc::spark::Network::Regtest => Ok(Network::Regtest),
             operator_rpc::spark::Network::Testnet => Ok(Network::Testnet),
             operator_rpc::spark::Network::Signet => Ok(Network::Signet),
-            _ => Err("Invalid network".to_string()),
+            operator_rpc::spark::Network::Unspecified => Err("Invalid network".to_string()),
         }
     }
 }
@@ -88,7 +88,7 @@ impl TryFrom<bitcoin::Network> for Network {
             bitcoin::Network::Regtest => Ok(Network::Regtest),
             bitcoin::Network::Testnet => Ok(Network::Testnet),
             bitcoin::Network::Signet => Ok(Network::Signet),
-            _ => Err("Unsupported Bitcoin network".to_string()),
+            bitcoin::Network::Testnet4 => Err("Unsupported Bitcoin network".to_string()),
         }
     }
 }

@@ -1837,7 +1837,7 @@ pub async fn test_try_reserve_wait_for_pending(store: &dyn TreeStore) {
             assert_eq!(available, 0);
             assert_eq!(pending, 900);
         }
-        _ => panic!("Expected WaitForPending, got {:?}", r2),
+        _ => panic!("Expected WaitForPending, got {r2:?}"),
     }
 }
 
@@ -1870,7 +1870,7 @@ pub async fn test_try_reserve_min_amount_with_leaves_above_individual_target(
         ReserveResult::Success(reservation) => {
             assert!(reservation.sum() >= 1500);
         }
-        other => panic!("Expected Success, got {:?}", other),
+        other => panic!("Expected Success, got {other:?}"),
     }
 }
 
@@ -1905,7 +1905,7 @@ pub async fn test_try_reserve_min_amount_exact_denominations_above_individual(
         ReserveResult::Success(reservation) => {
             assert!(reservation.sum() >= 1200);
         }
-        other => panic!("Expected Success, got {:?}", other),
+        other => panic!("Expected Success, got {other:?}"),
     }
 }
 

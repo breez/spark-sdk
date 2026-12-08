@@ -379,6 +379,7 @@ pub fn create_initial_timelock_refund_txs(
 /// - `direct_tx`: Only present if `direct_tx` is provided, spends direct and connector outpoints
 /// - `direct_from_cpfp_tx`: Always present, alternative transaction that spends CPFP and connector
 ///   outpoints with the direct sequence number
+#[expect(clippy::needless_pass_by_value)]
 pub(crate) fn create_connector_refund_txs(
     params: ConnectorRefundTxsParams<'_>,
 ) -> Result<RefundTransactions, ServiceError> {

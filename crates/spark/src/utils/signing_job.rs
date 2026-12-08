@@ -39,12 +39,12 @@ pub(crate) struct SigningJob {
     pub verifying_public_key: PublicKey,
 }
 
-pub struct SignedJob {
+pub(crate) struct SignedJob {
     pub job_type: SigningJobType,
     pub signed_tx: SignedTx,
 }
 
-pub async fn sign_signing_jobs(
+pub(crate) async fn sign_signing_jobs(
     spark_signer: &Arc<dyn SparkSigner>,
     signing_key: &LeafSigningKey,
     signing_jobs: Vec<SigningJob>,
@@ -123,6 +123,7 @@ mod tests {
     /// under, whatever id that key derives from, while the signed transactions
     /// keep naming the leaf by its node id.
     #[async_test_all]
+    #[expect(clippy::similar_names)]
     async fn every_renewal_transaction_is_signed_with_the_key_the_leaf_is_held_under() {
         let node_id: TreeNodeId = "leaf".parse().unwrap();
         for held_under in [TreeNodeId::generate(), node_id.clone()] {

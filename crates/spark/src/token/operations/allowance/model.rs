@@ -195,7 +195,7 @@ impl PreparedTokenPull {
         self.created_timestamp
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
-            + PULL_VALIDITY_SECONDS
+            .saturating_add(PULL_VALIDITY_SECONDS)
     }
 
     pub fn spend_digest(&self) -> Result<[u8; 32], ServiceError> {

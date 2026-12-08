@@ -2,10 +2,10 @@ use thiserror::Error;
 
 use crate::{signer::SignerError, ssp::graphql::GraphQLError};
 
-/// Alias for Result with ServiceProviderError as the error type
-pub type ServiceProviderResult<T> = std::result::Result<T, ServiceProviderError>;
+/// Alias for Result with `ServiceProviderError` as the error type
+pub(super) type ServiceProviderResult<T> = std::result::Result<T, ServiceProviderError>;
 
-/// GraphQLError represents all the possible errors that can occur when using the GraphQL client
+/// `GraphQLError` represents all the possible errors that can occur when using the GraphQL client
 #[derive(Clone, Error, Debug)]
 pub enum ServiceProviderError {
     /// Error that occurs during authentication

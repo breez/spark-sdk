@@ -90,10 +90,10 @@ impl SparkWalletError {
             SparkWalletError::OperatorRpcError(error)
             | SparkWalletError::ServiceError(ServiceError::ServiceConnectionError(error))
             | SparkWalletError::TreeServiceError(spark::tree::TreeServiceError::RpcError(error))
-            | SparkWalletError::TokenOutputServiceError(TokenOutputServiceError::RpcError(error))
-            | SparkWalletError::TokenOutputServiceError(TokenOutputServiceError::ServiceError(
-                ServiceError::ServiceConnectionError(error),
-            )) => error.is_unavailable(),
+            | SparkWalletError::TokenOutputServiceError(
+                TokenOutputServiceError::RpcError(error)
+                | TokenOutputServiceError::ServiceError(ServiceError::ServiceConnectionError(error)),
+            ) => error.is_unavailable(),
             SparkWalletError::ServiceError(ServiceError::RequestError(status)) => {
                 is_temporary_code(status.code())
             }

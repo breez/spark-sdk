@@ -1,11 +1,13 @@
 use platform_utils::time::{Duration, SystemTime, SystemTimeError, UNIX_EPOCH};
 use prost_types::Timestamp;
 
-pub fn web_time_to_prost_timestamp(system_time: &SystemTime) -> Result<Timestamp, SystemTimeError> {
+pub(crate) fn web_time_to_prost_timestamp(
+    system_time: &SystemTime,
+) -> Result<Timestamp, SystemTimeError> {
     let duration = system_time.duration_since(UNIX_EPOCH)?;
     Ok(Timestamp {
-        seconds: duration.as_secs() as i64,
-        nanos: duration.subsec_nanos() as i32,
+        seconds: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+        nanos: i32::try_from(duration.subsec_nanos()).unwrap_or_default(),
     })
 }
 
@@ -13,7 +15,7 @@ pub fn web_time_to_prost_timestamp(system_time: &SystemTime) -> Result<Timestamp
 const MAX_TIMESTAMP_SECS: u64 = 253_402_300_799;
 const NANOS_PER_SEC: u64 = 1_000_000_000;
 
-pub fn prost_timestamp_to_web_time(timestamp: &Timestamp) -> Option<SystemTime> {
+pub(crate) fn prost_timestamp_to_web_time(timestamp: &Timestamp) -> Option<SystemTime> {
     let seconds = prost_timestamp_to_secs(timestamp)?;
     let nanos = u64::try_from(timestamp.nanos)
         .ok()
@@ -23,7 +25,7 @@ pub fn prost_timestamp_to_web_time(timestamp: &Timestamp) -> Option<SystemTime> 
         .checked_add(Duration::from_nanos(nanos))
 }
 
-pub fn prost_timestamp_to_secs(timestamp: &Timestamp) -> Option<u64> {
+pub(crate) fn prost_timestamp_to_secs(timestamp: &Timestamp) -> Option<u64> {
     let seconds = u64::try_from(timestamp.seconds).ok()?;
     (seconds <= MAX_TIMESTAMP_SECS).then_some(seconds)
 }

@@ -3,9 +3,13 @@ mod external_signing;
 mod tokens;
 #[cfg(not(feature = "tokens"))]
 mod tokens {
-    use super::*;
+    use super::{
+        BackgroundProcessor, Duration, FulfillSparkInvoiceResult, SparkWallet, SparkWalletError,
+        watch,
+    };
 
     impl SparkWallet {
+        #[expect(clippy::unused_async)] // the same signature as with `tokens`
         pub(crate) async fn pay_token_invoice(
             &self,
             _invoice_str: &str,
@@ -18,6 +22,7 @@ mod tokens {
     }
 
     impl BackgroundProcessor {
+        #[expect(clippy::unused_async)] // the same signature as with `tokens`
         pub(crate) async fn run_token_output_optimization(
             &self,
             _interval: Duration,
@@ -132,8 +137,8 @@ pub enum SendPackagePreparation {
 }
 
 /// Backoff for transient operator errors that clear on their own: rate limiting
-/// (ResourceExhausted) and leaves the operators have not finished finalizing yet
-/// (LEAF_UNAVAILABLE).
+/// (`ResourceExhausted`) and leaves the operators have not finished finalizing yet
+/// (`LEAF_UNAVAILABLE`).
 const MAX_BACKOFF_RETRIES: u32 = 5;
 const BACKOFF_BASE_DELAY_MS: u64 = 100;
 const BACKOFF_MAX_DELAY_MS: u64 = 3000;
@@ -149,7 +154,7 @@ fn is_transfer_locked_error<E: std::fmt::Display>(error: &E) -> bool {
     error.to_string().contains("TRANSFER_LOCKED")
 }
 
-/// Checks if an error is a gRPC PermissionDenied status, which can occur
+/// Checks if an error is a gRPC `PermissionDenied` status, which can occur
 /// when we are trying to spend leaves that have already been spent.
 fn is_permission_denied_error(error: &OperatorRpcError) -> bool {
     matches!(error, OperatorRpcError::Connection(status) if status.code() == tonic::Code::PermissionDenied)
@@ -160,7 +165,7 @@ fn is_leafs_spent_error(error: &OperatorRpcError) -> bool {
     is_transfer_locked_error(error) || is_permission_denied_error(error)
 }
 
-/// Checks if an error is a gRPC ResourceExhausted status, which occurs
+/// Checks if an error is a gRPC `ResourceExhausted` status, which occurs
 /// when the operator rate limits or concurrency limits requests.
 fn is_resource_exhausted_error(error: &OperatorRpcError) -> bool {
     matches!(error, OperatorRpcError::Connection(status) if status.code() == tonic::Code::ResourceExhausted)
@@ -202,7 +207,7 @@ fn is_missing_entity_error(error: &OperatorRpcError) -> bool {
     operator_error_reason(error).as_deref() == Some(MISSING_ENTITY_REASON)
 }
 
-/// Retry window for a static deposit refund rejected with MISSING_ENTITY,
+/// Retry window for a static deposit refund rejected with `MISSING_ENTITY`,
 /// matching the SDK's claim-transfer lookup: 3 attempts, 500ms base, exponential.
 const REFUND_MISSING_ENTITY_MAX_ATTEMPTS: u32 = 3;
 const REFUND_MISSING_ENTITY_BASE_DELAY_MS: u64 = 500;
@@ -291,7 +296,7 @@ fn importable_parts(
 }
 
 /// Macro to handle retry logic for operations that may fail due to concurrent leaf spending.
-/// This retries the operation up to MAX_LEAF_SPENT_RETRIES times.
+/// This retries the operation up to `MAX_LEAF_SPENT_RETRIES` times.
 macro_rules! with_leafs_spent_retry {
     (
         $self:expr,
@@ -331,12 +336,15 @@ macro_rules! with_leafs_spent_retry {
                 Err(ServiceError::ServiceConnectionError(e))
                     if is_backoff_retryable_error(&e) =>
                 {
-                    backoff_attempt += 1;
+                    backoff_attempt = backoff_attempt.saturating_add(1);
                     if backoff_attempt > MAX_BACKOFF_RETRIES {
                         break Err(ServiceError::ServiceConnectionError(e).into());
                     }
-                    let delay_ms = (BACKOFF_BASE_DELAY_MS * 2u64.pow(backoff_attempt - 1))
-                        .min(BACKOFF_MAX_DELAY_MS);
+                    let delay_ms = spark::utils::backoff_delay_ms(
+                        BACKOFF_BASE_DELAY_MS,
+                        backoff_attempt,
+                        BACKOFF_MAX_DELAY_MS,
+                    );
                     info!(
                         "{} hit a transient operator error (attempt {}/{}), backing off {}ms: {:?}",
                         $operation_name, backoff_attempt, MAX_BACKOFF_RETRIES, delay_ms, e,
@@ -349,7 +357,7 @@ macro_rules! with_leafs_spent_retry {
                         "{} got leaf spending error: {:?}",
                         $operation_name, e
                     );
-                    attempt += 1;
+                    attempt = attempt.saturating_add(1);
                     continue;
                 }
                 Err(e) => break Err(e.into()),
@@ -460,7 +468,7 @@ impl SparkWallet {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
     pub async fn new(
         config: SparkWalletConfig,
         spark_signer: Arc<dyn SparkSigner>,
@@ -617,12 +625,11 @@ impl SparkWallet {
 
         // Use the external cancellation token if provided, otherwise create an
         // internal sender we hold for the wallet's lifetime.
-        let (cancel, cancellation_token) = match cancellation_token {
-            Some(token) => (None, token),
-            None => {
-                let (sender, receiver) = watch::channel(());
-                (Some(sender), receiver)
-            }
+        let (cancel, cancellation_token) = if let Some(token) = cancellation_token {
+            (None, token)
+        } else {
+            let (sender, receiver) = watch::channel(());
+            (Some(sender), receiver)
         };
 
         Ok(Self {
@@ -665,9 +672,9 @@ impl SparkWallet {
 
     /// Best-effort follow-up for an operation that changed the leaf set. Does not
     /// block the caller.
-    async fn on_leaves_changed(&self) {
+    fn on_leaves_changed(&self) {
         if self.config.leaf_auto_optimize_enabled {
-            self.leaf_optimizer.start().await;
+            self.leaf_optimizer.start();
         }
     }
 
@@ -723,7 +730,7 @@ impl SparkWallet {
             )
         )?;
 
-        self.finalize_pay_lightning(lightning_payment).await
+        self.finalize_pay_lightning(lightning_payment)
     }
 
     /// Asks the SSP to pay a send whose preimage swap is already committed with
@@ -744,12 +751,10 @@ impl SparkWallet {
         else {
             return Ok(None);
         };
-        self.finalize_pay_lightning(lightning_payment)
-            .await
-            .map(Some)
+        self.finalize_pay_lightning(lightning_payment).map(Some)
     }
 
-    async fn finalize_pay_lightning(
+    fn finalize_pay_lightning(
         &self,
         lightning_payment: PayLightningResult,
     ) -> Result<PayLightningInvoiceResult, SparkWalletError> {
@@ -788,7 +793,7 @@ impl SparkWallet {
             self.config.service_provider_config.identity_public_key,
         );
 
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         Ok(PayLightningInvoiceResult {
             transfer: wallet_transfer,
@@ -950,7 +955,7 @@ impl SparkWallet {
             .await?;
         info!("Claimed deposit root node: {:?}", deposit_nodes);
 
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         Ok(deposit_nodes.into_iter().map(WalletLeaf::from).collect())
     }
@@ -967,7 +972,7 @@ impl SparkWallet {
     ) -> Result<String, SparkWalletError> {
         let transfer_id = self.deposit_service.claim_static_deposit(tx, quote).await?;
 
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         Ok(transfer_id)
     }
@@ -995,17 +1000,17 @@ impl SparkWallet {
                 Ok(refund_tx) => break refund_tx,
                 Err(ServiceError::ServiceConnectionError(e))
                     if is_missing_entity_error(&e)
-                        && attempt + 1 < REFUND_MISSING_ENTITY_MAX_ATTEMPTS =>
+                        && attempt.saturating_add(1) < REFUND_MISSING_ENTITY_MAX_ATTEMPTS =>
                 {
                     let delay_ms = REFUND_MISSING_ENTITY_BASE_DELAY_MS
                         .saturating_mul(2u64.saturating_pow(attempt));
                     info!(
                         "Static deposit refund UTXO not indexed yet (attempt {}/{}), backing off {delay_ms}ms",
-                        attempt + 1,
+                        attempt.saturating_add(1),
                         REFUND_MISSING_ENTITY_MAX_ATTEMPTS
                     );
                     tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                    attempt += 1;
+                    attempt = attempt.saturating_add(1);
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -1193,7 +1198,7 @@ impl SparkWallet {
             )
         )?;
 
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         Ok(WalletTransfer::from_transfer(
             transfer,
@@ -1217,7 +1222,7 @@ impl SparkWallet {
         .await?;
 
         if !transfers.is_empty() {
-            self.on_leaves_changed().await;
+            self.on_leaves_changed();
         }
 
         for transfer in &transfers {
@@ -1249,7 +1254,11 @@ impl SparkWallet {
 
         // Create HTLC with retry logic for concurrent leaf spending
         let target_amounts = TargetAmounts::new_amount_and_fee(amount_sat, None);
-        let expiry_time = SystemTime::now() + expiry_duration;
+        let expiry_time = SystemTime::now()
+            .checked_add(expiry_duration)
+            .ok_or_else(|| {
+                SparkWalletError::ValidationError("Expiry is too far out".to_string())
+            })?;
         let transfer = with_leafs_spent_retry!(
             self,
             Some(&target_amounts),
@@ -1416,7 +1425,7 @@ impl SparkWallet {
         } else {
             SparkAddressPaymentType::SatsPayment(SatsPayment {
                 amount: amount
-                    .map(|amount| amount.try_into())
+                    .map(std::convert::TryInto::try_into)
                     .transpose()
                     .map_err(|_| SparkWalletError::Generic("Invalid sats amount".to_string()))?,
             })
@@ -1497,7 +1506,7 @@ impl SparkWallet {
         if !nodes.is_empty() {
             self.event_manager
                 .notify_listeners(WalletEvent::TransferClaimed(claimed.clone()));
-            self.on_leaves_changed().await;
+            self.on_leaves_changed();
         }
 
         Ok(claimed)
@@ -1556,6 +1565,7 @@ impl SparkWallet {
     }
 
     /// Verifies a message was signed by the given public key and the signature is valid.
+    #[expect(clippy::unused_async)]
     pub async fn verify_message(
         &self,
         message: &str,
@@ -1614,7 +1624,7 @@ impl SparkWallet {
             })
         )?;
 
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         create_transfer(
             transfer,
@@ -1823,21 +1833,21 @@ impl SparkWallet {
         &self,
         pedigrees: Vec<LeafPedigree>,
     ) -> Result<ExitStateImport, SparkWalletError> {
-        let mut skipped_foreign_leaves = 0;
-        let mut skipped_conflicting_leaves = 0;
-        let mut skipped_chains = 0;
-        let mut imported_leaves = 0;
+        let mut skipped_foreign_leaves: usize = 0;
+        let mut skipped_conflicting_leaves: usize = 0;
+        let mut skipped_chains: usize = 0;
+        let mut imported_leaves: usize = 0;
         let mut seen_leaf_ids: HashSet<TreeNodeId> = HashSet::new();
         let mut owned: Vec<LeafPedigree> = Vec::new();
         for pedigree in pedigrees {
             // An absent owner key is not this wallet's: it is filled in from
             // what an operator reported, and nothing else vouches for the leaf.
             if pedigree.leaf.owner_identity_public_key != Some(self.identity_public_key) {
-                skipped_foreign_leaves += 1;
+                skipped_foreign_leaves = skipped_foreign_leaves.saturating_add(1);
             } else if seen_leaf_ids.insert(pedigree.leaf.id.clone()) {
                 owned.push(pedigree);
             } else {
-                skipped_chains += 1;
+                skipped_chains = skipped_chains.saturating_add(1);
             }
         }
 
@@ -1866,37 +1876,34 @@ impl SparkWallet {
             let mut chains_only: Vec<LeafPedigree> = Vec::new();
             for mut incoming in owned {
                 let parts = importable_parts(&incoming, &stored_nodes);
-                match held.get(&incoming.leaf.id) {
-                    Some(held) => {
-                        if parts != ImportableParts::LeafAndChain
-                            || chain_reaches_root(&held.leaf, &held.ancestors)
-                        {
-                            skipped_chains += 1;
-                            continue;
-                        }
-                        imported_leaves += 1;
-                        if incoming.leaf == held.leaf {
-                            chains_only.push(incoming);
-                        } else {
-                            to_restore.push(incoming);
-                        }
+                if let Some(held) = held.get(&incoming.leaf.id) {
+                    if parts != ImportableParts::LeafAndChain
+                        || chain_reaches_root(&held.leaf, &held.ancestors)
+                    {
+                        skipped_chains = skipped_chains.saturating_add(1);
+                        continue;
                     }
-                    None => {
-                        if parts == ImportableParts::Nothing {
-                            skipped_conflicting_leaves += 1;
-                            continue;
-                        }
-                        if parts == ImportableParts::LeafOnly {
-                            // Goes in with no chain rather than one that cannot
-                            // back an exit. An empty chain reads as unknown and
-                            // leaves any stored one alone, which for a leaf the
-                            // store does not hold is nothing.
-                            incoming.ancestors = Vec::new();
-                            skipped_chains += 1;
-                        }
-                        imported_leaves += 1;
+                    imported_leaves = imported_leaves.saturating_add(1);
+                    if incoming.leaf == held.leaf {
+                        chains_only.push(incoming);
+                    } else {
                         to_restore.push(incoming);
                     }
+                } else {
+                    if parts == ImportableParts::Nothing {
+                        skipped_conflicting_leaves = skipped_conflicting_leaves.saturating_add(1);
+                        continue;
+                    }
+                    if parts == ImportableParts::LeafOnly {
+                        // Goes in with no chain rather than one that cannot
+                        // back an exit. An empty chain reads as unknown and
+                        // leaves any stored one alone, which for a leaf the
+                        // store does not hold is nothing.
+                        incoming.ancestors = Vec::new();
+                        skipped_chains = skipped_chains.saturating_add(1);
+                    }
+                    imported_leaves = imported_leaves.saturating_add(1);
+                    to_restore.push(incoming);
                 }
             }
 
@@ -2084,6 +2091,7 @@ impl SparkWallet {
     /// are left unsigned for an external signer. Also builds a sweep whose
     /// output is below the dust limit of `destination`: nodes do not relay such
     /// a sweep.
+    #[expect(clippy::too_many_lines)]
     pub async fn create_refund_sweep_transaction(
         &self,
         refund_outputs: Vec<RefundOutput>,
@@ -2108,8 +2116,11 @@ impl SparkWallet {
         let secp = Secp256k1::new();
         let network: bitcoin::Network = self.config.network.into();
 
-        let mut tx_inputs = Vec::with_capacity(refund_outputs.len() + cpfp_change_inputs.len());
-        let mut prev_outputs = Vec::with_capacity(refund_outputs.len() + cpfp_change_inputs.len());
+        let input_count = refund_outputs
+            .len()
+            .saturating_add(cpfp_change_inputs.len());
+        let mut tx_inputs = Vec::with_capacity(input_count);
+        let mut prev_outputs = Vec::with_capacity(input_count);
         let mut total_value: u64 = 0;
         let mut total_input_weight: u64 = 0;
 
@@ -2202,7 +2213,7 @@ impl SparkWallet {
         }
 
         for (offset, change_input) in cpfp_change_inputs.iter().enumerate() {
-            let i = refund_outputs.len() + offset;
+            let i = refund_outputs.len().saturating_add(offset);
             psbt.inputs[i] = PsbtInput {
                 witness_utxo: Some(change_input.witness_utxo.clone()),
                 ..Default::default()
@@ -2255,9 +2266,7 @@ impl SparkWallet {
                     self.config.token_outputs_optimization_options.clone(),
                     self.config.max_concurrent_claims,
                 ));
-                background_processor
-                    .run_background_tasks(cancellation_token)
-                    .await;
+                background_processor.run_background_tasks(cancellation_token);
             })
             .await;
     }
@@ -2391,7 +2400,9 @@ impl SparkWallet {
         {
             return Err(SparkWalletError::InvalidAddress(format!(
                 "Invoice has expired at {}",
-                expiry_time.duration_since(UNIX_EPOCH).unwrap().as_secs()
+                expiry_time
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs())
             )));
         }
 
@@ -2421,19 +2432,17 @@ impl SparkWallet {
 
         match &invoice_fields.payment_type {
             Some(SparkAddressPaymentType::SatsPayment(payment)) => {
-                let amount = match payment.amount {
-                    Some(invoice_amount) => invoice_amount,
-                    None => {
-                        let amount = amount.ok_or(SparkWalletError::Generic(
-                            "Amount is required when invoice does not include an amount"
-                                .to_string(),
-                        ))?;
-                        u64::try_from(amount).map_err(|_| {
-                            SparkWalletError::ValidationError(format!(
-                                "Amount {amount} exceeds the maximum sats amount"
-                            ))
-                        })?
-                    }
+                let amount = if let Some(invoice_amount) = payment.amount {
+                    invoice_amount
+                } else {
+                    let amount = amount.ok_or(SparkWalletError::Generic(
+                        "Amount is required when invoice does not include an amount".to_string(),
+                    ))?;
+                    u64::try_from(amount).map_err(|_| {
+                        SparkWalletError::ValidationError(format!(
+                            "Amount {amount} exceeds the maximum sats amount"
+                        ))
+                    })?
                 };
 
                 let transfer = self
@@ -2575,7 +2584,7 @@ impl SparkWallet {
     /// Selects leaves with automatic retry logic.
     ///
     /// This method implements a multi-level retry strategy:
-    /// 1. Outer retry loop (up to SELECT_LEAVES_MAX_RETRIES times) handles general failures like
+    /// 1. Outer retry loop (up to `SELECT_LEAVES_MAX_RETRIES` times) handles general failures like
     ///    attempting to pay before initial sync by refreshing leaves between retries.
     /// 2. Inner retry logic handles insufficient funds when optimization is in progress by
     ///    cancelling the optimization and retrying once.
@@ -2649,7 +2658,7 @@ impl SparkWallet {
 
     /// Inner helper that tries to select leaves and handles optimization cancellation.
     ///
-    /// If select_leaves fails with InsufficientFunds and the optimizer has reserved
+    /// If `select_leaves` fails with `InsufficientFunds` and the optimizer has reserved
     /// leaves, this method cancels the optimization and retries once.
     async fn try_select_leaves_with_optimization_retry(
         &self,
@@ -2738,10 +2747,7 @@ async fn claim_pending_transfers(
             if t.transfer_type == TransferType::CounterSwap
                 || t.transfer_type == TransferType::CounterSwapV3
             {
-                let age_secs = t
-                    .created_time
-                    .map(|ct| now_secs.saturating_sub(ct))
-                    .unwrap_or(0);
+                let age_secs = t.created_time.map_or(0, |ct| now_secs.saturating_sub(ct));
                 return age_secs > COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS;
             }
             true
@@ -2755,7 +2761,7 @@ async fn claim_pending_transfers(
             let transfer_service = Arc::clone(transfer_service);
             let tree_service = Arc::clone(tree_service);
             async move {
-                debug!("Claiming transfer {}: {}", i + 1, transfer.id);
+                debug!("Claiming transfer {}: {}", i.saturating_add(1), transfer.id);
                 let result = claim_transfer(&transfer, &transfer_service, &tree_service).await;
                 match &result {
                     Ok(_) => debug!("Successfully claimed transfer: {}", transfer.id),
@@ -2918,7 +2924,7 @@ async fn claim_transfer(
     Ok(result_nodes)
 }
 
-/// Event handler that bridges AutoOptimizationEvent to WalletEvent.
+/// Event handler that bridges `AutoOptimizationEvent` to `WalletEvent`.
 struct WalletAutoOptimizationEventHandler {
     event_manager: Arc<EventManager>,
 }
@@ -2949,7 +2955,7 @@ struct BackgroundProcessor {
 
 impl BackgroundProcessor {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         operator_pool: Arc<OperatorPool>,
         event_manager: Arc<EventManager>,
         identity_public_key: PublicKey,
@@ -2983,13 +2989,13 @@ impl BackgroundProcessor {
         }
     }
 
-    async fn on_leaves_changed(&self) {
+    fn on_leaves_changed(&self) {
         if self.auto_optimize_enabled {
-            self.leaf_optimizer.start().await;
+            self.leaf_optimizer.start();
         }
     }
 
-    pub async fn run_background_tasks(self: &Arc<Self>, cancellation_token: watch::Receiver<()>) {
+    pub(crate) fn run_background_tasks(self: &Arc<Self>, cancellation_token: watch::Receiver<()>) {
         let cloned_self = Arc::clone(self);
         platform_utils::spawn(async move {
             cloned_self
@@ -3082,7 +3088,10 @@ impl BackgroundProcessor {
                         SparkEvent::SenderTransfer(_) => Ok(()),
                         SparkEvent::Deposit(deposit) => self.process_deposit_event(*deposit).await,
                         SparkEvent::Connected => self.process_connected_event().await,
-                        SparkEvent::Disconnected => self.process_disconnected_event().await,
+                        SparkEvent::Disconnected => {
+                            self.process_disconnected_event();
+                            Ok(())
+                        }
                         SparkEvent::TokenTransaction { hash } => {
                             self.process_token_transaction_event(hash).await
                         }
@@ -3096,7 +3105,6 @@ impl BackgroundProcessor {
 
                 Err(RecvError::Lagged(skipped)) => {
                     error!("Event stream lagged, skipped {} messages", skipped);
-                    continue;
                 }
                 Err(RecvError::Closed) => {
                     info!("Event stream closed, stopping event processing");
@@ -3113,7 +3121,7 @@ impl BackgroundProcessor {
         self.tree_service.insert_leaves(vec![deposit]).await?;
         self.event_manager
             .notify_listeners(WalletEvent::DepositConfirmed(id));
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
         Ok(())
     }
 
@@ -3210,7 +3218,7 @@ impl BackgroundProcessor {
                 )
                 .claimed(),
             ));
-        self.on_leaves_changed().await;
+        self.on_leaves_changed();
 
         Ok(())
     }
@@ -3235,7 +3243,7 @@ impl BackgroundProcessor {
                     transfers.len()
                 );
                 if !transfers.is_empty() {
-                    self.on_leaves_changed().await;
+                    self.on_leaves_changed();
                 }
                 for transfer in &transfers {
                     self.event_manager
@@ -3248,16 +3256,15 @@ impl BackgroundProcessor {
                     e
                 );
             }
-        };
+        }
         self.event_manager.notify_listeners(WalletEvent::Synced);
 
         Ok(())
     }
 
-    async fn process_disconnected_event(&self) -> Result<(), SparkWalletError> {
+    fn process_disconnected_event(&self) {
         self.event_manager
             .notify_listeners(WalletEvent::StreamDisconnected);
-        Ok(())
     }
 
     async fn forward_exit_state_changes(

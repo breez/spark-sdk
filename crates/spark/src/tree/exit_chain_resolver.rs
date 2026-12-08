@@ -254,12 +254,12 @@ impl ExitChainResolver {
                 continue;
             }
             let delay = backoff.get(leaf_id).map_or(INITIAL_RETRY_DELAY, |entry| {
-                (entry.delay * 2).min(MAX_RETRY_DELAY)
+                entry.delay.saturating_mul(2).min(MAX_RETRY_DELAY)
             });
             backoff.insert(
                 leaf_id.clone(),
                 Backoff {
-                    retry_at: now + delay,
+                    retry_at: now.checked_add(delay).unwrap_or(now),
                     delay,
                 },
             );

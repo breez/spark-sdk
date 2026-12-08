@@ -24,6 +24,7 @@ use crate::{
 /// that is `TransferLocked`, `RenewLocked` or under `Investigation` still holds an
 /// unspent output whose `node_tx` every node below it spends. `Err(parent_id)`
 /// names the first ancestor missing from `node_map` for the caller to re-fetch.
+#[expect(clippy::implicit_hasher)]
 pub fn walk_unilateral_exit_chain<'a>(
     node_map: &'a HashMap<TreeNodeId, TreeNode>,
     leaf: &'a TreeNode,
@@ -177,7 +178,10 @@ impl CpfpChain {
     ) -> Weight {
         self.input_weights(first_input_weight, change_input_weight)
             .fold(Weight::ZERO, |total, (parent, input_weight)| {
-                total + cpfp_package_weight(parent.weight, input_weight, change_script_len)
+                weight_sum([
+                    total,
+                    cpfp_package_weight(parent.weight, input_weight, change_script_len),
+                ])
             })
     }
 }
@@ -331,7 +335,7 @@ impl ExitChainState {
 /// Selects which leaves to exit and assigns the funding inputs to their CPFP
 /// chains. Never fetches: works offline as long as `tree_nodes` holds each
 /// selected leaf's full ancestor chain.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::implicit_hasher)]
 pub fn plan_unilateral_exit(
     tree_nodes: HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -504,7 +508,7 @@ fn assign_inputs(
 
     let mut assigned: Vec<(usize, CpfpFunding)> = Vec::with_capacity(entries.len());
     for (position, (index, entry)) in largest_amount_first.into_iter().enumerate() {
-        let entries_left_after = entries.len().saturating_sub(position + 1);
+        let entries_left_after = entries.len().saturating_sub(position.saturating_add(1));
         let mut chain_inputs: Vec<CpfpInput> = Vec::new();
         let mut sum: u64 = 0;
         while sum < entry.amount_sat {
@@ -575,7 +579,7 @@ pub enum UnilateralExitSkipReason {
 
 /// Like [`plan_unilateral_exit`] but sizes fees from a funding kind's weight with no actual
 /// UTXOs and never rejects on budget: it only reports the funding required.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::implicit_hasher)]
 pub fn quote_unilateral_exit(
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -743,7 +747,7 @@ pub struct UnilateralExitLeafCostParams {
 
 /// Signed weight of one input with the given witness-element lengths.
 /// `TxIn::segwit_weight` counts the empty-witness `00` varint even for a
-/// witness-less input, matching SegWit serialization.
+/// witness-less input, matching `SegWit` serialization.
 fn input_segwit_weight(witness_element_lens: &[usize]) -> Weight {
     let mut witness = Witness::new();
     for &len in witness_element_lens {
@@ -760,7 +764,7 @@ fn anchor_input_weight() -> Weight {
     input_segwit_weight(&[])
 }
 
-/// SegWit transaction overhead. A zero-input tx still serializes in SegWit
+/// `SegWit` transaction overhead. A zero-input tx still serializes in `SegWit`
 /// format, so its weight already includes the marker + flag every CPFP,
 /// fan-out, and sweep tx carries.
 fn tx_overhead_weight() -> Weight {
@@ -779,6 +783,16 @@ fn output_weight(script_len: usize) -> Weight {
         script_pubkey: ScriptBuf::from_bytes(vec![0u8; script_len]),
     }
     .weight()
+}
+
+/// The weights summed. `Weight` has no saturating addition of its own.
+fn weight_sum<const N: usize>(weights: [Weight; N]) -> Weight {
+    Weight::from_wu(
+        weights
+            .iter()
+            .map(|w| w.to_wu())
+            .fold(0, u64::saturating_add),
+    )
 }
 
 fn fee_sat(fee_rate_sat_per_kw: u64, weight: Weight) -> u64 {
@@ -807,11 +821,13 @@ fn cpfp_package_weight(
     cpfp_input_weight: Weight,
     change_script_len: usize,
 ) -> Weight {
-    parent_weight
-        + cpfp_input_weight
-        + anchor_input_weight()
-        + output_weight(change_script_len)
-        + tx_overhead_weight()
+    weight_sum([
+        parent_weight,
+        cpfp_input_weight,
+        anchor_input_weight(),
+        output_weight(change_script_len),
+        tx_overhead_weight(),
+    ])
 }
 
 /// The fee of a CPFP child and the least value of its funding inputs.
@@ -858,7 +874,10 @@ pub fn anchorless_refund_package_fee(refund_tx: &Transaction, fee_rate_sat_per_k
     let value = refund_tx.output.first().map_or(0, |out| out.value.to_sat());
     let child = refund_rung_tx(refund_tx, value);
     let child_weight = Weight::from_vb_unchecked(signed_key_path_vsize(&child));
-    fee_sat(fee_rate_sat_per_kw, refund_tx.weight() + child_weight)
+    fee_sat(
+        fee_rate_sat_per_kw,
+        weight_sum([refund_tx.weight(), child_weight]),
+    )
 }
 
 /// Builds the child that pays `refund_tx`'s fee out of its own output. Errors
@@ -901,7 +920,11 @@ pub fn compute_sweep_fee(
 }
 
 fn sweep_weight(total_input_weight: Weight, destination_script_len: usize) -> Weight {
-    total_input_weight + output_weight(destination_script_len) + tx_overhead_weight()
+    weight_sum([
+        total_input_weight,
+        output_weight(destination_script_len),
+        tx_overhead_weight(),
+    ])
 }
 
 fn fan_out_weight(
@@ -912,7 +935,11 @@ fn fan_out_weight(
     let outputs = output_weight(output_script_len)
         .to_wu()
         .saturating_mul(output_count as u64);
-    total_input_weight + Weight::from_wu(outputs) + tx_overhead_weight()
+    weight_sum([
+        total_input_weight,
+        Weight::from_wu(outputs),
+        tx_overhead_weight(),
+    ])
 }
 
 /// Fee for a fan-out (no change output).
@@ -1059,6 +1086,7 @@ fn refund_value(leaf: &TreeNode, on_chain: &ExitChainState) -> u64 {
 /// the value of its refund exceeds its marginal cost (the fees of its CPFP
 /// children, plus the incremental sweep inputs). A shared ancestor is a CPFP
 /// parent of only the first leaf reaching it, so order matters; `All` keeps all.
+#[expect(clippy::implicit_hasher, clippy::too_many_lines)]
 pub fn evaluate_unilateral_exit_leaf_costs(
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -1132,15 +1160,17 @@ pub fn evaluate_unilateral_exit_leaf_costs(
         // What the funding of a chain with `sweep_change` has left after its last
         // CPFP child is an input of the sweep too.
         let swept_changes = chains.iter().filter(|chain| chain.sweep_change).count();
-        let leaf_input_weight = p2tr_key_path_input_weight()
-            + Weight::from_wu(
+        let leaf_input_weight = weight_sum([
+            p2tr_key_path_input_weight(),
+            Weight::from_wu(
                 params
                     .single_cpfp_input_weight
                     .to_wu()
                     .saturating_mul(swept_changes as u64),
-            );
+            ),
+        ]);
         let sweep_cost = compute_sweep_fee(
-            sweep_input_weight + leaf_input_weight,
+            weight_sum([sweep_input_weight, leaf_input_weight]),
             params.destination_script_len,
             params.fee_rate_sat_per_kw,
         )
@@ -1153,9 +1183,11 @@ pub fn evaluate_unilateral_exit_leaf_costs(
             sweep_weight(sweep_input_weight, params.destination_script_len)
         };
         let sweep_cost_weight = sweep_weight(
-            sweep_input_weight + leaf_input_weight,
+            weight_sum([sweep_input_weight, leaf_input_weight]),
             params.destination_script_len,
-        ) - sweep_before;
+        )
+        .checked_sub(sweep_before)
+        .unwrap_or(Weight::ZERO);
 
         let total_marginal_cost = cpfp_cost.saturating_add(sweep_cost);
 
@@ -1163,16 +1195,17 @@ pub fn evaluate_unilateral_exit_leaf_costs(
         let refund_value = refund_value(leaf, on_chain);
         let child_fee = match refund_fee {
             RefundFee::Anchorless(refund_tx) => {
-                match build_anchorless_refund_child(refund_tx, params.fee_rate_sat_per_kw) {
-                    Ok(child) => child.fee_sat,
-                    Err(_) => {
-                        report_unexitable(
-                            filter,
-                            leaf_id,
-                            "its refund cannot pay its own fee at this fee rate",
-                        )?;
-                        continue;
-                    }
+                if let Ok(child) =
+                    build_anchorless_refund_child(refund_tx, params.fee_rate_sat_per_kw)
+                {
+                    child.fee_sat
+                } else {
+                    report_unexitable(
+                        filter,
+                        leaf_id,
+                        "its refund cannot pay its own fee at this fee rate",
+                    )?;
+                    continue;
                 }
             }
             RefundFee::None | RefundFee::Cpfp(_) => 0,
@@ -1200,15 +1233,18 @@ pub fn evaluate_unilateral_exit_leaf_costs(
                         } else {
                             0
                         }),
-                    weight: chain.package_weight(
-                        params.initial_cpfp_input_weight,
-                        params.single_cpfp_input_weight,
-                        params.change_script_len,
-                    ) + if Some(i) == sweep_entry {
-                        sweep_cost_weight
-                    } else {
-                        Weight::ZERO
-                    },
+                    weight: weight_sum([
+                        chain.package_weight(
+                            params.initial_cpfp_input_weight,
+                            params.single_cpfp_input_weight,
+                            params.change_script_len,
+                        ),
+                        if Some(i) == sweep_entry {
+                            sweep_cost_weight
+                        } else {
+                            Weight::ZERO
+                        },
+                    ]),
                     chain,
                 })
                 .collect();
@@ -1221,7 +1257,7 @@ pub fn evaluate_unilateral_exit_leaf_costs(
                 funding,
             });
             covered_txids.extend(nodes.iter().map(|node| node.node_tx.compute_txid()));
-            sweep_input_weight += leaf_input_weight;
+            sweep_input_weight = weight_sum([sweep_input_weight, leaf_input_weight]);
             sweep_fee = sweep_fee.saturating_add(sweep_cost);
         }
     }
@@ -1233,6 +1269,7 @@ pub fn evaluate_unilateral_exit_leaf_costs(
 /// input's script, and those outputs as funding inputs. Surplus input value is
 /// shared over the outputs in proportion to `surplus_weights`, the remainder to
 /// the first. RBF-signaled so an unconfirmed fan-out can be replaced.
+#[expect(clippy::too_many_lines)]
 fn build_fan_out(
     inputs: &[CpfpInput],
     output_values: &[u64],
@@ -1344,7 +1381,7 @@ fn build_fan_out(
         .map(|(idx, &value)| CpfpInput {
             outpoint: OutPoint {
                 txid,
-                vout: idx as u32,
+                vout: crate::utils::index_u32(idx),
             },
             witness_utxo: TxOut {
                 value: Amount::from_sat(value),
@@ -1397,7 +1434,7 @@ pub fn build_cpfp_child(
     let first_signed_input_weight = first_funding_input.signed_input_weight;
 
     let rbf_sequence = Sequence::ENABLE_RBF_NO_LOCKTIME;
-    let mut tx_inputs = Vec::with_capacity(funding_inputs.len() + 1);
+    let mut tx_inputs = Vec::with_capacity(funding_inputs.len().saturating_add(1));
     for cpfp_input in funding_inputs {
         tx_inputs.push(TxIn {
             previous_output: cpfp_input.outpoint,
@@ -1408,7 +1445,7 @@ pub fn build_cpfp_child(
     tx_inputs.push(TxIn {
         previous_output: OutPoint {
             txid: parent_tx.compute_txid(),
-            vout: vout as u32,
+            vout: crate::utils::index_u32(vout),
         },
         sequence: rbf_sequence,
         ..Default::default()

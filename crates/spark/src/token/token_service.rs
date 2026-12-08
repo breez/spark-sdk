@@ -160,7 +160,7 @@ impl TokenService {
             .map(|(vout, output)| TokenOutputWithPrevOut {
                 output: output.clone(),
                 prev_tx_hash: transaction.hash.clone(),
-                prev_tx_vout: vout as u32,
+                prev_tx_vout: crate::utils::index_u32(vout),
             })
             .collect();
 
@@ -334,8 +334,8 @@ impl TokenService {
                     page_request: None,
                 })),
                 order: order.into(),
-                limit: paging.limit as i64,
-                offset: paging.offset as i64,
+                limit: paging.limit_i64(),
+                offset: paging.offset_i64(),
                 ..Default::default()
             })
             .await?;

@@ -7,6 +7,7 @@ use super::tagged_hash;
 
 const CHALLENGE_TAG: &str = "BIP0374/challenge";
 
+#[expect(clippy::many_single_char_names)]
 pub(super) fn verify_proof(
     a: &PublicKey,
     b: &PublicKey,
@@ -115,6 +116,7 @@ pub(super) mod tests {
 
     /// BIP-374 `GenerateProof` with all-zero auxiliary data and the standard
     /// generator, for tests that need a valid proof.
+    #[expect(clippy::many_single_char_names)]
     pub(crate) fn generate_proof(a: &SecretKey, b: &PublicKey) -> [u8; 64] {
         let secp = Secp256k1::new();
         let big_a = PublicKey::from_secret_key(&secp, a);

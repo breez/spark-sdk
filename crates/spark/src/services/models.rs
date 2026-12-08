@@ -149,7 +149,7 @@ impl TryFrom<&SignedTx> for operator_rpc::spark::UserSignedTxSigningJob {
             signing_commitments: Some(operator_rpc::spark::SigningCommitments {
                 signing_commitments: to_proto_signing_commitments(&signed_tx.signing_commitments)?,
             }),
-            user_signature: signed_tx.user_signature.serialize().to_vec(),
+            user_signature: signed_tx.user_signature.serialize().clone(),
             additional_inputs: vec![],
             refund_ladder: None,
         })
@@ -192,6 +192,7 @@ pub(crate) struct PendingRefundSignature {
 
 impl PendingRefundSignature {
     /// Combines the batched share into the signed refund transaction.
+    #[expect(clippy::needless_pass_by_value)]
     pub(crate) fn into_signed_tx(self, share: FrostShareResult) -> SignedTx {
         SignedTx {
             node_id: self.node_id,
@@ -324,10 +325,11 @@ pub(crate) fn into_user_signed_job_groups(
     Ok((to_jobs(cpfp)?, to_jobs(direct)?, to_jobs(direct_from_cpfp)?))
 }
 
+#[expect(clippy::needless_pass_by_value)]
 fn to_jobs(
     txs: Vec<SignedTx>,
 ) -> Result<Vec<operator_rpc::spark::UserSignedTxSigningJob>, ServiceError> {
-    txs.iter().map(|tx| tx.try_into()).collect()
+    txs.iter().map(std::convert::TryInto::try_into).collect()
 }
 
 /// Builds the [`RefundJob`] for one refund transaction: the FROST job plus the
@@ -573,7 +575,7 @@ impl TryFrom<operator_rpc::spark::Transfer> for Transfer {
         let leaves = transfer
             .leaves
             .into_iter()
-            .map(|leaf| leaf.try_into())
+            .map(std::convert::TryInto::try_into)
             .collect::<Result<Vec<_>, _>>()?;
 
         let expiry_time = transfer_timestamp_secs(transfer.expiry_time, "expiry_time")?;
@@ -887,7 +889,7 @@ impl TransferId {
         TransferId(Uuid::from_bytes(bytes))
     }
 
-    /// Creates a deterministic TransferId from a name using UUID v5.
+    /// Creates a deterministic `TransferId` from a name using UUID v5.
     ///
     /// Uses `NAMESPACE_OID` as the namespace, ensuring all instances
     /// derive the same transfer ID for the same input name.
@@ -1362,7 +1364,7 @@ impl TryFrom<operator_rpc::spark_token::TokenTransferInput> for TokenTransferInp
         let outputs_to_spend = input
             .outputs_to_spend
             .into_iter()
-            .map(|output| output.try_into())
+            .map(std::convert::TryInto::try_into)
             .collect::<Result<Vec<TokenOutputToSpend>, _>>()?;
         Ok(TokenTransferInput { outputs_to_spend })
     }
@@ -1658,7 +1660,10 @@ impl TryFrom<operator_rpc::spark::PreimageRequestWithTransfer> for PreimageReque
                     })
                 })?,
             expiry_time,
-            transfer: request.transfer.map(|t| t.try_into()).transpose()?,
+            transfer: request
+                .transfer
+                .map(std::convert::TryInto::try_into)
+                .transpose()?,
             preimage: request
                 .preimage
                 .map(TryInto::try_into)
@@ -2031,7 +2036,7 @@ mod tests {
         ])
         .unwrap();
         let token_identifier = "btknrt1sn0g08xew2y6fzcvlca3kpdmy5ftkd7skg2m8dxh5kmwfnm7lpaq487jlc";
-        let token_amount = 100000000u128;
+        let token_amount = 100_000_000_u128;
         let previous_transaction_hash = vec![1, 2, 3];
         let previous_transaction_vout = 5;
 

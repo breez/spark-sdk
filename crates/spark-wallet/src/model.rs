@@ -63,9 +63,9 @@ impl Display for WalletEvent {
                 write!(f, "TokenTransaction({})", transaction.hash)
             }
             WalletEvent::AutoOptimization(event) => {
-                write!(f, "AutoOptimization({:?})", event)
+                write!(f, "AutoOptimization({event:?})")
             }
-            _ => write!(f, "{:?}", self),
+            _ => write!(f, "{self:?}"),
         }
     }
 }
@@ -258,7 +258,8 @@ impl WalletLeaves {
             .sum()
     }
     pub fn balance(&self) -> u64 {
-        self.available_balance() + self.missing_operators_balance()
+        self.available_balance()
+            .saturating_add(self.missing_operators_balance())
     }
 }
 

@@ -6,6 +6,14 @@ use platform_utils::tokio;
 use thiserror::Error;
 
 #[cfg(any(test, feature = "test-utils"))]
+// Test suites: a panic or overflow there is a failed assertion.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 pub mod tests;
 
 #[derive(Debug, Error, Clone)]

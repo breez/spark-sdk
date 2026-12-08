@@ -31,7 +31,9 @@ impl TokenService {
             .map_err(|_| {
                 ServiceError::Generic("issuer_provided_timestamp is before UNIX_EPOCH".to_string())
             })?
-            .as_millis() as u64;
+            .as_millis();
+        let issuer_provided_timestamp =
+            u64::try_from(issuer_provided_timestamp).unwrap_or(u64::MAX);
 
         let mut requests = Vec::new();
         for operator in self.operator_pool.get_all_operators() {
@@ -44,7 +46,7 @@ impl TokenService {
                 operator_identity_public_key: operator.identity_public_key.serialize().to_vec(),
                 ..Default::default()
             };
-            let payload_hash = hash_freeze_tokens_payload(&freeze_tokens_payload)?;
+            let payload_hash = hash_freeze_tokens_payload(&freeze_tokens_payload);
             let issuer_signature = self
                 .sign_token_digest(TokenTransactionKind::Freeze, &payload_hash)
                 .await?;
@@ -70,9 +72,7 @@ impl TokenService {
     }
 }
 
-fn hash_freeze_tokens_payload(
-    payload: &rpc::spark_token::FreezeTokensPayload,
-) -> Result<Vec<u8>, ServiceError> {
+fn hash_freeze_tokens_payload(payload: &rpc::spark_token::FreezeTokensPayload) -> Vec<u8> {
     let mut all_hashes = Vec::new();
     let empty_bytes = vec![];
 
@@ -93,7 +93,7 @@ fn hash_freeze_tokens_payload(
         .to_vec();
     all_hashes.push(token_identifier_hash);
 
-    let should_unfreeze = if payload.should_unfreeze { 1u8 } else { 0u8 };
+    let should_unfreeze = u8::from(payload.should_unfreeze);
     let should_unfreeze_hash = sha256::Hash::hash(&[should_unfreeze])
         .to_byte_array()
         .to_vec();
@@ -111,9 +111,7 @@ fn hash_freeze_tokens_payload(
             .to_vec();
     all_hashes.push(operator_identity_public_key_hash);
 
-    let final_hash = sha256::Hash::hash(&all_hashes.concat())
+    sha256::Hash::hash(&all_hashes.concat())
         .to_byte_array()
-        .to_vec();
-
-    Ok(final_hash)
+        .to_vec()
 }

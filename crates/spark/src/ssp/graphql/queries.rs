@@ -23,7 +23,7 @@ type Long = u64;
     response_derives = "Debug,Clone",
     extern_enums("BitcoinNetwork", "ClaimStaticDepositRequestType")
 )]
-pub struct ClaimStaticDeposit;
+pub(crate) struct ClaimStaticDeposit;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -33,7 +33,7 @@ pub struct ClaimStaticDeposit;
     response_derives = "Debug,Clone",
     extern_enums("BitcoinNetwork", "CurrencyUnit")
 )]
-pub struct CreateInstantStaticDepositQuote;
+pub(crate) struct CreateInstantStaticDepositQuote;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -42,7 +42,7 @@ pub struct CreateInstantStaticDepositQuote;
     variables_derives = "Clone",
     response_derives = "Debug,Clone"
 )]
-pub struct CreateClaimInstantStaticDeposit;
+pub(crate) struct CreateClaimInstantStaticDeposit;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -57,7 +57,7 @@ pub struct CreateClaimInstantStaticDeposit;
         "SparkCoopExitRequestStatus",
     )
 )]
-pub struct CompleteCoopExit;
+pub(crate) struct CompleteCoopExit;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -67,7 +67,7 @@ pub struct CompleteCoopExit;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("BitcoinNetwork", "CurrencyUnit")
 )]
-pub struct CoopExitFeeQuote;
+pub(crate) struct CoopExitFeeQuote;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -76,7 +76,7 @@ pub struct CoopExitFeeQuote;
     variables_derives = "Clone",
     response_derives = "Debug,Clone,Serialize"
 )]
-pub struct GetChallenge;
+pub(crate) struct GetChallenge;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -86,7 +86,7 @@ pub struct GetChallenge;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("CurrencyUnit")
 )]
-pub struct LeavesSwapFeeEstimate;
+pub(crate) struct LeavesSwapFeeEstimate;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -96,7 +96,7 @@ pub struct LeavesSwapFeeEstimate;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("CurrencyUnit")
 )]
-pub struct LightningSendFeeEstimate;
+pub(crate) struct LightningSendFeeEstimate;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -111,7 +111,7 @@ pub struct LightningSendFeeEstimate;
         "SparkCoopExitRequestStatus",
     )
 )]
-pub struct RequestCoopExit;
+pub(crate) struct RequestCoopExit;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -126,7 +126,7 @@ pub struct RequestCoopExit;
         "SparkCoopExitRequestStatus",
     )
 )]
-pub struct RequestCoopExitWithSilentPaymentProof;
+pub(crate) struct RequestCoopExitWithSilentPaymentProof;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -136,7 +136,7 @@ pub struct RequestCoopExitWithSilentPaymentProof;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("CurrencyUnit", "BitcoinNetwork", "SparkLeavesSwapRequestStatus",)
 )]
-pub struct RequestSwap;
+pub(crate) struct RequestSwap;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -151,7 +151,7 @@ pub struct RequestSwap;
         "LightningReceiveRequestStatus",
     )
 )]
-pub struct RequestLightningReceive;
+pub(crate) struct RequestLightningReceive;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -161,7 +161,7 @@ pub struct RequestLightningReceive;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("CurrencyUnit", "BitcoinNetwork", "LightningSendRequestStatus",)
 )]
-pub struct RequestLightningSend;
+pub(crate) struct RequestLightningSend;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -171,7 +171,7 @@ pub struct RequestLightningSend;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("BitcoinNetwork")
 )]
-pub struct StaticDepositQuote;
+pub(crate) struct StaticDepositQuote;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -188,7 +188,7 @@ pub struct StaticDepositQuote;
         "SparkLeavesSwapRequestStatus"
     )
 )]
-pub struct Transfers;
+pub(crate) struct Transfers;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -206,7 +206,7 @@ pub struct Transfers;
         "SparkLeavesSwapRequestStatus",
     )
 )]
-pub struct UserRequest;
+pub(crate) struct UserRequest;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -215,7 +215,7 @@ pub struct UserRequest;
     variables_derives = "Clone",
     response_derives = "Debug,Clone,Serialize"
 )]
-pub struct VerifyChallenge;
+pub(crate) struct VerifyChallenge;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -225,7 +225,7 @@ pub struct VerifyChallenge;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("SparkWalletWebhookEventType")
 )]
-pub struct RegisterWalletWebhook;
+pub(crate) struct RegisterWalletWebhook;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -234,7 +234,7 @@ pub struct RegisterWalletWebhook;
     variables_derives = "Clone",
     response_derives = "Debug,Clone,Serialize"
 )]
-pub struct DeleteWalletWebhook;
+pub(crate) struct DeleteWalletWebhook;
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -244,4 +244,4 @@ pub struct DeleteWalletWebhook;
     response_derives = "Debug,Clone,Serialize",
     extern_enums("SparkWalletWebhookEventType")
 )]
-pub struct WalletWebhooks;
+pub(crate) struct WalletWebhooks;

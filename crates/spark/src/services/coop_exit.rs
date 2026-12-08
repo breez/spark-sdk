@@ -68,11 +68,18 @@ pub struct CoopExitFeeQuote {
 impl CoopExitFeeQuote {
     pub fn fee_sats(&self, speed: &ExitSpeed) -> u64 {
         match speed {
-            ExitSpeed::Fast => self.speed_fast.l1_broadcast_fee_sat + self.speed_fast.user_fee_sat,
-            ExitSpeed::Medium => {
-                self.speed_medium.l1_broadcast_fee_sat + self.speed_medium.user_fee_sat
-            }
-            ExitSpeed::Slow => self.speed_slow.l1_broadcast_fee_sat + self.speed_slow.user_fee_sat,
+            ExitSpeed::Fast => self
+                .speed_fast
+                .l1_broadcast_fee_sat
+                .saturating_add(self.speed_fast.user_fee_sat),
+            ExitSpeed::Medium => self
+                .speed_medium
+                .l1_broadcast_fee_sat
+                .saturating_add(self.speed_medium.user_fee_sat),
+            ExitSpeed::Slow => self
+                .speed_slow
+                .l1_broadcast_fee_sat
+                .saturating_add(self.speed_slow.user_fee_sat),
         }
     }
 }
@@ -295,6 +302,7 @@ impl CoopExitService {
         self.coop_exit_inner(params, Some(approved_transfer)).await
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn coop_exit_inner(
         &self,
         params: CoopExitParams<'_>,
@@ -504,6 +512,7 @@ impl CoopExitService {
     /// `cooperative_exit_v2` call, packaging encrypted key tweaks and
     /// user-signed connector refunds together (operators aggregate and
     /// finalize server-side).
+    #[expect(clippy::too_many_lines)]
     async fn submit_coop_exit_transfer(
         &self,
         leaf_key_tweaks: Vec<LeafKeyTweak>,
@@ -606,6 +615,7 @@ impl CoopExitService {
             hash_variant: operator_rpc::spark::HashVariant::V2.into(),
         };
 
+        #[allow(clippy::arithmetic_side_effects)] // now plus a constant expiry
         let expiry_time = SystemTime::now()
             + if self.network == Network::Mainnet {
                 COOP_EXIT_EXPIRY_DURATION_MAINNET
@@ -648,7 +658,7 @@ impl CoopExitService {
 
     /// Signs the coop-exit connector refund transactions operator-commits-first.
     /// The operators aggregate server-side during `cooperative_exit_v2`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn sign_coop_exit_refunds_into_jobs(
         &self,
         leaves: &[LeafKeyTweak],
@@ -709,7 +719,7 @@ impl CoopExitService {
                 direct_tx: leaf.node.direct_refund_tx(),
                 connector_outpoint: OutPoint {
                     txid: connector_txid,
-                    vout: i as u32,
+                    vout: crate::utils::index_u32(i),
                 },
                 receiving_pubkey: receiving_public_key,
                 network: self.network,
@@ -858,6 +868,7 @@ fn validate_coop_exit_payout(
     }
 }
 
+#[expect(clippy::needless_pass_by_value)]
 fn validate_silent_payment_coop_exit(
     raw_coop_exit_transaction: &str,
     coop_exit_txid: &str,
@@ -987,9 +998,10 @@ mod tests {
         let secp = Secp256k1::new();
         let verifying_public_key =
             PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[seed; 32]).unwrap());
-        let script_pubkey = match backed {
-            true => ScriptBuf::new_p2tr(&secp, verifying_public_key.x_only_public_key().0, None),
-            false => ScriptBuf::from(vec![0x51]),
+        let script_pubkey = if backed {
+            ScriptBuf::new_p2tr(&secp, verifying_public_key.x_only_public_key().0, None)
+        } else {
+            ScriptBuf::from(vec![0x51])
         };
         let node = TreeNode {
             id: TreeNodeId::generate(),

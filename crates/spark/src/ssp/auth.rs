@@ -56,10 +56,10 @@ impl SspAuthHeaderProvider {
                 Ok(session) if session.has_valid_token() => return Ok(session),
                 Ok(_) => debug!("SSP session expired, authenticating"),
                 Err(SessionStoreError::NotFound) => {
-                    debug!("SSP session not found, authenticating")
+                    debug!("SSP session not found, authenticating");
                 }
                 Err(SessionStoreError::Generic(e)) => {
-                    error!("Failed to get SSP session from session store: {}", e)
+                    error!("Failed to get SSP session from session store: {}", e);
                 }
             }
         }

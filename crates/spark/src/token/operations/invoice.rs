@@ -67,8 +67,7 @@ fn prepare(
 
     let expiry_time_unix_millis = invoice_fields.expiry_time.map(|t| {
         t.duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     });
 
     prepare_token_invoice(PrepareTokenInvoiceRequest {
@@ -85,7 +84,7 @@ fn prepare(
 }
 
 fn network_as_u32(network: Network) -> u32 {
-    u32::try_from(network.to_proto_network() as i32).expect("network proto value is non-negative")
+    u32::try_from(network.to_proto_network() as i32).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -115,7 +114,10 @@ mod tests {
         let since_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        UNIX_EPOCH + platform_utils::time::Duration::from_millis(since_epoch.as_millis() as u64)
+        UNIX_EPOCH
+            + platform_utils::time::Duration::from_millis(
+                u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX),
+            )
     }
 
     #[test_all]
@@ -141,7 +143,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_secs(),
-            1761061103
+            1_761_061_103
         );
         assert_eq!(invoice_fields.memo, Some("memo".to_string()));
         assert_eq!(

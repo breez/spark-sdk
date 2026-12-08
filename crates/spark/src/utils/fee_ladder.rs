@@ -47,6 +47,7 @@ pub fn ladder_fees(value: u64, vsize: u64, script_pubkey: &Script) -> Vec<u64> {
 
     #[allow(clippy::cast_precision_loss)]
     let auto_step = (ceiling as f64 / floor as f64).powf(1.0 / (LADDER_MAX_RUNGS - 1) as f64);
+    #[expect(clippy::cast_precision_loss)]
     let step = auto_step.max(MIN_STEP_NUMERATOR as f64 / MIN_STEP_DENOMINATOR as f64);
 
     let mut fees = vec![floor];
@@ -168,7 +169,11 @@ pub fn direct_node_ladder_txs(
     ladder_fees(parent_value, signed_key_path_vsize(&probe), script_pubkey)
         .into_iter()
         .map(|fee| {
-            direct_node_ladder_rung_tx(direct_node_tx, script_pubkey.clone(), parent_value - fee)
+            direct_node_ladder_rung_tx(
+                direct_node_tx,
+                script_pubkey.clone(),
+                parent_value.saturating_sub(fee),
+            )
         })
         .collect()
 }
@@ -194,6 +199,7 @@ mod tests {
     }
 
     /// A refund without an anchor: one output paying `value` to the receiver.
+    #[expect(clippy::decimal_bitwise_operands)]
     fn anchorless_refund(value: u64) -> Transaction {
         Transaction {
             version: Version::non_standard(3),

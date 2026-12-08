@@ -19,6 +19,7 @@ pub mod operations {
             Err(tokens_disabled())
         }
 
+        #[expect(clippy::unused_async)] // the same signature as with `tokens`
         pub(crate) async fn encode(
             _: &SparkAddress,
             _: &TokensPayment,
@@ -33,7 +34,14 @@ mod store;
 mod token_service;
 
 #[cfg(any(test, feature = "test-utils"))]
-#[allow(clippy::indexing_slicing)] // Test suites: a panic there is a failed assertion.
+// Test suites: a panic or overflow there is a failed assertion.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 pub mod tests;
 
 use std::collections::HashSet;
@@ -148,7 +156,8 @@ impl TokenOutputsPerStatus {
     }
 
     pub fn balance(&self) -> u128 {
-        self.available_balance() + self.reserved_for_swap_balance()
+        self.available_balance()
+            .saturating_add(self.reserved_for_swap_balance())
     }
 }
 
