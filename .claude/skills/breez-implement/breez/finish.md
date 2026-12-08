@@ -8,6 +8,7 @@ Run these steps in order when the final review is clean. `<base>` is
    - `cargo fmt --check -p <crate>`
    - `cargo clippy -p <crate> --all-targets -- -D warnings`
    - `cargo test -p <crate> -- --skip postgres --skip mysql`
+   Then run `cargo xtask check-rules --base <base>` once for the branch.
 2. Show the developer these results, the "Rulings I made" list,
    `git diff --stat <base>`, and the commit messages since `<base>`.
 3. Ask the developer to confirm two things. Nothing from the private operator
