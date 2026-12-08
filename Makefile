@@ -21,6 +21,17 @@ check: check-rules fmt-check clippy-check wasm-js-lint test flutter-check
 check-rules:
 	cargo xtask check-rules
 
+# Needs cargo-machete, cargo-deny, typos, lychee and Node: versions in the CI jobs.
+deps-check:
+	cargo metadata --locked --format-version 1 > /dev/null
+	cargo machete
+	cargo deny check sources
+
+docs-lint:
+	typos
+	npx --yes markdownlint-cli2@0.18.1
+	lychee --no-progress --root-dir "$(CURDIR)/docs/breez-sdk/src" 'docs/**/*.md' '*.md'
+
 clippy-fix: cargo-clippy-fix wasm-clippy-fix
 
 cargo-clippy-fix:
