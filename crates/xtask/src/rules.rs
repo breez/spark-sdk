@@ -226,13 +226,16 @@ fn storage_test_parity() -> Result<Vec<String>> {
 /// wrapper function.
 fn tests_not_run(suite: &str, harness: &str) -> Vec<String> {
     let test_fn = Regex::new(r"(?m)^pub async fn (test_\w+)").unwrap();
+    // A test's name in a string, such as the database a wrapper names after it, is not a call.
+    let strings_and_comments = Regex::new(r#""(?:[^"\\\n]|\\.)*"|//[^\n]*"#).unwrap();
+    let harness = strings_and_comments.replace_all(harness, "");
     test_fn
         .captures_iter(suite)
         .map(|c| c[1].to_string())
         .filter(|test| {
             let named = Regex::new(&format!(r"\b{test}\b")).unwrap();
             let defined = Regex::new(&format!(r"\bfn\s+{test}\b")).unwrap();
-            named.find_iter(harness).count() == defined.find_iter(harness).count()
+            named.find_iter(&harness).count() == defined.find_iter(&harness).count()
         })
         .collect()
 }
@@ -632,6 +635,13 @@ mod tests {
     fn a_wrapper_without_the_call_does_not_run_the_test() {
         let suite = "pub async fn test_a(s: &S) {}\n";
         let harness = "async fn test_a() {\n    let s = store();\n}\n";
+        assert_eq!(tests_not_run(suite, harness), vec!["test_a".to_string()]);
+    }
+
+    #[test]
+    fn a_test_named_only_in_a_string_or_comment_is_not_run() {
+        let suite = "pub async fn test_a(s: &S) {}\n";
+        let harness = "async fn test_a() {\n    let s = store(\"test_a\"); // test_a\n}\n";
         assert_eq!(tests_not_run(suite, harness), vec!["test_a".to_string()]);
     }
 
