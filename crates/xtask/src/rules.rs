@@ -84,7 +84,8 @@ const GUIDE: &str = "docs/breez-sdk/src/";
 const SNIPPET_GAPS: &[(&str, &[&str])] = &[
     // Fetch exposes no proxy control.
     ("config:config-proxy", &["Javascript"]),
-    // Server storage and server mode are not offered on mobile.
+    // Server storage is not offered on mobile, and React Native and Flutter build apps,
+    // not the services that server mode and a treasury run in. The guide says so.
     (
         "sdk_building:init-sdk-postgres",
         &["React Native", "Flutter"],
