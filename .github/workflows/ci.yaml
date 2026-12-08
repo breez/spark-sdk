@@ -87,8 +87,34 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Read when the job runs rather than from the event, so a re-run after
+      # editing the PR's title, body or labels sees the edit.
+      - name: Read the PR
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+
       - name: Check the rules in docs/dev
-        run: cargo xtask check-rules --base HEAD^1
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          args=(--base HEAD^1)
+          if [ "$IS_PR" = true ]; then
+            jq -r '.title + "\n\n" + (.body // "")' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr.txt"
+            args+=(--pr-text "$RUNNER_TEMP/pr.txt")
+            # The CLI sync workflow's own PR, and a labelled fix for the CLI matrix
+            # or Flutter jobs, are the changes allowed in the language CLIs.
+            if jq -e '(.head.ref == "claude/sync-cli" and .head.repo.full_name == .base.repo.full_name)
+                      or any(.labels[]; .name == "cli-langs")' "$RUNNER_TEMP/pr.json" > /dev/null; then
+              args+=(--allow-language-clis)
+            fi
+          else
+            # A push to main was checked as a PR already.
+            args+=(--allow-language-clis)
+          fi
+          cargo xtask check-rules "${args[@]}"
 
   ios-cocoapods-compile:
     name: iOS CocoaPods compile
