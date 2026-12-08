@@ -9510,11 +9510,14 @@ mod tests {
         assert_eq!(prepared.info.expected_received_amount, 10_000_000);
         assert_eq!(prepared.info.destination_asset, "USDC");
         assert_eq!(prepared.info.token_identifier, None);
-        assert!(
-            prepared.payment_request.starts_with("ethereum:")
-                && prepared.payment_request.contains("@56"),
-            "{}",
-            prepared.payment_request
+        // The deposit, in the payer's token's base units, on its contract and chain.
+        assert_eq!(
+            prepared.payment_request,
+            format!(
+                "ethereum:0x55d398326f99059fF775485246999027B3197955@56/transfer\
+                 ?address=0x00000000000000000000000000000000000000d0&uint256={}",
+                prepared.info.deposit_amount
+            )
         );
     }
 
