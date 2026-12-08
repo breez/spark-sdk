@@ -332,8 +332,13 @@ impl SparkAddress {
 
                 let payload_bytes = encode_spark_address_canonical(&proto_address);
                 let hrp = Self::network_to_hrp(self.network);
-                bech32::encode::<Bech32m>(hrp, &payload_bytes)
-                    .map_err(|e| AddressError::Bech32EncodeError(e.to_string()))
+                bech32::encode::<Bech32m>(hrp, &payload_bytes).map_err(|e| match e {
+                    // Only a long memo makes an invoice too long for bech32m.
+                    bech32::EncodeError::TooLong(_) => AddressError::Bech32EncodeError(
+                        "the invoice is too long, shorten its description".to_string(),
+                    ),
+                    e => AddressError::Bech32EncodeError(e.to_string()),
+                })
             }
             None => Err(AddressError::Other("No payment type".to_string())),
         }
@@ -730,6 +735,30 @@ mod tests {
             }
             _ => panic!("Expected UnknownHrp error"),
         }
+    }
+
+    #[async_test_all]
+    async fn test_invoice_with_a_too_long_memo_names_the_description() {
+        let signer = std::sync::Arc::new(create_test_signer());
+        let spark_signer = SparkSignerAdapter::new(signer.clone());
+        let public_key = spark_signer.get_identity_public_key().await.unwrap();
+        let invoice_fields = SparkInvoiceFields {
+            id: uuid::Uuid::now_v7(),
+            version: 1,
+            sender_public_key: None,
+            expiry_time: None,
+            payment_type: Some(SparkAddressPaymentType::SatsPayment(SatsPayment {
+                amount: Some(500),
+            })),
+            memo: Some("a".repeat(1000)),
+        };
+        let address = SparkAddress::new(public_key, Network::Testnet, Some(invoice_fields));
+
+        let error = address.to_invoice_string(&spark_signer).await.unwrap_err();
+        assert!(
+            error.to_string().contains("shorten its description"),
+            "{error}"
+        );
     }
 
     #[async_test_all]
