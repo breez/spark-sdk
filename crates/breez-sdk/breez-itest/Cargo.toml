@@ -7,10 +7,6 @@ version.workspace = true
 name = "breez_sdk_itest"
 path = "src/lib.rs"
 
-# `sspd` is imported under its library name, `sspd_lib`.
-[package.metadata.cargo-machete]
-ignored = ["sspd"]
-
 [features]
 # Compiles the Turnkey signer-backend test cases and harness. The cases need
 # TURNKEY_* credentials at runtime and fail without them; leave the feature off

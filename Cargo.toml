@@ -153,6 +153,10 @@ rust-version = "1.88"
 [workspace.metadata.cargo-machete]
 ignored = ["async-trait"]
 
+# sspd's library is named `sspd_lib`, the name the crates that use it import.
+[workspace.metadata.cargo-machete.renamed]
+sspd = "sspd_lib"
+
 [workspace.lints.clippy]
 suspicious = { level = "warn", priority = -1 }
 complexity = { level = "warn", priority = -1 }
