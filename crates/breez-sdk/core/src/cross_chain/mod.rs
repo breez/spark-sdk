@@ -1457,7 +1457,7 @@ mod tests {
             for amount in (0..3_000_000).step_by(997) {
                 let floor = convert_destination_amount_to_sats(amount, rate, 6).unwrap();
                 let sats = convert_destination_amount_to_sats_rounded_up(amount, rate, 6).unwrap();
-                assert!(sats <= floor + 1, "{amount} at {rate}");
+                assert!(sats <= floor.saturating_add(1), "{amount} at {rate}");
                 assert!(
                     convert_sats_to_destination_amount(sats, rate, 6).unwrap() >= amount,
                     "{amount} at {rate}"
