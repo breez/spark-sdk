@@ -315,21 +315,102 @@ jobs:
           images: ldk-server sspd
           build: 'true'
 
+  storage-changes:
+    name: Storage changes
+    runs-on: ubuntu-latest
+    outputs:
+      run-sql: ${{ steps.check.outputs.run-sql }}
+    steps:
+      # Depth 2 gives the first parent: the base branch for a PR's merge commit.
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      # The itest-sql label runs them on any pull request. It is read when the
+      # job runs, so a re-run after adding it sees it.
+      - name: Check what the pull request changes
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          run_sql=true
+          if [ "$IS_PR" = true ]; then
+            run_sql=false
+            if gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name' | grep -qx itest-sql; then
+              run_sql=true
+            elif git diff --name-only HEAD^1 HEAD | grep -qE \
+                '^(crates/spark-postgres/|crates/spark-mysql/|crates/spark/src/(tree|token|session_store)/|crates/spark-itest/src/backend\.rs$)'; then
+              run_sql=true
+            fi
+          fi
+          echo "run-sql=$run_sql" >> "$GITHUB_OUTPUT"
+
   itest:
     name: Integration test (${{ matrix.backend.name }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     needs: [state-snapshot, itest-images]
     if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
-    continue-on-error: ${{ matrix.backend.allow-failure }}
     strategy:
       fail-fast: false
       matrix:
         backend:
-          - { name: in-memory, target: itest,             allow-failure: false }
-          - { name: postgres,  target: spark-itest-pg,    allow-failure: true }
-          - { name: mysql,     target: spark-itest-mysql, allow-failure: true }
+          - { name: in-memory, target: itest }
         # On one runner the suites take over an hour. `cargo xtask itest --help`
         # says what each shard runs.
+        shard: [spark, exit1, exit2, breez1, breez2]
+    env:
+      FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
+      FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download the state snapshot
+        uses: actions/download-artifact@v4
+        with:
+          name: itest-state-snapshot
+          path: /tmp/itest-snapshot
+
+      - name: Decrypt the state snapshot
+        env:
+          SNAPSHOT_KEY: ${{ secrets.ITEST_SNAPSHOT_KEY }}
+        run: |
+          set -o pipefail
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SNAPSHOT_KEY \
+            -in /tmp/itest-snapshot/state-snapshot.tar.enc |
+            tar -C crates/spark-itest -xf -
+
+      - name: Load the itest images
+        uses: ./.github/actions/itest-images
+        with:
+          registry-token: ${{ secrets.ITEST_REGISTRY_TOKEN }}
+
+      - name: Run Tests
+        run: make ${{ matrix.backend.target }} SHARD=${{ matrix.shard }}
+
+  itest-sql:
+    name: Integration test (${{ matrix.backend.name }}, ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    needs: [state-snapshot, itest-images, storage-changes]
+    # The SQL backends replace only the wallet's stores, so a pull request runs
+    # them when it changes those (see storage-changes). Every push to main does.
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork)
+      && needs.storage-changes.outputs.run-sql == 'true'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - { name: postgres, target: spark-itest-pg }
+          - { name: mysql,    target: spark-itest-mysql }
         shard: [spark, exit1, exit2, breez1, breez2]
     env:
       FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
