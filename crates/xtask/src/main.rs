@@ -111,6 +111,11 @@ enum Commands {
         #[arg(long)]
         doc: bool,
 
+        /// Run the tests with cargo-nextest, which runs test binaries in
+        /// parallel rather than one after another
+        #[arg(long)]
+        nextest: bool,
+
         /// Extra args passed after `--` to cargo test
         #[arg(last = true)]
         rest: Vec<String>,
@@ -252,8 +257,9 @@ fn main() -> Result<()> {
             package,
             test,
             doc,
+            nextest,
             rest,
-        } => test_cmd(package, test, doc, rest),
+        } => test_cmd(package, test, doc, nextest, rest),
         Commands::WasmTest {
             package,
             browser,
@@ -411,6 +417,7 @@ fn test_cmd(
     package: Option<String>,
     test: Option<String>,
     doc: bool,
+    nextest: bool,
     rest: Vec<String>,
 ) -> Result<()> {
     // breez-itest runs a local cluster only under `local-itest`, which this
@@ -420,30 +427,32 @@ fn test_cmd(
         ensure_itest_state(&sh)?;
     }
 
-    let mut c = Command::new("cargo");
-    c.arg("test");
-    c.arg("--no-fail-fast");
+    let mut scope: Vec<String> = Vec::new();
     if package.is_none() {
-        c.arg("--workspace");
-        c.args(["--exclude", "spark-itest"]);
-        c.args(["--exclude", "breez-sdk-itest"]);
-        c.args(workspace_exclude_wasm());
+        scope.extend(
+            [
+                "--workspace",
+                "--exclude",
+                "spark-itest",
+                "--exclude",
+                "breez-sdk-itest",
+            ]
+            .map(String::from),
+        );
+        scope.extend(workspace_exclude_wasm());
     }
     if let Some(ref pkg) = package {
-        c.args(["-p", pkg]);
+        scope.extend(["-p".to_string(), pkg.clone()]);
     }
-    if doc {
-        c.arg("--doc");
-    }
-    if let Some(test) = test {
-        c.args(["--test", &test]);
-    }
-    if !rest.is_empty() {
-        c.arg("--").args(&rest);
-    }
-    let status = c.status().with_context(|| "failed to run cargo test")?;
-    if !status.success() {
-        bail!("tests failed");
+
+    if nextest && !doc {
+        nextest_run(&scope, test.as_deref(), &rest)?;
+        // nextest runs no doctests.
+        if package.is_none() && test.is_none() {
+            run_cargo_test(&scope, true, None, &[])?;
+        }
+    } else {
+        run_cargo_test(&scope, doc, test.as_deref(), &rest)?;
     }
 
     // Run spark crate tests again with arbitrary_precision enabled to exercise
@@ -465,6 +474,55 @@ fn test_cmd(
         }
     }
 
+    Ok(())
+}
+
+fn run_cargo_test(scope: &[String], doc: bool, test: Option<&str>, rest: &[String]) -> Result<()> {
+    let mut c = Command::new("cargo");
+    c.args(["test", "--no-fail-fast"]).args(scope);
+    if doc {
+        c.arg("--doc");
+    }
+    if let Some(test) = test {
+        c.args(["--test", test]);
+    }
+    if !rest.is_empty() {
+        c.arg("--").args(rest);
+    }
+    let status = c.status().with_context(|| "failed to run cargo test")?;
+    if !status.success() {
+        bail!("tests failed");
+    }
+    Ok(())
+}
+
+/// Runs the tests with cargo-nextest. `rest` takes the libtest arguments the
+/// make targets pass: `--test-threads=N` becomes nextest's own option, and the
+/// others are test name filters.
+fn nextest_run(scope: &[String], test: Option<&str>, rest: &[String]) -> Result<()> {
+    let mut c = Command::new("cargo");
+    c.args(["nextest", "run", "--no-fail-fast"]).args(scope);
+    if let Some(test) = test {
+        c.args(["--test", test]);
+    }
+    let mut filters = Vec::new();
+    for arg in rest {
+        match arg.strip_prefix("--test-threads=") {
+            Some(threads) => {
+                c.args(["--test-threads", threads]);
+            }
+            None => filters.push(arg),
+        }
+    }
+    if !filters.is_empty() {
+        c.arg("--").args(filters);
+    }
+    let status = c
+        .status()
+        .with_context(|| "failed to run cargo nextest; is cargo-nextest installed?")?;
+    if !status.success() {
+        bail!("tests failed");
+    }
     Ok(())
 }
 

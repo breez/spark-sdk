@@ -35,6 +35,7 @@ make build-wasm         # Build for WASM target
 
 ```bash
 make cargo-test         # Run Rust unit tests
+make cargo-test NEXTEST=1  # Same, test binaries in parallel through cargo-nextest, as CI runs them
 make wasm-test          # Run WASM tests (browser + Node.js)
 make itest              # Integration tests (requires Docker)
 make itest SHARD=exit1  # One of the parts CI runs on its own runner (cargo xtask itest --help)

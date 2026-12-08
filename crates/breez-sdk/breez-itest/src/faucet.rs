@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::collections::hash_map::DefaultHasher;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -7,23 +9,47 @@ use platform_utils::{
     ContentType, DefaultHttpClient, HttpClient, add_basic_auth_header, add_content_type_header,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
 use tracing::{debug, info, warn};
 
-/// Global semaphore to limit concurrent faucet requests.
-/// This enables test parallelization while preventing faucet rate limiting.
-/// The number of permits can be configured via FAUCET_CONCURRENCY env var (default: 2).
-static FAUCET_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| {
-    let concurrency = std::env::var("FAUCET_CONCURRENCY")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2);
-    info!(
-        "Initialized faucet semaphore with {} concurrent permits",
-        concurrency
-    );
-    Semaphore::new(concurrency)
-});
+/// A slot to make faucet requests in, held until dropped. The number of slots
+/// per faucet comes from the FAUCET_CONCURRENCY env var (default: 2). Each slot
+/// is a lock file, so the limit holds across test processes as well as within
+/// one: cargo-nextest runs every test in a process of its own.
+struct FaucetSlot {
+    _lock: File,
+}
+
+impl FaucetSlot {
+    async fn acquire(faucet_url: &str) -> Result<Self> {
+        let slots: usize = std::env::var("FAUCET_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2);
+        let mut hasher = DefaultHasher::new();
+        faucet_url.hash(&mut hasher);
+        let faucet = hasher.finish();
+        loop {
+            for slot in 0..slots.max(1) {
+                let path =
+                    std::env::temp_dir().join(format!("breez-itest-faucet-{faucet:x}-{slot}.lock"));
+                let file = OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&path)
+                    .with_context(|| format!("opening {}", path.display()))?;
+                match file.try_lock() {
+                    Ok(()) => return Ok(Self { _lock: file }),
+                    Err(TryLockError::WouldBlock) => {}
+                    Err(TryLockError::Error(e)) => {
+                        return Err(e).with_context(|| format!("locking {}", path.display()));
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
 
 /// Configuration for the regtest faucet
 #[derive(Debug, Clone)]
@@ -119,8 +145,8 @@ impl RegtestFaucet {
 
     /// Fund an address with the specified amount
     ///
-    /// This method acquires a permit from the global faucet semaphore before making
-    /// the request, ensuring controlled concurrency when tests run in parallel.
+    /// Waits for a free faucet slot first, so that tests running in parallel
+    /// stay under the faucet's rate limit.
     ///
     /// # Arguments
     /// * `address` - Bitcoin regtest address to fund
@@ -131,11 +157,7 @@ impl RegtestFaucet {
     pub async fn fund_address(&self, address: &str, amount_sats: u64) -> Result<String> {
         const MAX_RETRIES: u32 = 3;
 
-        // Acquire semaphore permit to limit concurrent faucet requests
-        let _permit = FAUCET_SEMAPHORE
-            .acquire()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to acquire faucet semaphore: {}", e))?;
+        let _slot = FaucetSlot::acquire(&self.config.url).await?;
 
         info!(
             "Requesting funds from faucet: {} sats to address {}",

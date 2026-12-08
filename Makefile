@@ -79,8 +79,16 @@ fmt-check:
 
 test: cargo-test wasm-test
 
-cargo-test:
-	cargo xtask test
+# NEXTEST=1 runs cargo-test and breez-itest with cargo-nextest, which runs the
+# test binaries in parallel rather than one after another, as CI does.
+CARGO_NEXTEST_VERSION := 0.9.152
+NEXTEST_ARG = $(if $(NEXTEST),--nextest)
+
+nextest-tool:
+	$(if $(NEXTEST),$(call cargo-tool,cargo-nextest,cargo nextest,$(CARGO_NEXTEST_VERSION)))
+
+cargo-test: nextest-tool
+	cargo xtask test $(NEXTEST_ARG)
 
 wasm-test: wasm-test-browser wasm-test-node wasm-test-mysql-timezone wasm-test-js-ssl-mode
 
@@ -194,8 +202,8 @@ flutter-itest:
 	SCENARIO_CLI="dart run $(CURDIR)/crates/breez-sdk/bindings/examples/cli/langs/flutter/bin/breez_cli.dart" \
 		cargo xtask test --package cli --test scenarios -- --test-threads=2
 
-breez-itest:
-	cargo xtask test --package breez-sdk-itest -- --test-threads=8
+breez-itest: nextest-tool
+	cargo xtask test $(NEXTEST_ARG) --package breez-sdk-itest -- --test-threads=8
 
 breez-itest-pg-tree-store:
 	USE_POSTGRES_TREE_STORE=true cargo xtask test --package breez-sdk-itest -- --test-threads=8

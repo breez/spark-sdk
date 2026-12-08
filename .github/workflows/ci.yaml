@@ -423,8 +423,14 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Prebuilt, at the version the Makefile pins, rather than compiled.
+      - name: Install cargo-nextest
+        run: |
+          version=$(sed -n 's/^CARGO_NEXTEST_VERSION := //p' Makefile)
+          curl -LsSf "https://get.nexte.st/$version/linux" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+
       - name: Run Tests
-        run: make cargo-test
+        run: make cargo-test NEXTEST=1
 
       - name: Check git status
         uses: ./.github/actions/check-git-status
@@ -435,7 +441,7 @@ jobs:
     env:
       FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
       FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
-      FAUCET_CONCURRENCY: "2"  # Max concurrent faucet requests (rate limiting)
+      FAUCET_CONCURRENCY: "2"  # Max concurrent faucet requests, across every test process
       RECOVERY_TEST_MNEMONIC: ${{ secrets.RECOVERY_TEST_MNEMONIC_V2 }}
       RECOVERY_TEST_EXPECTED_PAYMENTS: ${{ secrets.RECOVERY_TEST_EXPECTED_PAYMENTS_V2 }}
     steps:
@@ -450,8 +456,14 @@ jobs:
         id: lnurl-image
         uses: ./.github/actions/lnurl-image-cache
 
+      # Prebuilt, at the version the Makefile pins, rather than compiled.
+      - name: Install cargo-nextest
+        run: |
+          version=$(sed -n 's/^CARGO_NEXTEST_VERSION := //p' Makefile)
+          curl -LsSf "https://get.nexte.st/$version/linux" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+
       - name: Run Tests
-        run: make breez-itest
+        run: make breez-itest NEXTEST=1
 
       - name: Export lnurl server image for caching
         if: steps.lnurl-image.outputs.cache-hit != 'true'
