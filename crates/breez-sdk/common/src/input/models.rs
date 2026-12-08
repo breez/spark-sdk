@@ -182,7 +182,8 @@ pub enum CrossChainAmount {
     /// In the asset's base units, as EIP-681 gives it.
     BaseUnits { amount: u128 },
     /// A decimal number of the asset itself (USDC, SOL), as the URI writes it:
-    /// `"5.50"`. Solana Pay and Tron URIs give it.
+    /// `"5.50"`. Solana Pay and Tron URIs give it, as does an EVM URI's
+    /// `amount=`.
     Decimal { amount: String },
 }
 

@@ -1263,6 +1263,27 @@ mod tests {
     }
 
     #[test_all]
+    fn requested_evm_decimal_is_scaled_to_the_routes_decimals() {
+        // An EVM URI's `amount=`, on a 6-decimal route and an 18-decimal one, as
+        // BNB Chain's USDT has.
+        let details = crate::CrossChainAddressDetails {
+            contract_address: Some(BASE_USDC.to_lowercase()),
+            amount: Some(CrossChainAmount::Decimal {
+                amount: "5.50".to_string(),
+            }),
+            ..evm_address_details()
+        };
+        for (decimals, expected) in [(6, 5_500_000), (18, 5_500_000_000_000_000_000)] {
+            let route = token_route("base", Some("8453"), Some(BASE_USDC), decimals);
+            assert_eq!(
+                requested_amount(&route, &details),
+                Some(expected),
+                "{decimals}"
+            );
+        }
+    }
+
+    #[test_all]
     fn requested_amount_needs_the_routes_token() {
         let usdc = token_route("solana", None, Some(SOLANA_USDC), 6);
         // Another token, and a native SOL amount, which no route delivers.
