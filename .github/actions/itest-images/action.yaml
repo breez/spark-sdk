@@ -19,6 +19,10 @@ inputs:
     description: 'A token that can pull ghcr.io/breez/spark-operator, for the operator images'
     required: false
     default: ''
+  ldk-source-token:
+    description: 'A token with read access to breez/ldk-server and breez/rust-lightning, for the lightning node image'
+    required: false
+    default: ''
 runs:
   using: 'composite'
   steps:
@@ -87,6 +91,18 @@ runs:
         cargo xtask itest-images $images
         docker logout ghcr.io
 
+    - name: Build the lightning node image
+      if: inputs.build == 'true' && steps.tags.outputs.ldk_server != '' && steps.ldk-server.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        LDK_SOURCE_TOKEN: ${{ inputs.ldk-source-token }}
+      run: |
+        if [ -z "$LDK_SOURCE_TOKEN" ]; then
+          echo "::error::The ldk-source-token input is empty: this action needs it to build the lightning node image"
+          exit 1
+        fi
+        cargo xtask itest-images ldk-server
+
     # Builds only what the loads above left missing, and saves those for the jobs
     # this one hands the images to.
     - name: Build what the cache did not hold
@@ -102,6 +118,9 @@ runs:
           fi
         done < /tmp/itest-images/tags
 
+    # This action caches the image even though breez/ldk-server and
+    # breez/rust-lightning are private: of their code, the image contains only the
+    # compiled binaries, which need not stay private.
     - name: Cache the lightning node image
       if: inputs.build == 'true' && steps.tags.outputs.ldk_server != '' && steps.ldk-server.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4

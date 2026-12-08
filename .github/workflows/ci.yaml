@@ -265,6 +265,9 @@ jobs:
         with:
           images: ldk-server sspd
           build: 'true'
+          # ITEST_REGISTRY_TOKEN must also have the repo scope: git fetches
+          # breez/ldk-server and breez/rust-lightning with it.
+          ldk-source-token: ${{ secrets.ITEST_REGISTRY_TOKEN }}
 
   storage-changes:
     name: Storage changes

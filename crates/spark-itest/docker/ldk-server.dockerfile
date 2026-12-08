@@ -12,28 +12,33 @@
 ARG VERSION=88d40268025ca8fcb72ff118a8483e5958edcddc
 ARG REPOSITORY=https://github.com/breez/ldk-server.git
 
-FROM debian:bookworm-slim AS downloader
+FROM rust:1.85 AS builder
 
 ARG VERSION
 ARG REPOSITORY
 
-WORKDIR /source/
+WORKDIR /app
 
-RUN apt-get update -qq && \
-    apt-get install -qq -y --no-install-recommends \
-        ca-certificates \
-        git
-
-RUN git init && \
+# breez/ldk-server and breez/rust-lightning are private, so git and cargo fetch
+# them with the GitHub token in the ldk-source-token build secret. Cargo builds
+# offline in the next step, which has no secret, so no build script can read
+# the token.
+RUN --mount=type=secret,id=ldk-source-token \
+    if [ ! -s /run/secrets/ldk-source-token ]; then \
+        echo "The build secret ldk-source-token is missing or empty. It must contain a GitHub token with read access to breez/ldk-server and breez/rust-lightning." >&2; \
+        exit 1; \
+    fi && \
+    export CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+        GIT_CONFIG_VALUE_0="Authorization: basic $(printf 'x-access-token:%s' "$(cat /run/secrets/ldk-source-token)" | base64 -w0)" && \
+    git init && \
     git remote add origin "$REPOSITORY" && \
     git fetch --depth 1 origin "$VERSION" && \
-    git checkout FETCH_HEAD
+    git checkout FETCH_HEAD && \
+    cargo fetch --locked
 
-FROM rust:1.85 AS builder
-
-WORKDIR /app
-COPY --from=downloader /source/ .
-RUN cargo build --release --locked -p ldk-server -p ldk-server-cli
+RUN cargo build --release --locked --offline -p ldk-server -p ldk-server-cli
 
 FROM debian:bookworm-slim
 

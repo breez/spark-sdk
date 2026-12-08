@@ -1432,6 +1432,22 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("invalid dockerfile path"))?
             .to_string();
+        if image == "ldk-server" {
+            let (token, token_origin) = ldk_source_token(&sh)?;
+            cmd!(
+                sh,
+                "docker build --secret id=ldk-source-token,env=LDK_SOURCE_TOKEN -t {reference} -f {dockerfile} {context}"
+            )
+            .env("LDK_SOURCE_TOKEN", token)
+            .run()
+            .with_context(|| {
+                format!(
+                    "docker could not build the ldk-server image with {token_origin}, which \
+                     must have read access to breez/ldk-server and breez/rust-lightning"
+                )
+            })?;
+            continue;
+        }
         let built = cmd!(sh, "docker build -t {reference} -f {dockerfile} {context}").run();
         if matches!(image.as_str(), "spark-so" | "spark-migrations") {
             built.context(
@@ -1446,6 +1462,26 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
     }
 
     Ok(sh)
+}
+
+fn ldk_source_token(sh: &Shell) -> Result<(String, &'static str)> {
+    if let Some(token) = std::env::var("LDK_SOURCE_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty())
+    {
+        return Ok((token, "the token in LDK_SOURCE_TOKEN"));
+    }
+    let token = cmd!(sh, "gh auth token --hostname github.com")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .read()
+        .context(
+            "no GitHub token for the ldk-server image: LDK_SOURCE_TOKEN is unset, and \
+             `gh auth token` gave none for github.com. Set LDK_SOURCE_TOKEN to a token with \
+             read access to breez/ldk-server and breez/rust-lightning, or log in to gh with an \
+             account that has that access",
+        )?;
+    Ok((token, "the token of gh's github.com login"))
 }
 
 /// The tags `images` are built under, from the itest harness so that what is
