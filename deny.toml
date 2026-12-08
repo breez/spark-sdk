@@ -1,0 +1,11 @@
+# cargo-deny, run by CI as `cargo deny check sources`.
+
+# Dependencies come from crates.io, Breez's forks or Lightspark's repositories,
+# never from a personal fork.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[sources.allow-org]
+github = ["breez", "lightsparkdev"]
+
