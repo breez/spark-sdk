@@ -38,7 +38,9 @@ pub struct SparkWalletConfig {
 
 impl SparkWalletConfig {
     pub fn validate(&self) -> Result<(), SparkWalletError> {
-        if u64::from(self.split_secret_threshold) > self.operator_pool.get_all_operators().count() as u64 {
+        if u64::from(self.split_secret_threshold)
+            > self.operator_pool.get_all_operators().count() as u64
+        {
             return Err(SparkWalletError::ValidationError(
                 "split_secret_threshold must be less than or equal to the number of signing operators".to_string(),
             ));
@@ -53,6 +55,7 @@ impl SparkWalletConfig {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used)] // constant keys and URLs
     pub fn default_config(network: Network) -> Self {
         match network {
             Network::Mainnet => Self {
@@ -104,6 +107,7 @@ impl SparkWalletConfig {
         }
     }
 
+    #[expect(clippy::unwrap_used)] // constant keys and URLs
     pub fn default_operator_pool_config(_: Network) -> OperatorPoolConfig {
         let operators = vec![
             Self::create_operator_config(

@@ -1257,18 +1257,18 @@ fn walk_branch(
             }
             // The leaf itself was the confirmed one, so its refund is all that is
             // left, and that is read separately.
-            if index + 1 >= chain_nodes.len() {
+            if index.saturating_add(1) >= chain_nodes.len() {
                 return;
             }
-            index + 1
+            index.saturating_add(1)
         }
     };
 
     // Confirmed parent's node_tx txid; `None` at the root (spends the deposit).
-    let mut prev_confirmed_txid: Option<Txid> = match start {
-        0 => None,
-        i => Some(chain_nodes[i - 1].node_tx.compute_txid()),
-    };
+    let mut prev_confirmed_txid: Option<Txid> = start
+        .checked_sub(1)
+        .and_then(|i| chain_nodes.get(i))
+        .map(|node| node.node_tx.compute_txid());
     for node in &chain_nodes[start..] {
         let is_leaf = &node.id == leaf_id;
         let live_outpoint = match prev_confirmed_txid {
@@ -1428,11 +1428,11 @@ fn follow_refund(
     let Some(mut txo) = txos.iter().filter(|t| t.confirmed).max_by_key(|t| t.value) else {
         return RefundTrail::NotOnChain;
     };
-    let mut steps = 0;
+    let mut steps: usize = 0;
     loop {
         // Each step moves to another listed output, so more steps than outputs
         // means the listing contradicts itself.
-        steps += 1;
+        steps = steps.saturating_add(1);
         if steps > txos.len() {
             return RefundTrail::Unreadable;
         }
@@ -4907,10 +4907,7 @@ mod interpret_tests {
 
     /// Every lookup reading the tree still needs. The build asks for none: its
     /// funding was resolved before the plan was made.
-    fn next_chain_queries(
-        plan: &UnilateralExitPlan,
-        observed: &[Observation],
-    ) -> Vec<ChainQuery> {
+    fn next_chain_queries(plan: &UnilateralExitPlan, observed: &[Observation]) -> Vec<ChainQuery> {
         scan_of(plan, observed).pending
     }
 
@@ -5595,8 +5592,7 @@ mod interpret_tests {
         // Once a confirmed refund output is found, its spend is probed to tell an
         // adoptable refund from an already-swept one.
         let refund_txid = Txid::from_byte_array([5u8; 32]);
-        let queries =
-            next_chain_queries(&prepared, &[refund_scan(&leaf_id, refund_txid, 42_000)]);
+        let queries = next_chain_queries(&prepared, &[refund_scan(&leaf_id, refund_txid, 42_000)]);
         assert!(queries.contains(&ChainQuery::Outspend(OutPoint {
             txid: refund_txid,
             vout: 0,

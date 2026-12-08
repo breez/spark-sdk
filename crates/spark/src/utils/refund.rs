@@ -23,7 +23,7 @@ use crate::utils::transactions::{
 };
 use crate::{Network, bitcoin::sighash_from_tx, core::next_sequence, services::LeafKeyTweak};
 
-pub struct SignRefundsParams<'a> {
+pub(crate) struct SignRefundsParams<'a> {
     pub spark_signer: &'a Arc<dyn SparkSigner>,
     pub leaves: &'a [LeafKeyTweak],
     pub cpfp_signing_commitments: Vec<BTreeMap<Identifier, SigningCommitments>>,
@@ -36,14 +36,14 @@ pub struct SignRefundsParams<'a> {
     pub cpfp_adaptor: Option<FrostAdaptor>,
 }
 
-pub struct SignedRefundTransactions {
+pub(crate) struct SignedRefundTransactions {
     pub cpfp_signed_tx: Vec<SignedTx>,
     pub direct_signed_tx: Vec<SignedTx>,
     pub direct_from_cpfp_signed_tx: Vec<SignedTx>,
 }
 
 #[expect(clippy::too_many_lines)]
-pub async fn sign_refunds(
+pub(crate) async fn sign_refunds(
     params: SignRefundsParams<'_>,
 ) -> Result<SignedRefundTransactions, SignerError> {
     let SignRefundsParams {
@@ -85,8 +85,8 @@ pub async fn sign_refunds(
         } = if let Some(payment_hash) = payment_hash {
             let (cpfp_sequence, direct_sequence) = next_lightning_htlc_sequence(old_sequence)
                 .ok_or(SignerError::Generic(
-                "Failed to get next lightning HTLC sequences".to_string(),
-            ))?;
+                    "Failed to get next lightning HTLC sequences".to_string(),
+                ))?;
             create_lightning_htlc_refund_txs(CreateLightningHtlcRefundTxsParams {
                 node_tx,
                 direct_tx,

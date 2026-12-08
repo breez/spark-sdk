@@ -87,13 +87,13 @@ impl From<spark::operator::rpc::OperatorRpcError> for SparkWalletError {
 impl SparkWalletError {
     pub fn is_operator_unavailable(&self) -> bool {
         match self {
-            SparkWalletError::OperatorRpcError(error) |
-SparkWalletError::ServiceError(ServiceError::ServiceConnectionError(error)) |
-SparkWalletError::TreeServiceError(spark::tree::TreeServiceError::RpcError(error))
-|
-SparkWalletError::TokenOutputServiceError(TokenOutputServiceError::RpcError(error)
-|
-TokenOutputServiceError::ServiceError(ServiceError::ServiceConnectionError(error))) => error.is_unavailable(),
+            SparkWalletError::OperatorRpcError(error)
+            | SparkWalletError::ServiceError(ServiceError::ServiceConnectionError(error))
+            | SparkWalletError::TreeServiceError(spark::tree::TreeServiceError::RpcError(error))
+            | SparkWalletError::TokenOutputServiceError(
+                TokenOutputServiceError::RpcError(error)
+                | TokenOutputServiceError::ServiceError(ServiceError::ServiceConnectionError(error)),
+            ) => error.is_unavailable(),
             SparkWalletError::ServiceError(ServiceError::RequestError(status)) => {
                 is_temporary_code(status.code())
             }

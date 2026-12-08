@@ -15,6 +15,7 @@ use crate::services::models::{
 use crate::services::{TransferId, TransferObserver, TransferStatus};
 use crate::signer::EncryptedSecret;
 use crate::signer::{FrostAdaptor, LeafSigningKey};
+use crate::utils::backoff_delay_ms;
 use crate::utils::paging::{PagingFilter, PagingResult, pager};
 use crate::utils::refund::{SignRefundsParams, SignedRefundTransactions, sign_refunds};
 use crate::utils::tagged_hasher::TaggedHasher;
@@ -126,7 +127,7 @@ impl ClaimLocks {
                 lock: Arc::new(ClaimLock::new(None)),
                 holders: 0,
             });
-        entry.holders += 1;
+        entry.holders = entry.holders.saturating_add(1);
 
         ClaimLockGuard {
             claim_locks: self,
@@ -146,7 +147,7 @@ impl ClaimLocks {
         let Some(entry) = locks.get_mut(transfer_id) else {
             return;
         };
-        entry.holders -= 1;
+        entry.holders = entry.holders.saturating_sub(1);
         if entry.holders == 0 {
             locks.remove(transfer_id);
         }
@@ -233,7 +234,9 @@ impl TransferService {
         self.notify_before_send_transfer(transfer_id, receiver_id, leaves, spark_invoice.as_ref())
             .await?;
 
-        let prepared = if let Some(prepared) = prepared { prepared } else {
+        let prepared = if let Some(prepared) = prepared {
+            prepared
+        } else {
             let request = self.build_prepare_transfer_request(transfer_id, leaves, receiver_id);
             self.spark_signer.prepare_transfer(request).await?
         };
@@ -628,7 +631,9 @@ impl TransferService {
         transfer: &Transfer,
         config: Option<ClaimTransferConfig>,
     ) -> Result<Vec<TreeNode>, ServiceError> {
-        let (mut permit, waited) = if let Ok(permit) = claim_lock.lock.try_lock() { (permit, false) } else {
+        let (mut permit, waited) = if let Ok(permit) = claim_lock.lock.try_lock() {
+            (permit, false)
+        } else {
             debug!(
                 "Claim already in flight for transfer {}, waiting for it",
                 transfer.id
@@ -674,7 +679,7 @@ impl TransferService {
             // Introduce an exponential backoff delay before retrying.
             if retry_count > 0 {
                 let delay_ms =
-                    (config.base_delay_ms * 2u64.pow(retry_count - 1)).min(config.max_delay_ms);
+                    backoff_delay_ms(config.base_delay_ms, retry_count, config.max_delay_ms);
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
 
@@ -694,7 +699,7 @@ impl TransferService {
                     {
                         return Ok(leaves);
                     }
-                    retry_count += 1;
+                    retry_count = retry_count.saturating_add(1);
                 }
             }
         }
@@ -1129,7 +1134,7 @@ impl TransferService {
         let value = prevout.value.to_sat();
         let mut rungs: Vec<Transaction> = fees
             .iter()
-            .map(|fee| refund_rung_tx(refund_tx, value - fee))
+            .map(|fee| refund_rung_tx(refund_tx, value.saturating_sub(*fee)))
             .collect();
         if rungs.is_empty() {
             debug!("Leaf {leaf_id} is too small for a refund fee ladder");
@@ -1208,10 +1213,10 @@ impl TransferService {
             let message = bitcoin::secp256k1::Message::from_digest(digest.to_byte_array());
 
             let Some(signature) = transfer_leaf.signature else {
-                    return Err(ServiceError::Generic(
-                        "Transfer leaf signature is missing".to_string(),
-                    ));
-                };
+                return Err(ServiceError::Generic(
+                    "Transfer leaf signature is missing".to_string(),
+                ));
+            };
             // Verify the signature (signature is already a Signature type in TransferLeaf)
             secp.verify_ecdsa(&message, &signature, &transfer.sender_identity_public_key)
                 .map_err(|e| ServiceError::SignatureVerificationFailed(e.to_string()))?;
@@ -1242,7 +1247,10 @@ impl TransferService {
             .client
             .query_all_transfers(TransferFilter {
                 order: order.into(),
-                transfer_ids: transfer_ids.iter().map(std::string::ToString::to_string).collect(),
+                transfer_ids: transfer_ids
+                    .iter()
+                    .map(std::string::ToString::to_string)
+                    .collect(),
                 participant: Some(Participant::SenderOrReceiverIdentityPublicKey(
                     self.spark_signer
                         .get_identity_public_key()

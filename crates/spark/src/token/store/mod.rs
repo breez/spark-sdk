@@ -219,7 +219,7 @@ impl TokenOutputStore for InMemoryTokenOutputStore {
                                 outputs: HashMap::new(),
                             });
                         entry.outputs.insert(outpoint.clone(), stored.clone());
-                        preserved_count += 1;
+                        preserved_count = preserved_count.saturating_add(1);
                     }
                 }
             }
@@ -432,7 +432,7 @@ impl TokenOutputStore for InMemoryTokenOutputStore {
                     output: output.clone(),
                     added_at: now,
                 });
-                inserted += 1;
+                inserted = inserted.saturating_add(1);
             }
         }
 

@@ -531,7 +531,7 @@ impl DepositService {
         );
 
         // Account for witness data that will be added after signing
-        let signed_vsize = refund_tx.vsize() as u64 + SCHNORR_SIG_WITNESS_VBYTES;
+        let signed_vsize = (refund_tx.vsize() as u64).saturating_add(SCHNORR_SIG_WITNESS_VBYTES);
         let fee_sats = fee.to_sats(signed_vsize);
         let min_fee_sats = signed_vsize * MIN_RELAY_FEE_SAT_PER_VBYTE;
         if fee_sats < min_fee_sats {
@@ -890,7 +890,8 @@ impl DepositService {
                             ),
                             user_signature: direct_from_cpfp_refund_share
                                 .signature_share
-                                .serialize().clone(),
+                                .serialize()
+                                .clone(),
                             signing_commitments: Some(operator_rpc::spark::SigningCommitments {
                                 signing_commitments: direct_from_cpfp_refund_commitments
                                     .signing_nonce_commitments

@@ -84,7 +84,7 @@ fn prepare(
 }
 
 fn network_as_u32(network: Network) -> u32 {
-    u32::try_from(network.to_proto_network() as i32).expect("network proto value is non-negative")
+    u32::try_from(network.to_proto_network() as i32).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -114,9 +114,10 @@ mod tests {
         let since_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        UNIX_EPOCH + platform_utils::time::Duration::from_millis(
-            u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX),
-        )
+        UNIX_EPOCH
+            + platform_utils::time::Duration::from_millis(
+                u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX),
+            )
     }
 
     #[test_all]

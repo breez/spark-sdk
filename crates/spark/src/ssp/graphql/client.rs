@@ -76,7 +76,7 @@ where
 }
 
 /// GraphQL client for interacting with the Spark server
-pub struct GraphQLClient {
+pub(crate) struct GraphQLClient {
     client: Arc<dyn HttpClient>,
     base_url: String,
     schema_endpoint: String,
@@ -89,7 +89,7 @@ impl GraphQLClient {
     ///
     /// All SDK instances built with the same `client` share its underlying
     /// pooled `reqwest::Client` and its baked-in user-agent.
-    pub fn new_with_client(
+    pub(crate) fn new_with_client(
         config: GraphQLClientConfig,
         header_provider: Arc<dyn HeaderProvider>,
         client: Arc<dyn HttpClient>,
@@ -111,7 +111,7 @@ impl GraphQLClient {
         format!("{}/{}", self.base_url, self.schema_endpoint)
     }
 
-    pub async fn post_query_inner<Q: GraphQLQuery, T>(
+    pub(crate) async fn post_query_inner<Q: GraphQLQuery, T>(
         &self,
         url: &str,
         headers: &HashMap<String, String>,
@@ -128,7 +128,7 @@ impl GraphQLClient {
     /// Retries once on a 401 after force-refreshing auth headers (re-minting the
     /// session, bypassing any cached token), and up to `retry_config.max_retries`
     /// times on transient 5xx responses with exponential backoff and jitter.
-    pub async fn post_query<Q: GraphQLQuery, T>(
+    pub(crate) async fn post_query<Q: GraphQLQuery, T>(
         &self,
         variables: T,
     ) -> GraphQLResult<Q::ResponseData>
@@ -185,11 +185,11 @@ impl GraphQLClient {
                     "Received {} from SSP, retrying in {}ms (attempt {}/{})",
                     status_code,
                     delay_ms,
-                    server_attempt + 1,
+                    server_attempt.saturating_add(1),
                     self.retry_config.max_retries
                 );
                 sleep(Duration::from_millis(delay_ms)).await;
-                server_attempt += 1;
+                server_attempt = server_attempt.saturating_add(1);
                 continue;
             }
 
@@ -198,7 +198,10 @@ impl GraphQLClient {
     }
 
     /// Get a swap fee estimate
-    pub async fn get_swap_fee_estimate(&self, amount_sats: u64) -> GraphQLResult<CurrencyAmount> {
+    pub(crate) async fn get_swap_fee_estimate(
+        &self,
+        amount_sats: u64,
+    ) -> GraphQLResult<CurrencyAmount> {
         let vars = leaves_swap_fee_estimate::Variables {
             input: leaves_swap_fee_estimate::LeavesSwapFeeEstimateInput {
                 total_amount_sats: i64::try_from(amount_sats).unwrap_or(i64::MAX),
@@ -213,7 +216,7 @@ impl GraphQLClient {
     }
 
     /// Get a lightning send fee estimate
-    pub async fn get_lightning_send_fee_estimate(
+    pub(crate) async fn get_lightning_send_fee_estimate(
         &self,
         encoded_invoice: &str,
         amount_sats: Option<u64>,
@@ -233,7 +236,7 @@ impl GraphQLClient {
     }
 
     /// Get a coop exit fee quote
-    pub async fn get_coop_exit_fee_quote(
+    pub(crate) async fn get_coop_exit_fee_quote(
         &self,
         leaf_external_ids: Vec<String>,
         withdrawal_address: &str,
@@ -253,7 +256,7 @@ impl GraphQLClient {
     }
 
     /// Complete a cooperative exit
-    pub async fn complete_coop_exit(
+    pub(crate) async fn complete_coop_exit(
         &self,
         user_outbound_transfer_external_id: &str,
         coop_exit_request_id: &str,
@@ -273,7 +276,7 @@ impl GraphQLClient {
     }
 
     /// Request a cooperative exit
-    pub async fn request_coop_exit(
+    pub(crate) async fn request_coop_exit(
         &self,
         input: RequestCoopExitInput,
     ) -> GraphQLResult<CoopExitRequest> {
@@ -286,7 +289,7 @@ impl GraphQLClient {
 
     /// Request a cooperative exit to a silent payment address, with the proof
     /// that its transaction pays the address
-    pub async fn request_coop_exit_with_silent_payment_proof(
+    pub(crate) async fn request_coop_exit_with_silent_payment_proof(
         &self,
         input: RequestCoopExitInput,
     ) -> GraphQLResult<(CoopExitRequest, Option<SilentPaymentProof>)> {
@@ -315,7 +318,7 @@ impl GraphQLClient {
     }
 
     /// Request lightning receive
-    pub async fn request_lightning_receive(
+    pub(crate) async fn request_lightning_receive(
         &self,
         input: RequestLightningReceiveInput,
     ) -> GraphQLResult<LightningReceiveRequest> {
@@ -329,7 +332,7 @@ impl GraphQLClient {
     }
 
     /// Request lightning send
-    pub async fn request_lightning_send(
+    pub(crate) async fn request_lightning_send(
         &self,
         input: RequestLightningSendInput,
     ) -> GraphQLResult<LightningSendRequest> {
@@ -343,7 +346,10 @@ impl GraphQLClient {
     }
 
     /// Request a swap
-    pub async fn request_swap(&self, input: RequestSwapInput) -> GraphQLResult<LeavesSwapRequest> {
+    pub(crate) async fn request_swap(
+        &self,
+        input: RequestSwapInput,
+    ) -> GraphQLResult<LeavesSwapRequest> {
         let vars = request_swap::Variables { input };
 
         let response = self.post_query::<queries::RequestSwap, _>(vars).await?;
@@ -352,7 +358,7 @@ impl GraphQLClient {
     }
 
     /// Get a lightning receive request by ID
-    pub async fn get_lightning_receive_request(
+    pub(crate) async fn get_lightning_receive_request(
         &self,
         request_id: &str,
     ) -> GraphQLResult<Option<LightningReceiveRequest>> {
@@ -374,7 +380,7 @@ impl GraphQLClient {
     }
 
     /// Get a lightning send request by ID
-    pub async fn get_lightning_send_request(
+    pub(crate) async fn get_lightning_send_request(
         &self,
         request_id: &str,
     ) -> GraphQLResult<Option<LightningSendRequest>> {
@@ -396,7 +402,7 @@ impl GraphQLClient {
     }
 
     /// Get a leaves swap request by ID
-    pub async fn get_leaves_swap_request(
+    pub(crate) async fn get_leaves_swap_request(
         &self,
         request_id: &str,
     ) -> GraphQLResult<Option<LeavesSwapRequest>> {
@@ -417,7 +423,7 @@ impl GraphQLClient {
     }
 
     /// Get a cooperative exit request by ID
-    pub async fn get_coop_exit_request(
+    pub(crate) async fn get_coop_exit_request(
         &self,
         request_id: &str,
     ) -> GraphQLResult<Option<CoopExitRequest>> {
@@ -437,7 +443,7 @@ impl GraphQLClient {
     }
 
     /// Get claim deposit quote
-    pub async fn get_claim_deposit_quote(
+    pub(crate) async fn get_claim_deposit_quote(
         &self,
         transaction_id: String,
         output_index: u32,
@@ -459,7 +465,7 @@ impl GraphQLClient {
     }
 
     /// Claim static deposit
-    pub async fn claim_static_deposit(
+    pub(crate) async fn claim_static_deposit(
         &self,
         input: ClaimStaticDepositInput,
     ) -> GraphQLResult<ClaimStaticDeposit> {
@@ -473,7 +479,7 @@ impl GraphQLClient {
     }
 
     /// Get an instant static deposit quote and its fulfillment plans.
-    pub async fn get_instant_static_deposit_quote(
+    pub(crate) async fn get_instant_static_deposit_quote(
         &self,
         transaction_id: String,
         output_index: u32,
@@ -495,7 +501,7 @@ impl GraphQLClient {
     }
 
     /// Claim an instant static deposit for a chosen fulfillment plan.
-    pub async fn claim_instant_static_deposit(
+    pub(crate) async fn claim_instant_static_deposit(
         &self,
         input: CreateClaimInstantStaticDepositInput,
     ) -> GraphQLResult<InstantStaticDepositClaim> {
@@ -509,7 +515,7 @@ impl GraphQLClient {
     }
 
     /// Get transfers by IDs
-    pub async fn get_transfers(
+    pub(crate) async fn get_transfers(
         &self,
         transfer_spark_ids: Vec<String>,
     ) -> GraphQLResult<Vec<SspTransfer>> {
@@ -523,7 +529,7 @@ impl GraphQLClient {
     }
 
     /// Register a wallet webhook with the SSP
-    pub async fn register_wallet_webhook(
+    pub(crate) async fn register_wallet_webhook(
         &self,
         url: &str,
         secret: &str,
@@ -545,7 +551,7 @@ impl GraphQLClient {
     }
 
     /// Delete a wallet webhook from the SSP
-    pub async fn delete_wallet_webhook(&self, webhook_id: &str) -> GraphQLResult<bool> {
+    pub(crate) async fn delete_wallet_webhook(&self, webhook_id: &str) -> GraphQLResult<bool> {
         let vars = delete_wallet_webhook::Variables {
             input: delete_wallet_webhook::DeleteSparkWalletWebhookInput {
                 webhook_id: webhook_id.to_string(),
@@ -560,7 +566,7 @@ impl GraphQLClient {
     }
 
     /// List wallet webhooks from the SSP
-    pub async fn list_wallet_webhooks(&self) -> GraphQLResult<Vec<WebhookEntry>> {
+    pub(crate) async fn list_wallet_webhooks(&self) -> GraphQLResult<Vec<WebhookEntry>> {
         let vars = wallet_webhooks::Variables {};
 
         let response = self.post_query::<queries::WalletWebhooks, _>(vars).await?;

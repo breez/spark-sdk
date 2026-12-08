@@ -32,7 +32,8 @@ impl TokenService {
                 ServiceError::Generic("issuer_provided_timestamp is before UNIX_EPOCH".to_string())
             })?
             .as_millis();
-        let issuer_provided_timestamp = u64::try_from(issuer_provided_timestamp).unwrap_or(u64::MAX);
+        let issuer_provided_timestamp =
+            u64::try_from(issuer_provided_timestamp).unwrap_or(u64::MAX);
 
         let mut requests = Vec::new();
         for operator in self.operator_pool.get_all_operators() {
@@ -71,9 +72,7 @@ impl TokenService {
     }
 }
 
-fn hash_freeze_tokens_payload(
-    payload: &rpc::spark_token::FreezeTokensPayload,
-) -> Vec<u8> {
+fn hash_freeze_tokens_payload(payload: &rpc::spark_token::FreezeTokensPayload) -> Vec<u8> {
     let mut all_hashes = Vec::new();
     let empty_bytes = vec![];
 

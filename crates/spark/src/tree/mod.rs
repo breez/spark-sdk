@@ -7,7 +7,14 @@ mod service;
 mod store;
 
 #[cfg(any(test, feature = "test-utils"))]
-#[allow(clippy::indexing_slicing)] // Test suites: a panic there is a failed assertion.
+// Test suites: a panic or overflow there is a failed assertion.
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 pub mod tests;
 
 pub use chain::{assemble_exit_chains, chain_backs_exit, chain_reaches_root};
@@ -78,7 +85,9 @@ impl Leaves {
     /// Total balance including swap-reserved leaves but excluding
     /// payment-reserved leaves (since those are being spent).
     pub fn balance(&self) -> u64 {
-        self.available_balance() + self.missing_operators_balance() + self.swap_reserved_balance()
+        self.available_balance()
+            .saturating_add(self.missing_operators_balance())
+            .saturating_add(self.swap_reserved_balance())
     }
 
     /// Ids of every leaf in the set, across all buckets, deduplicated and
@@ -485,7 +494,11 @@ impl TreeNode {
         // Zero-timelock nodes must not have a direct refund tx (SO enforces this).
         // During renew_zero_timelock, the direct refund tx is intentionally omitted,
         // so we must also omit it during transfers to avoid server rejection.
-        if self.is_zero_timelock() { None } else { self.direct_tx.as_ref() }
+        if self.is_zero_timelock() {
+            None
+        } else {
+            self.direct_tx.as_ref()
+        }
     }
 }
 
@@ -676,7 +689,7 @@ impl TargetAmounts {
             Self::AmountAndFee {
                 amount_sats,
                 fee_sats,
-            } => amount_sats + fee_sats.unwrap_or(0),
+            } => amount_sats.saturating_add(fee_sats.unwrap_or(0)),
             Self::ExactDenominations { denominations } => denominations.iter().sum(),
         }
     }

@@ -8,17 +8,17 @@ pub(super) struct EventManager {
 }
 
 impl EventManager {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             channel: broadcast::channel(100).0,
         }
     }
 
-    pub fn listen(&self) -> broadcast::Receiver<WalletEvent> {
+    pub(crate) fn listen(&self) -> broadcast::Receiver<WalletEvent> {
         self.channel.subscribe()
     }
 
-    pub fn notify_listeners(&self, event: WalletEvent) {
+    pub(crate) fn notify_listeners(&self, event: WalletEvent) {
         trace!("notifying listeners of event: {:?}", event);
         if self.channel.send(event).is_err() {
             tracing::debug!("Failed to send wallet event, no listeners attached");

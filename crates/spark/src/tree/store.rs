@@ -394,10 +394,7 @@ impl InMemoryTreeStore {
         }
     }
 
-    fn process_add_leaves(
-        state: &mut LeavesState,
-        leaves: &[TreeNode],
-    ) {
+    fn process_add_leaves(state: &mut LeavesState, leaves: &[TreeNode]) {
         let now = SystemTime::now();
         for leaf in leaves {
             let mut updated_in_reservation: Option<LeavesReservationId> = None;
@@ -487,11 +484,7 @@ impl InMemoryTreeStore {
     /// means the chain is unknown and leaves any already-stored chain alone; a
     /// non-empty chain replaces the previous one wholesale, so a leaf reparented
     /// onto a new branch does not keep nodes it no longer descends from.
-    fn upsert_ancestors(
-        state: &mut LeavesState,
-        leaf_id: &TreeNodeId,
-        nodes: &[TreeNode],
-    ) {
+    fn upsert_ancestors(state: &mut LeavesState, leaf_id: &TreeNodeId, nodes: &[TreeNode]) {
         if nodes.is_empty() {
             return;
         }
@@ -536,10 +529,7 @@ impl InMemoryTreeStore {
             .collect()
     }
 
-    fn process_get_exit_chains(
-        state: &LeavesState,
-        leaf_ids: &[TreeNodeId],
-    ) -> Vec<LeafPedigree> {
+    fn process_get_exit_chains(state: &LeavesState, leaf_ids: &[TreeNodeId]) -> Vec<LeafPedigree> {
         // Each leaf's chain is assembled from only its own ancestor rows, so a
         // node id shared with another leaf's chain cannot cross-contaminate.
         let mut pedigrees = Vec::with_capacity(leaf_ids.len());
@@ -680,15 +670,11 @@ impl InMemoryTreeStore {
                 .count(),
             preserved_count
         );
-
     }
 
     /// Writes only the ancestor chain of each pedigree: unlike `process_add_leaves`,
     /// the leaf itself is never touched, so a spent leaf stays spent.
-    fn process_store_ancestors(
-        state: &mut LeavesState,
-        pedigrees: &[LeafPedigree],
-    ) {
+    fn process_store_ancestors(state: &mut LeavesState, pedigrees: &[LeafPedigree]) {
         for pedigree in pedigrees {
             // The leaf can be spent between its chain being resolved and this write,
             // and a chain is only ever removed with its leaf. Writing one for a leaf

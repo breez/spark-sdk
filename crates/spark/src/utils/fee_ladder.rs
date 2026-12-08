@@ -28,7 +28,6 @@ const MIN_STEP_DENOMINATOR: u64 = 100;
 /// step is 1.25x, raised when needed to reach the top within the rung limit.
 /// Empty when `value` cannot fund even the lowest fee.
 #[must_use]
-#[expect(clippy::cast_precision_loss)]
 pub fn ladder_fees(value: u64, vsize: u64, script_pubkey: &Script) -> Vec<u64> {
     let Some(floor) = FeeRate::BROADCAST_MIN.fee_vb(vsize).map(Amount::to_sat) else {
         return Vec::new();
@@ -170,7 +169,11 @@ pub fn direct_node_ladder_txs(
     ladder_fees(parent_value, signed_key_path_vsize(&probe), script_pubkey)
         .into_iter()
         .map(|fee| {
-            direct_node_ladder_rung_tx(direct_node_tx, script_pubkey.clone(), parent_value - fee)
+            direct_node_ladder_rung_tx(
+                direct_node_tx,
+                script_pubkey.clone(),
+                parent_value.saturating_sub(fee),
+            )
         })
         .collect()
 }

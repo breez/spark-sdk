@@ -31,6 +31,7 @@ use crate::{
         assemble_exit_chains, chain_reaches_root, select_helper,
     },
     utils::{
+        backoff_delay_ms,
         leaf_key_tweak::with_node_id_keys,
         paging::{PagingFilter, PagingResult, pager},
     },
@@ -668,7 +669,7 @@ impl SynchronousTreeService {
         available: u64,
         pending: u64,
     ) -> Result<(), TreeServiceError> {
-        *wait_count += 1;
+        *wait_count = wait_count.saturating_add(1);
         let elapsed = wait_start.elapsed();
 
         if elapsed > max_wait {
@@ -832,7 +833,6 @@ impl SynchronousTreeService {
             .collect();
         let coordinator_client = self.operator_pool.get_coordinator().client.clone();
 
-
         let mut last_err: Option<TreeServiceError> = None;
         for attempt in 1..=MAX_ATTEMPTS {
             let source = Source::NodeIds(TreeNodeIds {
@@ -881,7 +881,7 @@ impl SynchronousTreeService {
                     );
                     last_err = Some(e);
                     if attempt < MAX_ATTEMPTS {
-                        let delay_ms = (BASE_DELAY_MS * 2u64.pow(attempt - 1)).min(MAX_DELAY_MS);
+                        let delay_ms = backoff_delay_ms(BASE_DELAY_MS, attempt, MAX_DELAY_MS);
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     }
                 }
@@ -1318,10 +1318,14 @@ fn classify_cancelled_leaves(
             {
                 "keys_changed".to_string()
             }
-            Some(reported) => if let Some(defect) = reported.malformed_tx() { defect } else {
-                classified.changed.push(reported.clone());
-                continue;
-            },
+            Some(reported) => {
+                if let Some(defect) = reported.malformed_tx() {
+                    defect
+                } else {
+                    classified.changed.push(reported.clone());
+                    continue;
+                }
+            }
         };
         classified.dropped.push((stored.id.clone(), drop_reason));
     }

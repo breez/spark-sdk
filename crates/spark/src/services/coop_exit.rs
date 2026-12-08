@@ -68,11 +68,18 @@ pub struct CoopExitFeeQuote {
 impl CoopExitFeeQuote {
     pub fn fee_sats(&self, speed: &ExitSpeed) -> u64 {
         match speed {
-            ExitSpeed::Fast => self.speed_fast.l1_broadcast_fee_sat + self.speed_fast.user_fee_sat,
-            ExitSpeed::Medium => {
-                self.speed_medium.l1_broadcast_fee_sat + self.speed_medium.user_fee_sat
-            }
-            ExitSpeed::Slow => self.speed_slow.l1_broadcast_fee_sat + self.speed_slow.user_fee_sat,
+            ExitSpeed::Fast => self
+                .speed_fast
+                .l1_broadcast_fee_sat
+                .saturating_add(self.speed_fast.user_fee_sat),
+            ExitSpeed::Medium => self
+                .speed_medium
+                .l1_broadcast_fee_sat
+                .saturating_add(self.speed_medium.user_fee_sat),
+            ExitSpeed::Slow => self
+                .speed_slow
+                .l1_broadcast_fee_sat
+                .saturating_add(self.speed_slow.user_fee_sat),
         }
     }
 }
@@ -608,6 +615,7 @@ impl CoopExitService {
             hash_variant: operator_rpc::spark::HashVariant::V2.into(),
         };
 
+        #[allow(clippy::arithmetic_side_effects)] // now plus a constant expiry
         let expiry_time = SystemTime::now()
             + if self.network == Network::Mainnet {
                 COOP_EXIT_EXPIRY_DURATION_MAINNET
@@ -990,7 +998,11 @@ mod tests {
         let secp = Secp256k1::new();
         let verifying_public_key =
             PublicKey::from_secret_key(&secp, &SecretKey::from_slice(&[seed; 32]).unwrap());
-        let script_pubkey = if backed { ScriptBuf::new_p2tr(&secp, verifying_public_key.x_only_public_key().0, None) } else { ScriptBuf::from(vec![0x51]) };
+        let script_pubkey = if backed {
+            ScriptBuf::new_p2tr(&secp, verifying_public_key.x_only_public_key().0, None)
+        } else {
+            ScriptBuf::from(vec![0x51])
+        };
         let node = TreeNode {
             id: TreeNodeId::generate(),
             tree_id: "tree".to_string(),

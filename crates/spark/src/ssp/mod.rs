@@ -7,7 +7,7 @@ mod graphql;
 mod service_provider;
 
 mod ssp_authn {
-    #![allow(clippy::all)]
+    #![allow(clippy::all, clippy::pedantic, unreachable_pub)]
     tonic::include_proto!("ssp_authn");
 }
 

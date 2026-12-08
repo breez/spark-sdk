@@ -204,7 +204,10 @@ impl TryFrom<SparkInvoiceFields> for ProtoSparkInvoiceFields {
     fn try_from(val: SparkInvoiceFields) -> Result<Self, Self::Error> {
         let id = val.id.as_bytes().to_vec();
 
-        let payment_type = val.payment_type.map(std::convert::TryInto::try_into).transpose()?;
+        let payment_type = val
+            .payment_type
+            .map(std::convert::TryInto::try_into)
+            .transpose()?;
 
         Ok(ProtoSparkInvoiceFields {
             id,
@@ -213,8 +216,12 @@ impl TryFrom<SparkInvoiceFields> for ProtoSparkInvoiceFields {
             expiry_time: val.expiry_time.map(|t| ::prost_types::Timestamp {
                 seconds: i64::try_from(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
                     .unwrap_or(i64::MAX),
-                nanos: i32::try_from(t.duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos())
-                    .unwrap_or_default(),
+                nanos: i32::try_from(
+                    t.duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .subsec_nanos(),
+                )
+                .unwrap_or_default(),
             }),
             payment_type,
             memo: val.memo.clone(),
@@ -275,9 +282,8 @@ impl SparkAddress {
 
         let hrp = Self::network_to_hrp(self.network);
 
-        // This is safe to unwrap, because we are using a valid HRP and payload
-        let address = bech32::encode::<Bech32m>(hrp, &payload_bytes).unwrap();
-        Ok(address)
+        bech32::encode::<Bech32m>(hrp, &payload_bytes)
+            .map_err(|e| AddressError::Bech32EncodeError(e.to_string()))
     }
 
     pub async fn to_invoice_string(
@@ -326,7 +332,8 @@ impl SparkAddress {
 
                 let payload_bytes = encode_spark_address_canonical(&proto_address);
                 let hrp = Self::network_to_hrp(self.network);
-                Ok(bech32::encode::<Bech32m>(hrp, &payload_bytes).unwrap())
+                bech32::encode::<Bech32m>(hrp, &payload_bytes)
+                    .map_err(|e| AddressError::Bech32EncodeError(e.to_string()))
             }
             None => Err(AddressError::Other("No payment type".to_string())),
         }
@@ -388,9 +395,9 @@ impl SparkAddress {
             all_hashes.push(sha256::Hash::hash(&[0; 33]).to_byte_array().to_vec());
         }
 
-        let expiry = invoice_fields
-            .expiry_time
-            .map_or(0, |t| t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs());
+        let expiry = invoice_fields.expiry_time.map_or(0, |t| {
+            t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+        });
         all_hashes.push(
             sha256::Hash::hash(&expiry.to_be_bytes())
                 .to_byte_array()

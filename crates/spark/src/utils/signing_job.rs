@@ -39,12 +39,12 @@ pub(crate) struct SigningJob {
     pub verifying_public_key: PublicKey,
 }
 
-pub struct SignedJob {
+pub(crate) struct SignedJob {
     pub job_type: SigningJobType,
     pub signed_tx: SignedTx,
 }
 
-pub async fn sign_signing_jobs(
+pub(crate) async fn sign_signing_jobs(
     spark_signer: &Arc<dyn SparkSigner>,
     signing_key: &LeafSigningKey,
     signing_jobs: Vec<SigningJob>,

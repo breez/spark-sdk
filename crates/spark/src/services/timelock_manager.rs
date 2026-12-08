@@ -279,8 +279,12 @@ impl TimelockManager {
             .collect();
 
         let (renewed_leaf, split_node) = match RenewalArm::for_leaf(leaf) {
-            RenewalArm::DecrementRefund => Box::pin(self.decrement_refund(leaf, signing_key)).await?,
-            RenewalArm::ZeroTimelock => Box::pin(self.renew_zero_timelock(leaf, signing_key)).await?,
+            RenewalArm::DecrementRefund => {
+                Box::pin(self.decrement_refund(leaf, signing_key)).await?
+            }
+            RenewalArm::ZeroTimelock => {
+                Box::pin(self.renew_zero_timelock(leaf, signing_key)).await?
+            }
             RenewalArm::Node => {
                 let parent = Self::resolve_renewal_parent(leaf, &mut nodes, fetched)?;
                 Box::pin(self.renew_node(leaf, signing_key, &parent)).await?
@@ -468,11 +472,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = Box::pin(self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -519,8 +520,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            ))
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::RenewNodeTimelockResult(renew_result)) = response.renew_result else {
             return Err(ServiceError::Generic(
@@ -667,11 +669,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = Box::pin(self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -708,8 +707,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            ))
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::RenewRefundTimelockResult(renew_result)) = response.renew_result
         else {
@@ -759,11 +759,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = Box::pin(self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -788,8 +785,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            ))
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::DecrementRefundTimelockResult(renew_result)) = response.renew_result
         else {
@@ -893,11 +891,8 @@ impl TimelockManager {
             .as_ref()
             .map(|tx| tx.compute_txid().to_string());
 
-        let response = Box::pin(self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .renew_leaf(
+        let response = Box::pin(
+            self.operator_pool.get_coordinator().client.renew_leaf(
                 RenewLeafRequest {
                     delegation_path: None,
                     leaf_id: node.id.to_string(),
@@ -929,8 +924,9 @@ impl TimelockManager {
                     )),
                 },
                 idempotency_key,
-            ))
-            .await?;
+            ),
+        )
+        .await?;
 
         let Some(RenewResult::RenewNodeZeroTimelockResult(renew_result)) = response.renew_result
         else {

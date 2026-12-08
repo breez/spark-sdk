@@ -1660,7 +1660,10 @@ impl TryFrom<operator_rpc::spark::PreimageRequestWithTransfer> for PreimageReque
                     })
                 })?,
             expiry_time,
-            transfer: request.transfer.map(std::convert::TryInto::try_into).transpose()?,
+            transfer: request
+                .transfer
+                .map(std::convert::TryInto::try_into)
+                .transpose()?,
             preimage: request
                 .preimage
                 .map(TryInto::try_into)

@@ -56,9 +56,10 @@ fn reservation_targets(
 fn most_common_token(inputs: &[TokenOutputWithPrevOut]) -> Option<String> {
     let mut counts = BTreeMap::<&str, usize>::new();
     for input in inputs {
-        *counts
+        let count = counts
             .entry(input.output.token_identifier.as_str())
-            .or_default() += 1;
+            .or_default();
+        *count = count.saturating_add(1);
     }
     counts
         .into_iter()
@@ -103,11 +104,12 @@ fn build_consolidation_outputs(
         }];
     }
 
+    #[allow(clippy::arithmetic_side_effects)] // n > 1 here
     let per_output = amount / n;
     // Emit (n - 1) explicit outputs of `per_output`. The remainder
     // (amount - (n - 1) * per_output) becomes the change output added by the transfer builder,
     // also routed back to receiver_address, landing us at exactly `target_output_count` outputs.
-    (0..(target_output_count - 1))
+    (1..target_output_count)
         .map(|_| TransferTokenOutput {
             token_id: token_id.to_string(),
             amount: per_output,
@@ -400,13 +402,13 @@ impl TokenService {
                     if let Some(token_id) = &heaviest_token {
                         self.optimize_token_outputs(Some(token_id), 2, 1).await?;
                     }
-                    attempt += 1;
+                    attempt = attempt.saturating_add(1);
                 }
                 Err(ServiceError::ServiceConnectionError(ref e))
                     if is_transaction_preempted_error(e)
                         && preempted_attempt < MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS - 1 =>
                 {
-                    preempted_attempt += 1;
+                    preempted_attempt = preempted_attempt.saturating_add(1);
                     warn!(
                         "Token transfer preempted (attempt {preempted_attempt}/{}), refreshing token outputs and retrying",
                         MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS
@@ -450,13 +452,12 @@ impl TokenService {
         receiver_outputs: Vec<TransferTokenOutput>,
         execute_before_unix_micros: Option<i64>,
     ) -> Result<TokenTransaction, ServiceError> {
-        let prepared = self
-            .build_partial_token_transfer(
-                identity_public_key,
-                inputs,
-                receiver_outputs,
-                execute_before_unix_micros,
-            )?;
+        let prepared = self.build_partial_token_transfer(
+            identity_public_key,
+            inputs,
+            receiver_outputs,
+            execute_before_unix_micros,
+        )?;
         let signature = self
             .sign_token_digest(
                 TokenTransactionKind::Partial,
@@ -801,13 +802,12 @@ impl TokenService {
             return Ok(PreparedTokenPackage::Consolidation(prepared));
         }
 
-        let prepared = self
-            .build_partial_token_transfer(
-                identity_public_key,
-                inputs,
-                receiver_outputs,
-                execute_before_unix_micros,
-            )?;
+        let prepared = self.build_partial_token_transfer(
+            identity_public_key,
+            inputs,
+            receiver_outputs,
+            execute_before_unix_micros,
+        )?;
         Ok(PreparedTokenPackage::Ready(prepared))
     }
 

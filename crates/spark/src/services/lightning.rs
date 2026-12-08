@@ -600,6 +600,7 @@ impl LightningService {
         prepared: Option<PreparedTransfer>,
     ) -> Result<PayLightningResult, ServiceError> {
         let ssp_identity_public_key = self.ssp_client.identity_public_key();
+        #[allow(clippy::arithmetic_side_effects)] // now plus a constant expiry
         let expiry_time = SystemTime::now() + Duration::from_secs(DEFAULT_SEND_EXPIRY_SECS);
         let decoded_invoice = Bolt11Invoice::from_str(invoice)
             .map_err(|err| ServiceError::InvoiceDecodingError(err.to_string()))?;
@@ -855,7 +856,7 @@ impl LightningService {
             )));
         }
 
-        Ok((fee_sat + to_pay_sat, None))
+        Ok((fee_sat.saturating_add(to_pay_sat), None))
     }
 
     pub fn extract_spark_address_from_invoice(

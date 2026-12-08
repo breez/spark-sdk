@@ -6,7 +6,14 @@ use spark::{
     },
 };
 
-use crate::{TokenRecipient, wallet::{info, debug, error, SparkWallet, TokenTransaction, SparkWalletError, SparkAddress, FulfillSparkInvoiceResult, HashSet, BackgroundProcessor, Duration, watch, SystemTime, UNIX_EPOCH, SparkAddressPaymentType}};
+use crate::{
+    TokenRecipient,
+    wallet::{
+        BackgroundProcessor, Duration, FulfillSparkInvoiceResult, HashSet, SparkAddress,
+        SparkAddressPaymentType, SparkWallet, SparkWalletError, SystemTime, TokenTransaction,
+        UNIX_EPOCH, debug, error, info, watch,
+    },
+};
 
 impl SparkWallet {
     /// Transfers tokens to other Spark users.

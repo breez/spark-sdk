@@ -334,6 +334,7 @@ fn tagged_hash(tag: &str, parts: &[&[u8]]) -> [u8; 32] {
     sha256::Hash::from_engine(engine).to_byte_array()
 }
 
+#[expect(clippy::expect_used)]
 fn generator() -> PublicKey {
     let mut compressed = [0x02; 33];
     compressed[1..].copy_from_slice(&GENERATOR_X);

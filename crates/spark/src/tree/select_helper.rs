@@ -55,7 +55,7 @@ pub fn select_leaves_by_target_amounts<L: LeafLike>(
 
 /// Selects leaves from the tree that sum up to exactly the target amount.
 /// If such a combination of leaves does not exist, it returns `None`.
-pub fn select_leaves_by_exact_amount<L: LeafLike>(
+pub(super) fn select_leaves_by_exact_amount<L: LeafLike>(
     leaves: &[L],
     target_amount_sat: u64,
 ) -> Result<Option<Vec<L>>, TreeServiceError> {
@@ -80,7 +80,7 @@ pub fn select_leaves_by_exact_amount<L: LeafLike>(
     Ok(None)
 }
 
-pub fn select_leaves_by_exact_denominations<L: LeafLike>(
+pub(super) fn select_leaves_by_exact_denominations<L: LeafLike>(
     leaves: &[L],
     denominations: &[u64],
 ) -> Result<Vec<L>, TreeServiceError> {
@@ -113,7 +113,7 @@ pub fn select_leaves_by_minimum_amount<L: LeafLike>(
     let mut result = Vec::new();
     let mut sum = 0;
     for leaf in leaves {
-        sum += leaf.leaf_value();
+        sum = u64::saturating_add(sum, leaf.leaf_value());
         result.push(leaf.clone());
         if sum >= target_amount_sat {
             break;
@@ -153,10 +153,10 @@ fn greedy_exact_match<L: LeafLike>(leaves: &[L], target_amount_sat: u64) -> Opti
     let mut remaining = target_amount_sat;
 
     for leaf in &sorted_leaves {
-        if leaf.leaf_value() > remaining {
+        let Some(rest) = remaining.checked_sub(leaf.leaf_value()) else {
             continue;
-        }
-        remaining -= leaf.leaf_value();
+        };
+        remaining = rest;
         result.push(leaf.clone());
         if remaining == 0 {
             return Some(result);

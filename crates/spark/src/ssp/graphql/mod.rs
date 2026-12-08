@@ -5,4 +5,4 @@ pub(crate) mod queries;
 
 pub(crate) use client::GraphQLClient;
 pub(crate) use error::GraphQLError;
-pub use models::*;
+pub(super) use models::*;

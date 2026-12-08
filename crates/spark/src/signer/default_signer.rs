@@ -42,9 +42,7 @@ pub fn default_account_number(network: Network) -> u32 {
 /// Path of the identity / ECIES key under the account master: the `0'` child.
 /// The SDK-layer `BreezSigner` roots here and the Spark identity lives here too.
 fn identity_path() -> DerivationPath {
-    DerivationPath::from(vec![
-        ChildNumber::from_hardened_idx(0).expect("0 is a valid hardened index"),
-    ])
+    DerivationPath::from(vec![ChildNumber::Hardened { index: 0 }])
 }
 
 /// Derives the identity / ECIES public key (the `0'` child under the account
@@ -442,7 +440,7 @@ impl Signer for DefaultSigner {
         let mut child_keys = Vec::with_capacity(n);
         let mut sum_sk: Option<SecretKey> = None;
 
-        for _ in 0..n - 1 {
+        for _ in 1..n {
             let (sk, _) = self.secp.generate_keypair(&mut thread_rng());
             sum_sk = Some(match sum_sk {
                 Some(prev) => prev
@@ -455,13 +453,9 @@ impl Signer for DefaultSigner {
             child_keys.push((SecretSource::new_encrypted(ciphertext), pk));
         }
 
+        let sum_sk = sum_sk.ok_or_else(|| SignerError::Generic("no random keys".to_string()))?;
         let last_sk = parent_sk
-            .add_tweak(
-                &sum_sk
-                    .expect("n >= 2 guarantees at least one random key")
-                    .negate()
-                    .into(),
-            )
+            .add_tweak(&sum_sk.negate().into())
             .map_err(|e| SignerError::Generic(format!("failed to compute last child key: {e}")))?;
         let last_pk = last_sk.public_key(&self.secp);
         let last_ciphertext = self.encrypt_private_key_ecies(&last_sk, &encryption_pk)?;

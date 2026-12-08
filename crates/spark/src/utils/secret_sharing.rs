@@ -34,7 +34,8 @@ impl Polynomial {
     ///
     /// # Returns
     /// The value of the polynomial at point x
-    pub fn evaluate(&self, x: &Scalar) -> Scalar {
+    #[allow(clippy::arithmetic_side_effects)] // scalar field arithmetic is modular
+    pub(crate) fn evaluate(&self, x: &Scalar) -> Scalar {
         // Using Horner's method: a_n * x^n + ... + a_1 * x + a_0
         // = a_0 + x * (a_1 + x * (a_2 + ... + x * a_n))
         let mut result = Scalar::ZERO;
@@ -56,7 +57,7 @@ impl Polynomial {
 /// # Returns
 /// * `Ok(Scalar)` - The scalar value if conversion succeeds
 /// * `Err(SignerError)` - If input is not 32 bytes or conversion fails
-pub fn from_bytes_to_scalar(bytes: &[u8]) -> Result<Scalar, SignerError> {
+pub(crate) fn from_bytes_to_scalar(bytes: &[u8]) -> Result<Scalar, SignerError> {
     if bytes.len() != 32 {
         return Err(SignerError::SecretSharingError(format!(
             "Invalid byte length for scalar. Expected 32, got {}",
@@ -84,7 +85,7 @@ pub fn from_bytes_to_scalar(bytes: &[u8]) -> Result<Scalar, SignerError> {
 /// # Returns
 /// * `Ok(Vec<VerifiableSecretShare>)` - The generated verifiable shares
 /// * `Err(SignerError)` - If parameters are invalid or share generation fails
-pub fn split_secret_with_proofs(
+pub(crate) fn split_secret_with_proofs(
     secret_scalar: &Scalar,
     threshold: usize,
     number_of_shares: usize,
@@ -133,9 +134,6 @@ fn generate_polynomial_for_secret_sharing(
     let mut rng = rand::thread_rng();
     let mut coefficients = Vec::with_capacity(threshold);
     let mut proofs = Vec::with_capacity(threshold);
-    // The degree of the polynomial (t-1)
-    let degree = threshold - 1;
-
     // Set the constant term (secret)
     coefficients.push(*secret);
 
@@ -143,7 +141,7 @@ fn generate_polynomial_for_secret_sharing(
     proofs.push(scalar_to_pubkey(secret)?);
 
     // Generate random coefficients for higher terms
-    for _ in 1..=degree {
+    for _ in 1..threshold {
         let mut random_bytes = [0u8; 32];
         rng.fill_bytes(&mut random_bytes);
 
@@ -170,6 +168,7 @@ fn generate_polynomial_for_secret_sharing(
 /// # Returns
 /// * `Ok(PublicKey)` - The corresponding public key
 /// * `Err(SignerError)` - If conversion fails
+#[allow(clippy::arithmetic_side_effects)] // group arithmetic is modular
 fn scalar_to_pubkey(secret: &k256::Scalar) -> Result<PublicKey, SignerError> {
     let point = ProjectivePoint::GENERATOR * *secret;
     PublicKey::from_affine(AffinePoint::from(point)).map_err(|_| {

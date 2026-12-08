@@ -219,7 +219,7 @@ fn find_share(
     shares: &[VerifiableSecretShare],
     operator_id: usize,
 ) -> Option<&VerifiableSecretShare> {
-    let target = k256::Scalar::from((operator_id + 1) as u64);
+    let target = k256::Scalar::from((operator_id.saturating_add(1)) as u64);
     shares.iter().find(|s| s.secret_share.index == target)
 }
 

@@ -4,7 +4,7 @@ use spark::token::{
     operations::TokenAllowanceService,
 };
 
-use crate::wallet::{SparkWallet, Arc, SparkWalletError, PublicKey, TokenTransaction};
+use crate::wallet::{Arc, PublicKey, SparkWallet, SparkWalletError, TokenTransaction};
 
 impl SparkWallet {
     fn token_allowance_service(&self) -> TokenAllowanceService {

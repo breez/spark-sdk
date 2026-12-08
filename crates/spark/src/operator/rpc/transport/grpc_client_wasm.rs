@@ -36,7 +36,7 @@ impl Service<http::Request<tonic::body::BoxBody>> for Transport {
 }
 
 #[derive(Clone)]
-pub struct GrpcClient {
+pub(crate) struct GrpcClient {
     inner: Transport,
 }
 
@@ -45,7 +45,7 @@ impl GrpcClient {
     /// proxied channel cannot be built. Callers are expected to have rejected
     /// the config already; this is the backstop that keeps an unhonoured proxy
     /// from turning into silent direct traffic.
-    pub fn new(
+    pub(crate) fn new(
         url: String,
         _ca_cert: Option<Vec<u8>>,
         user_agent: Option<String>,
@@ -69,7 +69,7 @@ impl GrpcClient {
         })
     }
 
-    pub fn into_inner(self) -> Transport {
+    pub(crate) fn into_inner(self) -> Transport {
         self.inner
     }
 }

@@ -55,9 +55,9 @@ impl NonceStore {
             .iter()
             .position(|nonces| nonces.commitments() == commitments)
             .ok_or(SignerError::UnknownNonceCommitment)?;
-        Ok(pending
+        pending
             .remove(at)
-            .expect("position returned an in-range index"))
+            .ok_or(SignerError::UnknownNonceCommitment)
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, VecDeque<SigningNonces>>, SignerError> {

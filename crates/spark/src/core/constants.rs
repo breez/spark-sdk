@@ -63,7 +63,7 @@ pub fn enforce_timelock(sequence: Sequence) -> Sequence {
     let timelock = (sequence.to_consensus_u32() & TIMELOCK_MASK) as u16;
 
     // Round down to nearest TIME_LOCK_INTERVAL
-    let enforced_timelock = timelock - (timelock % TIME_LOCK_INTERVAL);
+    let enforced_timelock = timelock.saturating_sub(timelock % TIME_LOCK_INTERVAL);
 
     let spark_flag = spark_sequence_flag(sequence);
     to_sequence(enforced_timelock, spark_flag)
@@ -95,7 +95,10 @@ pub fn next_sequence(current_sequence: Sequence) -> Option<(Sequence, Sequence)>
     let spark_sequence_flag = spark_sequence_flag(current_sequence);
     Some((
         to_sequence(next_timelock, spark_sequence_flag),
-        to_sequence(next_timelock + DIRECT_TIME_LOCK_OFFSET, spark_sequence_flag),
+        to_sequence(
+            next_timelock.saturating_add(DIRECT_TIME_LOCK_OFFSET),
+            spark_sequence_flag,
+        ),
     ))
 }
 
@@ -126,9 +129,12 @@ pub fn next_lightning_htlc_sequence(current_sequence: Sequence) -> Option<(Seque
     let next_timelock = check_next_timelock(current_sequence)?;
     let spark_sequence_flag = spark_sequence_flag(current_sequence);
     Some((
-        to_sequence(next_timelock + HTLC_TIME_LOCK_OFFSET, spark_sequence_flag),
         to_sequence(
-            next_timelock + DIRECT_HTLC_TIME_LOCK_OFFSET,
+            next_timelock.saturating_add(HTLC_TIME_LOCK_OFFSET),
+            spark_sequence_flag,
+        ),
+        to_sequence(
+            next_timelock.saturating_add(DIRECT_HTLC_TIME_LOCK_OFFSET),
             spark_sequence_flag,
         ),
     ))
