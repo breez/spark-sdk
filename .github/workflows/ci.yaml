@@ -415,11 +415,6 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
-    # Most of the test time goes to the SQL store tests, which spend it waiting
-    # for a database container of their own, so the runner takes more of them
-    # at once than it has CPUs.
-    env:
-      NEXTEST_TEST_THREADS: "12"
     steps:
       - uses: actions/checkout@v4
 
@@ -428,14 +423,8 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # Prebuilt, at the version the Makefile pins, rather than compiled.
-      - name: Install cargo-nextest
-        run: |
-          version=$(sed -n 's/^CARGO_NEXTEST_VERSION := //p' Makefile)
-          curl -LsSf "https://get.nexte.st/$version/linux" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
-
       - name: Run Tests
-        run: make cargo-test NEXTEST=1
+        run: make cargo-test
 
       - name: Check git status
         uses: ./.github/actions/check-git-status
