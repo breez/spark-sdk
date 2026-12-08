@@ -7,6 +7,7 @@ This directory contains the integration tests for the Spark SDK. These tests run
 - **Docker**: Must be installed and running
 - **Internet connection**: Only needed for pulling Docker images during the first run
 - **The operator image**: the operator runs from `ghcr.io/breez/spark-operator`, which is private. Build it locally with `breez/publish-image.sh --local` from github.com/breez/spark-breez, at the commit `docker/spark-so-private.dockerfile` pins, or `docker login ghcr.io` to pull it
+- **The Lightning node's source**: docker builds the Lightning node image from `breez/ldk-server` and `breez/rust-lightning`, which are private. Set `LDK_SOURCE_TOKEN` to a GitHub token with read access to both, or log in to gh with an account that has that access
 
 ## Running the Tests
 
