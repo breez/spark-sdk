@@ -522,6 +522,9 @@ fn wasm_test_cmd(
             "WASM_BINDGEN_TEST_BROWSER".to_string(),
             format!("headless-{env_browser}"),
         ));
+        // The runner gives a whole browser run 20 seconds by default, which the store suites
+        // come close to on a slow runner.
+        envs.push(("WASM_BINDGEN_TEST_TIMEOUT".to_string(), "120".to_string()));
     }
 
     for pkg in packages {
