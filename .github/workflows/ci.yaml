@@ -37,43 +37,11 @@ jobs:
       - name: Run Clippy
         run: make cargo-clippy-check
 
-  fmt:
-    name: Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Run Format Check
-        run: make fmt-check
-
-  scripts-test:
-    name: Workflow scripts
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install PyYAML if the runner has none
-        run: python3 -c "import yaml" || (sudo apt-get update -q && sudo apt-get install -y -q python3-yaml)
-
-      - name: Run the script tests
-        run: python3 -m unittest discover -s .github/scripts/tests -v
-
-  passkey-core-sync:
-    name: Passkey core sync
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup build environment
-        uses: ./.github/actions/setup-build
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify CredentialManagerPrfCore copies are in sync
-        run: cargo xtask sync-passkey-core --check
-
-  check-rules:
-    name: Repository rules
+  # The checks that take under a minute each, in one job: as jobs of their own
+  # they held a runner each, from a pool every job of the run waits on. Each
+  # step runs even when one before it fails, so a run reports every failure.
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
     steps:
       # Depth 2 gives the first parent: the base branch for a PR's merge commit,
@@ -87,16 +55,32 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: make fmt-check
+
+      - name: Install PyYAML if the runner has none
+        run: python3 -c "import yaml" || (sudo apt-get update -q && sudo apt-get install -y -q python3-yaml)
+
+      - name: Workflow scripts
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s .github/scripts/tests -v
+
+      - name: Passkey core sync
+        if: ${{ !cancelled() }}
+        run: cargo xtask sync-passkey-core --check
+
       # Read when the job runs rather than from the event, so a re-run after
       # editing the PR's title, body or labels sees the edit.
       - name: Read the PR
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
 
-      - name: Check the rules in docs/dev
+      - name: Repository rules
+        if: ${{ !cancelled() }}
         env:
           IS_PR: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -116,33 +100,58 @@ jobs:
           fi
           cargo xtask check-rules "${args[@]}"
 
-  deps-check:
-    name: Dependencies
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup build environment
-        uses: ./.github/actions/setup-build
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Check the dependencies
+      - name: Dependencies
+        if: ${{ !cancelled() }}
         run: make deps-check
 
-  docs-lint:
-    name: Docs lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup build environment
-        uses: ./.github/actions/setup-build
+      # The RN package pins an older Node than the other checks here, so its
+      # steps come first and the second setup-node replaces it.
+      - name: Setup Node for React Native
+        uses: actions/setup-node@v4
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          node-version-file: packages/react-native/.nvmrc
 
-      - name: Check spelling, markdown and links
+      # Skips the postinstall hook, which downloads release artifacts keyed off
+      # a `checksums` field that only exists in the published package.json.
+      - name: RN Expo plugin
+        if: ${{ !cancelled() }}
+        working-directory: packages/react-native
+        run: |
+          yarn --mode=skip-build
+          yarn plugin:build
+
+      # A bare `@expo/config-plugins` require fails from Expo SDK 56 onward,
+      # where the package is nested under `expo/` instead of hoisted.
+      - name: Verify config-plugins is resolved through expo
+        if: ${{ !cancelled() }}
+        working-directory: packages/react-native
+        run: |
+          if grep -rnE "(require\(|from )['\"]@expo/config-plugins(/|['\"])" plugin/build; then
+            echo "::error::plugin/build must resolve config-plugins via 'expo/config-plugins'"
+            exit 1
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: RN post-ubrn sync
+        if: ${{ !cancelled() }}
+        working-directory: packages/react-native
+        run: node ./scripts/post-ubrn.js --check
+
+      - name: Docs lint
+        if: ${{ !cancelled() }}
         run: make docs-lint
+
+      - name: Wasm JS lint
+        if: ${{ !cancelled() }}
+        run: make wasm-js-lint
+
+      - name: Check git status
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/check-git-status
 
   ios-cocoapods-compile:
     name: iOS CocoaPods compile
@@ -162,52 +171,6 @@ jobs:
 
       - name: Typecheck Flutter & React Native iOS sources as CocoaPods builds them
         run: ./scripts/check-ios-cocoapods.sh
-
-  rn-post-ubrn-check:
-    name: RN post-ubrn sync
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Verify post-ubrn patches are in sync
-        working-directory: packages/react-native
-        run: node ./scripts/post-ubrn.js --check
-
-  rn-expo-plugin:
-    name: RN Expo plugin
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/react-native
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: packages/react-native/.nvmrc
-
-      # Skips the postinstall hook, which downloads release artifacts keyed off
-      # a `checksums` field that only exists in the published package.json.
-      - name: Install dependencies
-        run: yarn --mode=skip-build
-
-      - name: Build the Expo config plugin
-        run: yarn plugin:build
-
-      # A bare `@expo/config-plugins` require fails from Expo SDK 56 onward,
-      # where the package is nested under `expo/` instead of hoisted.
-      - name: Verify config-plugins is resolved through expo
-        run: |
-          if grep -rnE "(require\(|from )['\"]@expo/config-plugins(/|['\"])" plugin/build; then
-            echo "::error::plugin/build must resolve config-plugins via 'expo/config-plugins'"
-            exit 1
-          fi
 
   # The local cluster runs an operator whose code is not public, from a private
   # image a pull request from a fork has no token for. So the jobs that run it
@@ -240,8 +203,9 @@ jobs:
 
       # The operators' dumps hold the private operator's migrations, and a pull
       # request from a fork can restore this repository's caches and anyone can
-      # download its artifacts. So the snapshot is cached and handed on only
-      # encrypted, with a key forks get no copy of.
+      # download its artifacts. So the snapshot is cached only encrypted, with a
+      # key forks get no copy of. The itest jobs restore it from that cache, or
+      # build it themselves while it is not there yet.
       - name: Restore the snapshot
         id: cache
         uses: actions/cache/restore@v4
@@ -283,14 +247,6 @@ jobs:
         with:
           path: /tmp/itest-snapshot/state-snapshot.tar.enc
           key: ${{ steps.snapshot.outputs.key }}
-
-      - name: Hand the snapshot to the itest jobs
-        uses: actions/upload-artifact@v4
-        with:
-          name: itest-state-snapshot
-          path: /tmp/itest-snapshot/state-snapshot.tar.enc
-          overwrite: true
-          retention-days: 1
 
   itest-images:
     name: Itest images
@@ -351,7 +307,6 @@ jobs:
   itest:
     name: Integration test (${{ matrix.backend.name }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    needs: [state-snapshot, itest-images]
     if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
     strategy:
       fail-fast: false
@@ -372,20 +327,10 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download the state snapshot
-        uses: actions/download-artifact@v4
+      - name: Restore the state snapshot
+        uses: ./.github/actions/itest-state-snapshot
         with:
-          name: itest-state-snapshot
-          path: /tmp/itest-snapshot
-
-      - name: Decrypt the state snapshot
-        env:
-          SNAPSHOT_KEY: ${{ secrets.ITEST_SNAPSHOT_KEY }}
-        run: |
-          set -o pipefail
-          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SNAPSHOT_KEY \
-            -in /tmp/itest-snapshot/state-snapshot.tar.enc |
-            tar -C crates/spark-itest -xf -
+          snapshot-key: ${{ secrets.ITEST_SNAPSHOT_KEY }}
 
       - name: Load the itest images
         uses: ./.github/actions/itest-images
@@ -398,7 +343,7 @@ jobs:
   itest-sql:
     name: Integration test (${{ matrix.backend.name }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    needs: [state-snapshot, itest-images, storage-changes]
+    needs: storage-changes
     # The SQL backends replace only the wallet's stores, so a pull request runs
     # them when it changes those (see storage-changes). Every push to main does.
     if: >-
@@ -418,25 +363,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Builds what the in-memory itest jobs build, so it shares their cache.
       - name: Setup build environment
         uses: ./.github/actions/setup-build
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: itest
+          rust-cache-save: 'false'
 
-      - name: Download the state snapshot
-        uses: actions/download-artifact@v4
+      - name: Restore the state snapshot
+        uses: ./.github/actions/itest-state-snapshot
         with:
-          name: itest-state-snapshot
-          path: /tmp/itest-snapshot
-
-      - name: Decrypt the state snapshot
-        env:
-          SNAPSHOT_KEY: ${{ secrets.ITEST_SNAPSHOT_KEY }}
-        run: |
-          set -o pipefail
-          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SNAPSHOT_KEY \
-            -in /tmp/itest-snapshot/state-snapshot.tar.enc |
-            tar -C crates/spark-itest -xf -
+          snapshot-key: ${{ secrets.ITEST_SNAPSHOT_KEY }}
 
       - name: Load the itest images
         uses: ./.github/actions/itest-images
@@ -449,7 +387,6 @@ jobs:
   compat-itest:
     name: Signer compatibility tests
     runs-on: ubuntu-latest
-    needs: [state-snapshot, itest-images]
     if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
     steps:
       - uses: actions/checkout@v4
@@ -459,20 +396,10 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download the state snapshot
-        uses: actions/download-artifact@v4
+      - name: Restore the state snapshot
+        uses: ./.github/actions/itest-state-snapshot
         with:
-          name: itest-state-snapshot
-          path: /tmp/itest-snapshot
-
-      - name: Decrypt the state snapshot
-        env:
-          SNAPSHOT_KEY: ${{ secrets.ITEST_SNAPSHOT_KEY }}
-        run: |
-          set -o pipefail
-          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SNAPSHOT_KEY \
-            -in /tmp/itest-snapshot/state-snapshot.tar.enc |
-            tar -C crates/spark-itest -xf -
+          snapshot-key: ${{ secrets.ITEST_SNAPSHOT_KEY }}
 
       # `make compat-itest` builds the daemon's image when it is missing, for
       # rebuilding a stale snapshot, so it is loaded here rather than built.
@@ -609,23 +536,6 @@ jobs:
 
       - name: Run Clippy
         run: make wasm-clippy-check
-
-  wasm-js-lint:
-    name: Wasm JS lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Run ESLint
-        run: make wasm-js-lint
-
-      - name: Check git status
-        uses: ./.github/actions/check-git-status
 
   wasm-test:
     name: Wasm test
