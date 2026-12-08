@@ -12,7 +12,7 @@ Do not use em-dashes (`—`) or en-dashes (`–`) anywhere in the codebase: code
 - Parenthetical: parentheses. `A (which is the reason) ...`
 - Numeric range: "to". `3 to 5 lines`, not `3–5 lines`.
 
-This applies before every rule that follows.
+This applies before every rule that follows. `cargo xtask check-rules` fails on a dash in any line a change adds, and in CI also on one in the PR title or body. Commit messages are not checked.
 
 ## 1. Cut what the code already says
 

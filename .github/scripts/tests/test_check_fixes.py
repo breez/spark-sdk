@@ -36,3 +36,36 @@ class ProtectedFiles(unittest.TestCase):
             cf.main()
         self.assertEqual(json.loads(out.getvalue()), [".cargo/config.toml", "Makefile"])
         self.assertEqual(out.getvalue().count("\n"), 1)
+
+
+class Rules(unittest.TestCase):
+    RULES = "cargo xtask check-rules --base b"
+
+    def check(self, job, files, fails_at):
+        ran = []
+
+        def run(sha, c):
+            ran.append((sha, c))
+            return (sha, c) not in fails_at, "log"
+
+        diff = "".join(f + "\n" for f in files)
+        with mock.patch.object(cf, "git", side_effect=lambda *a: diff if "--name-only" in a else ""), \
+             mock.patch.object(cf, "run", side_effect=run):
+            return cf.check("b", "t", job), ran
+
+    def test_a_broken_rule_fails_a_docs_only_fix(self):
+        out, _ = self.check("lint", ["docs/breez-sdk/src/guide/a.md"], {("t", self.RULES)})
+        self.assertEqual((out["status"], out["check"]), ("failed", self.RULES))
+
+    def test_a_docs_only_fix_that_keeps_the_rules_is_unchecked(self):
+        out, ran = self.check("lint", ["docs/breez-sdk/src/guide/a.md"], set())
+        self.assertEqual(out["status"], "unchecked")
+        self.assertEqual(ran, [("t", self.RULES)])
+
+    def test_a_rule_broken_before_the_fixer_does_not_fail_it(self):
+        out, _ = self.check("lint", ["docs/a.md"], {("t", self.RULES), ("b", self.RULES)})
+        self.assertEqual(out["status"], "unchecked")
+
+    def test_the_test_job_runs_no_rules(self):
+        _, ran = self.check("test", ["docs/a.md"], set())
+        self.assertEqual(ran, [])

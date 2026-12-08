@@ -80,11 +80,24 @@ def run(sha, check):
     return p.returncode == 0, p.stdout
 
 
+def rules(base, tip):
+    """The repository rules on what the fixer added, as a failed outcome. None when they
+    hold, or when they fail at `base` too: the fixer did not break them."""
+    c = f"cargo xtask check-rules --base {base}"
+    ok, log = run(tip, c)
+    if ok or not run(base, c)[0]:
+        return None
+    return {"status": "failed", "check": c, "log": excerpt(log)}
+
+
 def check(base, tip, job):
     files = git("diff", "--name-only", "--no-renames", base, tip).split("\n")[:-1]
     bad = [f for f in files if PROTECTED.match(f)]
     if bad:
         return {"status": "protected", "files": bad}
+    # The rules cover docs and scripts too, so they run before the Rust-only early return.
+    if job == "lint" and (broken := rules(base, tip)):
+        return broken
     unchecked = [f for f in files if not RUST.search(f)]
     if len(unchecked) == len(files):
         return {"status": "unchecked", "files": unchecked}

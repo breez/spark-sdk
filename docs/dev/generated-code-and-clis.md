@@ -20,4 +20,6 @@ The committed tree always has every edit applied, so fresh clones build without 
 
 The **Sync CLI Languages** workflow (`sync-cli.yml`) automatically propagates Rust CLI changes to all language CLIs. Unnecessary modifications to language CLIs create PR noise.
 
+CI fails a PR that changes a language CLI unless it is the sync workflow's own PR or carries the `cli-langs` label, which is for the CI fixes above. Locally, `cargo xtask check-rules` fails on such a change unless you pass `--allow-language-clis`.
+
 The **Rust CLI** (`crates/breez-sdk/cli/`) can be modified freely as it is the source of truth that the sync workflow reads from.

@@ -1,10 +1,12 @@
 //! Rules from `docs/dev/` that a machine can check. Each failure says how to fix it.
 //!
 //! Line rules look only at lines added since the merge base with `--base`, so code
-//! written before a rule existed never fails it.
+//! written before a rule existed never fails it. The PR text rule runs only when CI
+//! passes the PR's title and body with `--pr-text`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -38,12 +40,38 @@ const SNIPPET_MAX_COLUMNS: usize = 100;
 /// A token this long is an invoice, address or LNURL literal, which must not be split.
 const UNBREAKABLE_TOKEN: usize = 60;
 
-pub fn check_rules_cmd(base: &str) -> Result<()> {
-    let added = added_lines(base)?;
+const DASHES: [char; 2] = ['\u{2014}', '\u{2013}'];
+/// Files a tool writes, whose text no author chose.
+const DASH_EXEMPT_SUFFIXES: &[&str] = &[".lock", "package-lock.json", ".svg"];
+
+const LANGUAGE_CLIS: &str = "crates/breez-sdk/bindings/examples/cli/langs/";
+
+/// How many line numbers or paths one failure lists before it summarizes the rest.
+const LISTED: usize = 10;
+
+pub fn check_rules_cmd(
+    base: &str,
+    pr_text: Option<&Path>,
+    allow_language_clis: bool,
+) -> Result<()> {
+    let merge_base = git(&["merge-base", base, "HEAD"])
+        .with_context(|| format!("no merge base with `{base}`: fetch it, or pass --base"))?;
+    let merge_base = merge_base.trim();
+    let added = added_lines(merge_base)?;
     let mut failures = Vec::new();
     failures.extend(storage_test_parity()?);
     failures.extend(shared_db_prefix(&added)?);
     failures.extend(snippet_line_length(&added)?);
+    failures.extend(no_dashes(&added));
+    if let Some(path) = pr_text {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("cannot read the PR text in {}", path.display()))?;
+        failures.extend(pr_text_dashes(&text));
+    }
+    if !allow_language_clis {
+        let changed = git(&["diff", "--name-only", "--no-renames", merge_base])?;
+        failures.extend(language_cli_changes(changed.lines()));
+    }
 
     if failures.is_empty() {
         println!("check-rules: all rules hold");
@@ -55,16 +83,14 @@ pub fn check_rules_cmd(base: &str) -> Result<()> {
     bail!("check-rules: {} rule violation(s)", failures.len())
 }
 
-/// Lines added in the working tree since the merge base with `base`, by file.
-fn added_lines(base: &str) -> Result<BTreeMap<String, BTreeSet<usize>>> {
-    let merge_base = git(&["merge-base", base, "HEAD"])
-        .with_context(|| format!("no merge base with `{base}`: fetch it, or pass --base"))?;
+/// Lines added in the working tree since `merge_base`, by file.
+fn added_lines(merge_base: &str) -> Result<BTreeMap<String, BTreeSet<usize>>> {
     let diff = git(&[
         "diff",
         "--unified=0",
         "--no-color",
         "--no-renames",
-        merge_base.trim(),
+        merge_base,
     ])?;
     Ok(parse_added_lines(&diff))
 }
@@ -213,6 +239,82 @@ fn snippet_line_length(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<Vec<
     Ok(failures)
 }
 
+fn no_dashes(added: &BTreeMap<String, BTreeSet<usize>>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (file, lines) in added {
+        if DASH_EXEMPT_SUFFIXES.iter().any(|s| file.ends_with(s)) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        failures.extend(dashes_in_file(file, &text, lines));
+    }
+    failures
+}
+
+fn dashes_in_file(file: &str, text: &str, added: &BTreeSet<usize>) -> Option<String> {
+    let lines: Vec<String> = text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| (i + 1, line))
+        .filter(|(n, line)| added.contains(n) && line.contains(DASHES))
+        .map(|(n, _)| n.to_string())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{file}: an em-dash or en-dash on {} {}.\n  \
+         Fix: use a colon, a period, a comma and a conjunction, parentheses, or \"to\" \
+         for a range. Where the character itself is the point, as in a test of text \
+         handling, write it as an escape such as \\u{{2014}} (docs/dev/comment-style.md).",
+        if lines.len() == 1 { "line" } else { "lines" },
+        listed(&lines)
+    ))
+}
+
+fn pr_text_dashes(text: &str) -> Option<String> {
+    text.contains(DASHES).then(|| {
+        "The PR title or body has an em-dash or en-dash.\n  \
+         Fix: edit the PR to use a colon, a period, a comma and a conjunction, \
+         parentheses, or \"to\" for a range, then re-run this job \
+         (docs/dev/comment-style.md)."
+            .to_string()
+    })
+}
+
+fn language_cli_changes<'a>(changed: impl Iterator<Item = &'a str>) -> Option<String> {
+    let touched: Vec<String> = changed
+        .filter(|f| f.starts_with(LANGUAGE_CLIS))
+        .map(str::to_string)
+        .collect();
+    if touched.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}: changes to the language CLIs.\n  \
+         Fix: undo them and change the Rust CLI in crates/breez-sdk/cli/ instead; the CLI \
+         sync workflow ports it to every language. A fix for the CLI matrix or Flutter CI \
+         jobs is the exception: add the `cli-langs` label to the PR and re-run this job, \
+         or pass --allow-language-clis locally (docs/dev/generated-code-and-clis.md).",
+        listed(&touched)
+    ))
+}
+
+fn listed(items: &[String]) -> String {
+    let shown = items
+        .iter()
+        .take(LISTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match items.len().checked_sub(LISTED) {
+        Some(rest) if rest > 0 => format!("{shown} and {rest} more"),
+        _ => shown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +331,50 @@ mod tests {
     fn deleted_hunks_add_no_lines() {
         let added = parse_added_lines("+++ b/a.rs\n@@ -4,2 +3,0 @@\n");
         assert!(added["a.rs"].is_empty());
+    }
+
+    #[test]
+    fn dashes_fail_only_on_added_lines() {
+        let text = "a\nb \u{2014} c\nd \u{2013} e\n";
+        let failure = dashes_in_file("a.md", text, &BTreeSet::from([2])).unwrap();
+        assert!(failure.starts_with("a.md: an em-dash or en-dash on line 2."));
+        assert_eq!(dashes_in_file("a.md", text, &BTreeSet::from([1])), None);
+    }
+
+    #[test]
+    fn en_dashes_fail_too() {
+        let failure = dashes_in_file("a.rs", "3 \u{2013} 5\n", &BTreeSet::from([1]));
+        assert!(failure.is_some());
+    }
+
+    #[test]
+    fn a_long_list_of_lines_is_summarized() {
+        let text = "\u{2014}\n".repeat(12);
+        let failure = dashes_in_file("a.md", &text, &(1..=12).collect()).unwrap();
+        assert!(failure.contains("lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more."));
+    }
+
+    #[test]
+    fn pr_text_with_a_dash_fails() {
+        assert!(pr_text_dashes("Fix sync \u{2014} again").is_some());
+        assert_eq!(pr_text_dashes("Fix sync: again"), None);
+    }
+
+    #[test]
+    fn language_cli_changes_fail() {
+        let changed = [
+            "crates/breez-sdk/cli/src/main.rs",
+            "crates/breez-sdk/bindings/examples/cli/langs/swift/main.swift",
+        ];
+        let failure = language_cli_changes(changed.into_iter()).unwrap();
+        assert!(failure.starts_with(
+            "crates/breez-sdk/bindings/examples/cli/langs/swift/main.swift: changes to the language CLIs."
+        ));
+    }
+
+    #[test]
+    fn rust_cli_changes_pass() {
+        let changed = ["crates/breez-sdk/cli/src/main.rs"];
+        assert_eq!(language_cli_changes(changed.into_iter()), None);
     }
 }

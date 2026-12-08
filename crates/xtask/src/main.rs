@@ -230,6 +230,13 @@ enum Commands {
     CheckRules {
         #[arg(long, default_value = "origin/main")]
         base: String,
+        /// A file holding the PR's title and body, checked for dashes.
+        #[arg(long)]
+        pr_text: Option<PathBuf>,
+        /// Let the change touch the language CLIs: the CLI sync workflow, or a
+        /// fix for the CLI matrix or Flutter CI jobs.
+        #[arg(long)]
+        allow_language_clis: bool,
     },
 }
 
@@ -268,7 +275,11 @@ fn main() -> Result<()> {
         Commands::CompatItest {} => compat_itest_cmd(),
         Commands::FlutterCheck {} => flutter_check_cmd(),
         Commands::SyncPasskeyCore { check } => sync_passkey_core_cmd(check),
-        Commands::CheckRules { base } => check_rules_cmd(&base),
+        Commands::CheckRules {
+            base,
+            pr_text,
+            allow_language_clis,
+        } => check_rules_cmd(&base, pr_text.as_deref(), allow_language_clis),
     }
 }
 
