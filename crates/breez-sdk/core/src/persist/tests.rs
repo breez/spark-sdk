@@ -2436,6 +2436,36 @@ pub async fn test_asset_filtering(storage: Box<dyn Storage>) {
         .await
         .unwrap();
     assert_eq!(token_no_match.len(), 0);
+
+    let spark = crate::StoragePaymentDetailsFilter::Spark {
+        htlc_status: None,
+        conversion_filter: None,
+    };
+    let lightning = crate::StoragePaymentDetailsFilter::Lightning {
+        htlc_status: None,
+        conversion_filter: None,
+    };
+    let token = crate::StoragePaymentDetailsFilter::Token {
+        tx_type: None,
+        tx_hash: None,
+        conversion_filter: None,
+    };
+    for (filters, expected) in [
+        (vec![spark.clone()], vec!["spark_1"]),
+        (vec![lightning.clone()], vec!["lightning_1"]),
+        (vec![token], vec!["token_1"]),
+        (vec![spark, lightning], vec!["lightning_1", "spark_1"]),
+    ] {
+        let listed = storage
+            .list_payments(StorageListPaymentsRequest {
+                payment_details_filter: Some(filters.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let ids: Vec<&str> = listed.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, expected, "{filters:?}");
+    }
 }
 
 #[allow(clippy::too_many_lines)]
