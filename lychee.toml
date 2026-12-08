@@ -1,0 +1,9 @@
+# Link check run by CI on the docs: links to files and anchors in the
+# repository, not external sites. CI passes --root-dir docs/breez-sdk/src as
+# an absolute path, for the guide's /guide/... links.
+offline = true
+include_fragments = "anchor-only"
+# mdbook template variables
+exclude = ['%7B%7B']
+# mdbook serves each page as .html
+remap = ['\.html(#.*)?$ .md$1']

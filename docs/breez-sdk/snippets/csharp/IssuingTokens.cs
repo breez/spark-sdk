@@ -77,17 +77,17 @@ namespace BreezSdkSnippets
             // ANCHOR: list-mint-burn-payments
             // Provide one or multiple of the following filters to 
             // the `paymentDetailsFilter` field when listing payments
-            var paymentDefailsTransferFilter = new PaymentDetailsFilter.Token(
+            var paymentDetailsTransferFilter = new PaymentDetailsFilter.Token(
                 txType: TokenTransactionType.Transfer,
                 txHash: null,
                 conversionRefundNeeded: null
             );
-            var paymentDefailsMintFilter = new PaymentDetailsFilter.Token(
+            var paymentDetailsMintFilter = new PaymentDetailsFilter.Token(
                 txType: TokenTransactionType.Mint,
                 txHash: null,
                 conversionRefundNeeded: null
             );
-            var paymentDefailsBurnFilter = new PaymentDetailsFilter.Token(
+            var paymentDetailsBurnFilter = new PaymentDetailsFilter.Token(
                 txType: TokenTransactionType.Burn,
                 txHash: null,
                 conversionRefundNeeded: null
@@ -113,7 +113,7 @@ namespace BreezSdkSnippets
             var freezeRequest = new FreezeIssuerTokenRequest(
                 address: sparkAddress
             );
-            var freezeReponse = await tokenIssuer.FreezeIssuerToken(freezeRequest);
+            var freezeResponse = await tokenIssuer.FreezeIssuerToken(freezeRequest);
 
             var unfreezeRequest = new UnfreezeIssuerTokenRequest(
                 address: sparkAddress

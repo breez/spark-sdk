@@ -1,0 +1,41 @@
+# Spell check run by CI (`typos`). Words listed here are correct in context.
+
+[files]
+extend-exclude = [
+    # Copied from upstream
+    "crates/spark/protos/",
+    "docs/breez-sdk/theme/",
+    "crates/breez-sdk/common/assets/json/currencies.json",
+    # Generated
+    "packages/react-native/src/index.tsx",
+    "packages/flutter/android/build.gradle",
+]
+
+[default]
+extend-ignore-re = [
+    # Addresses, invoices, keys and tokens
+    "\\b[0-9A-Za-z]{25,}\\b",
+    # SQL table alias
+    "\\bot\\.\\w+",
+    "JOIN \\w+ ot\\b",
+    # Plurals of upper-case words: INSERTs, COLUMNs
+    "\\b[A-Z]{3,}s\\b",
+]
+
+[default.extend-words]
+# Spark's TreeNodeStatus::Splitted
+splitted = "splitted"
+leafs = "leafs"
+unparseable = "unparseable"
+alikes = "alikes"
+mis = "mis"
+datas = "datas"
+# Test names and inputs
+anc = "anc"
+testca = "testca"
+fo = "fo"
+caf = "caf"
+thr = "thr"
+nd = "nd"
+pilar = "pilar"
+alph = "alph"

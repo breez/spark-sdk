@@ -22,7 +22,7 @@ Example:
 Call {{#name get_info}} after each {{#enum SdkEvent::Synced}} event.
 ```
 
-See [snippets-processor/src/main.rs](docs/breez-sdk/snippets-processor/src/main.rs) for transformation rules.
+See [snippets-processor/src/main.rs](../breez-sdk/snippets-processor/src/main.rs) for transformation rules.
 
 ## Snippet Line Length
 

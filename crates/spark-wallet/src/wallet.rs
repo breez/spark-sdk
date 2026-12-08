@@ -2819,8 +2819,8 @@ async fn create_transfers(
         transfer_ids.push(transfer_id);
     }
 
-    let ssp_tranfers = ssp_client.get_transfers(transfer_ids.clone()).await?;
-    let ssp_transfers_map: HashMap<String, SspTransfer> = ssp_tranfers
+    let ssp_transfers = ssp_client.get_transfers(transfer_ids.clone()).await?;
+    let ssp_transfers_map: HashMap<String, SspTransfer> = ssp_transfers
         .into_iter()
         .filter_map(|t| t.spark_id.clone().map(|spark_id| (spark_id, t.clone())))
         .collect();

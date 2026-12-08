@@ -18,7 +18,6 @@
 - `BitcoinChainService` trait - Blockchain provider interface
 - `EventEmitter` - Broadcasts `SdkEvent` (Synced, PaymentSucceeded, PaymentFailed, etc.)
 
-
 ## Data Flow
 
 ```
@@ -26,7 +25,6 @@ BreezSdk (API) → SparkWallet (wallet ops) → Spark (protocol) → Operators (
      ↓
 Storage → SyncedStorage → Breez Sync Service (multi-device)
 ```
-
 
 ## Workspace Configuration
 

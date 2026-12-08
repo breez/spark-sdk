@@ -148,6 +148,11 @@ exclude = ["crates/spark-compat-itest"]
 version = "0.1.0"
 rust-version = "1.88"
 
+# `macros::async_trait` expands to `async_trait::async_trait`, so the crates
+# that use it need async-trait although they never name it.
+[workspace.metadata.cargo-machete]
+ignored = ["async-trait"]
+
 [workspace.lints.clippy]
 suspicious = { level = "warn", priority = -1 }
 complexity = { level = "warn", priority = -1 }

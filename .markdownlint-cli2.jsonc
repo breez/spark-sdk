@@ -1,0 +1,20 @@
+// markdownlint, run by CI on docs/. Only the rules review comments asked for:
+// heading levels, list indentation, stray whitespace and broken anchors.
+{
+  "config": {
+    "default": false,
+    "heading-increment": true,
+    "heading-style": { "style": "atx" },
+    "list-indent": true,
+    "ul-indent": true,
+    "no-trailing-spaces": true,
+    "no-multiple-blanks": true,
+    "no-missing-space-atx": true,
+    "no-multiple-space-atx": true,
+    "heading-start-left": true,
+    "single-trailing-newline": true,
+    "link-fragments": true
+  },
+  "globs": ["docs/**/*.md"],
+  "ignores": ["**/node_modules/**", "**/target/**"]
+}

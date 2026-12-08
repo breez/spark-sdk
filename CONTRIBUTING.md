@@ -28,10 +28,10 @@ If there are any changes to the SDK's interface, they also need to be updated in
 Please update the following crates when you change an SDK interface:
 
 __*[breez-sdk/core](crates/breez-sdk/core)*__
-* [models.rs](crates/breez-sdk/core/models.rs) - Add UniFFI procedural macros to any interface types.
+* [models.rs](crates/breez-sdk/core/src/models/mod.rs) - Add UniFFI procedural macros to any interface types.
 
 __*[breez-sdk/wasm](crates/breez-sdk/wasm)*__
-* [models.rs](crates/breez-sdk/wasm/src/models.rs) - Update the structs/enums exported.
+* [models.rs](crates/breez-sdk/wasm/src/models/mod.rs) - Update the structs/enums exported.
 * [sdk.rs](crates/breez-sdk/wasm/src/sdk.rs) - Update the Rust interface for the Wasm bindings.
 
 #### Testing

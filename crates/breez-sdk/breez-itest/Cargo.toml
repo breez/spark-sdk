@@ -25,9 +25,6 @@ breez-sdk-spark = { workspace = true, features = ["test-utils", "sqlite", "postg
 breez-sdk-common = { workspace = true }
 spark-itest.workspace = true
 spark-wallet.workspace = true
-# The local target reads the SSP's fee arithmetic (base rate, claim fee) so a
-# test asserts against what the daemon charges rather than a copy of it.
-sspd.workspace = true
 testcontainers-modules = { workspace = true, features = ["postgres", "mysql"] }
 
 # PostgreSQL for database creation utilities
@@ -41,7 +38,6 @@ async-trait.workspace = true
 rstest.workspace = true
 rstest_reuse.workspace = true
 platform-utils.workspace = true
-base64.workspace = true
 test-log = { workspace = true, features = ["trace"] }
 anyhow.workspace = true
 
@@ -57,8 +53,6 @@ macros.workspace = true
 tempfile.workspace = true
 testcontainers.workspace = true
 tracing.workspace = true
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
-dotenvy = "0.15.7"
 rand.workspace = true
 uuid.workspace = true
 futures.workspace = true
@@ -78,5 +72,4 @@ alloy-signer = "1.6.3"
 alloy-consensus = "1.6.3"
 alloy-eips = "1.6.3"
 alloy-primitives = "1.6.0"
-alloy-rlp = "0.3.15"
 reqwest.workspace = true

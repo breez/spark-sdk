@@ -16,10 +16,42 @@ build-target-%: install-target-%
 build-release:
 	cargo xtask build --release
 
-check: check-rules fmt-check clippy-check wasm-js-lint test flutter-check
+check: check-rules deps-check docs-lint fmt-check clippy-check wasm-js-lint test flutter-check
 
 check-rules:
 	cargo xtask check-rules
+
+# The tools deps-check and docs-lint run, at the versions CI runs. A missing or
+# different version is installed with cargo on first use.
+CARGO_MACHETE_VERSION := 0.9.1
+CARGO_DENY_VERSION := 0.22.3
+TYPOS_VERSION := 1.53.0
+LYCHEE_VERSION := 0.24.2
+MARKDOWNLINT_VERSION := 0.18.1
+
+# $(1) crate, $(2) binary, $(3) version
+define cargo-tool
+	@$(2) --version 2>/dev/null | grep -qw '$(3)' || cargo install $(1) --version $(3) --locked
+endef
+
+deps-tools:
+	$(call cargo-tool,cargo-machete,cargo-machete,$(CARGO_MACHETE_VERSION))
+	$(call cargo-tool,cargo-deny,cargo-deny,$(CARGO_DENY_VERSION))
+
+docs-tools:
+	$(call cargo-tool,typos-cli,typos,$(TYPOS_VERSION))
+	$(call cargo-tool,lychee,lychee,$(LYCHEE_VERSION))
+
+deps-check: deps-tools
+	cargo metadata --locked --format-version 1 > /dev/null
+	cargo machete
+	cargo deny check sources
+
+# markdownlint runs through npx, so it needs Node.
+docs-lint: docs-tools
+	typos
+	npx --yes markdownlint-cli2@$(MARKDOWNLINT_VERSION)
+	lychee --no-progress --root-dir "$(CURDIR)/docs/breez-sdk/src" 'docs/**/*.md' '*.md'
 
 clippy-fix: cargo-clippy-fix wasm-clippy-fix
 

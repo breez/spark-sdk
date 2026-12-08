@@ -1,6 +1,6 @@
 # End-User Fees
 
-**The Breez SDK is free for developers.** 
+**The Breez SDK is free for developers.**
 
 There are small fees for end-users to send and receive payments.
 

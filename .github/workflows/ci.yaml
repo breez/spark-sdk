@@ -116,6 +116,34 @@ jobs:
           fi
           cargo xtask check-rules "${args[@]}"
 
+  deps-check:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check the dependencies
+        run: make deps-check
+
+  docs-lint:
+    name: Docs lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check spelling, markdown and links
+        run: make docs-lint
+
   ios-cocoapods-compile:
     name: iOS CocoaPods compile
     runs-on: macos-latest

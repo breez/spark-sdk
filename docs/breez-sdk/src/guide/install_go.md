@@ -8,7 +8,7 @@ go get github.com/breez/breez-sdk-spark-go
 
 ## Integration
 
-For [Android](#android) and [Windows](#windows) the provided binding libraries need to be copied into a location where they need to be found during runtime. 
+For [Android](#android) and [Windows](#windows) the provided binding libraries need to be copied into a location where they need to be found during runtime.
 
 For [iOS](#ios), the native binary framework must also be installed using [Swift Package Manager](#swift-package-manager).
 

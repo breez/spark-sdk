@@ -42,7 +42,7 @@ For advanced use cases where you need more control, you can configure the SDK us
 - [Storage](customizing.md#with-storage) to manage stored data
 - [Bitcoin Chain Service](customizing.md#with-chain-service) to provide network data
 - [LNURL Client](customizing.md#with-lnurl-client) to make REST requests
-- [Fiat Service](customizing.md#with-fiat-service) to provide Fiat currencies and exchange rates 
+- [Fiat Service](customizing.md#with-fiat-service) to provide Fiat currencies and exchange rates
 - Change the [Account Number](customizing.md#with-account-number) to derive an independent wallet from the same seed
 - [Payment Observer](customizing.md#with-payment-observer) to be notified before payments occur
 

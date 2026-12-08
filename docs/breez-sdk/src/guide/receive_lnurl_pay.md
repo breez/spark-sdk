@@ -111,4 +111,3 @@ Payments received through your Lightning address support [LUD-21](https://github
 ## Payment notifications
 
 You can receive webhook notifications when your users get paid via their Lightning Address. See [Lightning Address payment notifications](./lnurl_webhooks.md) for details.
-

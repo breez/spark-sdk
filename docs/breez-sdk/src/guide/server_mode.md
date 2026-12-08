@@ -158,8 +158,7 @@ This configuration normally pairs with shared resources across every per-request
 - [PostgreSQL Backend](customizing.md#with-postgres-backend): shared DB pool for storage, tree, and token stores.
 - [MySQL Backend](customizing.md#with-mysql-backend): same for MySQL.
 - [Shared REST Chain Service](customizing.md#with-shared-rest-chain-service): one pooled HTTP client instead of one per SDK.
-- [SSP Connection Manager](customizing.md#with-ssp-connection-manager): share the SSP HTTP client across SDKs.
-- [Connection Manager](customizing.md#with-connection-manager): share gRPC channels to the Spark operators across SDKs.
+- [Shared SDK Context](customizing.md#with-shared-context): share the SSP HTTP client and the gRPC channels to the Spark operators across SDKs.
 
 Pair {{#name default_server_config}} with all of these shared resources: sharing the DB pool, chain service, SSP HTTP client, and gRPC channels across SDKs is the intended deployment shape.
 

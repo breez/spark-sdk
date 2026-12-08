@@ -121,7 +121,7 @@ When wrapping the backend's store, pass the same storage backend to both {{#name
 
 </div>
 
-<h2 id="with-context">
+<h2 id="with-shared-context">
     <a class="header" href="#with-shared-context">With Shared SDK Context</a>
 </h2>
 

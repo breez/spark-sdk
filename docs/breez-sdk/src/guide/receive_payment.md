@@ -4,7 +4,7 @@ Once the SDK is initialized, you can directly begin receiving payments. The SDK 
 
 ## Lightning
 
-#### BOLT11 invoice
+### BOLT11 invoice
 
 When receiving via Lightning, we can generate a BOLT11 invoice to be paid. Setting the invoice amount fixes the amount the sender should pay.
 
@@ -16,7 +16,7 @@ To create the invoice with your own preimage, set {{#name preimage}}. Each invoi
 
 {{#tabs receive_payment:receive-payment-lightning-bolt11}}
 
-#### LNURL-Pay & Lightning address
+### LNURL-Pay & Lightning address
 
 To receive via LNURL-Pay and/or a Lightning address, follow [these instructions](/guide/receive_lnurl_pay.md).
 
@@ -42,13 +42,13 @@ To track deposits that have not reached the standard claim depth yet, use {{#nam
 
 For payments between Spark users, you can use a Spark address or generate a Spark invoice to receive payments.
 
-#### Spark address
+### Spark address
 
 Spark addresses are static.
 
 {{#tabs receive_payment:receive-payment-spark-address}}
 
-#### Spark invoice
+### Spark invoice
 
 Spark invoices are single-use and may impose restrictions on the payment, such as amount, expiry, and who is able to pay it.
 
@@ -87,18 +87,18 @@ The provider's fee in {{#name service_fee_amount}} is in its own asset, {{#name 
 
 ## Event Flows
 
-Once a receive payment is initiated, you can follow and react to the different payment events using the guide below for each payment method. See [listening to events](/guide/events.md) for how to subscribe to events. 
+Once a receive payment is initiated, you can follow and react to the different payment events using the guide below for each payment method. See [listening to events](/guide/events.md) for how to subscribe to events.
 
 The {{#enum SdkEvent::Synced}} event is also emitted as the SDK syncs in the background. See [fetching the balance](/guide/get_info.md) for the recommended pattern for refreshing the balance and payments list.
 
-#### Lightning
+### Lightning
 
 | Event                | Description                                                       | UX Suggestion                                    |
 | -------------------- | ----------------------------------------------------------------- | ------------------------------------------------ |
 | **PaymentPending**   | The Spark transfer was detected and the claim process will start. | Show payment as pending.                         |
 | **PaymentSucceeded** | The Spark transfer is claimed and the payment is complete.        | Show the payment as complete and call {{#name get_info}} to read the updated balance. The SDK refreshes the cached balance before emitting this event. See [fetching the balance](/guide/get_info.md). |
 
-#### Bitcoin
+### Bitcoin
 
 The following events are emitted in order during the deposit lifecycle. See [Listening to events](/guide/events.md) for how to subscribe.
 
@@ -110,7 +110,7 @@ The following events are emitted in order during the deposit lifecycle. See [Lis
 | **PaymentPending**    | The Spark transfer was detected and the claim process will start.                                                                        | Show payment as pending.                                                                                    |
 | **PaymentSucceeded**  | The Spark transfer is claimed and the payment is complete.                                                                               | Show the payment as complete and call {{#name get_info}} to read the updated balance. The SDK refreshes the cached balance before emitting this event. See [fetching the balance](/guide/get_info.md).                                                            |
 
-#### Spark
+### Spark
 
 | Event                | Description                                                                                                                                                                                          | UX Suggestion                                    |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |

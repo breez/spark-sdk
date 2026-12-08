@@ -89,7 +89,7 @@ impl TokenIssuer {
     ///
     /// # Arguments
     ///
-    /// * `request`: The request contiaining the amount of the supply to mint
+    /// * `request`: The request containing the amount of the supply to mint
     ///
     /// # Returns
     ///

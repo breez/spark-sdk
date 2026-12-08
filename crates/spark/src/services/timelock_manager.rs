@@ -523,7 +523,7 @@ impl TimelockManager {
 
         let Some(RenewResult::RenewNodeTimelockResult(renew_result)) = response.renew_result else {
             return Err(ServiceError::Generic(
-                "Expected renew node timelock reponse".to_string(),
+                "Expected renew node timelock response".to_string(),
             ));
         };
 
@@ -712,7 +712,7 @@ impl TimelockManager {
         let Some(RenewResult::RenewRefundTimelockResult(renew_result)) = response.renew_result
         else {
             return Err(ServiceError::Generic(
-                "Expected renew node timelock reponse".to_string(),
+                "Expected renew node timelock response".to_string(),
             ));
         };
 
@@ -932,7 +932,7 @@ impl TimelockManager {
         let Some(RenewResult::RenewNodeZeroTimelockResult(renew_result)) = response.renew_result
         else {
             return Err(ServiceError::Generic(
-                "Expected renew node timelock reponse".to_string(),
+                "Expected renew node timelock response".to_string(),
             ));
         };
 
