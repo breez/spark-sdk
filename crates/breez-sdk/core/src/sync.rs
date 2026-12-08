@@ -270,7 +270,7 @@ impl SparkSyncService {
             cached_sync_info.last_synced_final_token_payment_id;
         let our_public_key = self.spark_wallet.get_identity_public_key();
 
-        // We'll keep querying in batches until we have all token tranactions
+        // We'll keep querying in batches until we have all token transactions
         let mut payments_to_sync = Vec::new();
         let mut next_offset = 0;
         let mut has_more = true;
