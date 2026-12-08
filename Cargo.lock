@@ -1618,6 +1618,7 @@ dependencies = [
  "silentpayments",
  "spark-itest",
  "spark-wallet",
+ "sspd",
  "tempfile",
  "test-log",
  "testcontainers",
