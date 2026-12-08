@@ -316,7 +316,7 @@ jobs:
           build: 'true'
 
   itest:
-    name: Integration test (${{ matrix.backend.name }})
+    name: Integration test (${{ matrix.backend.name }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     needs: [state-snapshot, itest-images]
     if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
@@ -328,6 +328,9 @@ jobs:
           - { name: in-memory, target: itest,             allow-failure: false }
           - { name: postgres,  target: spark-itest-pg,    allow-failure: true }
           - { name: mysql,     target: spark-itest-mysql, allow-failure: true }
+        # On one runner the suites take over an hour. `cargo xtask itest --help`
+        # says what each shard runs.
+        shard: [spark, exit1, exit2, breez1, breez2]
     env:
       FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
       FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
@@ -360,7 +363,7 @@ jobs:
           registry-token: ${{ secrets.ITEST_REGISTRY_TOKEN }}
 
       - name: Run Tests
-        run: make ${{ matrix.backend.target }}
+        run: make ${{ matrix.backend.target }} SHARD=${{ matrix.shard }}
 
   compat-itest:
     name: Signer compatibility tests

@@ -124,14 +124,17 @@ wasm-typecheck:
 flutter-check:
 	cargo xtask flutter-check
 
+# SHARD=<name> runs one part of the suites, as CI does (`cargo xtask itest --help`).
+ITEST_SHARD_ARG = $(if $(SHARD),--shard $(SHARD))
+
 itest:
-	cargo xtask itest
+	cargo xtask itest $(ITEST_SHARD_ARG)
 
 spark-itest-pg:
-	USE_POSTGRES_BACKEND=true cargo xtask itest
+	USE_POSTGRES_BACKEND=true cargo xtask itest $(ITEST_SHARD_ARG)
 
 spark-itest-mysql:
-	USE_MYSQL_BACKEND=true cargo xtask itest
+	USE_MYSQL_BACKEND=true cargo xtask itest $(ITEST_SHARD_ARG)
 
 # Build the images a local cluster runs, skipping those already present.
 itest-images:

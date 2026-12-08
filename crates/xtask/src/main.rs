@@ -9,7 +9,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use xshell::{Shell, cmd};
 
 use crate::docs::{DocSnippetsPackage, check_doc_snippets_cmd};
@@ -187,7 +187,12 @@ enum Commands {
     },
 
     /// Run integration tests (containers etc.)
-    Itest {},
+    Itest {
+        /// Run one part of the suites instead of all of them, so that CI can
+        /// spread them over several runners.
+        #[arg(long, value_enum)]
+        shard: Option<ItestShard>,
+    },
 
     /// Rebuild the state snapshot that local operator clusters restore from.
     CaptureItestState {},
@@ -268,7 +273,7 @@ fn main() -> Result<()> {
             package,
             skip_build,
         } => check_doc_snippets_cmd(package, skip_build),
-        Commands::Itest {} => itest_cmd(),
+        Commands::Itest { shard } => itest_cmd(shard),
         Commands::CaptureItestState {} => capture_itest_state_cmd(),
         Commands::ItestBootstrapSnapshotKey {} => itest_bootstrap_snapshot_key_cmd(),
         Commands::ItestImages { images } => itest_images_cmd(&images),
@@ -1079,19 +1084,90 @@ fn wasm_clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn itest_cmd() -> Result<()> {
+/// A part of `make itest` that runs on a runner of its own in CI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ItestShard {
+    /// The spark-itest tests.
+    Spark,
+    /// Every other test of the split breez-itest suite.
+    Exit1,
+    /// The rest of the split breez-itest suite.
+    Exit2,
+    /// The breez-itest suites in `ITEST_BREEZ_1_SUITES`.
+    Breez1,
+    /// Every other breez-itest local suite, so a new suite lands here.
+    Breez2,
+}
+
+/// Split over two shards: on one runner it takes about 20 minutes.
+const ITEST_SPLIT_SUITE: &str = "unilateral_exit";
+
+/// The local suites the `breez-1` shard runs, about as long together as each
+/// of the other shards.
+const ITEST_BREEZ_1_SUITES: &[&str] = &["rtsync", "breez_sdk_tests", "tokens"];
+
+fn itest_cmd(shard: Option<ItestShard>) -> Result<()> {
     let sh = prepare_itest_images(ITEST_IMAGES)?;
     ensure_itest_state(&sh)?;
 
     // Two threads, since each local-cluster test stands up a bitcoind and operator
     // cluster of its own.
-    cmd!(
-        sh,
-        "cargo test -p spark-itest --no-fail-fast -- --test-threads=2"
-    )
-    .run()?;
+    if matches!(shard, None | Some(ItestShard::Spark)) {
+        cmd!(
+            sh,
+            "cargo test -p spark-itest --no-fail-fast -- --test-threads=2"
+        )
+        .run()?;
+    }
 
     let local_suites = local_itest_suites()?;
+    for suite in ITEST_BREEZ_1_SUITES.iter().chain([&ITEST_SPLIT_SUITE]) {
+        if !local_suites.iter().any(|s| s == suite) {
+            bail!("itest shard suite {suite:?} is not in local-suites.txt");
+        }
+    }
+    let (suites, filters) = match shard {
+        Some(ItestShard::Spark) => return Ok(()),
+        None => (local_suites, Vec::new()),
+        Some(ItestShard::Exit1) => (
+            vec![ITEST_SPLIT_SUITE.to_string()],
+            half_of_local_suite(&sh, ITEST_SPLIT_SUITE, 0)?,
+        ),
+        Some(ItestShard::Exit2) => (
+            vec![ITEST_SPLIT_SUITE.to_string()],
+            half_of_local_suite(&sh, ITEST_SPLIT_SUITE, 1)?,
+        ),
+        Some(ItestShard::Breez1) => (
+            ITEST_BREEZ_1_SUITES
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            Vec::new(),
+        ),
+        Some(ItestShard::Breez2) => (
+            local_suites
+                .into_iter()
+                .filter(|s| s != ITEST_SPLIT_SUITE && !ITEST_BREEZ_1_SUITES.contains(&s.as_str()))
+                .collect(),
+            Vec::new(),
+        ),
+    };
+
+    let mut args = local_suite_test_args(&suites);
+    args.push("--no-fail-fast".to_string());
+    args.push("--".to_string());
+    args.push("--test-threads=2".to_string());
+    if !filters.is_empty() {
+        args.push("--exact".to_string());
+        args.extend(filters);
+    }
+    cmd!(sh, "cargo {args...}").run()?;
+
+    Ok(())
+}
+
+/// `cargo test` arguments that select `suites` from breez-itest's local suites.
+fn local_suite_test_args(suites: &[String]) -> Vec<String> {
     let mut args = vec![
         "test".to_string(),
         "-p".to_string(),
@@ -1099,16 +1175,28 @@ fn itest_cmd() -> Result<()> {
         "--features".to_string(),
         "local-itest".to_string(),
     ];
-    for suite in local_suites {
+    for suite in suites {
         args.push("--test".to_string());
-        args.push(suite);
+        args.push(suite.clone());
     }
-    args.push("--no-fail-fast".to_string());
-    args.push("--".to_string());
-    args.push("--test-threads=2".to_string());
-    cmd!(sh, "cargo {args...}").run()?;
+    args
+}
 
-    Ok(())
+/// The names of every other test in `suite`, starting at `part` (0 or 1), so
+/// that the two halves together run each test once.
+fn half_of_local_suite(sh: &Shell, suite: &str, part: usize) -> Result<Vec<String>> {
+    let args = local_suite_test_args(&[suite.to_string()]);
+    let listing = cmd!(sh, "cargo {args...} -- --list --format terse").read()?;
+    let mut names: Vec<String> = listing
+        .lines()
+        .filter_map(|line| line.strip_suffix(": test"))
+        .map(ToString::to_string)
+        .collect();
+    if names.is_empty() {
+        bail!("{suite} lists no tests");
+    }
+    names.sort();
+    Ok(names.into_iter().skip(part).step_by(2).collect())
 }
 
 /// The breez-itest suites `make itest` runs, from a list kept outside xtask so that
