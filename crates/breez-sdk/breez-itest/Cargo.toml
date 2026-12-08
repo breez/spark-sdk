@@ -25,6 +25,7 @@ breez-sdk-spark = { workspace = true, features = ["test-utils", "sqlite", "postg
 breez-sdk-common = { workspace = true }
 spark-itest.workspace = true
 spark-wallet.workspace = true
+sspd.workspace = true
 testcontainers-modules = { workspace = true, features = ["postgres", "mysql"] }
 
 # PostgreSQL for database creation utilities
