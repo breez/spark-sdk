@@ -646,18 +646,38 @@ mod tests {
 
     #[test]
     fn snippet_paths_follow_the_preprocessor() {
-        let paths = snippet_paths("buying_bitcoin");
-        assert_eq!(paths.len(), 9);
-        assert!(
-            paths
-                .iter()
-                .any(|(_, p)| p[0].ends_with("csharp/BuyingBitcoin.cs"))
-        );
-        assert!(
-            paths
-                .iter()
-                .any(|(_, p)| p[0].ends_with("wasm/buying_bitcoin.ts"))
-        );
+        let source = include_str!("../../../docs/breez-sdk/snippets-processor/src/main.rs");
+        let start = source.find("fn get_language_paths").unwrap();
+        let body = &source[start..];
+        let body = &body[..body[3..].find("fn ").unwrap()];
+        let entry = Regex::new(r#"(?s)\("([^"]+)",\s*"[^"]+",\s*vec!\[(.*?)\]\)"#).unwrap();
+        let path = Regex::new(
+            r#"format!\("snippets/([^"]+)",\s*(capitalize_first\(file_base\)|file_base)\)"#,
+        )
+        .unwrap();
+        let read: Vec<(String, Vec<String>)> = entry
+            .captures_iter(body)
+            .map(|e| {
+                let paths = path
+                    .captures_iter(&e[2])
+                    .map(|p| {
+                        let name = if &p[2] == "file_base" {
+                            "buying_bitcoin"
+                        } else {
+                            "BuyingBitcoin"
+                        };
+                        format!("{SNIPPETS}{}", p[1].replace("{}", name))
+                    })
+                    .collect();
+                (e[1].to_string(), paths)
+            })
+            .collect();
+        let ours: Vec<(String, Vec<String>)> = snippet_paths("buying_bitcoin")
+            .into_iter()
+            .map(|(lang, paths)| (lang.to_string(), paths))
+            .collect();
+        assert_eq!(read.len(), 9);
+        assert_eq!(ours, read);
     }
 
     #[test]
