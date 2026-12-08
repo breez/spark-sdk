@@ -1593,19 +1593,16 @@ dependencies = [
  "alloy-consensus",
  "alloy-eips",
  "alloy-primitives",
- "alloy-rlp",
  "alloy-signer",
  "alloy-signer-local",
  "anyhow",
  "async-trait",
  "axum 0.7.9",
- "base64 0.22.1",
  "bech32 0.11.1",
  "bip39",
  "bitcoin",
  "breez-sdk-common",
  "breez-sdk-spark",
- "dotenvy",
  "futures",
  "hex",
  "macros",
@@ -1621,7 +1618,6 @@ dependencies = [
  "silentpayments",
  "spark-itest",
  "spark-wallet",
- "sspd",
  "tempfile",
  "test-log",
  "testcontainers",
@@ -1629,7 +1625,6 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -1650,7 +1645,6 @@ dependencies = [
  "frost-secp256k1-tr",
  "futures",
  "hex",
- "k256",
  "lnurl-models",
  "log",
  "macros",
@@ -7225,7 +7219,6 @@ dependencies = [
 name = "spark-cli"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "bip39",
  "bitcoin",
  "clap",
@@ -7250,10 +7243,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
  "bip39",
  "bitcoin",
- "bytes",
  "frost-secp256k1-tr",
  "futures",
  "hex",
@@ -7275,14 +7266,12 @@ dependencies = [
  "testcontainers",
  "testcontainers-modules",
  "testdir",
- "thiserror 2.0.18",
  "tokio",
  "tokio-postgres",
  "tokio-test",
  "tonic",
  "tonic-build",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -7296,7 +7285,6 @@ dependencies = [
  "macros",
  "mysql_async",
  "platform-utils",
- "serde",
  "serde_json",
  "spark-mysql",
  "spark-wallet",
@@ -7322,7 +7310,6 @@ dependencies = [
  "platform-utils",
  "rcgen",
  "rustls",
- "serde",
  "serde_json",
  "spark-postgres",
  "spark-wallet",
@@ -7366,7 +7353,6 @@ dependencies = [
  "serde_json",
  "spark-wallet",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -7415,7 +7401,6 @@ name = "ssp-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "hex",
  "prost",
  "serde",
  "serde_json",

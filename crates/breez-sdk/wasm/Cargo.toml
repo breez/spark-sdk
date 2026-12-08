@@ -22,6 +22,10 @@ version.workspace = true
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
 
+# Named only in `#[serde(with = "serde_bytes")]`.
+[package.metadata.cargo-machete]
+ignored = ["serde_bytes"]
+
 [features]
 browser-tests = [] # Enable browser wasm-pack tests
 

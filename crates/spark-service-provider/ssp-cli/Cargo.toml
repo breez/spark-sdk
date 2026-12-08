@@ -8,7 +8,6 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
-hex = { workspace = true }
 prost = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -17,3 +16,7 @@ tonic = { workspace = true, features = ["transport", "codegen", "prost"] }
 
 [build-dependencies]
 tonic-build = { workspace = true }
+
+# The code tonic-build generates uses them.
+[package.metadata.cargo-machete]
+ignored = ["prost", "serde"]

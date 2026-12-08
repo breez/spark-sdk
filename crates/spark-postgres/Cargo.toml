@@ -20,7 +20,6 @@ hex.workspace = true
 macros.workspace = true
 platform-utils.workspace = true
 rustls.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 spark-wallet.workspace = true
 thiserror.workspace = true
