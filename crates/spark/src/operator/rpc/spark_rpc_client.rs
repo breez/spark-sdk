@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::error::Result;
 use super::metadata::set_idempotency_key;
+#[allow(clippy::wildcard_imports)]
 use super::spark::*;
 use super::spark_token;
 use crate::header_provider::{HeaderProvider, HeaderProviderError};
@@ -312,7 +313,7 @@ impl SparkRpcClient {
         .await
     }
 
-    /// Paginated version of query_nodes
+    /// Paginated version of `query_nodes`
     ///
     /// If `req.paging` is `Some`, returns a single page according to the filter.
     /// If `req.paging` is `None`, fetches all pages automatically.
@@ -343,8 +344,8 @@ impl SparkRpcClient {
             .query_nodes(QueryNodesRequest {
                 source: req.source.clone(),
                 include_parents: req.include_parents,
-                limit: pf.limit as i64,
-                offset: pf.offset as i64,
+                limit: pf.limit_i64(),
+                offset: pf.offset_i64(),
                 network: req.network,
                 statuses: vec![],
             })
@@ -352,7 +353,7 @@ impl SparkRpcClient {
 
         // Convert HashMap response to Vec for PagingResult
         let items: Vec<_> = response.nodes.into_iter().collect();
-        let has_next = items.len() == pf.limit as usize;
+        let has_next = u64::try_from(items.len()).is_ok_and(|len| len == pf.limit);
 
         Ok(PagingResult {
             items,

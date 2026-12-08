@@ -181,6 +181,7 @@ impl DefaultSigner {
         Ok(self.derive_at(&identity_path())?.public_key(&self.secp))
     }
 
+    #[expect(clippy::unused_self)]
     fn encrypt_message_ecies(
         &self,
         message: &[u8],
@@ -421,6 +422,7 @@ impl Signer for DefaultSigner {
         Ok(SecretSource::new_encrypted(ciphertext))
     }
 
+    #[expect(clippy::similar_names)]
     async fn split_signing_key(
         &self,
         parent_key: &SecretSource,

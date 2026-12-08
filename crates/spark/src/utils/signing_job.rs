@@ -123,6 +123,7 @@ mod tests {
     /// under, whatever id that key derives from, while the signed transactions
     /// keep naming the leaf by its node id.
     #[async_test_all]
+    #[expect(clippy::similar_names)]
     async fn every_renewal_transaction_is_signed_with_the_key_the_leaf_is_held_under() {
         let node_id: TreeNodeId = "leaf".parse().unwrap();
         for held_under in [TreeNodeId::generate(), node_id.clone()] {

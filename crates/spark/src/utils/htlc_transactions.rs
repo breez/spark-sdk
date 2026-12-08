@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+#[allow(clippy::wildcard_imports)]
 use bitcoin::{
     Address, Amount, OutPoint, ScriptBuf, Sequence, Transaction, XOnlyPublicKey,
     hashes::{Hash, sha256},
@@ -77,6 +78,7 @@ pub struct CreateLightningHtlcRefundTxsParams<'a> {
 ///   - `network`: The Bitcoin network to use
 ///   - `apply_fee`: Whether to subtract a fee from the value (using `DEFAULT_FEE_SATS`)
 ///   - `include_anchor`: Whether to include an ephemeral anchor output (for CPFP)
+#[expect(clippy::needless_pass_by_value)]
 fn create_lightning_htlc_tx(
     params: CreateLightningHtlcTxsParams<'_>,
 ) -> Result<Transaction, SignerError> {
@@ -147,6 +149,7 @@ fn create_lightning_htlc_tx(
 /// - `direct_tx`: Only present if `direct_tx` is provided
 /// - `direct_from_cpfp_tx`: Alternative transaction that spends from the CPFP outpoint
 ///   with the direct sequence number
+#[expect(clippy::needless_pass_by_value)]
 pub(crate) fn create_lightning_htlc_refund_txs(
     params: CreateLightningHtlcRefundTxsParams<'_>,
 ) -> Result<RefundTransactions, SignerError> {
@@ -301,7 +304,7 @@ pub fn create_sequence_lock_script(
     sequence_lock_pubkey: &PublicKey,
 ) -> ScriptBuf {
     Builder::new()
-        .push_int(sequence.to_consensus_u32() as i64)
+        .push_int(i64::from(sequence.to_consensus_u32()))
         .push_opcode(OP_CSV)
         .push_opcode(OP_DROP)
         .push_x_only_key(&sequence_lock_pubkey.x_only_public_key().0)

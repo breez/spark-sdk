@@ -63,9 +63,9 @@ impl Display for WalletEvent {
                 write!(f, "TokenTransaction({})", transaction.hash)
             }
             WalletEvent::AutoOptimization(event) => {
-                write!(f, "AutoOptimization({:?})", event)
+                write!(f, "AutoOptimization({event:?})")
             }
-            _ => write!(f, "{:?}", self),
+            _ => write!(f, "{self:?}"),
         }
     }
 }

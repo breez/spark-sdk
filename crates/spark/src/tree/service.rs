@@ -373,6 +373,7 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError> {
         // Capture the start time before any network calls from the store's clock.
         // This uses the DB server time for database-backed stores to avoid clock skew.
@@ -447,23 +448,20 @@ impl TreeService for SynchronousTreeService {
             }
 
             for leaf in &coordinator_leaves {
-                match operator_leaves_by_id.get(&leaf.id).copied() {
-                    Some(operator_leaf) => {
-                        if leaf_copies_disagree(leaf, operator_leaf) {
-                            warn!(
-                                "Ignoring leaf due to mismatch between coordinator and operator {}. Coordinator: {:?}, Operator: {:?}",
-                                operator_id.0, leaf, operator_leaf
-                            );
-                            missing_operator_leaves_map.insert(leaf.id.clone(), leaf.clone());
-                        }
-                    }
-                    None => {
+                if let Some(operator_leaf) = operator_leaves_by_id.get(&leaf.id).copied() {
+                    if leaf_copies_disagree(leaf, operator_leaf) {
                         warn!(
-                            "Ignoring leaf due to missing from operator {}: {:?}",
-                            operator_id.0, leaf.id
+                            "Ignoring leaf due to mismatch between coordinator and operator {}. Coordinator: {:?}, Operator: {:?}",
+                            operator_id.0, leaf, operator_leaf
                         );
                         missing_operator_leaves_map.insert(leaf.id.clone(), leaf.clone());
                     }
+                } else {
+                    warn!(
+                        "Ignoring leaf due to missing from operator {}: {:?}",
+                        operator_id.0, leaf.id
+                    );
+                    missing_operator_leaves_map.insert(leaf.id.clone(), leaf.clone());
                 }
             }
         }
@@ -648,12 +646,13 @@ impl SynchronousTreeService {
     }
 
     /// Checks if the reservation already matches the target amounts without needing a swap.
+    #[expect(clippy::unused_self)]
     fn reservation_matches_target(
         &self,
         reservation: &LeavesReservation,
         target_amounts: Option<&TargetAmounts>,
     ) -> bool {
-        let total_amount_sats = target_amounts.map(|ta| ta.total_sats()).unwrap_or(0);
+        let total_amount_sats = target_amounts.map_or(0, super::TargetAmounts::total_sats);
         (total_amount_sats == 0 || reservation.sum() == total_amount_sats)
             && select_helper::select_leaves_by_target_amounts(&reservation.leaves, target_amounts)
                 .is_ok()
@@ -678,8 +677,7 @@ impl SynchronousTreeService {
                 elapsed, wait_count
             );
             return Err(TreeServiceError::Generic(format!(
-                "Timeout waiting for pending balance after {:?}",
-                elapsed
+                "Timeout waiting for pending balance after {elapsed:?}"
             )));
         }
 
@@ -819,6 +817,10 @@ impl SynchronousTreeService {
         &self,
         reservation: &LeavesReservation,
     ) -> Vec<TreeNode> {
+        const MAX_ATTEMPTS: u32 = 3;
+        const BASE_DELAY_MS: u64 = 100;
+        const MAX_DELAY_MS: u64 = 1000;
+
         if reservation.leaves.is_empty() {
             return Vec::new();
         }
@@ -830,9 +832,6 @@ impl SynchronousTreeService {
             .collect();
         let coordinator_client = self.operator_pool.get_coordinator().client.clone();
 
-        const MAX_ATTEMPTS: u32 = 3;
-        const BASE_DELAY_MS: u64 = 100;
-        const MAX_DELAY_MS: u64 = 1000;
 
         let mut last_err: Option<TreeServiceError> = None;
         for attempt in 1..=MAX_ATTEMPTS {
@@ -1265,8 +1264,8 @@ fn query_nodes_request(
     ));
     QueryNodesRequest {
         include_parents,
-        limit: paging.limit as i64,
-        offset: paging.offset as i64,
+        limit: paging.limit_i64(),
+        offset: paging.offset_i64(),
         network: network.to_proto_network().into(),
         source: Some(source),
         statuses,
@@ -1319,12 +1318,9 @@ fn classify_cancelled_leaves(
             {
                 "keys_changed".to_string()
             }
-            Some(reported) => match reported.malformed_tx() {
-                Some(defect) => defect,
-                None => {
-                    classified.changed.push(reported.clone());
-                    continue;
-                }
+            Some(reported) => if let Some(defect) = reported.malformed_tx() { defect } else {
+                classified.changed.push(reported.clone());
+                continue;
             },
         };
         classified.dropped.push((stored.id.clone(), drop_reason));

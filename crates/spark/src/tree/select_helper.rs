@@ -139,7 +139,7 @@ pub(crate) fn find_exact_single_match<L: LeafLike>(
 
 /// Helper to check if a value is a power of two
 fn is_power_of_two(value: u64) -> bool {
-    value > 0 && (value & (value - 1)) == 0
+    value > 0 && value.is_power_of_two()
 }
 
 /// Greedy algorithm to find exact match.

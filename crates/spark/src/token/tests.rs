@@ -22,8 +22,8 @@ pub fn create_public_key(fill_byte: u8) -> PublicKey {
 }
 
 pub fn create_token_outputs(identifier_no: u8, output_amounts: Vec<u128>) -> TokenOutputs {
-    let identifier = format!("token-{}", identifier_no);
-    let ticker = format!("TK{}", identifier_no);
+    let identifier = format!("token-{identifier_no}");
+    let ticker = format!("TK{identifier_no}");
 
     let issuer_pk = create_public_key(identifier_no);
     let owner_pk = PublicKey::from_slice(&[
@@ -35,8 +35,8 @@ pub fn create_token_outputs(identifier_no: u8, output_amounts: Vec<u128>) -> Tok
     let metadata = TokenMetadata {
         identifier: identifier.clone(),
         issuer_public_key: issuer_pk,
-        name: format!("{} Token", ticker),
-        ticker: ticker.to_string(),
+        name: format!("{ticker} Token"),
+        ticker: ticker.clone(),
         decimals: 8,
         max_supply: 1_000_000,
         is_freezable: false,
@@ -51,16 +51,16 @@ pub fn create_token_outputs(identifier_no: u8, output_amounts: Vec<u128>) -> Tok
         .map(|(i, amount)| TokenOutputWithPrevOut {
             output: TokenOutput {
                 owner_public_key: owner_pk,
-                revocation_commitment: format!("commitment-{}", i),
+                revocation_commitment: format!("commitment-{i}"),
                 withdraw_bond_sats: 1000,
                 withdraw_relative_block_locktime: 144,
                 token_public_key: Some(issuer_pk),
-                token_identifier: identifier.to_string(),
+                token_identifier: identifier.clone(),
                 token_amount: amount,
             },
             // Derive prev_tx_hash from (identifier, amount) so distinct synthetic outputs get
             // distinct outpoints, matching real on-chain outputs (index-based would collide).
-            prev_tx_hash: format!("tx-hash-{}-{}", identifier, amount),
+            prev_tx_hash: format!("tx-hash-{identifier}-{amount}"),
             prev_tx_vout: 0,
         })
         .collect();
@@ -1769,7 +1769,7 @@ pub async fn test_remove_token_outputs_by_prev_tx_ref(store: &dyn TokenOutputSto
         .iter()
         .map(|o| o.output.token_amount)
         .collect();
-    amounts.sort();
+    amounts.sort_unstable();
     assert_eq!(amounts, vec![100, 300]);
 }
 
@@ -2080,6 +2080,7 @@ pub async fn test_reserve_by_outpoints_rolls_back_on_missing(store: &dyn TokenOu
 
 /// Outpoints spanning several tokens are reserved by one call, without being told
 /// which tokens they belong to.
+#[expect(clippy::similar_names)]
 pub async fn test_reserve_by_outpoints_spans_tokens(store: &dyn TokenOutputStore) {
     let token1 = create_token_outputs(1, vec![100]);
     let token2 = create_token_outputs(2, vec![500]);

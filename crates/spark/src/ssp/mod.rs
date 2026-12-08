@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 pub use service_provider::ServiceProvider;
 
-/// Config for creating a ServiceProvider
+/// Config for creating a `ServiceProvider`
 #[serde_as]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ServiceProviderConfig {

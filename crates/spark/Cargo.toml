@@ -81,3 +81,6 @@ wasm-bindgen-test.workspace = true
 [build-dependencies]
 tonic.workspace = true
 tonic-build.workspace = true
+
+[lints]
+workspace = true

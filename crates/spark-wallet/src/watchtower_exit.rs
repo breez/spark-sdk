@@ -81,6 +81,7 @@ pub struct WatchtowerExitScan {
 /// Looks up the on-chain output holding the funds of each of `leaves`. `nodes`
 /// holds their ancestors, which an on-chain leaf does not need. Run it again
 /// with the results of `pending` until none is left.
+#[expect(clippy::implicit_hasher)]
 pub fn scan_watchtower_exits(
     leaves: &[TreeNode],
     nodes: &HashMap<TreeNodeId, TreeNode>,
@@ -222,6 +223,7 @@ fn lookup_output(
 
 /// The output for `leaf` in the direct tx its nearest on-chain ancestor holds:
 /// where the leaf's funds are when that direct tx is the one in a block.
+#[expect(clippy::implicit_hasher)]
 pub fn assumed_watchtower_exit_output(
     leaf: &TreeNode,
     nodes: &HashMap<TreeNodeId, TreeNode>,
@@ -238,7 +240,7 @@ fn nearest_on_chain_ancestor<'a>(
 ) -> Option<&'a TreeNode> {
     let mut visited = HashSet::new();
     let mut parent_id = nodes.get(&leaf.id).unwrap_or(leaf).parent_node_id.clone();
-    while let Some(id) = parent_id {
+    while let Some(id) = parent_id.take() {
         // The operators supply the parent ids, so a cycle is possible.
         if !visited.insert(id.clone()) {
             return None;
@@ -247,7 +249,7 @@ fn nearest_on_chain_ancestor<'a>(
         if node.status == TreeNodeStatus::OnChain {
             return Some(node);
         }
-        parent_id = node.parent_node_id.clone();
+        parent_id.clone_from(&node.parent_node_id);
     }
     None
 }

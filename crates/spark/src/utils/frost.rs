@@ -66,6 +66,7 @@ pub(crate) async fn sign_frost_batch<T>(
 /// Adds the user's commitment to the statechain commitments and splits the
 /// participants into two groups (statechain, user), optionally binding an
 /// adaptor for adaptor-signature flows (atomic swaps).
+#[expect(clippy::needless_pass_by_value)]
 pub(crate) fn frost_signing_package(
     user_identifier: Identifier,
     message: &[u8],
@@ -82,7 +83,7 @@ pub(crate) fn frost_signing_package(
     signing_participants_groups.push(
         statechain_commitments
             .keys()
-            .cloned()
+            .copied()
             .collect::<BTreeSet<_>>(),
     );
 
@@ -148,7 +149,7 @@ pub fn aggregate_frost(
     // Build a map of verifying shares for all participants
     let mut verifying_shares = BTreeMap::new();
     // Convert statechain public keys to verifying shares
-    for (id, pk) in request.statechain_public_keys.iter() {
+    for (id, pk) in &request.statechain_public_keys {
         let verifying_key =
             VerifyingShare::deserialize(pk.serialize().as_slice()).map_err(|e| {
                 SignerError::SerializationError(format!(

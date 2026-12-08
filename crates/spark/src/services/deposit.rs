@@ -199,6 +199,7 @@ impl StaticDepositQuote {
     /// different deposit would have the wallet sign that one instead: the fee the
     /// caller checks is derived from the deposit it enumerated, which says nothing
     /// about the credit for another.
+    #[expect(clippy::needless_pass_by_value)]
     fn from_ssp_response(
         quote: crate::ssp::StaticDepositQuote,
         expected_txid: Txid,
@@ -445,7 +446,7 @@ impl DepositService {
             .ssp_client
             .claim_static_deposit(ClaimStaticDepositInput {
                 transaction_id: txid.to_string(),
-                output_index: output_index as i64,
+                output_index: i64::from(output_index),
                 network: self.network.into(),
                 credit_amount_sats: Some(credit_amount_sats),
                 request_type: Some(ClaimStaticDepositRequestType::FixedAmount),
@@ -497,6 +498,7 @@ impl DepositService {
         Ok((hex::encode(encrypted_deposit_secret_key), user_signature))
     }
 
+    #[expect(clippy::too_many_lines)]
     pub async fn refund_static_deposit(
         &self,
         tx: Transaction,
@@ -615,7 +617,7 @@ impl DepositService {
         let signing_result: SigningResult = refund_resp
             .refund_tx_signing_result
             .as_ref()
-            .map(|sr| sr.try_into())
+            .map(std::convert::TryInto::try_into)
             .transpose()?
             .ok_or(ServiceError::MissingTreeSignatures)?;
 
@@ -712,6 +714,7 @@ impl DepositService {
     ///
     /// * `Ok(Vec<TreeNode>)` - The created tree nodes
     /// * `Err(ServiceError)` - If any part of the creation process fails
+    #[expect(clippy::too_many_lines)]
     async fn create_tree_root(
         &self,
         deposit_leaf_id: &TreeNodeId,
@@ -852,7 +855,7 @@ impl DepositService {
                         signing_public_key: signing_public_key.serialize().to_vec(),
                         raw_tx: serialize(&cpfp_root_tx),
                         signing_nonce_commitment: Some(cpfp_root_share.commitment.try_into()?),
-                        user_signature: cpfp_root_share.signature_share.serialize().to_vec(),
+                        user_signature: cpfp_root_share.signature_share.serialize().clone(),
                         signing_commitments: Some(operator_rpc::spark::SigningCommitments {
                             signing_commitments: cpfp_root_commitments
                                 .signing_nonce_commitments
@@ -867,7 +870,7 @@ impl DepositService {
                         signing_public_key: signing_public_key.serialize().to_vec(),
                         raw_tx: serialize(&cpfp_refund_tx),
                         signing_nonce_commitment: Some(cpfp_refund_share.commitment.try_into()?),
-                        user_signature: cpfp_refund_share.signature_share.serialize().to_vec(),
+                        user_signature: cpfp_refund_share.signature_share.serialize().clone(),
                         signing_commitments: Some(operator_rpc::spark::SigningCommitments {
                             signing_commitments: cpfp_refund_commitments
                                 .signing_nonce_commitments
@@ -887,8 +890,7 @@ impl DepositService {
                             ),
                             user_signature: direct_from_cpfp_refund_share
                                 .signature_share
-                                .serialize()
-                                .to_vec(),
+                                .serialize().clone(),
                             signing_commitments: Some(operator_rpc::spark::SigningCommitments {
                                 signing_commitments: direct_from_cpfp_refund_commitments
                                     .signing_nonce_commitments
@@ -1028,8 +1030,8 @@ impl DepositService {
                 operator_rpc::spark::QueryStaticDepositAddressesRequest {
                     identity_public_key: self.identity_public_key.serialize().to_vec(),
                     network: self.network.to_proto_network() as i32,
-                    offset: paging.offset as i64,
-                    limit: paging.limit as i64,
+                    offset: paging.offset_i64(),
+                    limit: paging.limit_i64(),
                     // Without this the operators hash the proof of possession
                     // message the legacy way, which the wallet cannot verify.
                     hash_variant: HashVariant::V2.into(),
@@ -1107,8 +1109,8 @@ impl DepositService {
                 operator_rpc::spark::QueryUnusedDepositAddressesRequest {
                     identity_public_key: self.identity_public_key.serialize().to_vec(),
                     network: self.network.to_proto_network() as i32,
-                    offset: paging.offset as i64,
-                    limit: paging.limit as i64,
+                    offset: paging.offset_i64(),
+                    limit: paging.limit_i64(),
                 },
             )
             .await?;
@@ -1319,7 +1321,7 @@ impl DepositService {
             if let Ok(address) = Address::from_script(&tx_out.script_pubkey, &params) {
                 // Check if the address is a static deposit address
                 if static_addresses.contains(&address) {
-                    return Ok(Some(vout as u32));
+                    return Ok(Some(crate::utils::index_u32(vout)));
                 }
             }
         }
@@ -1433,6 +1435,7 @@ impl DepositService {
             .hash()
     }
 
+    #[expect(clippy::needless_pass_by_value)]
     fn validate_deposit_address(
         &self,
         deposit_address: crate::operator::rpc::spark::Address,
@@ -1455,6 +1458,7 @@ impl DepositService {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value)]
     fn validate_static_deposit_address(
         &self,
         deposit_address: crate::operator::rpc::spark::Address,

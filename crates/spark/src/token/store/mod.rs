@@ -71,7 +71,7 @@ type OutPoint = (String, u32);
 #[derive(Default)]
 pub(crate) struct TokenOutputsState {
     /// Available (unreserved) token outputs, keyed by token identifier.
-    /// Each value maps an `OutPoint` to its StoredTokenOutput for timestamp tracking.
+    /// Each value maps an `OutPoint` to its `StoredTokenOutput` for timestamp tracking.
     available_token_outputs: HashMap<String, AvailableTokenOutputs>,
     reservations: HashMap<TokenOutputsReservationId, TokenOutputsEntry>,
     spent_outpoints: HashMap<OutPoint, SystemTime>,
@@ -131,6 +131,7 @@ fn select_available(
 
 #[macros::async_trait]
 impl TokenOutputStore for InMemoryTokenOutputStore {
+    #[expect(clippy::too_many_lines)]
     async fn set_tokens_outputs(
         &self,
         token_outputs: &TokenOutputs,
@@ -226,7 +227,7 @@ impl TokenOutputStore for InMemoryTokenOutputStore {
 
         // Reconcile reservations with the updated pool of token outputs
         // A reservation may span tokens, so reconcile it against every pool it touches.
-        for (id, reserved_entry) in state.reservations.clone().iter() {
+        for (id, reserved_entry) in &state.reservations.clone() {
             let mut reserved_stored = Vec::new();
             for stored in &reserved_entry.stored_outputs {
                 let Some(pool) = state
@@ -270,7 +271,7 @@ impl TokenOutputStore for InMemoryTokenOutputStore {
 
         let mut map = HashMap::new();
 
-        for (token_id, token_outputs) in token_outputs_state.available_token_outputs.iter() {
+        for (token_id, token_outputs) in &token_outputs_state.available_token_outputs {
             let entry = map
                 .entry(token_id.clone())
                 .or_insert(TokenOutputsPerStatus {

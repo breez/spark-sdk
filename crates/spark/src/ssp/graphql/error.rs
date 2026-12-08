@@ -2,10 +2,10 @@ use thiserror::Error;
 
 use crate::{session_store::SessionStoreError, signer::SignerError};
 
-/// Alias for Result with GraphQLError as the error type
+/// Alias for Result with `GraphQLError` as the error type
 pub type GraphQLResult<T> = std::result::Result<T, GraphQLError>;
 
-/// GraphQLError represents all the possible errors that can occur when using the GraphQL client
+/// `GraphQLError` represents all the possible errors that can occur when using the GraphQL client
 #[derive(Clone, Error, Debug)]
 pub(crate) enum GraphQLError {
     /// Error that occurs during authentication

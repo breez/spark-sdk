@@ -42,6 +42,7 @@ pub struct SignedRefundTransactions {
     pub direct_from_cpfp_signed_tx: Vec<SignedTx>,
 }
 
+#[expect(clippy::too_many_lines)]
 pub async fn sign_refunds(
     params: SignRefundsParams<'_>,
 ) -> Result<SignedRefundTransactions, SignerError> {
@@ -81,37 +82,34 @@ pub async fn sign_refunds(
             cpfp_tx: cpfp_refund_tx,
             direct_tx: direct_refund_tx,
             direct_from_cpfp_tx: direct_from_cpfp_refund_tx,
-        } = match payment_hash {
-            Some(payment_hash) => {
-                let (cpfp_sequence, direct_sequence) = next_lightning_htlc_sequence(old_sequence)
-                    .ok_or(SignerError::Generic(
-                    "Failed to get next lightning HTLC sequences".to_string(),
-                ))?;
-                create_lightning_htlc_refund_txs(CreateLightningHtlcRefundTxsParams {
-                    node_tx,
-                    direct_tx,
-                    cpfp_sequence,
-                    direct_sequence,
-                    hash: payment_hash,
-                    hash_lock_pubkey: receiver_pubkey,
-                    sequence_lock_pubkey: &identity_pubkey,
-                    network,
-                })?
-            }
-            None => {
-                let (cpfp_sequence, direct_sequence) = next_sequence(old_sequence).ok_or(
-                    SignerError::Generic("Failed to get next sequence".to_string()),
-                )?;
-                create_refund_txs(
-                    node_tx,
-                    direct_tx,
-                    cpfp_sequence,
-                    direct_sequence,
-                    receiver_pubkey,
-                    network,
-                )
-                .map_err(|e| SignerError::Generic(e.to_string()))?
-            }
+        } = if let Some(payment_hash) = payment_hash {
+            let (cpfp_sequence, direct_sequence) = next_lightning_htlc_sequence(old_sequence)
+                .ok_or(SignerError::Generic(
+                "Failed to get next lightning HTLC sequences".to_string(),
+            ))?;
+            create_lightning_htlc_refund_txs(CreateLightningHtlcRefundTxsParams {
+                node_tx,
+                direct_tx,
+                cpfp_sequence,
+                direct_sequence,
+                hash: payment_hash,
+                hash_lock_pubkey: receiver_pubkey,
+                sequence_lock_pubkey: &identity_pubkey,
+                network,
+            })?
+        } else {
+            let (cpfp_sequence, direct_sequence) = next_sequence(old_sequence).ok_or(
+                SignerError::Generic("Failed to get next sequence".to_string()),
+            )?;
+            create_refund_txs(
+                node_tx,
+                direct_tx,
+                cpfp_sequence,
+                direct_sequence,
+                receiver_pubkey,
+                network,
+            )
+            .map_err(|e| SignerError::Generic(e.to_string()))?
         };
 
         info!(
@@ -249,6 +247,7 @@ mod tests {
     /// Signs the refunds that send one leaf held under the key derived from
     /// `held_under`. Returns the key each FROST job asked for, the public key
     /// each signed refund is recorded under, and the held key's public key.
+    #[expect(clippy::similar_names)]
     async fn sign_sending_refunds(
         held_under: &TreeNodeId,
     ) -> (Vec<FrostDerivation>, Vec<PublicKey>, PublicKey) {

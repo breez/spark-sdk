@@ -66,9 +66,10 @@ impl OperatorPoolConfig {
 
     /// Sets the user agent for all operators in the pool.
     #[must_use]
+    #[expect(clippy::needless_pass_by_value)]
     pub fn with_user_agent(mut self, user_agent: Option<String>) -> Self {
         for operator in &mut self.operators {
-            operator.user_agent = user_agent.clone();
+            operator.user_agent.clone_from(&user_agent);
         }
         self
     }

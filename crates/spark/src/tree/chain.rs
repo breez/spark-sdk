@@ -15,12 +15,12 @@ fn walk_ancestors(leaf: &TreeNode, nodes: &HashMap<TreeNodeId, TreeNode>) -> Vec
     let mut ancestors = Vec::new();
     let mut visited: HashSet<TreeNodeId> = HashSet::new();
     let mut current = leaf.parent_node_id.clone();
-    while let Some(id) = current {
+    while let Some(id) = current.take() {
         if !visited.insert(id.clone()) {
             break;
         }
         let Some(node) = nodes.get(&id) else { break };
-        current = node.parent_node_id.clone();
+        current.clone_from(&node.parent_node_id);
         ancestors.push(node.clone());
     }
     ancestors
@@ -73,6 +73,7 @@ pub fn chain_reaches_root(leaf: &TreeNode, ancestors: &[TreeNode]) -> bool {
 /// requested leaf with its chain. A leaf id absent from `nodes` is skipped, and a
 /// chain that hits a gap comes back with what it reached; [`chain_backs_exit`] is
 /// what decides whether that is enough.
+#[expect(clippy::implicit_hasher)]
 pub fn assemble_exit_chains(
     nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],

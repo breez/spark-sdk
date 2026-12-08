@@ -6,7 +6,7 @@ use spark::{
     },
 };
 
-use crate::{TokenRecipient, wallet::*};
+use crate::{TokenRecipient, wallet::{info, debug, error, SparkWallet, TokenTransaction, SparkWalletError, SparkAddress, FulfillSparkInvoiceResult, HashSet, BackgroundProcessor, Duration, watch, SystemTime, UNIX_EPOCH, SparkAddressPaymentType}};
 
 impl SparkWallet {
     /// Transfers tokens to other Spark users.
@@ -16,7 +16,7 @@ impl SparkWallet {
     /// that pays a Spark invoice is the exception: it must stay on one token id.
     /// Sats invoices are not accepted: a sats payment moves leaves rather than
     /// token outputs and cannot share a transaction, so use {@link
-    /// fulfill_spark_invoice} for those.
+    /// `fulfill_spark_invoice`} for those.
     pub async fn transfer_tokens(
         &self,
         recipients: Vec<TokenRecipient>,
@@ -269,7 +269,7 @@ impl BackgroundProcessor {
                 )
                 .await
             {
-                Ok(_) => {
+                Ok(()) => {
                     debug!("Automatic token output optimization completed successfully");
                 }
                 Err(e) => {
@@ -284,7 +284,7 @@ impl BackgroundProcessor {
         loop {
             // Wait for the interval or cancellation
             tokio::select! {
-                _ = tokio::time::sleep(interval) => {
+                () = tokio::time::sleep(interval) => {
                     run_optimization().await;
                 }
                 _ = cancellation_token.changed() => {
@@ -375,6 +375,8 @@ fn validate_invoiced_transaction_is_single_token(
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    use bitcoin::secp256k1::PublicKey;
 
     use super::*;
 

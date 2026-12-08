@@ -24,6 +24,7 @@ use crate::{
 /// that is `TransferLocked`, `RenewLocked` or under `Investigation` still holds an
 /// unspent output whose `node_tx` every node below it spends. `Err(parent_id)`
 /// names the first ancestor missing from `node_map` for the caller to re-fetch.
+#[expect(clippy::implicit_hasher)]
 pub fn walk_unilateral_exit_chain<'a>(
     node_map: &'a HashMap<TreeNodeId, TreeNode>,
     leaf: &'a TreeNode,
@@ -331,7 +332,7 @@ impl ExitChainState {
 /// Selects which leaves to exit and assigns the funding inputs to their CPFP
 /// chains. Never fetches: works offline as long as `tree_nodes` holds each
 /// selected leaf's full ancestor chain.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::implicit_hasher)]
 pub fn plan_unilateral_exit(
     tree_nodes: HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -575,7 +576,7 @@ pub enum UnilateralExitSkipReason {
 
 /// Like [`plan_unilateral_exit`] but sizes fees from a funding kind's weight with no actual
 /// UTXOs and never rejects on budget: it only reports the funding required.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::implicit_hasher)]
 pub fn quote_unilateral_exit(
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -743,7 +744,7 @@ pub struct UnilateralExitLeafCostParams {
 
 /// Signed weight of one input with the given witness-element lengths.
 /// `TxIn::segwit_weight` counts the empty-witness `00` varint even for a
-/// witness-less input, matching SegWit serialization.
+/// witness-less input, matching `SegWit` serialization.
 fn input_segwit_weight(witness_element_lens: &[usize]) -> Weight {
     let mut witness = Witness::new();
     for &len in witness_element_lens {
@@ -760,7 +761,7 @@ fn anchor_input_weight() -> Weight {
     input_segwit_weight(&[])
 }
 
-/// SegWit transaction overhead. A zero-input tx still serializes in SegWit
+/// `SegWit` transaction overhead. A zero-input tx still serializes in `SegWit`
 /// format, so its weight already includes the marker + flag every CPFP,
 /// fan-out, and sweep tx carries.
 fn tx_overhead_weight() -> Weight {
@@ -1059,6 +1060,7 @@ fn refund_value(leaf: &TreeNode, on_chain: &ExitChainState) -> u64 {
 /// the value of its refund exceeds its marginal cost (the fees of its CPFP
 /// children, plus the incremental sweep inputs). A shared ancestor is a CPFP
 /// parent of only the first leaf reaching it, so order matters; `All` keeps all.
+#[expect(clippy::implicit_hasher, clippy::too_many_lines)]
 pub fn evaluate_unilateral_exit_leaf_costs(
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -1163,16 +1165,13 @@ pub fn evaluate_unilateral_exit_leaf_costs(
         let refund_value = refund_value(leaf, on_chain);
         let child_fee = match refund_fee {
             RefundFee::Anchorless(refund_tx) => {
-                match build_anchorless_refund_child(refund_tx, params.fee_rate_sat_per_kw) {
-                    Ok(child) => child.fee_sat,
-                    Err(_) => {
-                        report_unexitable(
-                            filter,
-                            leaf_id,
-                            "its refund cannot pay its own fee at this fee rate",
-                        )?;
-                        continue;
-                    }
+                if let Ok(child) = build_anchorless_refund_child(refund_tx, params.fee_rate_sat_per_kw) { child.fee_sat } else {
+                    report_unexitable(
+                        filter,
+                        leaf_id,
+                        "its refund cannot pay its own fee at this fee rate",
+                    )?;
+                    continue;
                 }
             }
             RefundFee::None | RefundFee::Cpfp(_) => 0,
@@ -1233,6 +1232,7 @@ pub fn evaluate_unilateral_exit_leaf_costs(
 /// input's script, and those outputs as funding inputs. Surplus input value is
 /// shared over the outputs in proportion to `surplus_weights`, the remainder to
 /// the first. RBF-signaled so an unconfirmed fan-out can be replaced.
+#[expect(clippy::too_many_lines)]
 fn build_fan_out(
     inputs: &[CpfpInput],
     output_values: &[u64],
@@ -1344,7 +1344,7 @@ fn build_fan_out(
         .map(|(idx, &value)| CpfpInput {
             outpoint: OutPoint {
                 txid,
-                vout: idx as u32,
+                vout: crate::utils::index_u32(idx),
             },
             witness_utxo: TxOut {
                 value: Amount::from_sat(value),
@@ -1408,7 +1408,7 @@ pub fn build_cpfp_child(
     tx_inputs.push(TxIn {
         previous_output: OutPoint {
             txid: parent_tx.compute_txid(),
-            vout: vout as u32,
+            vout: crate::utils::index_u32(vout),
         },
         sequence: rbf_sequence,
         ..Default::default()

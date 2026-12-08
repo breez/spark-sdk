@@ -249,7 +249,7 @@ mod tests {
 
     #[test_all]
     fn test_with_spark_sequence_flag() {
-        let sequence = Sequence::from_consensus(INITIAL_TIME_LOCK as u32 | SPARK_SEQUENCE_FLAG);
+        let sequence = Sequence::from_consensus(u32::from(INITIAL_TIME_LOCK) | SPARK_SEQUENCE_FLAG);
         let (next_cpfp, next_direct) = next_sequence(sequence).unwrap();
 
         assert_eq!(
@@ -264,7 +264,7 @@ mod tests {
 
     #[test_all]
     fn test_without_spark_sequence_flag() {
-        let sequence = Sequence::from_consensus(INITIAL_TIME_LOCK as u32);
+        let sequence = Sequence::from_consensus(u32::from(INITIAL_TIME_LOCK));
         let (next_cpfp, next_direct) = next_sequence(sequence).unwrap();
 
         assert_eq!(next_cpfp.to_consensus_u32() & SPARK_SEQUENCE_FLAG, 0);
@@ -399,6 +399,7 @@ mod tests {
     }
 
     #[test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     fn test_enforce_timelock_rounds_down() {
         // 1950 should round down to 1900
         let sequence = Sequence::from_consensus(1950 | SPARK_SEQUENCE_FLAG);
@@ -417,6 +418,7 @@ mod tests {
     }
 
     #[test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     fn test_enforce_timelock_already_aligned() {
         // 1900 should stay 1900
         let sequence = Sequence::from_consensus(1900 | SPARK_SEQUENCE_FLAG);
@@ -429,6 +431,7 @@ mod tests {
     }
 
     #[test_all]
+    #[expect(clippy::decimal_bitwise_operands)]
     fn test_enforce_timelock_edge_case() {
         // 99 should round down to 0
         let sequence = Sequence::from_consensus(99 | SPARK_SEQUENCE_FLAG);

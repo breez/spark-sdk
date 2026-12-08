@@ -238,7 +238,7 @@ impl LeafOptimizer {
     /// delivered to the configured handler.
     ///
     /// Returns early (without spawning) if optimization is already running.
-    pub async fn start(self: &Arc<Self>) {
+    pub fn start(self: &Arc<Self>) {
         let running_guard = {
             let mut state = self.state.lock().unwrap();
             if state.is_running {
@@ -319,6 +319,7 @@ impl LeafOptimizer {
     /// `fully_converges = false` from the give-too-big / receive-too-big
     /// split branches), we return `InProgress` and let the caller's next
     /// call discover the terminal state.
+    #[expect(clippy::too_many_lines)]
     async fn run_inner(
         &self,
         max_rounds: Option<u32>,
@@ -365,7 +366,7 @@ impl LeafOptimizer {
                 break;
             }
 
-            let rounds_in_iter = swaps.len() as u32;
+            let rounds_in_iter = u32::try_from(swaps.len()).unwrap_or(u32::MAX);
             // A single-swap, fully-converging plan means executing this
             // swap leaves the wallet optimal — capped runs use this to
             // return `Completed` in the same call.
@@ -643,7 +644,7 @@ fn maximize_unilateral_exit(
 
     // Sort leaves ascending
     let mut leaves: Vec<u64> = input_leave_amounts.to_vec();
-    leaves.sort();
+    leaves.sort_unstable();
     let fully_converges = leaves.len() <= max_leaves_per_swap_usize;
 
     // Process leaves in batches of up to approximately max_leaves_per_swap
@@ -832,7 +833,7 @@ fn swap_minimizing_leaves(amount: u64, multiplicity: u8) -> Vec<u64> {
     // Handle any remaining balance with greedy decomposition
     result.extend(greedy_leaves(remaining));
 
-    result.sort();
+    result.sort_unstable();
     result
 }
 
@@ -850,7 +851,7 @@ fn greedy_leaves(mut value: u64) -> Vec<u64> {
         power /= 2;
     }
 
-    result.sort();
+    result.sort_unstable();
     result
 }
 
@@ -954,10 +955,10 @@ mod tests {
             }
         );
         assert_eq!(
-            calculate_optimization_swaps(&[100000], 0, DEFAULT_MAX_LEAVES_PER_SWAP),
+            calculate_optimization_swaps(&[100_000], 0, DEFAULT_MAX_LEAVES_PER_SWAP),
             OptimizationPlan {
                 swaps: vec![SwapPlan {
-                    leaves_to_give: vec![100000],
+                    leaves_to_give: vec![100_000],
                     leaves_to_receive: vec![32, 128, 512, 1024, 32768, 65536],
                 }],
                 fully_converges: true,
@@ -1202,23 +1203,24 @@ mod tests {
 
     /// Analysis of unilateral exit trade-offs across different multiplicities
     /// This analysis explores how multiplicity affects unilateral exit capability under various fee scenarios
-    /// Run with: cargo test --package spark --lib leaf_optimizer::tests::unilateral_exit_trade_off_analysis -- --nocapture --ignored
-    #[ignore]
+    /// Run with: cargo test --package spark --lib `leaf_optimizer::tests::unilateral_exit_trade_off_analysis` -- --nocapture --ignored
+    #[ignore = "prints an analysis table rather than asserting"]
     #[test_all]
+    #[expect(clippy::cast_precision_loss)]
     fn unilateral_exit_trade_off_analysis() {
         println!("=== Systematic Unilateral Exit Analysis ===");
         println!("Exploring multiplicity impact across fees and fund sizes\n");
 
         // Fees per leaf (sats)
         let fee_values = vec![5000, 10000, 20000, 40000];
-        let total_funds_values = vec![10000, 100000, 1000000, 10000000];
+        let total_funds_values = vec![10000, 100_000, 1_000_000, 10_000_000];
         let multiplicities = vec![0, 1, 2, 3, 4, 5];
 
         for &fee_per_leaf in &fee_values {
             println!(
                 "══════════════════════════════════════════════════════════════════════════════════════════════"
             );
-            println!("FEE PER LEAF: {} SATS", fee_per_leaf);
+            println!("FEE PER LEAF: {fee_per_leaf} SATS");
             println!(
                 "══════════════════════════════════════════════════════════════════════════════════════════════"
             );

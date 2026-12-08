@@ -34,7 +34,7 @@ impl BalancedConnectionManager {
 #[macros::async_trait]
 impl ConnectionManager for BalancedConnectionManager {
     async fn get_transport(&self, operator: &OperatorConfig) -> Result<Transport> {
-        let key = operator.address.to_string();
+        let key = operator.address.clone();
         if let Some(transport) = self.connections_map.read().await.get(&key) {
             return Ok(transport.clone());
         }
@@ -45,7 +45,7 @@ impl ConnectionManager for BalancedConnectionManager {
         }
 
         let template = EndpointTemplate::new(
-            operator.address.to_string(),
+            operator.address.clone(),
             operator.ca_cert.clone(),
             operator.user_agent.clone(),
         );

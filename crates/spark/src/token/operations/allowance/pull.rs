@@ -616,6 +616,7 @@ mod tests {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value)]
     fn failure(error: ServiceError) -> Option<TokenAllowanceFailure> {
         match error {
             ServiceError::TokenAllowance { failure, .. } => Some(failure),

@@ -4,8 +4,8 @@ use prost_types::Timestamp;
 pub fn web_time_to_prost_timestamp(system_time: &SystemTime) -> Result<Timestamp, SystemTimeError> {
     let duration = system_time.duration_since(UNIX_EPOCH)?;
     Ok(Timestamp {
-        seconds: duration.as_secs() as i64,
-        nanos: duration.subsec_nanos() as i32,
+        seconds: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+        nanos: i32::try_from(duration.subsec_nanos()).unwrap_or_default(),
     })
 }
 

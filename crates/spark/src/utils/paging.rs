@@ -35,9 +35,20 @@ impl PagingFilter {
         }
     }
 
+    /// The offset in the operators' signed wire type.
+    pub(crate) fn offset_i64(&self) -> i64 {
+        i64::try_from(self.offset).unwrap_or(i64::MAX)
+    }
+
+    /// The limit in the operators' signed wire type.
+    pub(crate) fn limit_i64(&self) -> i64 {
+        i64::try_from(self.limit).unwrap_or(i64::MAX)
+    }
+
+    #[must_use]
     pub fn next(&self) -> Self {
         Self {
-            offset: self.offset + self.limit,
+            offset: self.offset.saturating_add(self.limit),
             limit: self.limit,
             order: self.order,
         }
@@ -248,12 +259,12 @@ mod tests {
                     offsets.lock().unwrap().push(filter_clone.offset);
                     if filter_clone.offset < 20 {
                         Ok::<_, &str>(PagingResult {
-                            items: vec![filter_clone.offset as u32],
+                            items: vec![filter_clone.offset],
                             next: Some(filter_clone.next()),
                         })
                     } else {
                         Ok::<_, &str>(PagingResult {
-                            items: vec![filter_clone.offset as u32],
+                            items: vec![filter_clone.offset],
                             next: None,
                         })
                     }

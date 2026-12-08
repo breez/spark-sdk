@@ -17,6 +17,7 @@ use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
 use frost_secp256k1_tr::Identifier;
 use prost::Message as _;
 
+#[allow(clippy::wildcard_imports)]
 use super::spark_signer::*;
 use super::{
     AggregateFrostRequest, CommitAndSignFrostRequest, CommittedFrostShare, FrostAdaptor,
@@ -52,6 +53,7 @@ impl SparkSignerAdapter {
     /// Maps a flow-level [`FrostDerivation`] onto the low-level signer's
     /// [`SecretSource`] derivation path, reproducing the current key derivation
     /// exactly.
+    #[expect(clippy::unused_self)]
     fn secret_source_for(&self, derivation: &FrostDerivation) -> Result<SecretSource, SignerError> {
         match derivation {
             FrostDerivation::SigningLeaf { leaf_id } => {
@@ -167,6 +169,7 @@ impl SparkSignerAdapter {
 
     /// ECIES-encrypts `data` to an operator's public key (BIP-340 uncompressed
     /// SEC1, matching the rest of the codebase).
+    #[expect(clippy::unused_self)]
     fn encrypt_for_operator(
         &self,
         operator_public_key: &PublicKey,
@@ -738,12 +741,12 @@ mod tests {
     /// packages the adapter encrypts to them.
     fn operators() -> Vec<(OperatorRecipient, SecretKey)> {
         let secp = Secp256k1::new();
-        (0..3u16)
+        (0..3u8)
             .map(|id| {
-                let secret = SecretKey::from_slice(&[id as u8 + 1; 32]).unwrap();
+                let secret = SecretKey::from_slice(&[id + 1; 32]).unwrap();
                 let recipient = OperatorRecipient {
                     id: usize::from(id),
-                    identifier: Identifier::try_from(id + 1).unwrap(),
+                    identifier: Identifier::try_from(u16::from(id) + 1).unwrap(),
                     public_key: PublicKey::from_secret_key(&secp, &secret),
                 };
                 (recipient, secret)

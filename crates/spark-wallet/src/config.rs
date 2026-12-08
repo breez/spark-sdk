@@ -38,7 +38,7 @@ pub struct SparkWalletConfig {
 
 impl SparkWalletConfig {
     pub fn validate(&self) -> Result<(), SparkWalletError> {
-        if self.split_secret_threshold > self.operator_pool.get_all_operators().count() as u32 {
+        if u64::from(self.split_secret_threshold) > self.operator_pool.get_all_operators().count() as u64 {
             return Err(SparkWalletError::ValidationError(
                 "split_secret_threshold must be less than or equal to the number of signing operators".to_string(),
             ));
@@ -168,7 +168,7 @@ impl SparkWalletConfig {
             address: address
                 .parse()
                 .map_err(|_| SparkWalletError::ValidationError("Invalid address".to_string()))?,
-            ca_cert: ca_cert.map(|cert| cert.to_vec()),
+            ca_cert: ca_cert.map(<[u8]>::to_vec),
             identity_public_key: PublicKey::from_str(identity_public_key).map_err(|_| {
                 SparkWalletError::ValidationError("Invalid identity public key".to_string())
             })?,

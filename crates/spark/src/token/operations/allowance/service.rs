@@ -324,6 +324,7 @@ mod tests {
 
     type Page = Result<QueryTokenAllowancesResponse, ServiceError>;
 
+    #[expect(clippy::unnecessary_wraps)]
     fn page(allowances: Vec<TokenAllowanceInfo>, offset: i64) -> Page {
         Ok(QueryTokenAllowancesResponse { allowances, offset })
     }

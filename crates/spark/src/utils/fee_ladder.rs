@@ -28,6 +28,7 @@ const MIN_STEP_DENOMINATOR: u64 = 100;
 /// step is 1.25x, raised when needed to reach the top within the rung limit.
 /// Empty when `value` cannot fund even the lowest fee.
 #[must_use]
+#[expect(clippy::cast_precision_loss)]
 pub fn ladder_fees(value: u64, vsize: u64, script_pubkey: &Script) -> Vec<u64> {
     let Some(floor) = FeeRate::BROADCAST_MIN.fee_vb(vsize).map(Amount::to_sat) else {
         return Vec::new();
@@ -47,6 +48,7 @@ pub fn ladder_fees(value: u64, vsize: u64, script_pubkey: &Script) -> Vec<u64> {
 
     #[allow(clippy::cast_precision_loss)]
     let auto_step = (ceiling as f64 / floor as f64).powf(1.0 / (LADDER_MAX_RUNGS - 1) as f64);
+    #[expect(clippy::cast_precision_loss)]
     let step = auto_step.max(MIN_STEP_NUMERATOR as f64 / MIN_STEP_DENOMINATOR as f64);
 
     let mut fees = vec![floor];
@@ -194,6 +196,7 @@ mod tests {
     }
 
     /// A refund without an anchor: one output paying `value` to the receiver.
+    #[expect(clippy::decimal_bitwise_operands)]
     fn anchorless_refund(value: u64) -> Transaction {
         Transaction {
             version: Version::non_standard(3),

@@ -1,6 +1,8 @@
 // Operators and the SSP supply most of the data this crate handles, and a
 // release build aborts on panic, so an out-of-range index is not allowed.
 #![warn(clippy::indexing_slicing)]
+// An overflow in a test is a failed assertion, as with indexing.
+#![cfg_attr(test, allow(clippy::arithmetic_side_effects))]
 
 pub mod address;
 pub mod bitcoin;

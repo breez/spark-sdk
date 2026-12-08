@@ -85,7 +85,7 @@ pub struct GraphQLClient {
 }
 
 impl GraphQLClient {
-    /// Create a new GraphQLClient using the supplied HTTP client.
+    /// Create a new `GraphQLClient` using the supplied HTTP client.
     ///
     /// All SDK instances built with the same `client` share its underlying
     /// pooled `reqwest::Client` and its baked-in user-agent.
@@ -201,7 +201,7 @@ impl GraphQLClient {
     pub async fn get_swap_fee_estimate(&self, amount_sats: u64) -> GraphQLResult<CurrencyAmount> {
         let vars = leaves_swap_fee_estimate::Variables {
             input: leaves_swap_fee_estimate::LeavesSwapFeeEstimateInput {
-                total_amount_sats: amount_sats as i64,
+                total_amount_sats: i64::try_from(amount_sats).unwrap_or(i64::MAX),
             },
         };
 
@@ -445,8 +445,8 @@ impl GraphQLClient {
     ) -> GraphQLResult<StaticDepositQuote> {
         let vars = static_deposit_quote::Variables {
             input: static_deposit_quote::StaticDepositQuoteInput {
-                transaction_id: transaction_id.to_string(),
-                output_index: output_index as i64,
+                transaction_id: transaction_id.clone(),
+                output_index: i64::from(output_index),
                 network,
             },
         };
@@ -482,7 +482,7 @@ impl GraphQLClient {
         let vars = create_instant_static_deposit_quote::Variables {
             input: create_instant_static_deposit_quote::CreateInstantStaticDepositQuoteInput {
                 transaction_id,
-                output_index: output_index as i64,
+                output_index: i64::from(output_index),
                 network,
             },
         };
@@ -707,7 +707,7 @@ mod tests {
     /// Build a `GraphQLClient` wired up with the mock HTTP client and a
     /// static header provider so `post_query` never triggers an
     /// authentication round-trip.
-    async fn build_test_client(http: MockHttpClient, retry_config: RetryConfig) -> GraphQLClient {
+    fn build_test_client(http: MockHttpClient, retry_config: RetryConfig) -> GraphQLClient {
         GraphQLClient {
             client: Arc::new(http),
             base_url: "http://test.invalid".to_string(),
@@ -734,7 +734,7 @@ mod tests {
             (200, VALID_WEBHOOKS_RESPONSE),
         ]);
         let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2)).await;
+        let client = build_test_client(http, fast_retry(2));
 
         let result = client.list_wallet_webhooks().await;
         assert!(result.is_ok(), "expected success, got {result:?}");
@@ -749,7 +749,7 @@ mod tests {
             std::iter::repeat_n((500, "internal error"), attempts).collect(),
         );
         let handle = http.clone();
-        let client = build_test_client(http, fast_retry(max_retries)).await;
+        let client = build_test_client(http, fast_retry(max_retries));
 
         let err = client.list_wallet_webhooks().await.unwrap_err();
         assert!(
@@ -769,7 +769,7 @@ mod tests {
     async fn post_query_does_not_retry_on_4xx() {
         let http = MockHttpClient::with_responses(vec![(400, "bad request")]);
         let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2)).await;
+        let client = build_test_client(http, fast_retry(2));
 
         let err = client.list_wallet_webhooks().await.unwrap_err();
         assert!(
@@ -792,7 +792,7 @@ mod tests {
             (200, VALID_WEBHOOKS_RESPONSE),
         ]);
         let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2)).await;
+        let client = build_test_client(http, fast_retry(2));
 
         let result = client.list_wallet_webhooks().await;
         assert!(result.is_ok(), "expected success, got {result:?}");
@@ -827,7 +827,7 @@ mod tests {
         let http =
             MockHttpClient::with_responses(vec![(401, "unauthorized"), (401, "unauthorized")]);
         let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2)).await;
+        let client = build_test_client(http, fast_retry(2));
 
         let err = client.list_wallet_webhooks().await.unwrap_err();
         assert!(
@@ -847,7 +847,7 @@ mod tests {
     async fn post_query_respects_max_retries_zero() {
         let http = MockHttpClient::with_responses(vec![(500, "boom")]);
         let handle = http.clone();
-        let client = build_test_client(http, fast_retry(0)).await;
+        let client = build_test_client(http, fast_retry(0));
 
         let err = client.list_wallet_webhooks().await.unwrap_err();
         assert!(

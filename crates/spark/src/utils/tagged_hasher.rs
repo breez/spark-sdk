@@ -25,7 +25,7 @@ pub struct TaggedHasher {
 }
 
 impl TaggedHasher {
-    /// Creates a new TaggedHasher with the given hierarchical domain tag.
+    /// Creates a new `TaggedHasher` with the given hierarchical domain tag.
     ///
     /// The tag is a hierarchical path, such as `["spark", "deposit", "proof_of_possession"]`.
     pub fn new(tag: &[&str]) -> Self {

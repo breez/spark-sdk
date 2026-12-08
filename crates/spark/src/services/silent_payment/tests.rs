@@ -457,6 +457,7 @@ fn test_prevout_script_mismatch() {
 }
 
 #[test_all]
+#[expect(clippy::similar_names)]
 fn test_unsupported_inputs() {
     let key = public(&secret(11));
     let p2wsh = ScriptBuf::new_p2wsh(&WScriptHash::all_zeros());

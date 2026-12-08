@@ -95,7 +95,7 @@ pub use crate::ssp::graphql::queries::request_lightning_send::RequestLightningSe
 pub use crate::ssp::graphql::queries::request_swap::RequestSwapInput;
 pub use crate::ssp::graphql::queries::request_swap::UserLeafInput;
 
-/// Config for creating a GraphQLClient
+/// Config for creating a `GraphQLClient`
 #[derive(Debug, Clone)]
 pub(crate) struct GraphQLClientConfig {
     /// Base URL for the GraphQL API
@@ -341,13 +341,13 @@ pub struct WebhookEntry {
     pub event_types: Vec<SparkWalletWebhookEventType>,
 }
 
-/// GetChallengeOutput response
+/// `GetChallengeOutput` response
 #[derive(Debug, Clone, Deserialize)]
 pub struct GetChallengeOutput {
     pub protected_challenge: String,
 }
 
-/// VerifyChallengeOutput response
+/// `VerifyChallengeOutput` response
 #[derive(Debug, Clone, Deserialize)]
 pub struct VerifyChallengeOutput {
     pub session_token: String,
@@ -417,7 +417,7 @@ pub struct Transfer {
     pub user_request: Option<UserRequest>,
 }
 
-/// UserRequest structure
+/// `UserRequest` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[macros::derive_from(CompleteCoopExitUserRequestFragment)]
 #[macros::derive_from(RequestCoopExitUserRequestFragment)]
@@ -593,7 +593,7 @@ impl From<TransfersClaimStaticDepositStatus> for ClaimStaticDepositStatus {
     }
 }
 
-/// LightningReceiveRequest structure
+/// `LightningReceiveRequest` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[macros::derive_from(RequestLightningReceiveLightningReceiveRequestFragment)]
 #[macros::derive_from(UserRequestLightningReceiveRequestFragment)]
@@ -609,7 +609,7 @@ pub struct LightningReceiveRequest {
     pub lightning_receive_payment_preimage: Option<String>,
 }
 
-/// LightningSendRequest structure
+/// `LightningSendRequest` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[macros::derive_from(RequestLightningSendLightningSendRequestFragment)]
 #[macros::derive_from(UserRequestLightningSendRequestFragment)]
@@ -627,7 +627,7 @@ pub struct LightningSendRequest {
     pub lightning_send_payment_preimage: Option<String>,
 }
 
-/// SwapLeaf structure
+/// `SwapLeaf` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[macros::derive_from(RequestSwapSwapLeafFragment)]
 #[macros::derive_from(UserRequestSwapLeafFragment)]
@@ -638,7 +638,7 @@ pub struct SwapLeaf {
     pub adaptor_signed_signature: String,
 }
 
-/// LeavesSwapRequest structure
+/// `LeavesSwapRequest` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[macros::derive_from(RequestSwapLeavesSwapRequestFragment)]
 #[macros::derive_from(UserRequestLeavesSwapRequestFragment)]
@@ -658,7 +658,7 @@ pub struct LeavesSwapRequest {
     pub swap_expired_at: Option<DateTime<Utc>>,
 }
 
-/// CoopExitRequest structure
+/// `CoopExitRequest` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[macros::derive_from(CompleteCoopExitCoopExitRequestFragment)]
 #[macros::derive_from(RequestCoopExitCoopExitRequestFragment)]
@@ -681,7 +681,7 @@ pub struct CoopExitRequest {
     pub transfer: Option<Transfer>,
 }
 
-/// SilentPaymentProof structure
+/// `SilentPaymentProof` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[macros::derive_from(
     RequestCoopExitWithSilentPaymentProofRequestCoopExitRequestSilentPaymentProof
@@ -696,7 +696,7 @@ pub struct SilentPaymentProof {
     pub dleq_proof: String,
 }
 
-/// CoopExitFeeQuote structure
+/// `CoopExitFeeQuote` structure
 #[derive(Debug, Clone, Deserialize)]
 #[macros::derive_from(CoopExitFeeQuoteCoopExitFeeQuoteQuote)]
 pub struct CoopExitFeeQuote {

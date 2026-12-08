@@ -1,3 +1,5 @@
+// An overflow in a test is a failed assertion, as with indexing.
+#![cfg_attr(test, allow(clippy::arithmetic_side_effects))]
 mod config;
 mod deployment;
 mod error;

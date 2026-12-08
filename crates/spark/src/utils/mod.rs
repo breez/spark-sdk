@@ -12,3 +12,9 @@ pub(crate) mod tagged_hasher;
 pub(crate) mod time;
 pub mod transactions;
 pub mod verify_signature;
+
+/// A position among a transaction's inputs or outputs, as the wire encodes it.
+/// No transaction holds 2^32 of either.
+pub(crate) fn index_u32(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}

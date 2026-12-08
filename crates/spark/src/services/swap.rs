@@ -76,6 +76,7 @@ impl Swap {
             .await
     }
 
+    #[expect(clippy::needless_pass_by_value)]
     pub fn prepare_swap(
         &self,
         leaves: &[LeafKeyTweak],
@@ -103,8 +104,7 @@ impl Swap {
 
         let target_sum: u64 = maybe_target_amounts
             .as_ref()
-            .map(|target_amounts| target_amounts.iter().sum())
-            .unwrap_or(leaf_sum);
+            .map_or(leaf_sum, |target_amounts| target_amounts.iter().sum());
 
         if leaf_sum < target_sum {
             return Err(ServiceError::InsufficientFunds);
@@ -120,6 +120,7 @@ impl Swap {
         ))
     }
 
+    #[expect(clippy::too_many_lines)]
     pub async fn submit_swap(
         &self,
         transfer_id: TransferId,

@@ -39,6 +39,12 @@ use uuid::Uuid;
 /// returned leaf's refunds, and renew it through the arms that reset them.
 const OPERATOR_RENEW_TIMELOCK_THRESHOLD: u16 = 300;
 
+/// The relative timelock in blocks: the low 16 bits of the sequence.
+fn sequence_timelock(sequence: bitcoin::Sequence) -> u16 {
+    let [low, high, ..] = sequence.to_consensus_u32().to_le_bytes();
+    u16::from_le_bytes([low, high])
+}
+
 #[derive(PartialEq)]
 pub struct Leaves {
     pub available: Vec<TreeNode>,
@@ -255,21 +261,21 @@ pub enum TreeNodeStatus {
     Creating,
     /// Available is the status of a tree node that is available.
     Available,
-    /// FrozenByIssuer is the status of a tree node that is frozen by the issuer.
+    /// `FrozenByIssuer` is the status of a tree node that is frozen by the issuer.
     FrozenByIssuer,
-    /// TransferLocked is the status of a tree node that is transfer locked.
+    /// `TransferLocked` is the status of a tree node that is transfer locked.
     TransferLocked,
-    /// SplitLocked is the status of a tree node that is split locked.
+    /// `SplitLocked` is the status of a tree node that is split locked.
     SplitLocked,
     /// Splitted is the status of a tree node that is splitted.
     Splitted,
     /// Aggregated is the status of a tree node that is aggregated, this is a terminal state.
     Aggregated,
-    /// OnChain is the status of a tree node that is on chain, this is a terminal state.
+    /// `OnChain` is the status of a tree node that is on chain, this is a terminal state.
     OnChain,
     /// Exited is the status of a tree node where the whole tree exited, this is a terminal state.
     Exited,
-    /// AggregateLock is the status of a tree node that is aggregate locked.
+    /// `AggregateLock` is the status of a tree node that is aggregate locked.
     AggregateLock,
     /// Investigation is the status of a tree node that is investigated.
     Investigation,
@@ -277,16 +283,16 @@ pub enum TreeNodeStatus {
     Lost,
     /// Reimbursed is the status of a tree node that is reimbursed after LOST.
     Reimbursed,
-    /// RenewLocked is the status of a tree node that is locked for renewal.
+    /// `RenewLocked` is the status of a tree node that is locked for renewal.
     RenewLocked,
-    /// ParentExited is the status of a tree node whose parent is exiting,
+    /// `ParentExited` is the status of a tree node whose parent is exiting,
     /// making this node not valid for transfer, timelock refresh, etc.
     ParentExited,
     /// Consolidated is the status of a tree node whose subtree was aggregated into it.
     Consolidated,
-    /// WatchtowerExited is the status of a tree node below one whose direct tx confirmed.
+    /// `WatchtowerExited` is the status of a tree node below one whose direct tx confirmed.
     WatchtowerExited,
-    /// WatchtowerExitRecovered is the status of a watchtower-exited node with a co-signed recovery.
+    /// `WatchtowerExitRecovered` is the status of a watchtower-exited node with a co-signed recovery.
     WatchtowerExitRecovered,
     /// Returned is the status of a leaf whose outbound preimage swap was returned.
     /// The leaf is still owned, but a refund signed for that swap stays valid, so
@@ -415,13 +421,13 @@ impl TreeNode {
         let Some(sequence) = self.node_sequence() else {
             return false;
         };
-        let sequence_num = sequence.to_consensus_u32() as u16;
+        let sequence_num = sequence_timelock(sequence);
         trace!("Node tx sequence: {} node id: {}", sequence_num, self.id);
         sequence_num <= 100
     }
 
     pub fn needs_refund_tx_renewed(&self) -> Result<bool, TreeServiceError> {
-        let sequence_num = self.refund_sequence()?.to_consensus_u32() as u16;
+        let sequence_num = sequence_timelock(self.refund_sequence()?);
         trace!("Refund tx sequence: {} node id: {}", sequence_num, self.id);
         Ok(sequence_num <= 100)
     }
@@ -439,13 +445,13 @@ impl TreeNode {
     pub fn renews_by_refund_decrement(&self) -> bool {
         self.status == TreeNodeStatus::Returned
             && self.refund_sequence().is_ok_and(|sequence| {
-                sequence.to_consensus_u32() as u16 > OPERATOR_RENEW_TIMELOCK_THRESHOLD
+                sequence_timelock(sequence) > OPERATOR_RENEW_TIMELOCK_THRESHOLD
             })
     }
 
     pub fn is_zero_timelock(&self) -> bool {
         self.node_sequence()
-            .is_some_and(|sequence| sequence.to_consensus_u32() as u16 == 0)
+            .is_some_and(|sequence| sequence_timelock(sequence) == 0)
     }
 
     /// Names the first transaction of this leaf that has no inputs or no outputs,
@@ -479,10 +485,7 @@ impl TreeNode {
         // Zero-timelock nodes must not have a direct refund tx (SO enforces this).
         // During renew_zero_timelock, the direct refund tx is intentionally omitted,
         // so we must also omit it during transfers to avoid server rejection.
-        match self.is_zero_timelock() {
-            true => None,
-            false => self.direct_tx.as_ref(),
-        }
+        if self.is_zero_timelock() { None } else { self.direct_tx.as_ref() }
     }
 }
 
@@ -572,7 +575,7 @@ pub enum ReservationPurpose {
     #[default]
     Payment,
     /// Leaves will be swapped. Included in balance since we will receive
-    /// the same amount back. Not removed by set_leaves to ensure consistent balance calculation.
+    /// the same amount back. Not removed by `set_leaves` to ensure consistent balance calculation.
     Swap,
 }
 
@@ -605,7 +608,7 @@ pub struct LeavesReservation {
 
 impl LeavesReservation {
     pub fn new(leaves: Vec<TreeNode>, id: LeavesReservationId) -> Self {
-        Self { leaves, id }
+        Self { id, leaves }
     }
 
     pub fn sum(&self) -> u64 {
@@ -964,8 +967,8 @@ pub trait TreeStore: Send + Sync {
     /// This method is used when a swap has been performed and we need to
     /// update the reservation to use specific leaves from the swap output.
     /// The operation:
-    /// 1. Updates the reservation to use the provided reserved_leaves
-    /// 2. Adds the change_leaves to the available pool
+    /// 1. Updates the reservation to use the provided `reserved_leaves`
+    /// 2. Adds the `change_leaves` to the available pool
     ///
     /// The reservation's permit is preserved - no new permit is needed.
     ///

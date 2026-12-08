@@ -256,8 +256,8 @@ impl HtlcService {
                     .map(operator_rpc::spark::PreimageRequestStatus::try_from)
                     .transpose()?
                     .map(Into::into),
-                limit: paging.limit as i64,
-                offset: paging.offset as i64,
+                limit: paging.limit_i64(),
+                offset: paging.offset_i64(),
             })
             .await?;
 
