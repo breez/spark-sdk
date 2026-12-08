@@ -110,7 +110,8 @@ fn session_err_to_js(e: breez_sdk_spark::SessionStoreError) -> JsValue {
 
 #[wasm_bindgen(typescript_custom_section)]
 const SESSION_STORE_INTERFACE: &'static str = r#"export interface SessionStore {
-    getSession: (serviceIdentityKey: string) => Promise<Session>;
+    /** Resolves to null when no session is stored for the key. */
+    getSession: (serviceIdentityKey: string) => Promise<Session | null>;
     setSession: (serviceIdentityKey: string, session: Session) => Promise<void>;
 }"#;
 
