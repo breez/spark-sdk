@@ -103,16 +103,18 @@ const SEND_POLL_MAX_DELAY_MS: u64 = 2000;
 const SEND_POLL_TIMEOUT_SECS: u64 = 30;
 /// Grace period to keep probing a receive quote before giving up.
 const RECEIVE_GRACE_SECS: u64 = 24 * 60 * 60;
-/// How long past expiry an unpaid Lightning-funded row stays open. A payment
-/// made before expiry can settle up to six hours after it
+/// How long past expiry an unpaid Lightning-funded row or bridge stays open. A
+/// payment made before expiry can settle up to six hours after it
 /// (docs.flashnet.xyz/orchestra/onramp), and the extra ten minutes cover the
 /// order's status catching up and clock skew.
-const LIGHTNING_RECHECK_SECS: u64 = (6 * 60 + 10) * 60;
+pub(crate) const LIGHTNING_RECHECK_SECS: u64 = (6 * 60 + 10) * 60;
 /// How often a receive row is checked once it is off the every-tick cadence:
 /// an expired quote looking for a late deposit (Orchestra reprices those), a
 /// funded row re-acquiring a rejected read token through `/submit`, and an
 /// unpaid Lightning order.
 const RECEIVE_EXPIRED_PROBE_SECS: u64 = 10 * 60;
+/// The wait before each retry of a failed quote submit.
+const SUBMIT_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
 
 /// One-cent margin (in 6-decimal USDB base units) covering Orchestra's
 /// post-quote rounding drift on USDB deliveries: `estimated_out` rounds up
@@ -2149,6 +2151,20 @@ async fn fetch_receive_status(
     }
 }
 
+/// Whether a failed quote submit is transient: a transport failure, an
+/// aborted request (408), a server error, or a route the provider expects
+/// back shortly.
+fn is_retryable_submit_error(err: &FlashnetError) -> bool {
+    match err {
+        FlashnetError::Network { code: None, .. } => true,
+        FlashnetError::Network {
+            code: Some(code), ..
+        } => *code == 408 || *code >= 500,
+        FlashnetError::RouteUnavailable { temporary, .. } => *temporary,
+        _ => false,
+    }
+}
+
 /// Whether Orchestra refused a request for exceeding the client's rate limit.
 fn is_rate_limited(err: &FlashnetError) -> bool {
     matches!(
@@ -3385,6 +3401,47 @@ impl OrchestraQuoter {
         is_send: bool,
     ) -> Result<Vec<RouteWithLimits>, SdkError> {
         Ok(self.client.filter_routes(chain, is_send).await?)
+    }
+
+    /// Submits `quote_id` with no funding reference. A Lightning quote's
+    /// invoice is then watched for its payment. A transient failure is retried
+    /// under the same idempotency key, so a submit that reached Orchestra
+    /// replays its order. Fails as a network error once `timeout` passes,
+    /// retries included.
+    pub(crate) async fn submit_quote(
+        &self,
+        quote_id: &str,
+        timeout: Duration,
+    ) -> Result<SubmitResponse, FlashnetError> {
+        let idempotency_key = flashnet::orchestra::derive_idempotency_key("submit-quote", quote_id);
+        let attempts = async {
+            let mut retry_delays = SUBMIT_RETRY_DELAYS.iter();
+            loop {
+                let request = flashnet::orchestra::SubmitRequest {
+                    quote_id: quote_id.to_string(),
+                    spark_tx_hash: None,
+                    source_spark_address: None,
+                };
+                match self.client.submit(request, idempotency_key.clone()).await {
+                    Err(e) if is_retryable_submit_error(&e) => {
+                        let Some(delay) = retry_delays.next() else {
+                            return Err(e);
+                        };
+                        debug!("Orchestra quote {quote_id}: retrying submit: {e}");
+                        tokio::time::sleep(*delay).await;
+                    }
+                    result => return result,
+                }
+            }
+        };
+        tokio::time::timeout(timeout, attempts)
+            .await
+            .unwrap_or_else(|_| {
+                Err(FlashnetError::Network {
+                    reason: format!("Submitting quote {quote_id} timed out"),
+                    code: None,
+                })
+            })
     }
 
     /// The order behind `quote_id`, or `None` before one exists. Reads with the

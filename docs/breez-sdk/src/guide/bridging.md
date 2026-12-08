@@ -118,10 +118,9 @@ Two functions create a bridge with a Cash App user on one side. They take the sa
 
 ### From Cash App
 
-When a Cash App user pays a USDC/USDT recipient, or a [native coin or Bitcoin on-chain](#native-coins-and-bitcoin), call {{#name bridge_from_cash_app}} with a route whose {{#name source}} is on `lightning`. {{#name create_bridge}} doesn't do this for you: on the same route it returns a plain BOLT11 invoice. {{#name bridge_from_cash_app}} differs in three ways:
+When a Cash App user pays a USDC/USDT recipient, or a [native coin or Bitcoin on-chain](#native-coins-and-bitcoin), call {{#name bridge_from_cash_app}} with a route whose {{#name source}} is on `lightning`. {{#name create_bridge}} doesn't do this for you: on the same route it returns a plain BOLT11 invoice. {{#name bridge_from_cash_app}} differs in two ways:
 
 - Its {{#name payment_request}} is a `cash.app` link that opens Cash App on the invoice.
-- The provider's order exists from the start. The bridge can be paid until its {{#name expires_at}}, then becomes {{#enum BridgeStatus::Expired}}.
 - The provider allows up to 10% of price movement, whatever {{#name max_slippage_bps}} says. See [Slippage and refunds](./cash_app_to_usdc_usdt.md#slippage-and-refunds).
 
 See [Cash App to USDC/USDT](./cash_app_to_usdc_usdt.md) for a walkthrough.
@@ -140,13 +139,13 @@ Read a bridge's status with {{#name get_bridge_status}}, passing the {{#name bri
 
 | Status | Meaning |
 | ------ | ------- |
-| {{#enum BridgeStatus::Created}} | The bridge was created, and the provider hasn't registered a payment yet. A payment over Lightning can take several minutes to register. A bridge from Cash App becomes {{#enum BridgeStatus::Expired}} once it can no longer be paid. Other unpaid bridges stay {{#enum BridgeStatus::Created}} after their {{#name expires_at}}, and a late deposit on another chain may still be accepted at a new price. Stop polling when you no longer expect a payment. |
+| {{#enum BridgeStatus::Created}} | The bridge was created, and the provider hasn't registered a payment yet. It stays {{#enum BridgeStatus::Created}} after its {{#name expires_at}}, because a late payment may still be accepted at a new price. A Lightning invoice can be paid until its own expiry, which can be well after {{#name expires_at}}, and a payment sent just before can still complete for about six hours after the invoice expires. Past that, a bridge whose {{#name bridge_id}} is an order id (`ord_...`) reads {{#enum BridgeStatus::Expired}}. Stop polling when you no longer expect a payment. |
 | {{#enum BridgeStatus::Pending}} | The provider is processing the payment, from confirming the deposit to paying the recipient. {{#name provider_status}} gives the stage. |
 | {{#enum BridgeStatus::Refunding}} | The recipient can't be paid, and the payment is being refunded. |
 | {{#enum BridgeStatus::Completed}} | The recipient was paid. {{#name amount_out}} and {{#name delivery_tx_hash}} record the delivery. |
 | {{#enum BridgeStatus::Refunded}} | The payment was refunded to the {{#name refund_address}}, or without one to the address it came from. |
 | {{#enum BridgeStatus::Failed}} | The bridge failed. {{#name error_code}} gives the reason. |
-| {{#enum BridgeStatus::Expired}} | The bridge can no longer be paid, and nobody paid it. |
+| {{#enum BridgeStatus::Expired}} | The bridge can no longer be paid, and nobody paid it. Over Lightning, an unpaid bridge whose {{#name bridge_id}} is an order id (`ord_...`) reads {{#enum BridgeStatus::Expired}} about six hours after its invoice expires. Other unpaid bridges can stay {{#enum BridgeStatus::Created}}. |
 
 Once the payment arrives, the response also carries {{#name order_id}}, the provider's id for the order. If a paid bridge stays {{#enum BridgeStatus::Pending}} or fails without a refund, see [USDC/USDT orders](./reporting_an_issue.md#usdc-usdt-orders).
 

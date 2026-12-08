@@ -7,12 +7,17 @@ use super::{
 };
 use crate::{
     CrossChainProvider, CrossChainRouteLimits, DeliveryMethod,
-    cross_chain::{delivery_method_from_wire, to_route_limits},
+    cross_chain::{
+        LIGHTNING_RECHECK_SECS, delivery_method_from_wire, parse_rfc3339_to_unix_seconds,
+        to_route_limits,
+    },
 };
 
 /// Orchestra's constraint on the least an on-chain Bitcoin delivery must
 /// reach the recipient with.
 const BITCOIN_DELIVERY_MIN: &str = "bitcoin_l1_delivery_min";
+/// The error code of a Lightning order whose invoice expired unpaid.
+const LIGHTNING_DEPOSIT_TIMEOUT: &str = "lightning_deposit_timeout";
 
 pub(super) fn to_bridge_route_pair(route: &RouteWithLimits) -> BridgeRoutePair {
     let destination = to_bridge_route_pair_side(&route.route.destination);
@@ -61,28 +66,82 @@ fn to_bridge_route_pair_side(side: &RouteAsset) -> BridgeRoutePairSide {
     }
 }
 
-/// Whether nobody has paid `order`, an onramp order. It exists from its
-/// creation, and stays `processing` until paid. `/status` may leave out its
-/// `sourceChain`, so the order's kind comes from how the bridge reads it.
-pub(super) fn is_unpaid_onramp_order(order: &Order) -> bool {
-    order.status == OrderStatus::Processing
+/// The status at `now_secs` of a bridge funded over Lightning whose order is
+/// `order`. The order can exist before payment, and is `processing` until
+/// paid, then `unfulfilled` or `expired` once its invoice expires. A late
+/// payment can still complete it, so it reads as `Created` until
+/// `LIGHTNING_RECHECK_SECS` after it timed out, then as `Expired`.
+pub(super) fn lightning_order_status_response(
+    order: Option<&Order>,
+    now_secs: u64,
+) -> GetBridgeStatusResponse {
+    match order {
+        Some(order) if order.status == OrderStatus::Processing => {
+            unpaid_response(BridgeStatus::Created)
+        }
+        Some(order) if timed_out_unpaid(order) => {
+            if lightning_order_lapsed(order, now_secs) {
+                unpaid_response(BridgeStatus::Expired)
+            } else {
+                unpaid_response(BridgeStatus::Created)
+            }
+        }
+        order => bridge_status_response(order),
+    }
+}
+
+/// The status at `now_secs` of a bridge whose `bridge_id` is a quote id and
+/// whose order is `order`. A failed submit can create the order of a quote
+/// funded over Lightning before payment, so that order reads as one.
+pub(super) fn quote_status_response(
+    order: Option<&Order>,
+    now_secs: u64,
+) -> GetBridgeStatusResponse {
+    match order {
+        Some(order) if is_lightning_funded(order) => {
+            lightning_order_status_response(Some(order), now_secs)
+        }
+        order => bridge_status_response(order),
+    }
+}
+
+/// Whether `order` is funded over Lightning. `/status` may leave out its
+/// `sourceChain`, so a Lightning deposit timeout counts too.
+fn is_lightning_funded(order: &Order) -> bool {
+    order
+        .source_chain
+        .as_deref()
+        .and_then(delivery_method_from_wire)
+        == Some(DeliveryMethod::Lightning)
+        || order.error_code.as_deref() == Some(LIGHTNING_DEPOSIT_TIMEOUT)
+}
+
+/// Whether the Lightning `order` timed out unpaid: `expired`, or
+/// `unfulfilled` by a deposit timeout. An order unfulfilled for another
+/// reason may have taken the payment.
+fn timed_out_unpaid(order: &Order) -> bool {
+    match order.status {
+        OrderStatus::Expired => true,
+        OrderStatus::Unfulfilled => order
+            .error_code
+            .as_deref()
+            .is_none_or(|code| code == LIGHTNING_DEPOSIT_TIMEOUT),
+        _ => false,
+    }
+}
+
+/// Whether `order` timed out long enough before `now_secs` that a late
+/// payment can no longer complete it.
+fn lightning_order_lapsed(order: &Order, now_secs: u64) -> bool {
+    parse_rfc3339_to_unix_seconds(&order.updated_at)
+        .is_ok_and(|updated| now_secs >= updated.saturating_add(LIGHTNING_RECHECK_SECS))
 }
 
 /// The status of a bridge whose order is `order`, or `Created` before it has
 /// one.
 pub(super) fn bridge_status_response(order: Option<&Order>) -> GetBridgeStatusResponse {
     let Some(order) = order else {
-        return GetBridgeStatusResponse {
-            status: BridgeStatus::Created,
-            provider_status: None,
-            order_id: None,
-            amount_in: None,
-            amount_out: None,
-            deposit_tx_hash: None,
-            delivery_tx_hash: None,
-            refund_tx_hash: None,
-            error_code: None,
-        };
+        return unpaid_response(BridgeStatus::Created);
     };
     let status = bridge_status(order.status);
     let completed = status == BridgeStatus::Completed;
@@ -113,6 +172,21 @@ pub(super) fn bridge_status_response(order: Option<&Order>) -> GetBridgeStatusRe
         delivery_tx_hash,
         refund_tx_hash: order.refund_tx_hash.clone(),
         error_code: order.error_code.clone(),
+    }
+}
+
+/// The status of a bridge nobody paid, which has no payment details.
+fn unpaid_response(status: BridgeStatus) -> GetBridgeStatusResponse {
+    GetBridgeStatusResponse {
+        status,
+        provider_status: None,
+        order_id: None,
+        amount_in: None,
+        amount_out: None,
+        deposit_tx_hash: None,
+        delivery_tx_hash: None,
+        refund_tx_hash: None,
+        error_code: None,
     }
 }
 
@@ -167,11 +241,91 @@ mod tests {
         .unwrap()
     }
 
+    /// When `order(..)` was last updated.
+    const ORDER_UPDATED_SECS: u64 = 1_793_268_300;
+
     #[test_all]
-    fn an_onramp_order_is_unpaid_while_processing() {
-        assert!(is_unpaid_onramp_order(&order("processing")));
-        assert!(!is_unpaid_onramp_order(&order("swapping")));
-        assert!(!is_unpaid_onramp_order(&order("expired")));
+    fn a_lightning_order_is_created_until_a_payment_registers() {
+        let status =
+            |status| lightning_order_status_response(Some(&order(status)), ORDER_UPDATED_SECS);
+        for unpaid in ["processing", "unfulfilled", "expired"] {
+            let response = status(unpaid);
+            assert_eq!(response.status, BridgeStatus::Created, "{unpaid}");
+            assert_eq!(response.order_id, None, "{unpaid}");
+        }
+        assert_eq!(status("swapping").status, BridgeStatus::Pending);
+        assert_eq!(
+            lightning_order_status_response(None, ORDER_UPDATED_SECS).status,
+            BridgeStatus::Created
+        );
+    }
+
+    #[test_all]
+    fn an_unpaid_lightning_order_expires_once_a_late_payment_cannot_complete() {
+        let lapsed = ORDER_UPDATED_SECS + LIGHTNING_RECHECK_SECS;
+        let status = |order: &Order, now| lightning_order_status_response(Some(order), now).status;
+        let mut timed_out = order("unfulfilled");
+        timed_out.error_code = Some(LIGHTNING_DEPOSIT_TIMEOUT.to_string());
+        assert_eq!(status(&timed_out, lapsed - 1), BridgeStatus::Created);
+        let response = lightning_order_status_response(Some(&timed_out), lapsed);
+        assert_eq!(response.status, BridgeStatus::Expired);
+        assert_eq!(response.order_id, None);
+        assert_eq!(response.provider_status, None);
+        assert_eq!(response.error_code, None);
+        // `/status` may leave the error code out.
+        assert_eq!(status(&order("unfulfilled"), lapsed), BridgeStatus::Expired);
+        let mut expired = order("expired");
+        expired.error_code = Some("something_else".to_string());
+        assert_eq!(status(&expired, lapsed - 1), BridgeStatus::Created);
+        assert_eq!(status(&expired, lapsed), BridgeStatus::Expired);
+        assert_eq!(status(&order("processing"), lapsed), BridgeStatus::Created);
+    }
+
+    #[test_all]
+    fn a_lightning_order_unfulfilled_for_another_reason_reads_as_its_order() {
+        let mut other = order("unfulfilled");
+        other.error_code = Some("something_else".to_string());
+        let response = lightning_order_status_response(Some(&other), ORDER_UPDATED_SECS);
+        assert_eq!(response.status, BridgeStatus::Pending);
+        assert_eq!(response.order_id.as_deref(), Some("ord_1"));
+        assert_eq!(response.error_code.as_deref(), Some("something_else"));
+    }
+
+    #[test_all]
+    fn a_quote_funded_over_lightning_reads_as_a_lightning_order() {
+        let lapsed = ORDER_UPDATED_SECS + LIGHTNING_RECHECK_SECS;
+        let with = |status: &str, source: Option<&str>, error: Option<&str>| {
+            let mut order = order(status);
+            order.source_chain = source.map(str::to_string);
+            order.error_code = error.map(str::to_string);
+            order
+        };
+        let status = |order: &Order| quote_status_response(Some(order), lapsed).status;
+        assert_eq!(
+            status(&with("processing", Some("lightning"), None)),
+            BridgeStatus::Created
+        );
+        assert_eq!(
+            status(&with("unfulfilled", None, Some(LIGHTNING_DEPOSIT_TIMEOUT))),
+            BridgeStatus::Expired
+        );
+        assert_eq!(
+            status(&with("swapping", Some("lightning"), None)),
+            BridgeStatus::Pending
+        );
+        // Any other quote's order exists once paid.
+        assert_eq!(
+            status(&with("processing", None, None)),
+            BridgeStatus::Pending
+        );
+        assert_eq!(
+            status(&with("processing", Some("base"), None)),
+            BridgeStatus::Pending
+        );
+        assert_eq!(
+            quote_status_response(None, lapsed).status,
+            BridgeStatus::Created
+        );
     }
 
     #[test_all]

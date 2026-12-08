@@ -8,9 +8,9 @@ mod orchestra;
 
 pub(crate) use cached_fiat::{CachedFiatService, DEFAULT_FIAT_CACHE_TTL};
 pub(crate) use orchestra::{
-    BreezServerOrchestraConfigResolver, DepositDestination, OrchestraQuoter, OrchestraService,
-    delivery_method_from_wire, delivery_method_to_wire, parse_rfc3339_to_unix_seconds,
-    to_route_limits,
+    BreezServerOrchestraConfigResolver, DepositDestination, LIGHTNING_RECHECK_SECS,
+    OrchestraQuoter, OrchestraService, delivery_method_from_wire, delivery_method_to_wire,
+    parse_rfc3339_to_unix_seconds, to_route_limits,
 };
 
 use std::collections::HashMap;

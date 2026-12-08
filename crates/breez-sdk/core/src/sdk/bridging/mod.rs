@@ -8,6 +8,9 @@ pub use models::*;
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
+
+use platform_utils::tokio;
 
 use breez_sdk_common::{
     breez_server::{BreezServer, PRODUCTION_BREEZSERVER_URL},
@@ -35,7 +38,9 @@ use crate::{
     utils::time::now_secs,
 };
 
-use self::orchestra::{bridge_status_response, is_unpaid_onramp_order, to_bridge_route_pair};
+use self::orchestra::{
+    lightning_order_status_response, quote_status_response, to_bridge_route_pair,
+};
 use super::SdkInputParser;
 use super::helpers::{partner_id, validate_breez_api_key};
 use super::payments::receive::{
@@ -46,6 +51,12 @@ use super::payments::validation::{
     validate_address_family_against_route, validate_amount,
     validate_recipient_not_contract_address, validate_refund_address,
 };
+
+/// The longest a Lightning bridge's quote submit may take, retries included.
+/// The bridge works without it, so a slow provider doesn't hold up the payer.
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest the order lookup after a failed submit may take.
+const SUBMITTED_ORDER_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Creates bridges: orders that pay a recipient from another chain or over
 /// Lightning, with no funds moving through the SDK. Get one with
@@ -208,16 +219,18 @@ impl BridgingClient {
             .map(str::trim)
             .filter(|token| !token.is_empty());
         let bridge_id = request.bridge_id.trim();
-        // Only a bridge from Cash App is an order, created before payment.
-        let order = if is_order_id(bridge_id) {
-            self.quoter
+        // An order id is a bridge funded over Lightning, whose order exists
+        // before payment. Any other bridge is a quote, whose order usually
+        // exists only once paid.
+        if is_order_id(bridge_id) {
+            let order = self
+                .quoter
                 .find_order_by_id(bridge_id, status_token)
-                .await?
-                .filter(|order| !is_unpaid_onramp_order(order))
-        } else {
-            self.quoter.find_order(bridge_id, status_token).await?
-        };
-        Ok(bridge_status_response(order.as_ref()))
+                .await?;
+            return Ok(lightning_order_status_response(order.as_ref(), now_secs()));
+        }
+        let order = self.quoter.find_order(bridge_id, status_token).await?;
+        Ok(quote_status_response(order.as_ref(), now_secs()))
     }
 
     /// Pays a recipient on another chain from Cash App. Takes a route for the
@@ -678,7 +691,7 @@ impl BridgingClient {
         };
         let source_sats = resolve_direct_overpay_amount(source_sats, fee_policy, overpay_bps);
 
-        let (prepared, order_id) = match invoice {
+        let (mut prepared, order_id) = match invoice {
             LightningInvoice::Quote => {
                 let prepared = self
                     .quoter
@@ -721,6 +734,10 @@ impl BridgingClient {
                 tracing::warn!("Bridging: discarding order {order_id}: {e}");
             }
         })?;
+        let order_id = match order_id {
+            Some(order_id) => Some(order_id),
+            None => self.submit_lightning_quote(&mut prepared).await,
+        };
 
         Ok(LightningFunded {
             prepared,
@@ -748,6 +765,64 @@ impl BridgingClient {
         let parsed_target = self.parse(&deposit_target).await;
         check_deposit_target(&parsed_target, amount_sats)?;
         Ok((deposit_target, amount_sats))
+    }
+
+    /// Submits the quote behind `prepared`, so the provider watches its
+    /// invoice and creates its order before payment. Returns the order, and
+    /// puts the read token the bridge's status is read with in `prepared`.
+    /// Without an order the bridge stays the quote.
+    async fn submit_lightning_quote(
+        &self,
+        prepared: &mut CrossChainSendPrepared,
+    ) -> Option<String> {
+        let CrossChainProviderContext::Orchestra { quote_id, .. } = &prepared.provider_context
+        else {
+            return None;
+        };
+        let error = match self.quoter.submit_quote(quote_id, SUBMIT_TIMEOUT).await {
+            Ok(response) => {
+                prepared.quote_read_token = response.read_token.map(|t| t.0);
+                return Some(response.order_id);
+            }
+            Err(e) => e,
+        };
+        // A submit whose answer was lost can still have created the order.
+        let lookup = tokio::time::timeout(
+            SUBMITTED_ORDER_LOOKUP_TIMEOUT,
+            self.quoter
+                .find_order(quote_id, prepared.quote_read_token.as_deref()),
+        )
+        .await;
+        match lookup {
+            Ok(Ok(Some(order))) => {
+                tracing::warn!(
+                    "Bridging: submitting quote {quote_id} failed, but it has order {}: {error}",
+                    order.id
+                );
+                // The quote's read token may not read the order, so its status
+                // comes from the explorer.
+                prepared.quote_read_token = None;
+                Some(order.id)
+            }
+            Ok(Ok(None)) => {
+                tracing::warn!(
+                    "Bridging: submitting quote {quote_id} failed, tracking the quote: {error}"
+                );
+                None
+            }
+            Ok(Err(lookup_error)) => {
+                tracing::warn!(
+                    "Bridging: submitting quote {quote_id} failed, and so did finding its order, tracking the quote: {error}, {lookup_error}"
+                );
+                None
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "Bridging: submitting quote {quote_id} failed, and finding its order timed out, tracking the quote: {error}"
+                );
+                None
+            }
+        }
     }
 
     /// The refund destination a Lightning-funded order takes for
@@ -1287,7 +1362,8 @@ struct LightningFunded {
     /// The BOLT11 invoice the payer pays.
     deposit_target: String,
     amount_sats: u64,
-    /// The order, when the invoice is an onramp order's.
+    /// The order, created before payment by `/onramp` or by submitting the
+    /// quote.
     order_id: Option<String>,
 }
 
@@ -1709,7 +1785,14 @@ mod tests {
             }
         }
 
-        let fiat: Arc<dyn breez_sdk_common::fiat::FiatService> = Arc::new(NoFiat);
+        client_with_fiat(http, config, Arc::new(NoFiat))
+    }
+
+    fn client_with_fiat(
+        http: Arc<dyn platform_utils::HttpClient>,
+        config: Arc<dyn flashnet::OrchestraConfigResolver>,
+        fiat: Arc<dyn breez_sdk_common::fiat::FiatService>,
+    ) -> BridgingClient {
         let quoter = Arc::new(crate::cross_chain::OrchestraQuoter::new(
             config,
             None,
@@ -1801,8 +1884,9 @@ mod tests {
         );
     }
 
-    /// A client whose Orchestra knows one Lightning-funded order, `ord_1`, with
-    /// `status`. Its explorer names the source chain and `/status` doesn't.
+    /// A client whose Orchestra knows one Lightning-funded order, `ord_1` of
+    /// quote `q_1`, with `status`. Its explorer names the source chain and
+    /// `/status` doesn't. An `unfulfilled` order timed out unpaid.
     fn explorer_client(status: &'static str) -> BridgingClient {
         struct Explorer(&'static str);
 
@@ -1816,14 +1900,24 @@ mod tests {
                 let mut operation = serde_json::json!({
                     "id": "ord_1",
                     "status": self.0,
+                    "quoteId": "q_1",
                     "destinationChain": "base",
                     "createdAt": "2026-11-10T10:00:00Z",
                     "updatedAt": "2026-11-10T10:00:00Z",
                 });
-                let body = if url.contains("/v1/orchestration/status?id=ord_1") {
+                if self.0 == "unfulfilled" {
+                    operation["errorCode"] = "lightning_deposit_timeout".into();
+                }
+                let body = if url.contains("/v1/orchestration/status?id=ord_1")
+                    || url.contains("/v1/orchestration/status?quoteId=q_1")
+                {
                     serde_json::json!({ "order": operation, "stages": [] })
                 } else {
-                    assert!(url.ends_with("/v1/explorer/operations?q=ord_1"), "{url}");
+                    assert!(
+                        url.ends_with("/v1/explorer/operations?q=ord_1")
+                            || url.ends_with("/v1/explorer/operations?q=q_1"),
+                        "{url}"
+                    );
                     operation["sourceChain"] = "lightning".into();
                     serde_json::json!({
                         "operations": [{ "operation": operation, "partner": null, "refs": [] }],
@@ -1854,26 +1948,29 @@ mod tests {
             }
         }
 
-        struct FixedConfig;
-
-        #[macros::async_trait]
-        impl flashnet::OrchestraConfigResolver for FixedConfig {
-            async fn resolve(&self) -> Result<flashnet::OrchestraConfig, flashnet::FlashnetError> {
-                Ok(flashnet::OrchestraConfig {
-                    base_url: "https://orchestra.test".to_string(),
-                    api_key: "key".to_string(),
-                })
-            }
-        }
-
         client_with(Arc::new(Explorer(status)), Arc::new(FixedConfig))
     }
 
+    struct FixedConfig;
+
+    #[macros::async_trait]
+    impl flashnet::OrchestraConfigResolver for FixedConfig {
+        async fn resolve(&self) -> Result<flashnet::OrchestraConfig, flashnet::FlashnetError> {
+            Ok(flashnet::OrchestraConfig {
+                base_url: "https://orchestra.test".to_string(),
+                api_key: "key".to_string(),
+            })
+        }
+    }
+
     #[async_test_all]
-    async fn an_unpaid_cash_app_bridge_is_created_until_its_order_expires() {
+    async fn an_unpaid_lightning_bridge_is_created_until_its_order_expires() {
+        // The order was last updated in 2026-11, so an `unfulfilled` one is
+        // past the late-payment window.
         for (order_status, expected) in [
             ("processing", BridgeStatus::Created),
             ("expired", BridgeStatus::Expired),
+            ("unfulfilled", BridgeStatus::Expired),
             ("swapping", BridgeStatus::Pending),
         ] {
             for status_token in [None, Some("rt_order".to_string())] {
@@ -1887,6 +1984,275 @@ mod tests {
                 assert_eq!(response.status, expected, "{order_status} {status_token:?}");
             }
         }
+    }
+
+    #[async_test_all]
+    async fn a_lightning_quote_whose_failed_submit_created_its_order_reads_as_unpaid() {
+        // `/status` names no source chain, so only the timed-out order is
+        // known to be funded over Lightning there.
+        for (order_status, status_token, expected) in [
+            ("processing", None, BridgeStatus::Created),
+            ("unfulfilled", None, BridgeStatus::Expired),
+            ("unfulfilled", Some("rt_quote"), BridgeStatus::Expired),
+            ("expired", None, BridgeStatus::Expired),
+            ("swapping", None, BridgeStatus::Pending),
+        ] {
+            let response = explorer_client(order_status)
+                .get_bridge_status(GetBridgeStatusRequest {
+                    bridge_id: "q_1".to_string(),
+                    status_token: status_token.map(str::to_string),
+                })
+                .await
+                .unwrap();
+            assert_eq!(response.status, expected, "{order_status} {status_token:?}");
+        }
+    }
+
+    /// Orchestra serving one Lightning to Base USDC route. Its quotes charge
+    /// what was asked, with a mainnet BOLT11 for that amount. `/submit`
+    /// answers `submit`, `/status` by quote id answers `quote_status`, and
+    /// each POST is recorded.
+    struct LightningQuoting {
+        submit: (u16, serde_json::Value),
+        quote_status: (u16, serde_json::Value),
+        posts: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl LightningQuoting {
+        fn new(submit: (u16, serde_json::Value)) -> Arc<Self> {
+            Self::with_quote_status(
+                submit,
+                (
+                    404,
+                    serde_json::json!({ "error": { "code": "not_found", "message": "Order not found" } }),
+                ),
+            )
+        }
+
+        fn with_quote_status(
+            submit: (u16, serde_json::Value),
+            quote_status: (u16, serde_json::Value),
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                submit,
+                quote_status,
+                posts: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn posts(&self) -> Vec<String> {
+            self.posts.lock().unwrap().clone()
+        }
+
+        fn respond(status: u16, body: &serde_json::Value) -> platform_utils::HttpResponse {
+            platform_utils::HttpResponse {
+                status,
+                body: body.to_string(),
+                headers: std::collections::HashMap::new(),
+            }
+        }
+    }
+
+    fn mainnet_invoice(amount_sats: u64) -> String {
+        use bitcoin::hashes::{Hash, sha256};
+        use bitcoin::secp256k1::{Secp256k1, SecretKey};
+        use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
+
+        let secp = Secp256k1::new();
+        let key = SecretKey::from_slice(&[42u8; 32]).unwrap();
+        InvoiceBuilder::new(Currency::Bitcoin)
+            .description("bridge".to_string())
+            .payment_hash(sha256::Hash::hash(&[1u8; 32]))
+            .payment_secret(PaymentSecret([0u8; 32]))
+            .duration_since_epoch(std::time::Duration::from_secs(1_796_720_000))
+            .min_final_cltv_expiry_delta(144)
+            .amount_milli_satoshis(amount_sats.checked_mul(1000).unwrap())
+            .build_signed(|hash| secp.sign_ecdsa_recoverable(hash, &key))
+            .unwrap()
+            .to_string()
+    }
+
+    #[macros::async_trait]
+    impl platform_utils::HttpClient for LightningQuoting {
+        async fn get(
+            &self,
+            url: String,
+            _: Option<std::collections::HashMap<String, String>>,
+        ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+            if url.contains("/v1/orchestration/status?quoteId=q_ln") {
+                return Ok(Self::respond(self.quote_status.0, &self.quote_status.1));
+            }
+            assert!(
+                url.contains("/v1/orchestration/limits"),
+                "unexpected GET {url}"
+            );
+            let routes = serde_json::json!({ "routes": [{
+                "sourceChain": "lightning", "sourceAsset": "BTC",
+                "destinationChain": "base", "destinationAsset": "USDC",
+                "source": {
+                    "chain": "lightning", "asset": "BTC", "contractAddress": null,
+                    "decimals": 8, "chainId": null,
+                },
+                "destination": {
+                    "chain": "base", "asset": "USDC",
+                    "contractAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+                    "decimals": 6, "chainId": "8453",
+                },
+                "limits": {},
+            }]});
+            Ok(Self::respond(200, &routes))
+        }
+
+        async fn post(
+            &self,
+            url: String,
+            _: Option<std::collections::HashMap<String, String>>,
+            body: Option<String>,
+        ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+            let body = body.unwrap_or_default();
+            let path = url.rsplit('/').next().unwrap_or_default();
+            self.posts.lock().unwrap().push(format!("{path} {body}"));
+            if path == "submit" {
+                return Ok(Self::respond(self.submit.0, &self.submit.1));
+            }
+            assert_eq!(path, "quote", "unexpected POST {url}");
+            let request: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let amount_sats: u64 = request["amount"].as_str().unwrap().parse().unwrap();
+            let quote = serde_json::json!({
+                "quoteId": "q_ln", "depositAddress": mainnet_invoice(amount_sats),
+                "amountIn": request["amount"], "estimatedOut": "4950000",
+                "feeAmount": "50000", "totalFeeAmount": "50000", "feeAsset": "USDC",
+                "feeBps": 100, "expiresAt": "2026-12-08T10:02:00Z", "readToken": "rt_quote",
+            });
+            Ok(Self::respond(200, &quote))
+        }
+
+        async fn delete(
+            &self,
+            url: String,
+            _: Option<std::collections::HashMap<String, String>>,
+            _: Option<String>,
+        ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+            panic!("unexpected DELETE {url}")
+        }
+    }
+
+    /// A `FiatService` quoting BTC at $100,000.
+    struct FixedFiat;
+
+    #[macros::async_trait]
+    impl breez_sdk_common::fiat::FiatService for FixedFiat {
+        async fn fetch_fiat_currencies(
+            &self,
+        ) -> Result<
+            Vec<breez_sdk_common::fiat::FiatCurrency>,
+            breez_sdk_common::error::ServiceConnectivityError,
+        > {
+            Ok(Vec::new())
+        }
+        async fn fetch_fiat_rates(
+            &self,
+        ) -> Result<
+            Vec<breez_sdk_common::fiat::Rate>,
+            breez_sdk_common::error::ServiceConnectivityError,
+        > {
+            Ok(vec![breez_sdk_common::fiat::Rate {
+                coin: "USD".to_string(),
+                value: 100_000.0,
+            }])
+        }
+    }
+
+    /// Creates a bridge paying 5 USDC on Base over Lightning, against an
+    /// Orchestra whose `/submit` answers `submit`.
+    async fn create_lightning_bridge(
+        submit: (u16, serde_json::Value),
+    ) -> (super::CreateBridgeResponse, Vec<String>) {
+        create_lightning_bridge_with(LightningQuoting::new(submit)).await
+    }
+
+    async fn create_lightning_bridge_with(
+        http: Arc<LightningQuoting>,
+    ) -> (super::CreateBridgeResponse, Vec<String>) {
+        let client = client_with_fiat(
+            Arc::clone(&http) as Arc<dyn platform_utils::HttpClient>,
+            Arc::new(FixedConfig),
+            Arc::new(FixedFiat),
+        );
+        let recipient = "0x0000000000000000000000000000000000000001";
+        let route = client
+            .get_routes(super::GetBridgeRoutesRequest {
+                recipient: recipient.to_string(),
+            })
+            .await
+            .unwrap()
+            .routes
+            .into_iter()
+            .find(|route| route.source.chain == "lightning")
+            .unwrap();
+        let response = client
+            .create_bridge(CreateBridgeRequest {
+                amount: Some(5_000_000),
+                fee_policy: Some(crate::FeePolicy::FeesIncluded),
+                ..create_request(recipient, route)
+            })
+            .await
+            .unwrap();
+        (response, http.posts())
+    }
+
+    #[async_test_all]
+    async fn a_lightning_bridge_is_its_order_once_the_quote_is_submitted() {
+        let (response, posts) = create_lightning_bridge((
+            200,
+            serde_json::json!({
+                "orderId": "ord_ln", "status": "processing", "readToken": "rt_order",
+            }),
+        ))
+        .await;
+        assert_eq!(response.bridge_id, "ord_ln");
+        assert_eq!(response.status_token.as_deref(), Some("rt_order"));
+        assert_eq!(response.info.quote_id, "q_ln");
+        assert_eq!(response.info.deposit_amount, 5000);
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert!(posts[0].starts_with("quote "), "{posts:?}");
+        assert_eq!(posts[1], r#"submit {"quoteId":"q_ln"}"#);
+    }
+
+    #[async_test_all]
+    async fn a_lightning_bridge_stays_the_quote_when_the_submit_fails() {
+        let (response, posts) = create_lightning_bridge((
+            409,
+            serde_json::json!({ "error": { "code": "conflict", "message": "Conflict" } }),
+        ))
+        .await;
+        assert_eq!(response.bridge_id, "q_ln");
+        assert_eq!(response.status_token.as_deref(), Some("rt_quote"));
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert_eq!(posts[1], r#"submit {"quoteId":"q_ln"}"#);
+    }
+
+    #[async_test_all]
+    async fn a_lightning_bridge_is_the_order_a_failed_submit_created() {
+        let http = LightningQuoting::with_quote_status(
+            (
+                409,
+                serde_json::json!({ "error": { "code": "conflict", "message": "Conflict" } }),
+            ),
+            (
+                200,
+                serde_json::json!({
+                    "order": {
+                        "id": "ord_ln", "status": "processing", "quoteId": "q_ln",
+                        "createdAt": "2026-12-08T10:00:00Z", "updatedAt": "2026-12-08T10:00:00Z",
+                    },
+                    "stages": [],
+                }),
+            ),
+        );
+        let (response, _) = create_lightning_bridge_with(http).await;
+        assert_eq!(response.bridge_id, "ord_ln");
+        assert_eq!(response.status_token, None);
     }
 
     fn create_request(recipient: &str, route: BridgeRoutePair) -> CreateBridgeRequest {
