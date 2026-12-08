@@ -108,6 +108,21 @@ func ConnectWithPasskey() (*breez_sdk_spark.BreezSdk, error) {
 	return sdk, nil
 }
 
+func SignInExistingUser() (*breez_sdk_spark.SignInResponse, error) {
+	prfProvider := &CustomPrfProvider{}
+	passkey, _ := breez_sdk_spark.NewPasskeyClient(prfProvider, nil, nil)
+
+	// ANCHOR: sign-in
+	// Returning-user-only sign-in. No fall-through to register.
+	label := "personal"
+	response, err := passkey.SignIn(breez_sdk_spark.SignInRequest{Label: &label})
+	if err != nil {
+		return nil, err
+	}
+	return &response, nil
+	// ANCHOR_END: sign-in
+}
+
 func RegisterNewPasskey() (*breez_sdk_spark.BreezSdk, error) {
 	prfProvider := &CustomPrfProvider{}
 	passkey, _ := breez_sdk_spark.NewPasskeyClient(prfProvider, nil, nil)

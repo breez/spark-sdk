@@ -103,8 +103,6 @@ const SNIPPET_GAPS: &[(&str, &[&str])] = &[
         "sdk_building:init-sdk-treasury",
         &["React Native", "Flutter"],
     ),
-    // No passkey provider on these platforms.
-    ("passkey:sign-in", &["C#", "Python", "Go"]),
 ];
 
 /// The crates the SDK ships. They and every workspace crate they depend on build

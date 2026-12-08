@@ -101,6 +101,17 @@ namespace BreezSdkSnippets
             return sdk;
         }
 
+        async Task<SignInResponse> SignInExistingUser()
+        {
+            var prfProvider = new CustomPrfProvider();
+            var passkey = new PasskeyClient(prfProvider, null, null);
+
+            // ANCHOR: sign-in
+            // Returning-user-only sign-in. No fall-through to register.
+            return await passkey.SignIn(new SignInRequest(label: "personal"));
+            // ANCHOR_END: sign-in
+        }
+
         async Task<BreezSdk> RegisterNewPasskey()
         {
             var prfProvider = new CustomPrfProvider();
