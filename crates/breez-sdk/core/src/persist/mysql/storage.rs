@@ -1246,16 +1246,19 @@ impl Storage for MysqlStorage {
                         params.push(Value::from(htlc_status.to_string()));
                     }
                 }
-                // Payment type discriminator: brz_payments.spark is `true` for
-                // Spark transfers and `NULL` for token transactions.
+                // Payment type discriminator: restricts each filter to its own
+                // payment kind even when no sub-filter is set.
                 match payment_details_filter {
                     StoragePaymentDetailsFilter::Spark { .. } => {
                         payment_details_clauses.push("p.spark = true".to_string());
                     }
                     StoragePaymentDetailsFilter::Token { .. } => {
-                        payment_details_clauses.push("p.spark IS NULL".to_string());
+                        payment_details_clauses
+                            .push("p.spark IS NULL AND t.tx_hash IS NOT NULL".to_string());
                     }
-                    StoragePaymentDetailsFilter::Lightning { .. } => {}
+                    StoragePaymentDetailsFilter::Lightning { .. } => {
+                        payment_details_clauses.push("l.htlc_status IS NOT NULL".to_string());
+                    }
                 }
 
                 let conversion_filter = match payment_details_filter {

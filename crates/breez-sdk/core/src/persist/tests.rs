@@ -2436,6 +2436,36 @@ pub async fn test_asset_filtering(storage: Box<dyn Storage>) {
         .await
         .unwrap();
     assert_eq!(token_no_match.len(), 0);
+
+    let spark = crate::StoragePaymentDetailsFilter::Spark {
+        htlc_status: None,
+        conversion_filter: None,
+    };
+    let lightning = crate::StoragePaymentDetailsFilter::Lightning {
+        htlc_status: None,
+        conversion_filter: None,
+    };
+    let token = crate::StoragePaymentDetailsFilter::Token {
+        tx_type: None,
+        tx_hash: None,
+        conversion_filter: None,
+    };
+    for (filters, expected) in [
+        (vec![spark.clone()], vec!["spark_1"]),
+        (vec![lightning.clone()], vec!["lightning_1"]),
+        (vec![token], vec!["token_1"]),
+        (vec![spark, lightning], vec!["lightning_1", "spark_1"]),
+    ] {
+        let listed = storage
+            .list_payments(StorageListPaymentsRequest {
+                payment_details_filter: Some(filters.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let ids: Vec<&str> = listed.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, expected, "{filters:?}");
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3116,9 +3146,54 @@ pub async fn test_token_transaction_type_filtering(storage: Box<dyn Storage>) {
         }),
         conversion_details: None,
     };
+    // Non-token payment (should never appear in Token filters)
+    let lightning_payment = Payment {
+        id: "lightning_4".to_string(),
+        payment_type: PaymentType::Send,
+        status: PaymentStatus::Completed,
+        amount: 40_000,
+        fees: 400,
+        timestamp: 4000,
+        method: PaymentMethod::Lightning,
+        details: Some(PaymentDetails::Lightning {
+            invoice: "lnbc_token_test".to_string(),
+            destination_pubkey: "pubkey_token_test".to_string(),
+            htlc_details: SparkHtlcDetails {
+                payment_hash: "hash_token_test".to_string(),
+                preimage: Some("preimage_token_test".to_string()),
+                expiry_time: 1_700_000_000,
+                status: SparkHtlcStatus::PreimageShared,
+            },
+            description: None,
+            lnurl_pay_info: None,
+            lnurl_withdraw_info: None,
+            lnurl_receive_metadata: None,
+            conversion_info: None,
+        }),
+        conversion_details: None,
+    };
     storage.apply_payment_update(payment1).await.unwrap();
     storage.apply_payment_update(payment2).await.unwrap();
     storage.apply_payment_update(payment3).await.unwrap();
+    storage
+        .apply_payment_update(lightning_payment)
+        .await
+        .unwrap();
+
+    // Test filter with no sub-filter: all token payments, no others
+    let token_filter = storage
+        .list_payments(StorageListPaymentsRequest {
+            payment_details_filter: Some(vec![crate::StoragePaymentDetailsFilter::Token {
+                tx_type: None,
+                tx_hash: None,
+                conversion_filter: None,
+            }]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(token_filter.len(), 3);
+    assert!(token_filter.iter().all(|p| p.id != "lightning_4"));
 
     // Test filter by transaction type
     let transfer_filter = storage
@@ -3996,6 +4071,22 @@ pub async fn test_lightning_htlc_details_and_status_filtering(storage: Box<dyn S
     assert!(all_htlc.iter().any(|p| p.id == "htlc_waiting"));
     assert!(all_htlc.iter().any(|p| p.id == "htlc_claimed"));
     assert!(all_htlc.iter().any(|p| p.id == "regular_ln"));
+
+    // Filter: no htlc_status, or an empty list → all Lightning payments, no others
+    for htlc_status in [None, Some(vec![])] {
+        let lightning = storage
+            .list_payments(StorageListPaymentsRequest {
+                payment_details_filter: Some(vec![crate::StoragePaymentDetailsFilter::Lightning {
+                    htlc_status: htlc_status.clone(),
+                    conversion_filter: None,
+                }]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(lightning.len(), 3, "htlc_status: {htlc_status:?}");
+        assert!(lightning.iter().all(|p| p.id != "spark_1"));
+    }
 }
 
 #[allow(clippy::too_many_lines)]
