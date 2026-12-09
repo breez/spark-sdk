@@ -121,16 +121,10 @@ const DASHES: [char; 2] = ['\u{2014}', '\u{2013}'];
 /// Files a tool writes, whose text no author chose.
 const DASH_EXEMPT_SUFFIXES: &[&str] = &[".lock", "package-lock.json", ".svg"];
 
-const LANGUAGE_CLIS: &str = "crates/breez-sdk/bindings/examples/cli/langs/";
-
 /// How many line numbers or paths one failure lists before it summarizes the rest.
 const LISTED: usize = 10;
 
-pub fn check_rules_cmd(
-    base: &str,
-    pr_text: Option<&Path>,
-    allow_language_clis: bool,
-) -> Result<()> {
+pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     let merge_base = git(&["merge-base", base, "HEAD"])
         .with_context(|| format!("no merge base with `{base}`: fetch it, or pass --base"))?;
     let merge_base = merge_base.trim();
@@ -151,12 +145,6 @@ pub fn check_rules_cmd(
         let text = fs::read_to_string(path)
             .with_context(|| format!("cannot read the PR text in {}", path.display()))?;
         failures.extend(pr_text_dashes(&text));
-    }
-    if !allow_language_clis {
-        let changed = git(&["diff", "--name-only", "--no-renames", merge_base])?;
-        failures.extend(language_cli_changes(
-            changed.lines().chain(untracked.iter().map(String::as_str)),
-        ));
     }
 
     if failures.is_empty() {
@@ -674,25 +662,6 @@ fn pr_text_dashes(text: &str) -> Option<String> {
             .to_string()
     })
 }
-
-fn language_cli_changes<'a>(changed: impl Iterator<Item = &'a str>) -> Option<String> {
-    let touched: Vec<String> = changed
-        .filter(|f| f.starts_with(LANGUAGE_CLIS))
-        .map(str::to_string)
-        .collect();
-    if touched.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "{}: changes to the language CLIs.\n  \
-         Fix: undo them and change the Rust CLI in crates/breez-sdk/cli/ instead; the CLI \
-         sync workflow ports it to every language. A fix for the CLI matrix or Flutter CI \
-         jobs is the exception: add the `cli-langs` label to the PR and re-run this job, \
-         or pass --allow-language-clis locally (docs/dev/generated-code-and-clis.md).",
-        listed(&touched)
-    ))
-}
-
 fn listed(items: &[String]) -> String {
     let shown = items
         .iter()
@@ -791,18 +760,6 @@ mod tests {
     }
 
     #[test]
-    fn language_cli_changes_fail() {
-        let changed = [
-            "crates/breez-sdk/cli/src/main.rs",
-            "crates/breez-sdk/bindings/examples/cli/langs/swift/main.swift",
-        ];
-        let failure = language_cli_changes(changed.into_iter()).unwrap();
-        assert!(failure.starts_with(
-            "crates/breez-sdk/bindings/examples/cli/langs/swift/main.swift: changes to the language CLIs."
-        ));
-    }
-
-    #[test]
     fn a_harness_runs_tests_by_path_or_in_a_list() {
         let suite = "pub async fn test_a(s: &S) {}\npub async fn test_b(s: &S) {}\npub async fn helper() {}\n";
         assert!(tests_not_run(suite, "shared::test_a(&s).await;\ntest_b,\n").is_empty());
@@ -856,11 +813,5 @@ mod tests {
             .collect();
         assert_eq!(read.len(), 9);
         assert_eq!(ours, read);
-    }
-
-    #[test]
-    fn rust_cli_changes_pass() {
-        let changed = ["crates/breez-sdk/cli/src/main.rs"];
-        assert_eq!(language_cli_changes(changed.into_iter()), None);
     }
 }
