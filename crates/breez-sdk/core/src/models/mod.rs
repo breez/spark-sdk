@@ -1279,8 +1279,8 @@ impl Config {
     }
 }
 
-/// The most a deposit claim may cost: an on-chain part plus an optional share
-/// of the deposit amount.
+/// The most a deposit claim may cost: an on-chain part plus an optional fixed
+/// amount and an optional share of the deposit amount.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(from = "StoredMaxFee", into = "StoredMaxFee")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -1292,6 +1292,11 @@ pub struct MaxFee {
     /// adds nothing.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub proportional_ppm: Option<u32>,
+    /// A fixed number of sats added on top of the on-chain part, to allow for a
+    /// flat provider fee. It applies to every claim, early ones included. Unset
+    /// adds nothing.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub fixed_sats: Option<u64>,
 }
 
 /// The on-chain part of a [`MaxFee`].
@@ -1308,7 +1313,7 @@ pub enum MaxOnchainFee {
 }
 
 /// How a [`MaxFee`] is persisted: one variant per on-chain kind, each carrying the
-/// proportional part. Ceilings stored before the split are in this shape, so
+/// proportional and fixed parts. Ceilings stored before the split are in this shape, so
 /// keeping it lets them load as they are.
 #[derive(Serialize, Deserialize)]
 enum StoredMaxFee {
@@ -1316,43 +1321,62 @@ enum StoredMaxFee {
         amount: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proportional_ppm: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed_sats: Option<u64>,
     },
     Rate {
         sat_per_vbyte: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proportional_ppm: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed_sats: Option<u64>,
     },
     NetworkRecommended {
         leeway_sat_per_vbyte: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proportional_ppm: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed_sats: Option<u64>,
     },
 }
 
 impl From<StoredMaxFee> for MaxFee {
     fn from(stored: StoredMaxFee) -> Self {
-        let (onchain, proportional_ppm) = match stored {
+        let (onchain, proportional_ppm, fixed_sats) = match stored {
             StoredMaxFee::Fixed {
                 amount,
                 proportional_ppm,
-            } => (MaxOnchainFee::Fixed { amount }, proportional_ppm),
+                fixed_sats,
+            } => (
+                MaxOnchainFee::Fixed { amount },
+                proportional_ppm,
+                fixed_sats,
+            ),
             StoredMaxFee::Rate {
                 sat_per_vbyte,
                 proportional_ppm,
-            } => (MaxOnchainFee::Rate { sat_per_vbyte }, proportional_ppm),
+                fixed_sats,
+            } => (
+                MaxOnchainFee::Rate { sat_per_vbyte },
+                proportional_ppm,
+                fixed_sats,
+            ),
             StoredMaxFee::NetworkRecommended {
                 leeway_sat_per_vbyte,
                 proportional_ppm,
+                fixed_sats,
             } => (
                 MaxOnchainFee::NetworkRecommended {
                     leeway_sat_per_vbyte,
                 },
                 proportional_ppm,
+                fixed_sats,
             ),
         };
         MaxFee {
             onchain,
             proportional_ppm,
+            fixed_sats,
         }
     }
 }
@@ -1360,26 +1384,35 @@ impl From<StoredMaxFee> for MaxFee {
 impl From<MaxFee> for StoredMaxFee {
     fn from(max_fee: MaxFee) -> Self {
         let proportional_ppm = max_fee.proportional_ppm;
+        let fixed_sats = max_fee.fixed_sats;
         match max_fee.onchain {
             MaxOnchainFee::Fixed { amount } => StoredMaxFee::Fixed {
                 amount,
                 proportional_ppm,
+                fixed_sats,
             },
             MaxOnchainFee::Rate { sat_per_vbyte } => StoredMaxFee::Rate {
                 sat_per_vbyte,
                 proportional_ppm,
+                fixed_sats,
             },
             MaxOnchainFee::NetworkRecommended {
                 leeway_sat_per_vbyte,
             } => StoredMaxFee::NetworkRecommended {
                 leeway_sat_per_vbyte,
                 proportional_ppm,
+                fixed_sats,
             },
         }
     }
 }
 
 impl MaxFee {
+    /// The fixed number of sats allowed on top of the on-chain part.
+    pub(crate) fn fixed_sats(&self) -> u64 {
+        self.fixed_sats.unwrap_or(0)
+    }
+
     /// The share of the deposit amount allowed on top of the on-chain part, in
     /// parts per million.
     pub(crate) fn proportional_ppm(&self) -> u32 {
@@ -1959,6 +1992,10 @@ impl std::fmt::Display for MaxFee {
             MaxOnchainFee::NetworkRecommended {
                 leeway_sat_per_vbyte,
             } => write!(f, "NetworkRecommended: {leeway_sat_per_vbyte}")?,
+        }
+        match self.fixed_sats() {
+            0 => {}
+            sats => write!(f, " + {sats} sats")?,
         }
         match self.proportional_ppm() {
             0 => Ok(()),
@@ -4226,6 +4263,7 @@ mod tests {
                 MaxFee {
                     onchain,
                     proportional_ppm: None,
+                    fixed_sats: None,
                 }
             );
         }
@@ -4236,6 +4274,7 @@ mod tests {
         let max_fee = MaxFee {
             onchain: MaxOnchainFee::Fixed { amount: 500 },
             proportional_ppm: Some(1_000),
+            fixed_sats: None,
         };
         let stored = serde_json::to_string(&max_fee).unwrap();
         assert_eq!(
@@ -4246,11 +4285,44 @@ mod tests {
         let without_ppm = MaxFee {
             onchain: MaxOnchainFee::Rate { sat_per_vbyte: 2 },
             proportional_ppm: None,
+            fixed_sats: None,
         };
         assert_eq!(
             serde_json::to_string(&without_ppm).unwrap(),
             r#"{"Rate":{"sat_per_vbyte":2}}"#
         );
+    }
+
+    #[test_all]
+    fn max_fee_stores_its_fixed_part() {
+        let max_fee = MaxFee {
+            onchain: MaxOnchainFee::Rate { sat_per_vbyte: 1 },
+            proportional_ppm: None,
+            fixed_sats: Some(500),
+        };
+        let stored = serde_json::to_string(&max_fee).unwrap();
+        assert_eq!(stored, r#"{"Rate":{"sat_per_vbyte":1,"fixed_sats":500}}"#);
+        assert_eq!(serde_json::from_str::<MaxFee>(&stored).unwrap(), max_fee);
+    }
+
+    #[test_all]
+    fn max_fee_ignores_unknown_stored_fields() {
+        let max_fee: MaxFee =
+            serde_json::from_str(r#"{"Rate":{"sat_per_vbyte":1,"not_yet_known":7}}"#).unwrap();
+        assert_eq!(max_fee.onchain, MaxOnchainFee::Rate { sat_per_vbyte: 1 });
+        assert_eq!(max_fee.fixed_sats, None);
+    }
+
+    #[test_all]
+    fn max_fee_display_shows_its_fixed_part() {
+        let mut max_fee = MaxFee {
+            onchain: MaxOnchainFee::Rate { sat_per_vbyte: 1 },
+            proportional_ppm: Some(1_000),
+            fixed_sats: Some(500),
+        };
+        assert_eq!(max_fee.to_string(), "Rate: 1 + 500 sats + 1000 ppm");
+        max_fee.fixed_sats = Some(0);
+        assert_eq!(max_fee.to_string(), "Rate: 1 + 1000 ppm");
     }
 
     #[test_all]

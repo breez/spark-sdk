@@ -765,6 +765,7 @@ impl BreezSdk {
                 let onchain = max_fee.to_fee(fee_market).await?;
                 Ok(Some(ResolvedMaxFee::new(
                     onchain,
+                    max_fee.fixed_sats(),
                     max_fee.proportional_ppm(),
                 )))
             }

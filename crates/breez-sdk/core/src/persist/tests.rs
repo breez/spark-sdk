@@ -1923,6 +1923,7 @@ pub async fn test_instant_claim_status(storage: Box<dyn Storage>) {
         .unwrap();
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn test_deposit_max_claim_fee(storage: Box<dyn Storage>) {
     // A freshly-added deposit has no ceiling of its own, so the configured one
     // applies.
@@ -1940,24 +1941,46 @@ pub async fn test_deposit_max_claim_fee(storage: Box<dyn Storage>) {
         MaxFee {
             onchain: MaxOnchainFee::Fixed { amount: 25_000 },
             proportional_ppm: None,
+            fixed_sats: None,
         },
         MaxFee {
             onchain: MaxOnchainFee::Fixed { amount: 25_000 },
             proportional_ppm: Some(500),
+            fixed_sats: None,
         },
         MaxFee {
             onchain: MaxOnchainFee::Rate { sat_per_vbyte: 12 },
             proportional_ppm: None,
+            fixed_sats: None,
         },
         MaxFee {
             onchain: MaxOnchainFee::Rate { sat_per_vbyte: 12 },
             proportional_ppm: Some(750),
+            fixed_sats: None,
         },
         MaxFee {
             onchain: MaxOnchainFee::NetworkRecommended {
                 leeway_sat_per_vbyte: 3,
             },
             proportional_ppm: Some(1_000),
+            fixed_sats: None,
+        },
+        MaxFee {
+            onchain: MaxOnchainFee::Fixed { amount: 25_000 },
+            proportional_ppm: None,
+            fixed_sats: Some(500),
+        },
+        MaxFee {
+            onchain: MaxOnchainFee::Rate { sat_per_vbyte: 1 },
+            proportional_ppm: None,
+            fixed_sats: Some(500),
+        },
+        MaxFee {
+            onchain: MaxOnchainFee::NetworkRecommended {
+                leeway_sat_per_vbyte: 3,
+            },
+            proportional_ppm: Some(1_000),
+            fixed_sats: Some(500),
         },
     ] {
         storage
@@ -1994,6 +2017,7 @@ pub async fn test_deposit_max_claim_fee(storage: Box<dyn Storage>) {
     let ceiling = MaxFee {
         onchain: MaxOnchainFee::Fixed { amount: 7_000 },
         proportional_ppm: None,
+        fixed_sats: None,
     };
     storage
         .update_deposit(

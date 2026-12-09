@@ -16,12 +16,13 @@ namespace BreezSdkSnippets
             // Disable automatic claiming
             config = config with { maxDepositClaimFee = null };
 
-            // Set a maximum feerate of 10 sat/vB, plus 0.1% of the deposit amount
+            // Set a maximum feerate of 10 sat/vB plus 500 sats, plus 0.1% of the deposit amount
             config = config with
             {
                 maxDepositClaimFee = new MaxFee(
                     onchain: new MaxOnchainFee.Rate(satPerVbyte: 10),
-                    proportionalPpm: 1000
+                    proportionalPpm: 1000,
+                    fixedSats: 500
                 )
             };
 

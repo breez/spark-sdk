@@ -12,10 +12,11 @@ class Config {
         // Disable automatic claiming
         config.maxDepositClaimFee = null
 
-        // Set a maximum feerate of 10 sat/vB, plus 0.1% of the deposit amount
+        // Set a maximum feerate of 10 sat/vB plus 500 sats, plus 0.1% of the deposit amount
         config.maxDepositClaimFee = MaxFee(
             onchain = MaxOnchainFee.Rate(10u),
-            proportionalPpm = 1000u
+            proportionalPpm = 1000u,
+            fixedSats = 500u
         )
 
         // Set a maximum fee of 1000 sat

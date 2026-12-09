@@ -316,6 +316,7 @@ pub fn default_config(network: Network) -> Config {
         max_deposit_claim_fee: Some(crate::MaxFee {
             onchain: crate::MaxOnchainFee::Rate { sat_per_vbyte: 1 },
             proportional_ppm: Some(1_000),
+            fixed_sats: None,
         }),
         lnurl_domain,
         prefer_spark_over_lightning: false,

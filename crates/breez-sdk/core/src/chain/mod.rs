@@ -284,6 +284,7 @@ mod tests {
                     leeway_sat_per_vbyte,
                 },
                 proportional_ppm: None,
+                fixed_sats: None,
             };
             assert_eq!(
                 max_fee.to_fee(&fee_market).await.unwrap(),
@@ -300,6 +301,7 @@ mod tests {
         let max_fee = MaxFee {
             onchain: MaxOnchainFee::Fixed { amount: 500 },
             proportional_ppm: Some(1_000),
+            fixed_sats: None,
         };
         assert_eq!(
             max_fee.to_fee(&fee_market).await.unwrap(),

@@ -25,9 +25,11 @@ async def configure_sdk():
     # Disable automatic claiming
     config.max_deposit_claim_fee = None
 
-    # Set a maximum feerate of 10 sat/vB, plus 0.1% of the deposit amount
+    # Set a maximum feerate of 10 sat/vB plus 500 sats, plus 0.1% of the deposit amount
     config.max_deposit_claim_fee = MaxFee(
-        onchain=MaxOnchainFee.RATE(sat_per_vbyte=10), proportional_ppm=1000
+        onchain=MaxOnchainFee.RATE(sat_per_vbyte=10),
+        proportional_ppm=1000,
+        fixed_sats=500,
     )
 
     # Set a maximum fee of 1000 sat

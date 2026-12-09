@@ -104,7 +104,7 @@ The React Native CLI uses the `@breeztech/breez-sdk-spark-react-native` package.
 - Enum tags use `SdkEvent_Tags.Synced` pattern (not `event.type === 'synced'`)
 - Tagged union constructors: `new Seed.Mnemonic({...})`, `new ReceivePaymentMethod.SparkAddress()`
 - Tagged union instances for filters: `new MaxOnchainFee.Fixed({ amount })`, `new Fee.Rate({ satPerVbyte })`, `new PaymentDetailsFilter.Spark({...})`
-- `MaxFee` is a record: `MaxFee.create({ onchain: new MaxOnchainFee.Fixed({ amount }), proportionalPpm })`
+- `MaxFee` is a record: `MaxFee.create({ onchain: new MaxOnchainFee.Fixed({ amount }), proportionalPpm, fixedSats })`
 - Record factories: `ConversionOptions.create({ conversionType, maxSlippageBps, completionTimeoutSecs })`
 - Simple enums are numeric (not strings): `PaymentType.Send`, `PaymentStatus.Completed`, `FeePolicy.FeesIncluded`
 - `AssetFilter` is a tagged union: `new AssetFilter.Bitcoin()`, `new AssetFilter.Token({ tokenIdentifier })`

@@ -11,16 +11,18 @@ pub(crate) fn configure_sdk() -> Result<()> {
     // Disable automatic claiming
     config.max_deposit_claim_fee = None;
 
-    // Set a maximum feerate of 10 sat/vB, plus 0.1% of the deposit amount
+    // Set a maximum feerate of 10 sat/vB plus 500 sats, plus 0.1% of the deposit amount
     config.max_deposit_claim_fee = Some(MaxFee {
         onchain: MaxOnchainFee::Rate { sat_per_vbyte: 10 },
         proportional_ppm: Some(1_000),
+        fixed_sats: Some(500),
     });
 
     // Set a maximum fee of 1000 sat
     config.max_deposit_claim_fee = Some(MaxFee {
         onchain: MaxOnchainFee::Fixed { amount: 1000 },
         proportional_ppm: None,
+        fixed_sats: None,
     });
 
     // Set the maximum fee to the fastest network recommended fee at the time of claim
@@ -30,6 +32,7 @@ pub(crate) fn configure_sdk() -> Result<()> {
             leeway_sat_per_vbyte: 1,
         },
         proportional_ppm: None,
+        fixed_sats: None,
     });
     // ANCHOR_END: max-deposit-claim-fee
     info!("Config: {:?}", config);

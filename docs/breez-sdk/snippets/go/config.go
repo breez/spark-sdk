@@ -16,11 +16,13 @@ func ConfigureSdk() {
 	// Disable automatic claiming
 	config.MaxDepositClaimFee = nil
 
-	// Set a maximum feerate of 10 sat/vB, plus 0.1% of the deposit amount
+	// Set a maximum feerate of 10 sat/vB plus 500 sats, plus 0.1% of the deposit amount
 	proportionalPpm := uint32(1000)
+	fixedSats := uint64(500)
 	feeRate := breez_sdk_spark.MaxFee{
 		Onchain:         breez_sdk_spark.MaxOnchainFeeRate{SatPerVbyte: 10},
 		ProportionalPpm: &proportionalPpm,
+		FixedSats:       &fixedSats,
 	}
 	config.MaxDepositClaimFee = &feeRate
 

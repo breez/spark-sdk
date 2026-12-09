@@ -429,7 +429,7 @@ pub enum Command {
         /// The vout of the deposit
         vout: u32,
 
-        /// The max fee to claim the deposit
+        /// The max fee in sats to claim the deposit. Combined with --sat-per-vbyte or --recommended-fee-leeway, it is a fixed amount added on top of that fee.
         #[arg(long)]
         fee_sat: Option<u64>,
 
@@ -734,36 +734,12 @@ pub(crate) async fn execute_command(
             recommended_fee_leeway,
             proportional_ppm,
         } => {
-            let onchain = if let Some(recommended_fee_leeway) = recommended_fee_leeway {
-                if fee_sat.is_some() || sat_per_vbyte.is_some() {
-                    return Err(anyhow::anyhow!(
-                        "Cannot specify fee_sat or sat_per_vbyte when using recommended fee"
-                    ));
-                }
-                Some(MaxOnchainFee::NetworkRecommended {
-                    leeway_sat_per_vbyte: recommended_fee_leeway,
-                })
-            } else {
-                match (fee_sat, sat_per_vbyte) {
-                    (Some(_), Some(_)) => {
-                        return Err(anyhow::anyhow!(
-                            "Cannot specify both fee_sat and sat_per_vbyte"
-                        ));
-                    }
-                    (Some(fee_sat), None) => Some(MaxOnchainFee::Fixed { amount: fee_sat }),
-                    (None, Some(sat_per_vbyte)) => Some(MaxOnchainFee::Rate { sat_per_vbyte }),
-                    (None, None) => None,
-                }
-            };
-            if onchain.is_none() && proportional_ppm.is_some() {
-                return Err(anyhow::anyhow!(
-                    "proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway"
-                ));
-            }
-            let max_fee = onchain.map(|onchain| MaxFee {
-                onchain,
+            let max_fee = claim_max_fee(
+                fee_sat,
+                sat_per_vbyte,
+                recommended_fee_leeway,
                 proportional_ppm,
-            });
+            )?;
             let value = sdk
                 .claim_deposit(ClaimDepositRequest {
                     txid,
@@ -1551,6 +1527,42 @@ fn requested_amount_label(route: &CrossChainRoutePair) -> String {
         .requested_amount
         .map(|amount| format!(", requests {amount} base units"))
         .unwrap_or_default()
+}
+
+fn claim_max_fee(
+    fee_sat: Option<u64>,
+    sat_per_vbyte: Option<u64>,
+    recommended_fee_leeway: Option<u64>,
+    proportional_ppm: Option<u32>,
+) -> anyhow::Result<Option<MaxFee>> {
+    let (onchain, fixed_sats) = match (fee_sat, sat_per_vbyte, recommended_fee_leeway) {
+        (_, Some(_), Some(_)) => {
+            return Err(anyhow::anyhow!(
+                "Cannot specify both sat_per_vbyte and recommended_fee_leeway"
+            ));
+        }
+        (fee_sat, Some(sat_per_vbyte), None) => (MaxOnchainFee::Rate { sat_per_vbyte }, fee_sat),
+        (fee_sat, None, Some(leeway_sat_per_vbyte)) => (
+            MaxOnchainFee::NetworkRecommended {
+                leeway_sat_per_vbyte,
+            },
+            fee_sat,
+        ),
+        (Some(amount), None, None) => (MaxOnchainFee::Fixed { amount }, None),
+        (None, None, None) => {
+            if proportional_ppm.is_some() {
+                return Err(anyhow::anyhow!(
+                    "proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway"
+                ));
+            }
+            return Ok(None);
+        }
+    };
+    Ok(Some(MaxFee {
+        onchain,
+        proportional_ppm,
+        fixed_sats,
+    }))
 }
 
 fn maybe_truncate_address(addr: Option<&str>) -> String {
