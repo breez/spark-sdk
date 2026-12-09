@@ -64,7 +64,7 @@ lockfile installs without a C++ toolchain (npm/cli#9837).
 
 ```bash
 make check              # Run all checks (rules, deps, docs, fmt, clippy, JS lint, tests) - use before committing
-make check-rules        # Check the docs/dev rules a machine can verify, on lines added since origin/main
+make check-rules        # Check the docs/dev rules a machine can verify, on lines added since origin/main and in new files
 make deps-check         # Lock file in step, no unused dependencies, sources allowed by deny.toml
 make docs-lint          # Spelling, markdownlint on docs/, and links to files and anchors
 make fmt-check          # Check formatting

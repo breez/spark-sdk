@@ -1,12 +1,13 @@
 //! Rules from `docs/dev/` that a machine can check. Each failure says how to fix it.
 //!
 //! Line rules look only at lines added since the merge base with `--base`, so code
-//! written before a rule existed never fails it. The PR text rule runs only when CI
-//! passes the PR's title and body with `--pr-text`.
+//! written before a rule existed never fails it. A file git does not track yet counts
+//! as added whole. The PR text rule runs only when CI passes the PR's title and body
+//! with `--pr-text`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -130,8 +131,10 @@ pub fn check_rules_cmd(
     let merge_base = git(&["merge-base", base, "HEAD"])
         .with_context(|| format!("no merge base with `{base}`: fetch it, or pass --base"))?;
     let merge_base = merge_base.trim();
-    let added = added_lines(merge_base)?;
+    let untracked = untracked_files()?;
+    let added = added_lines(merge_base, &untracked)?;
     let mut failures = Vec::new();
+    failures.extend(undeclared_source_files()?);
     failures.extend(storage_test_parity()?);
     failures.extend(snippet_anchors()?);
     failures.extend(shipped_crates_msrv()?);
@@ -145,7 +148,9 @@ pub fn check_rules_cmd(
     }
     if !allow_language_clis {
         let changed = git(&["diff", "--name-only", "--no-renames", merge_base])?;
-        failures.extend(language_cli_changes(changed.lines()));
+        failures.extend(language_cli_changes(
+            changed.lines().chain(untracked.iter().map(String::as_str)),
+        ));
     }
 
     if failures.is_empty() {
@@ -158,8 +163,12 @@ pub fn check_rules_cmd(
     bail!("check-rules: {} rule violation(s)", failures.len())
 }
 
-/// Lines added in the working tree since `merge_base`, by file.
-fn added_lines(merge_base: &str) -> Result<BTreeMap<String, BTreeSet<usize>>> {
+/// Lines added in the working tree since `merge_base`, by file. `git diff` leaves out
+/// files git does not track, so each of those counts as added whole.
+fn added_lines(
+    merge_base: &str,
+    untracked: &[String],
+) -> Result<BTreeMap<String, BTreeSet<usize>>> {
     let diff = git(&[
         "diff",
         "--unified=0",
@@ -167,7 +176,21 @@ fn added_lines(merge_base: &str) -> Result<BTreeMap<String, BTreeSet<usize>>> {
         "--no-renames",
         merge_base,
     ])?;
-    Ok(parse_added_lines(&diff))
+    let mut added = parse_added_lines(&diff);
+    for file in untracked {
+        if let Ok(text) = fs::read_to_string(file) {
+            added.insert(file.clone(), (1..=text.lines().count()).collect());
+        }
+    }
+    Ok(added)
+}
+
+/// Files in the working tree that git neither tracks nor ignores.
+fn untracked_files() -> Result<Vec<String>> {
+    Ok(git(&["ls-files", "--others", "--exclude-standard"])?
+        .lines()
+        .map(str::to_string)
+        .collect())
 }
 
 fn parse_added_lines(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
@@ -199,6 +222,116 @@ fn git(args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8(out.stdout)?)
+}
+
+/// Source files under a `src` folder that no module declares. The compiler, clippy and
+/// the tests never read such a file, so every check passes whatever it holds.
+fn undeclared_source_files() -> Result<Vec<String>> {
+    let listed = git(&[
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "*.rs",
+    ])?;
+    let files: Vec<&str> = listed.lines().filter(|f| Path::new(f).is_file()).collect();
+    let mut declared = BTreeSet::new();
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        declared.extend(files_declared_by(file, &text));
+    }
+    Ok(files
+        .into_iter()
+        .filter(|f| needs_declaration(f) && !declared.contains(Path::new(f)))
+        .map(|file| {
+            let (name, parent) = declaring_module(file);
+            format!(
+                "{file}: no module declares this file, so the compiler, clippy and the tests \
+                 never see it.\n  Fix: add `mod {name};` to {parent}, or delete the file if \
+                 nothing needs it."
+            )
+        })
+        .collect())
+}
+
+/// A file under `src` other than a crate root: `lib.rs`, `main.rs` or a binary.
+fn needs_declaration(file: &str) -> bool {
+    let Some((_, in_src)) = file.split_once("/src/") else {
+        return false;
+    };
+    let in_bin = in_src.strip_prefix("bin/");
+    !(in_src == "lib.rs"
+        || in_src == "main.rs"
+        || in_bin.is_some_and(|b| !b.contains('/') || b.ends_with("/main.rs")))
+}
+
+/// The files `text`, read from `file`, pulls into the build: through `mod` declarations,
+/// `path` attributes and `include!`.
+fn files_declared_by(file: &str, text: &str) -> Vec<PathBuf> {
+    // Line comments only: a block comment opener also appears in glob strings.
+    let comments = Regex::new(r"//[^\n]*").unwrap();
+    let module = Regex::new(r"\bmod\s+(?:r#)?(\w+)\s*;").unwrap();
+    let path = Regex::new(r#"\bpath\s*=\s*"([^"]+)""#).unwrap();
+    let include = Regex::new(r#"\binclude(?:_str)?!\(\s*"([^"]+)""#).unwrap();
+    let code = comments.replace_all(text, "");
+    let file = Path::new(file);
+    let dir = file.parent().unwrap_or(Path::new(""));
+    // A crate root or `mod.rs` keeps its submodules beside it, any other file in a folder
+    // named after it. Both are accepted, which only matters for a file in both places.
+    let own_dir = dir.join(file.file_stem().unwrap_or_default());
+    let mut declared = Vec::new();
+    for c in module.captures_iter(&code) {
+        for base in [dir, own_dir.as_path()] {
+            declared.push(normalized(&base.join(format!("{}.rs", &c[1]))));
+            declared.push(normalized(&base.join(&c[1]).join("mod.rs")));
+        }
+    }
+    for c in path
+        .captures_iter(&code)
+        .chain(include.captures_iter(&code))
+    {
+        declared.push(normalized(&dir.join(&c[1])));
+    }
+    declared
+}
+
+/// `path` with `.` and `..` resolved without touching the file system.
+fn normalized(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The module name a file would be declared under, and the file that would declare it.
+fn declaring_module(file: &str) -> (String, String) {
+    let path = Path::new(file);
+    let (name, folder) = if path.file_name().is_some_and(|n| n == "mod.rs") {
+        let folder = path.parent().unwrap_or(Path::new(""));
+        (folder.file_name(), folder.parent())
+    } else {
+        (path.file_stem(), path.parent())
+    };
+    let name = name.unwrap_or_default().to_string_lossy().to_string();
+    let folder = folder.unwrap_or(Path::new(""));
+    let parent = ["mod.rs", "lib.rs", "main.rs"]
+        .iter()
+        .map(|root| folder.join(root))
+        .chain(std::iter::once(folder.with_extension("rs")))
+        .find(|candidate| candidate.is_file())
+        .map_or_else(
+            || "its parent module".to_string(),
+            |p| p.display().to_string(),
+        );
+    (name, parent)
 }
 
 fn storage_test_parity() -> Result<Vec<String>> {
@@ -583,6 +716,45 @@ mod tests {
     fn deleted_hunks_add_no_lines() {
         let added = parse_added_lines("+++ b/a.rs\n@@ -4,2 +3,0 @@\n");
         assert!(added["a.rs"].is_empty());
+    }
+
+    #[test]
+    fn crate_roots_need_no_declaration() {
+        for root in [
+            "crates/a/src/lib.rs",
+            "crates/a/src/main.rs",
+            "crates/a/src/bin/tool.rs",
+            "crates/a/src/bin/tool/main.rs",
+            "crates/a/tests/suite.rs",
+            "crates/a/build.rs",
+        ] {
+            assert!(!needs_declaration(root), "{root}");
+        }
+        assert!(needs_declaration("crates/a/src/bin/tool/args.rs"));
+        assert!(needs_declaration("crates/a/src/x/y.rs"));
+    }
+
+    #[test]
+    fn mod_path_and_include_declare_files() {
+        let text = "mod a;\npub(crate) mod r#b;\n#[cfg_attr(wasm, path = \"c_wasm.rs\")]\nmod c;\n\
+                    include!(\"../gen/d.rs\");\n// mod e;\n";
+        let declared = files_declared_by("crates/x/src/m/mod.rs", text);
+        for file in [
+            "crates/x/src/m/a.rs",
+            "crates/x/src/m/b/mod.rs",
+            "crates/x/src/m/c.rs",
+            "crates/x/src/m/c_wasm.rs",
+            "crates/x/src/gen/d.rs",
+        ] {
+            assert!(declared.contains(&PathBuf::from(file)), "{file}");
+        }
+        assert!(!declared.contains(&PathBuf::from("crates/x/src/m/e.rs")));
+    }
+
+    #[test]
+    fn a_file_other_than_mod_rs_keeps_submodules_in_its_own_folder() {
+        let declared = files_declared_by("crates/x/src/m.rs", "mod a;\n");
+        assert!(declared.contains(&PathBuf::from("crates/x/src/m/a.rs")));
     }
 
     #[test]
