@@ -185,7 +185,7 @@ pub struct LightningSendPayment {
 }
 
 /// The amounts of a Lightning send, named so the two cannot trade places.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LightningSendAmounts {
     /// The sats to pay. Unset pays the invoice's own amount; an invoice without
     /// one needs it.
@@ -958,6 +958,7 @@ fn get_invoice_amount_sats(
     invoice: &Bolt11Invoice,
     amount_to_send: Option<u64>,
 ) -> Result<u64, ServiceError> {
+    // amount: an amountless invoice reads as zero, which needs `amount_to_send` below.
     let invoice_amount_sats = msat_to_sat_ceil(invoice.amount_milli_satoshis().unwrap_or_default());
     let to_pay_sat = amount_to_send.unwrap_or(invoice_amount_sats);
     if to_pay_sat == 0 {

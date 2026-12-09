@@ -58,32 +58,38 @@ fn is_test_file(file: &str) -> bool {
     file.contains("/tests/") || file.ends_with("/tests.rs") || file.ends_with("_tests.rs")
 }
 
-/// The added lines of `text`, above its first `#[cfg(test)]`, that break the rule.
+/// The added lines of `text`, outside its `#[cfg(test)]` modules, that break the rule.
 fn findings(text: &str, added: &BTreeSet<usize>) -> Vec<(usize, Finding)> {
     let conversion = Regex::new(
-        r"(?:[/*]\s*1_?000\b)|(?:\b(?:div_ceil|(?:checked|saturating|wrapping)_(?:mul|div))\(\s*1_?000\s*\))",
+        r"(?:[/*]\s*1_?000(?:_?[ui](?:8|16|32|64|128|size))?\b)|(?:\b(?:div_ceil|(?:checked|saturating|wrapping)_(?:mul|div))\(\s*1_?000(?:_?[ui](?:8|16|32|64|128|size))?\s*\))",
     )
     .unwrap();
-    let zero_default = Regex::new(r"\.unwrap_or\(\s*0\s*\)").unwrap();
+    let zero_default =
+        Regex::new(r"\.unwrap_or(?:\(\s*0(?:_?[ui](?:8|16|32|64|128|size))?\s*\)|_default\(\))")
+            .unwrap();
     let amount = Regex::new(r"(?i)sat|amount|fee|sendable|withdrawable").unwrap();
+    // `saturating_mul` and the like name no amount, though they contain "sat".
+    let saturating = Regex::new(r"saturating_\w+").unwrap();
     let comment = Regex::new(r"//.*").unwrap();
+    let names_amount =
+        |line: &str| amount.is_match(&saturating.replace_all(&comment.replace(line, ""), ""));
 
     let lines: Vec<&str> = text.lines().collect();
+    let test_lines = test_module_lines(&lines);
     let mut out = Vec::new();
     for (i, raw) in lines.iter().enumerate() {
-        if raw.trim_start().starts_with("#[cfg(test)]") {
-            break;
-        }
         let n = i + 1;
         let previous = i.checked_sub(1).map_or("", |p| lines[p]);
-        if !added.contains(&n) || raw.contains(MARKER) || previous.contains(MARKER) {
+        if !added.contains(&n)
+            || test_lines.contains(&n)
+            || raw.contains(MARKER)
+            || previous.contains(MARKER)
+        {
             continue;
         }
         let code = comment.replace(raw, "");
         let continuation = code.trim_start().starts_with(['/', '*', '.']);
-        let names_amount = amount.is_match(&code)
-            || (continuation && amount.is_match(&comment.replace(previous, "")));
-        if !names_amount {
+        if !(names_amount(raw) || (continuation && names_amount(previous))) {
             continue;
         }
         if conversion.is_match(&code) {
@@ -93,6 +99,42 @@ fn findings(text: &str, added: &BTreeSet<usize>) -> Vec<(usize, Finding)> {
         }
     }
     out
+}
+
+/// The line numbers inside each `#[cfg(test)] mod` block. A `#[cfg(test)]` on any
+/// other item covers that item only, so the lines after it are still checked.
+fn test_module_lines(lines: &[&str]) -> BTreeSet<usize> {
+    let mut inside = BTreeSet::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim_start().starts_with("#[cfg(test)]") {
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].trim_start().starts_with("#[") {
+                j += 1;
+            }
+            let opens_module = lines.get(j).is_some_and(|l| {
+                let l = l.trim_start();
+                (l.starts_with("mod ")
+                    || l.starts_with("pub mod ")
+                    || l.starts_with("pub(crate) mod "))
+                    && l.contains('{')
+            });
+            if opens_module {
+                let mut depth = 0i64;
+                for (k, line) in lines.iter().enumerate().skip(j) {
+                    inside.insert(k + 1);
+                    depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+                    if depth <= 0 {
+                        i = k;
+                        break;
+                    }
+                    i = k;
+                }
+            }
+        }
+        i += 1;
+    }
+    inside
 }
 
 #[cfg(test)]
@@ -111,6 +153,8 @@ mod tests {
             "let msat = amount_sats.saturating_mul(1_000);",
             "let msat = fee_sat * 1000;",
             "let msat = max_sendable.checked_div(1000);",
+            "let sats = amount_msat / 1000u64;",
+            "let msat = fee_sat * 1_000_u64;",
         ] {
             assert_eq!(all(line), vec![(1, Finding::Conversion)], "{line}");
         }
@@ -130,22 +174,38 @@ mod tests {
         );
         let text = "let fee = fee_sat\n    .unwrap_or(0);";
         assert_eq!(all(text), vec![(2, Finding::ZeroDefault)]);
+        assert_eq!(
+            all("let msat = invoice.amount_milli_satoshis().unwrap_or_default();"),
+            vec![(1, Finding::ZeroDefault)]
+        );
     }
 
     #[test]
     fn other_units_comments_markers_and_tests_pass() {
         for text in [
             "let secs = now_millis()? / 1000;",
+            "let ms = secs.saturating_mul(1000);",
+            "let at = spendable_at.unwrap_or(0).max(height.saturating_add(blocks));",
             "let n = count.unwrap_or(0);",
             "let big = amount_sats * 1_000_000;",
             "let x = amount_sats * 10000;",
             "// amount_msat / 1000 rounds down",
             "let per_kvb = fee_sats.saturating_mul(1000); // amount: sat per kvB",
             "// amount: sat per kvB\nlet per_kvb = fee_sats.saturating_mul(1000);",
-            "#[cfg(test)]\nlet sats = amount_msat / 1000;",
+            "#[cfg(test)]\nmod tests {\n    let sats = amount_msat / 1000;\n}",
         ] {
             assert_eq!(all(text), vec![], "{text}");
         }
+    }
+
+    #[test]
+    fn a_test_item_outside_a_test_module_does_not_end_the_scan() {
+        let text = "#[cfg(test)]\nuse x::y;\nlet sats = amount_msat / 1000;\n\
+                    #[cfg(test)]\nmod tests {\n    fn f() {}\n}\nlet fee = fee_sat.unwrap_or(0);";
+        assert_eq!(
+            all(text),
+            vec![(3, Finding::Conversion), (8, Finding::ZeroDefault)]
+        );
     }
 
     #[test]

@@ -423,7 +423,7 @@ pub struct PaymentMetadata {
     pub conversion_status: Option<ConversionStatus>,
 }
 
-/// What `apply_payment_update` does with an incoming payment, given the status stored.
+/// What to do with an incoming payment, given the status already stored.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PaymentUpdate {
