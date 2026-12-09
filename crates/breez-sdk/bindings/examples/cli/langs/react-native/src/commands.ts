@@ -1037,7 +1037,7 @@ async function handleFetchHtlcPayments(sdk: BreezSdkInterface, _tokenIssuer: Tok
 async function handleClaimDeposit(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerInterface, args: string[]): Promise<string> {
   const positional = positionalArgs(args)
   if (positional.length < 2) {
-    return 'Usage: claim-deposit <txid> <vout> [--fee-sat N | --sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]'
+    return 'Usage: claim-deposit <txid> <vout> [--fee-sat N] [--sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]'
   }
 
   const txid = positional[0]
@@ -1052,40 +1052,20 @@ async function handleClaimDeposit(sdk: BreezSdkInterface, _tokenIssuer: TokenIss
   const proportionalPpmStr = parseFlag(args, '--proportional-ppm')
   const proportionalPpm = proportionalPpmStr !== undefined ? Number(proportionalPpmStr) : undefined
 
-  let maxFee: MaxFee | undefined
-
-  if (recommendedFeeLeewayStr !== undefined) {
-    if (feeSatStr !== undefined || satPerVbyteStr !== undefined) {
-      return 'Cannot specify fee_sat or sat_per_vbyte when using recommended fee'
-    }
-    maxFee = MaxFee.create({
-      onchain: new MaxOnchainFee.NetworkRecommended({
-        leewaySatPerVbyte: BigInt(recommendedFeeLeewayStr)
-      }),
-      proportionalPpm
-    })
-  } else if (feeSatStr !== undefined && satPerVbyteStr !== undefined) {
-    return 'Cannot specify both --fee-sat and --sat-per-vbyte'
-  } else if (feeSatStr !== undefined) {
-    maxFee = MaxFee.create({
-      onchain: new MaxOnchainFee.Fixed({ amount: BigInt(feeSatStr) }),
-      proportionalPpm
-    })
-  } else if (satPerVbyteStr !== undefined) {
-    maxFee = MaxFee.create({
-      onchain: new MaxOnchainFee.Rate({ satPerVbyte: BigInt(satPerVbyteStr) }),
-      proportionalPpm
-    })
-  }
-
-  if (maxFee === undefined && proportionalPpm !== undefined) {
-    return 'Error: proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway'
+  const maxFeeResult = claimMaxFee(
+    feeSatStr !== undefined ? BigInt(feeSatStr) : undefined,
+    satPerVbyteStr !== undefined ? BigInt(satPerVbyteStr) : undefined,
+    recommendedFeeLeewayStr !== undefined ? BigInt(recommendedFeeLeewayStr) : undefined,
+    proportionalPpm,
+  )
+  if (typeof maxFeeResult === 'string') {
+    return maxFeeResult
   }
 
   const result = await sdk.claimDeposit({
     txid,
     vout,
-    maxFee,
+    maxFee: maxFeeResult,
   })
   return formatValue(result)
 }
@@ -1557,6 +1537,47 @@ async function handleWebhooks(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerI
 
 async function handleStableBalance(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerInterface, args: string[]): Promise<string> {
   return dispatchStableBalanceCommand(args, sdk)
+}
+
+// ---------------------------------------------------------------------------
+// Claim fee helpers
+// ---------------------------------------------------------------------------
+
+function claimMaxFee(
+  feeSat: bigint | undefined,
+  satPerVbyte: bigint | undefined,
+  recommendedFeeLeeway: bigint | undefined,
+  proportionalPpm: number | undefined,
+): MaxFee | string | undefined {
+  if (satPerVbyte !== undefined && recommendedFeeLeeway !== undefined) {
+    return 'Error: Cannot specify both sat_per_vbyte and recommended_fee_leeway'
+  }
+  if (satPerVbyte !== undefined) {
+    return MaxFee.create({
+      onchain: new MaxOnchainFee.Rate({ satPerVbyte }),
+      proportionalPpm,
+      fixedSats: feeSat,
+    })
+  }
+  if (recommendedFeeLeeway !== undefined) {
+    return MaxFee.create({
+      onchain: new MaxOnchainFee.NetworkRecommended({
+        leewaySatPerVbyte: recommendedFeeLeeway,
+      }),
+      proportionalPpm,
+      fixedSats: feeSat,
+    })
+  }
+  if (feeSat !== undefined) {
+    return MaxFee.create({
+      onchain: new MaxOnchainFee.Fixed({ amount: feeSat }),
+      proportionalPpm,
+    })
+  }
+  if (proportionalPpm !== undefined) {
+    return 'Error: proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway'
+  }
+  return undefined
 }
 
 // ---------------------------------------------------------------------------

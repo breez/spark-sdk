@@ -1194,38 +1194,12 @@ public static class Commands
         var txid = positional[0];
         var vout = uint.Parse(positional[1]);
         var proportionalPpm = ParseOptionalUint(proportionalPpmStr);
+        var feeSat = ParseOptionalUlong(feeSatStr);
+        var satPerVbyte = ParseOptionalUlong(satPerVbyteStr);
+        var recFeeLeeway = ParseOptionalUlong(recFeeLeewayStr);
 
-        MaxOnchainFee? onchain = null;
-        if (recFeeLeewayStr != null)
-        {
-            if (feeSatStr != null || satPerVbyteStr != null)
-            {
-                Console.Error.WriteLine("Cannot specify fee_sat or sat_per_vbyte when using recommended fee");
-                return;
-            }
-            onchain = new MaxOnchainFee.NetworkRecommended(leewaySatPerVbyte: ulong.Parse(recFeeLeewayStr));
-        }
-        else if (feeSatStr != null && satPerVbyteStr != null)
-        {
-            Console.Error.WriteLine("Cannot specify both fee_sat and sat_per_vbyte");
-            return;
-        }
-        else if (feeSatStr != null)
-        {
-            onchain = new MaxOnchainFee.Fixed(amount: ulong.Parse(feeSatStr));
-        }
-        else if (satPerVbyteStr != null)
-        {
-            onchain = new MaxOnchainFee.Rate(satPerVbyte: ulong.Parse(satPerVbyteStr));
-        }
-
-        if (onchain == null && proportionalPpm != null)
-        {
-            Console.Error.WriteLine("proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway");
-            return;
-        }
-
-        MaxFee? maxFee = onchain != null ? new MaxFee(onchain: onchain, proportionalPpm: proportionalPpm) : null;
+        var maxFee = ClaimMaxFee(feeSat, satPerVbyte, recFeeLeeway, proportionalPpm);
+        if (maxFee == CLAIM_MAX_FEE_ERROR) return;
 
         var result = await sdk.ClaimDeposit(new ClaimDepositRequest(
             txid: txid,
@@ -1803,5 +1777,49 @@ public static class Commands
         if (asset == null) return "sats";
         if (decimals != null) return $"{asset} ({decimals} decimals)";
         return asset;
+    }
+
+    private static readonly MaxFee CLAIM_MAX_FEE_ERROR = new MaxFee(
+        onchain: new MaxOnchainFee.Fixed(amount: 0), proportionalPpm: null, fixedSats: null);
+
+    private static MaxFee? ClaimMaxFee(ulong? feeSat, ulong? satPerVbyte, ulong? recommendedFeeLeeway, uint? proportionalPpm)
+    {
+        if (satPerVbyte != null && recommendedFeeLeeway != null)
+        {
+            Console.Error.WriteLine("Cannot specify both sat_per_vbyte and recommended_fee_leeway");
+            return CLAIM_MAX_FEE_ERROR;
+        }
+
+        if (satPerVbyte != null)
+        {
+            return new MaxFee(
+                onchain: new MaxOnchainFee.Rate(satPerVbyte: satPerVbyte.Value),
+                proportionalPpm: proportionalPpm,
+                fixedSats: feeSat);
+        }
+
+        if (recommendedFeeLeeway != null)
+        {
+            return new MaxFee(
+                onchain: new MaxOnchainFee.NetworkRecommended(leewaySatPerVbyte: recommendedFeeLeeway.Value),
+                proportionalPpm: proportionalPpm,
+                fixedSats: feeSat);
+        }
+
+        if (feeSat != null)
+        {
+            return new MaxFee(
+                onchain: new MaxOnchainFee.Fixed(amount: feeSat.Value),
+                proportionalPpm: proportionalPpm,
+                fixedSats: null);
+        }
+
+        if (proportionalPpm != null)
+        {
+            Console.Error.WriteLine("proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway");
+            return CLAIM_MAX_FEE_ERROR;
+        }
+
+        return null;
     }
 }
