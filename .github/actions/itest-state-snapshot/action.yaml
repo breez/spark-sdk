@@ -1,0 +1,37 @@
+name: 'Itest state snapshot'
+description: >
+  Restores the state snapshot local clusters start from, from the encrypted copy
+  the state-snapshot job caches. When the cache does not hold it yet, the itest
+  xtask targets build it on the runner instead, so no job has to wait for it.
+  Needs a Rust toolchain: the key comes from the itest harness.
+inputs:
+  snapshot-key:
+    description: 'The ITEST_SNAPSHOT_KEY secret the cached snapshot is encrypted with'
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    - name: Work out which snapshot this tree needs
+      id: snapshot
+      shell: bash
+      run: |
+        key=$(cargo run --quiet -p spark-itest --bin itest-bootstrap-snapshot-key)
+        echo "key=itest-bootstrap-snapshot-encrypted-${{ runner.os }}-$key" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the snapshot
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: /tmp/itest-snapshot/state-snapshot.tar.enc
+        key: ${{ steps.snapshot.outputs.key }}
+
+    - name: Decrypt the snapshot
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        SNAPSHOT_KEY: ${{ inputs.snapshot-key }}
+      run: |
+        set -o pipefail
+        openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SNAPSHOT_KEY \
+          -in /tmp/itest-snapshot/state-snapshot.tar.enc |
+          tar -C crates/spark-itest -xf -
