@@ -177,7 +177,6 @@ mem_forget = "warn"
 print_stderr = "warn"
 print_stdout = "warn"
 rc_mutex = "warn"
-todo = "warn"
 
 [workspace.dependencies]
 aes = "0.8.4"
