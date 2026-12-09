@@ -1176,7 +1176,8 @@ async function selectCrossChainRoute(sdk, rl, filter) {
     const route = routes[0]
     console.log(
       `Auto-selected route: ${route.asset} on ${route.chain}` +
-      `${maybeTruncateAddress(route.contractAddress)} [${route.provider}]`
+      `${maybeTruncateAddress(route.contractAddress)} [${route.provider}]` +
+      `${requestedAmountLabel(route)}`
     )
     return route
   }
@@ -1186,7 +1187,8 @@ async function selectCrossChainRoute(sdk, rl, filter) {
     const route = routes[i]
     console.log(
       `  ${i + 1}. ${route.asset} on ${route.chain}` +
-      `${maybeTruncateAddress(route.contractAddress)} [${route.provider}]`
+      `${maybeTruncateAddress(route.contractAddress)} [${route.provider}]` +
+      `${requestedAmountLabel(route)}`
     )
   }
 
@@ -1203,6 +1205,13 @@ function serviceFeeDenomination(asset, decimals) {
   if (asset == null) return 'sats'
   if (decimals != null) return `${asset} (${decimals} decimals)`
   return asset
+}
+
+function requestedAmountLabel(route) {
+  if (route.requestedAmount != null) {
+    return `, requests ${route.requestedAmount} base units`
+  }
+  return ''
 }
 
 function maybeTruncateAddress(addr) {

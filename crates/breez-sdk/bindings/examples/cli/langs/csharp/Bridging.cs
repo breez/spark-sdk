@@ -155,6 +155,12 @@ public static class BridgingCommands
         return uint.Parse(value);
     }
 
+    private static BigInteger? ParseOptionalBigInt(string? value)
+    {
+        if (value == null) return null;
+        return BigInteger.Parse(value);
+    }
+
     // -----------------------------------------------------------------------
     // Bridging command handlers
     // -----------------------------------------------------------------------
@@ -169,9 +175,9 @@ public static class BridgingCommands
         var feesIncluded = HasFlag(args, "--fees-included");
         var maxSlippageStr = GetFlag(args, "--max-slippage-bps");
 
-        if (positional.Length < 1 || amountStr == null)
+        if (positional.Length < 1)
         {
-            Console.WriteLine("Usage: bridging create <recipient> --amount <amount> [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>]");
+            Console.WriteLine("Usage: bridging create <recipient> [--amount <amount>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>]");
             return;
         }
 
@@ -189,7 +195,7 @@ public static class BridgingCommands
         var response = await client.CreateBridge(new CreateBridgeRequest(
             recipient: recipient,
             route: route,
-            amount: BigInteger.Parse(amountStr),
+            amount: ParseOptionalBigInt(amountStr),
             refundAddress: refundAddress,
             feePolicy: feePolicy,
             maxSlippageBps: ParseOptionalUint(maxSlippageStr)
@@ -211,9 +217,9 @@ public static class BridgingCommands
         var feesIncluded = HasFlag(args, "--fees-included");
         var maxSlippageStr = GetFlag(args, "--max-slippage-bps");
 
-        if (positional.Length < 1 || amountStr == null)
+        if (positional.Length < 1)
         {
-            Console.WriteLine("Usage: bridging from-cash-app <recipient> --amount <amount> [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>]");
+            Console.WriteLine("Usage: bridging from-cash-app <recipient> [--amount <amount>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>]");
             return;
         }
 
@@ -234,7 +240,7 @@ public static class BridgingCommands
         var response = await client.BridgeFromCashApp(new CreateBridgeRequest(
             recipient: recipient,
             route: route,
-            amount: BigInteger.Parse(amountStr),
+            amount: ParseOptionalBigInt(amountStr),
             refundAddress: refundAddress,
             feePolicy: feePolicy,
             maxSlippageBps: ParseOptionalUint(maxSlippageStr)
@@ -368,11 +374,12 @@ public static class BridgingCommands
             BridgeAmountSide.Destination => route.destination,
             _ => route.destination,
         };
-        if (side.asset.Equals("BTC", StringComparison.OrdinalIgnoreCase))
-        {
-            return "amount in sats";
-        }
-        return $"amount in {side.asset}, {side.decimals} decimals";
+        var unit = side.asset.Equals("BTC", StringComparison.OrdinalIgnoreCase)
+            ? "amount in sats"
+            : $"amount in {side.asset}, {side.decimals} decimals";
+        return route.requestedAmount is { } requested
+            ? $"{unit}, requests {requested}"
+            : unit;
     }
 
     private static string SideLabel(BridgeRoutePairSide side)

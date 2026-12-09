@@ -1353,7 +1353,8 @@ suspend fun selectCrossChainRoute(
         val route = routes[0]
         println(
             "Auto-selected route: ${route.asset} on ${route.chain}" +
-            "${maybeTruncateAddress(route.contractAddress)} [${route.provider}]"
+            "${maybeTruncateAddress(route.contractAddress)} [${route.provider}]" +
+            requestedAmountLabel(route)
         )
         return route
     }
@@ -1363,7 +1364,8 @@ suspend fun selectCrossChainRoute(
         val idx = i + 1
         println(
             "  $idx. ${route.asset} on ${route.chain}" +
-            "${maybeTruncateAddress(route.contractAddress)} [${route.provider}]"
+            "${maybeTruncateAddress(route.contractAddress)} [${route.provider}]" +
+            requestedAmountLabel(route)
         )
     }
 
@@ -1374,6 +1376,11 @@ suspend fun selectCrossChainRoute(
         throw Exception("Selection out of range")
     }
     return routes[index]
+}
+
+fun requestedAmountLabel(route: CrossChainRoutePair): String {
+    val amount = route.requestedAmount ?: return ""
+    return ", requests $amount base units"
 }
 
 fun maybeTruncateAddress(addr: String?): String {

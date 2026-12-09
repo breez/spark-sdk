@@ -82,18 +82,20 @@ suspend fun handleBridgingCreate(sdk: BreezSdk, reader: LineReader, args: List<S
     val feesIncluded = fp.hasFlag("fees-included")
     val maxSlippageBps = fp.getUInt("max-slippage-bps")
 
-    if (fp.positional.isEmpty() || amountStr == null) {
-        println("Usage: bridging create <recipient> --amount <amount> [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+    if (fp.positional.isEmpty()) {
+        println("Usage: bridging create <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
         return
     }
 
     val recipient = fp.positional[0]
-    val amount = try {
-        BigInteger.parseString(amountStr)
-    } catch (e: Exception) {
-        println("Invalid amount: $amountStr")
-        return
-    }
+    val amount = if (amountStr != null) {
+        try {
+            BigInteger.parseString(amountStr)
+        } catch (e: Exception) {
+            println("Invalid amount: $amountStr")
+            return
+        }
+    } else null
 
     val client = sdk.getBridgingClient()
     val routes = client.getRoutes(GetBridgeRoutesRequest(recipient = recipient)).routes
@@ -125,18 +127,20 @@ suspend fun handleBridgingFromCashApp(sdk: BreezSdk, reader: LineReader, args: L
     val feesIncluded = fp.hasFlag("fees-included")
     val maxSlippageBps = fp.getUInt("max-slippage-bps")
 
-    if (fp.positional.isEmpty() || amountStr == null) {
-        println("Usage: bridging from-cash-app <recipient> --amount <amount> [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+    if (fp.positional.isEmpty()) {
+        println("Usage: bridging from-cash-app <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
         return
     }
 
     val recipient = fp.positional[0]
-    val amount = try {
-        BigInteger.parseString(amountStr)
-    } catch (e: Exception) {
-        println("Invalid amount: $amountStr")
-        return
-    }
+    val amount = if (amountStr != null) {
+        try {
+            BigInteger.parseString(amountStr)
+        } catch (e: Exception) {
+            println("Invalid amount: $amountStr")
+            return
+        }
+    } else null
 
     val client = sdk.getBridgingClient()
     val routes = client.getRoutes(GetBridgeRoutesRequest(recipient = recipient)).routes
@@ -275,10 +279,16 @@ fun bridgeAmountLabel(route: BridgeRoutePair): String {
         BridgeAmountSide.SOURCE -> route.source
         BridgeAmountSide.DESTINATION -> route.destination
     }
-    return if (side.asset.equals("BTC", ignoreCase = true)) {
+    val unit = if (side.asset.equals("BTC", ignoreCase = true)) {
         "amount in sats"
     } else {
         "amount in ${side.asset}, ${side.decimals} decimals"
+    }
+    val requested = route.requestedAmount
+    return if (requested != null) {
+        "$unit, requests $requested"
+    } else {
+        unit
     }
 }
 
