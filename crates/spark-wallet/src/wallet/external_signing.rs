@@ -300,7 +300,7 @@ impl SparkWallet {
                 Ok(SendPackagePreparation::Ready(prepare_transfer))
             }
             LeafSelection::SwapNeeded(leaves) => {
-                let swap_targets = vec![amount_sats, fee_sats];
+                let swap_targets = target_amounts.swap_amounts();
                 let prepare_transfer = self
                     .swap_service
                     .prepare_swap(&with_node_id_keys(leaves), Some(swap_targets.clone()))?;

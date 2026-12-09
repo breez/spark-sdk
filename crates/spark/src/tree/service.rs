@@ -1153,19 +1153,7 @@ impl SynchronousTreeService {
             return Err(TreeServiceError::Generic("no leaves to swap".to_string()));
         }
 
-        let target_amounts = target_amounts.map(|ta| match ta {
-            TargetAmounts::AmountAndFee {
-                amount_sats,
-                fee_sats,
-            } => {
-                let mut amounts = vec![*amount_sats];
-                if let Some(fee_sats) = fee_sats {
-                    amounts.push(*fee_sats);
-                }
-                amounts
-            }
-            TargetAmounts::ExactDenominations { denominations } => denominations.clone(),
-        });
+        let target_amounts = target_amounts.map(TargetAmounts::swap_amounts);
         let claimed_nodes = self
             .swap_service
             .as_ref()

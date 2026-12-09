@@ -174,6 +174,17 @@ fn zero_fee_selects_no_fee_leaves() {
 }
 
 #[test]
+fn swap_amounts_leave_out_a_zero_fee() {
+    assert_eq!(amount_and_fee(10, Some(3)).swap_amounts(), vec![10, 3]);
+    assert_eq!(amount_and_fee(10, Some(0)).swap_amounts(), vec![10]);
+    assert_eq!(amount_and_fee(10, None).swap_amounts(), vec![10]);
+    assert_eq!(
+        TargetAmounts::new_exact_denominations(vec![4, 2]).swap_amounts(),
+        vec![4, 2]
+    );
+}
+
+#[test]
 fn exact_denominations_cases() {
     let input = leaves(&[4, 2, 4, 1]);
     let pick = |denominations: &[u64]| {
@@ -222,39 +233,42 @@ fn leaf_values(max_len: usize) -> impl Strategy<Value = Vec<u64>> {
     prop::collection::vec(value, 0..=max_len)
 }
 
-/// Leaves with an amount and a fee that are mostly sums of disjoint subsets of
-/// them, so that most cases have an exact selection to find.
+/// Leaves with an amount and a fee. Most amounts and fees are the sums of two
+/// disjoint sets of power-of-two leaves, mixed in with other leaves, so that most
+/// cases have an exact selection. The rest are random.
 fn leaves_amount_and_fee() -> impl Strategy<Value = (Vec<u64>, u64, Option<u64>)> {
+    let powers = || prop::collection::vec((0u32..14).prop_map(|e| 1u64 << e), 1..8);
     (
-        leaf_values(24),
+        powers(),
+        powers(),
+        leaf_values(12),
+        prop::option::of(prop::bool::weighted(0.8)),
+        prop::bool::weighted(0.8),
         any::<u32>(),
-        any::<u32>(),
-        prop::option::of(any::<bool>()),
-        any::<bool>(),
     )
-        .prop_map(|(values, amount_mask, fee_mask, fee, from_subset)| {
-            let subset = |mask: u32, skip: u32| -> u64 {
-                values
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| (mask & !skip) & (1 << i) != 0)
-                    .map(|(_, v)| *v)
-                    .sum()
-            };
+        .prop_flat_map(|(amount_leaves, fee_leaves, filler, fee, exact, random)| {
+            let amount_sum: u64 = amount_leaves.iter().sum();
+            let fee_sum: u64 = fee_leaves.iter().sum();
+            let values: Vec<u64> = amount_leaves
+                .into_iter()
+                .chain(fee_leaves)
+                .chain(filler)
+                .collect();
             let total: u64 = values.iter().sum();
-            let amount = if from_subset {
-                subset(amount_mask, 0)
+            let random = u64::from(random);
+            let amount = if exact {
+                amount_sum
             } else {
-                u64::from(amount_mask) % (total + 1)
+                1 + random % total
             };
-            let fee = fee.map(|fee_from_subset| {
-                if fee_from_subset {
-                    subset(fee_mask, amount_mask)
+            let fee = fee.map(|exact| {
+                if exact {
+                    fee_sum
                 } else {
-                    u64::from(fee_mask) % (total / 4 + 1)
+                    random % (total / 4 + 1)
                 }
             });
-            (values, amount.max(1), fee)
+            (Just(values).prop_shuffle(), Just(amount), Just(fee))
         })
 }
 
