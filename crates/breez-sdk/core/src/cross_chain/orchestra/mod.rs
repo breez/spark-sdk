@@ -4742,6 +4742,7 @@ fn side_to_route_pair(side: &RouteAsset, exact_out_eligible: bool) -> CrossChain
         exact_out_eligible,
         accepted_assets: Vec::new(),
         delivery_methods: Vec::new(),
+        requested_amount: None,
     }
 }
 
@@ -6658,6 +6659,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         }
     }
 
@@ -6739,6 +6741,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         }
     }
 
@@ -8346,6 +8349,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: vec![DeliveryMethod::Lightning],
+            requested_amount: None,
         }
     }
 
@@ -8642,6 +8646,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: vec![DeliveryMethod::Lightning],
+            requested_amount: None,
         }
     }
 
@@ -9403,6 +9408,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         };
         let destination = DepositDestination {
             chain: "bsc".to_string(),
@@ -9457,6 +9463,7 @@ mod tests {
             exact_out_eligible: false,
             accepted_assets: Vec::new(),
             delivery_methods: Vec::new(),
+            requested_amount: None,
         };
         let destination = DepositDestination {
             chain: "base".to_string(),
@@ -9503,11 +9510,14 @@ mod tests {
         assert_eq!(prepared.info.expected_received_amount, 10_000_000);
         assert_eq!(prepared.info.destination_asset, "USDC");
         assert_eq!(prepared.info.token_identifier, None);
-        assert!(
-            prepared.payment_request.starts_with("ethereum:")
-                && prepared.payment_request.contains("@56"),
-            "{}",
-            prepared.payment_request
+        // The deposit, in the payer's token's base units, on its contract and chain.
+        assert_eq!(
+            prepared.payment_request,
+            format!(
+                "ethereum:0x55d398326f99059fF775485246999027B3197955@56/transfer\
+                 ?address=0x00000000000000000000000000000000000000d0&uint256={}",
+                prepared.info.deposit_amount
+            )
         );
     }
 

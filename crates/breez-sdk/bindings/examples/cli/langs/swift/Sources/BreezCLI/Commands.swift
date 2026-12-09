@@ -1304,14 +1304,14 @@ func selectCrossChainRoute(
 
     if routes.count == 1 {
         let route = routes[0]
-        print("Auto-selected route: \(route.asset) on \(route.chain)\(maybeTruncateAddress(route.contractAddress)) [\(route.provider)]")
+        print("Auto-selected route: \(route.asset) on \(route.chain)\(maybeTruncateAddress(route.contractAddress)) [\(route.provider)]\(requestedAmountLabel(route))")
         return route
     }
 
     print("Available cross-chain routes:")
     for (i, route) in routes.enumerated() {
         let idx = i + 1
-        print("  \(idx). \(route.asset) on \(route.chain)\(maybeTruncateAddress(route.contractAddress)) [\(route.provider)]")
+        print("  \(idx). \(route.asset) on \(route.chain)\(maybeTruncateAddress(route.contractAddress)) [\(route.provider)]\(requestedAmountLabel(route))")
     }
 
     guard let line = readlinePrompt("Select route: "),
@@ -1323,6 +1323,13 @@ func selectCrossChainRoute(
     }
 
     return routes[choice - 1]
+}
+
+func requestedAmountLabel(_ route: CrossChainRoutePair) -> String {
+    if let amount = route.requestedAmount {
+        return ", requests \(amount) base units"
+    }
+    return ""
 }
 
 func maybeTruncateAddress(_ addr: String?) -> String {

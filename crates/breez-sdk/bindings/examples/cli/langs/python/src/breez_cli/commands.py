@@ -400,7 +400,8 @@ async def _handle_receive(sdk, _token_issuer, session, args):
 def _build_pay_parser():
     p = _parser("pay", "Pay the given payment request")
     p.add_argument("-r", "--payment-request", required=True)
-    p.add_argument("-a", "--amount", type=int, default=None)
+    p.add_argument("-a", "--amount", type=int, default=None,
+                   help="Amount to pay. Omit it to pay the amount a cross-chain URI requests")
     p.add_argument("-t", "--token-identifier", default=None)
     p.add_argument("-i", "--idempotency-key", default=None)
     p.add_argument("--from-bitcoin", action="store_true", default=False)
@@ -1204,6 +1205,12 @@ def _maybe_truncate_address(addr):
     return f" ({addr})"
 
 
+def _requested_amount_label(route):
+    if route.requested_amount is not None:
+        return f", requests {route.requested_amount} base units"
+    return ""
+
+
 async def _select_cross_chain_route(sdk, session, route_filter):
     """Fetch cross-chain routes and prompt the user to select one."""
     routes = await sdk.get_cross_chain_routes(filter=route_filter)
@@ -1216,6 +1223,7 @@ async def _select_cross_chain_route(sdk, session, route_filter):
             f"Auto-selected route: {route.asset} on {route.chain}"
             f"{_maybe_truncate_address(route.contract_address)}"
             f" [{route.provider}]"
+            f"{_requested_amount_label(route)}"
         )
         return route
 
@@ -1225,6 +1233,7 @@ async def _select_cross_chain_route(sdk, session, route_filter):
             f"  {i}. {route.asset} on {route.chain}"
             f"{_maybe_truncate_address(route.contract_address)}"
             f" [{route.provider}]"
+            f"{_requested_amount_label(route)}"
         )
 
     line = await session.prompt_async("Select route: ")

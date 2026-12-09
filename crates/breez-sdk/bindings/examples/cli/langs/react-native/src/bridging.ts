@@ -101,8 +101,8 @@ function printBridgingHelp(): string {
   const lines = [
     '',
     'Bridging subcommands:',
-    '  bridging create <recipient> --amount <n> [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
-    '  bridging from-cash-app <recipient> --amount <n> [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
+    '  bridging create <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
+    '  bridging from-cash-app <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
     '  bridging to-cash-app <recipient> --amount <n> --refund-address <addr> [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
     '  bridging status <bridge_id> [--status-token <token>]',
     '',
@@ -133,10 +133,13 @@ function amountLabel(route: BridgeRoutePair): string {
   const side = route.amountSide === BridgeAmountSide.Source
     ? route.source
     : route.destination
-  if (side.asset.toLowerCase() === 'btc') {
-    return 'amount in sats'
+  const unit = side.asset.toLowerCase() === 'btc'
+    ? 'amount in sats'
+    : `amount in ${side.asset}, ${side.decimals} decimals`
+  if (route.requestedAmount != null) {
+    return `${unit}, requests ${route.requestedAmount}`
   }
-  return `amount in ${side.asset}, ${side.decimals} decimals`
+  return unit
 }
 
 function selectBridgeRoute(
@@ -187,15 +190,12 @@ function printBridgeTracking(response: CreateBridgeResponse): string {
 async function handleCreate(client: BridgingClientInterface, args: string[]): Promise<string> {
   const pos = positionalArgs(args, ['--fees-included'])
   if (pos.length < 1) {
-    return 'Usage: bridging create <recipient> --amount <n> [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]'
+    return 'Usage: bridging create <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]'
   }
 
   const recipient = pos[0]
   const amountStr = parseFlag(args, '--amount')
-  if (!amountStr) {
-    return 'Error: --amount is required'
-  }
-  const amount = BigInt(amountStr)
+  const amount = amountStr !== undefined ? BigInt(amountStr) : undefined
   const refundAddress = parseFlag(args, '--refund-address')
   const feesIncluded = hasFlag(args, '--fees-included')
   const maxSlippageBps = parseNumericFlag(args, '--max-slippage-bps')
@@ -226,15 +226,12 @@ async function handleCreate(client: BridgingClientInterface, args: string[]): Pr
 async function handleFromCashApp(client: BridgingClientInterface, args: string[]): Promise<string> {
   const pos = positionalArgs(args, ['--fees-included'])
   if (pos.length < 1) {
-    return 'Usage: bridging from-cash-app <recipient> --amount <n> [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]'
+    return 'Usage: bridging from-cash-app <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]'
   }
 
   const recipient = pos[0]
   const amountStr = parseFlag(args, '--amount')
-  if (!amountStr) {
-    return 'Error: --amount is required'
-  }
-  const amount = BigInt(amountStr)
+  const amount = amountStr !== undefined ? BigInt(amountStr) : undefined
   const refundAddress = parseFlag(args, '--refund-address')
   const feesIncluded = hasFlag(args, '--fees-included')
   const maxSlippageBps = parseNumericFlag(args, '--max-slippage-bps')

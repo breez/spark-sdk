@@ -168,10 +168,10 @@ with no funds moving through the SDK wallet:
 
 ```
 # Create a bridge to any recipient (Spark address, Lightning address, EVM/Solana/Tron address)
-bridging create <recipient> --amount 1000000 [--refund-address <addr>] [--fees-included] [--max-slippage-bps 50] [--route 1]
+bridging create <recipient> [--amount 1000000] [--refund-address <addr>] [--fees-included] [--max-slippage-bps 50] [--route 1]
 
 # Bridge from Cash App to USDC/USDT on an external chain
-bridging from-cash-app <recipient> --amount 1000000 [--fees-included] [--max-slippage-bps 50] [--route 1]
+bridging from-cash-app <recipient> [--amount 1000000] [--fees-included] [--max-slippage-bps 50] [--route 1]
 
 # Bridge USDC/USDT from an external chain to a Cash App user
 bridging to-cash-app <recipient> --amount 1000000 --refund-address <addr> [--fees-included] [--max-slippage-bps 50] [--route 1]
@@ -181,6 +181,7 @@ bridging status <bridge_id> [--status-token <token>]
 ```
 
 Amounts are in stablecoin base units (6 decimals for USDC/USDT, so `1000000` = $1).
+Omit `--amount` on `create` and `from-cash-app` to pay the amount the recipient's URI requests.
 Use `--route <n>` to select a specific route when multiple are available.
 
 ### Webhooks

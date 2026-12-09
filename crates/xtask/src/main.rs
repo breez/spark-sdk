@@ -10,7 +10,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use xshell::{Shell, cmd};
 
 use crate::docs::{DocSnippetsPackage, check_doc_snippets_cmd};
@@ -112,6 +112,11 @@ enum Commands {
         #[arg(long)]
         doc: bool,
 
+        /// Run the tests with cargo-nextest, which runs test binaries in
+        /// parallel rather than one after another
+        #[arg(long)]
+        nextest: bool,
+
         /// Run without Docker: tests that need a container are counted as left out,
         /// not as failed
         #[arg(long)]
@@ -193,7 +198,12 @@ enum Commands {
     },
 
     /// Run integration tests (containers etc.)
-    Itest {},
+    Itest {
+        /// Run one part of the suites instead of all of them, so that CI can
+        /// spread them over several runners.
+        #[arg(long, value_enum)]
+        shard: Option<ItestShard>,
+    },
 
     /// Rebuild the state snapshot that local operator clusters restore from.
     CaptureItestState {},
@@ -253,9 +263,10 @@ fn main() -> Result<()> {
             package,
             test,
             doc,
+            nextest,
             no_docker,
             rest,
-        } => test_cmd(package, test, doc, no_docker, rest),
+        } => test_cmd(package, test, doc, nextest, no_docker, rest),
         Commands::WasmTest {
             package,
             browser,
@@ -275,7 +286,7 @@ fn main() -> Result<()> {
             package,
             skip_build,
         } => check_doc_snippets_cmd(package, skip_build),
-        Commands::Itest {} => itest_cmd(),
+        Commands::Itest { shard } => itest_cmd(shard),
         Commands::CaptureItestState {} => capture_itest_state_cmd(),
         Commands::ItestBootstrapSnapshotKey {} => itest_bootstrap_snapshot_key_cmd(),
         Commands::ItestImages { images } => itest_images_cmd(&images),
@@ -413,6 +424,7 @@ fn test_cmd(
     package: Option<String>,
     test: Option<String>,
     doc: bool,
+    nextest: bool,
     no_docker: bool,
     rest: Vec<String>,
 ) -> Result<()> {
@@ -423,28 +435,46 @@ fn test_cmd(
         ensure_itest_state(&sh)?;
     }
 
-    let mut c = Command::new("cargo");
-    c.arg("test");
-    c.arg("--no-fail-fast");
+    let mut scope: Vec<String> = Vec::new();
     if package.is_none() {
-        c.arg("--workspace");
-        c.args(["--exclude", "spark-itest"]);
-        c.args(["--exclude", "breez-sdk-itest"]);
-        c.args(workspace_exclude_wasm());
+        scope.extend(
+            [
+                "--workspace",
+                "--exclude",
+                "spark-itest",
+                "--exclude",
+                "breez-sdk-itest",
+            ]
+            .map(String::from),
+        );
+        scope.extend(workspace_exclude_wasm());
     }
     if let Some(ref pkg) = package {
-        c.args(["-p", pkg]);
+        scope.extend(["-p".to_string(), pkg.clone()]);
     }
-    if doc {
-        c.arg("--doc");
+
+    let by_nextest = nextest && !doc;
+    let mut tally = test_run::Tally::default();
+    if by_nextest {
+        if no_docker {
+            bail!(
+                "--no-docker reads the report of cargo test, so it does not combine with --nextest"
+            );
+        }
+        nextest_run(&scope, test.as_deref(), &rest)?;
+        // nextest runs no doctests.
+        if package.is_none() && test.is_none() {
+            tally.add(run_cargo_test(&scope, true, None, &[], false)?);
+        }
+    } else {
+        tally.add(run_cargo_test(
+            &scope,
+            doc,
+            test.as_deref(),
+            &rest,
+            no_docker,
+        )?);
     }
-    if let Some(test) = test {
-        c.args(["--test", &test]);
-    }
-    if !rest.is_empty() {
-        c.arg("--").args(&rest);
-    }
-    let mut tally = test_run::run(c, no_docker)?;
 
     // Run spark crate tests again with arbitrary_precision enabled to exercise
     // regression tests for serde-rs/json#505 (tagged enum + f64 deserialization).
@@ -461,8 +491,76 @@ fn test_cmd(
         tally.add(test_run::run(c, no_docker)?);
     }
 
-    println!("{}", tally.summary(no_docker));
+    if by_nextest {
+        // nextest reported the tests it ran. This covers what cargo test ran after it.
+        if tally == test_run::Tally::default() {
+            return Ok(());
+        }
+        println!(
+            "{} (doctests and the arbitrary_precision run)",
+            tally.summary(false)
+        );
+    } else {
+        println!("{}", tally.summary(no_docker));
+    }
     tally.verdict(no_docker)
+}
+
+fn run_cargo_test(
+    scope: &[String],
+    doc: bool,
+    test: Option<&str>,
+    rest: &[String],
+    no_docker: bool,
+) -> Result<test_run::Tally> {
+    let mut c = Command::new("cargo");
+    c.args(["test", "--no-fail-fast"]).args(scope);
+    if doc {
+        c.arg("--doc");
+    }
+    if let Some(test) = test {
+        c.args(["--test", test]);
+    }
+    if !rest.is_empty() {
+        c.arg("--").args(rest);
+    }
+    test_run::run(c, no_docker)
+}
+
+/// Runs the tests with cargo-nextest. `rest` takes the libtest arguments the
+/// make targets pass: `--test-threads=N` becomes nextest's own option, and the
+/// others are test name filters.
+fn nextest_run(scope: &[String], test: Option<&str>, rest: &[String]) -> Result<()> {
+    let mut c = Command::new("cargo");
+    c.args(["nextest", "run", "--no-fail-fast"]).args(scope);
+    if let Some(test) = test {
+        c.args(["--test", test]);
+    }
+    let mut filters = Vec::new();
+    for arg in rest {
+        match (arg.as_str(), arg.strip_prefix("--test-threads=")) {
+            (_, Some(threads)) => {
+                c.args(["--test-threads", threads]);
+            }
+            ("--include-ignored", _) => {
+                c.args(["--run-ignored", "all"]);
+            }
+            ("--ignored", _) => {
+                c.args(["--run-ignored", "only"]);
+            }
+            _ => filters.push(arg),
+        }
+    }
+    if !filters.is_empty() {
+        c.arg("--").args(filters);
+    }
+    let status = c
+        .status()
+        .with_context(|| "failed to run cargo nextest; is cargo-nextest installed?")?;
+    if !status.success() {
+        bail!("tests failed");
+    }
+    Ok(())
 }
 
 fn packages_with_wasm_tests(meta: &Metadata) -> Vec<Package> {
@@ -1084,19 +1182,46 @@ fn wasm_clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn itest_cmd() -> Result<()> {
+/// A part of `make itest` that CI runs on a runner of its own. Each breez-itest
+/// local suite names its shard in `local-suites.txt`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ItestShard {
+    /// The spark-itest tests.
+    Spark,
+    /// The suites `local-suites.txt` puts in this shard.
+    Exit,
+    /// The suites `local-suites.txt` puts in this shard.
+    #[value(name = "breez-1")]
+    Breez1,
+    /// The suites `local-suites.txt` puts in this shard.
+    #[value(name = "breez-2")]
+    Breez2,
+}
+
+fn itest_cmd(shard: Option<ItestShard>) -> Result<()> {
+    // Read first, so that a mistake in the list fails before any build.
+    let suites = local_itest_suites()?;
     let sh = prepare_itest_images(ITEST_IMAGES)?;
     ensure_itest_state(&sh)?;
 
     // Two threads, since each local-cluster test stands up a bitcoind and operator
     // cluster of its own.
-    cmd!(
-        sh,
-        "cargo test -p spark-itest --no-fail-fast -- --test-threads=2"
-    )
-    .run()?;
+    if matches!(shard, None | Some(ItestShard::Spark)) {
+        cmd!(
+            sh,
+            "cargo test -p spark-itest --no-fail-fast -- --test-threads=2"
+        )
+        .run()?;
+    }
 
-    let local_suites = local_itest_suites()?;
+    let selected: Vec<String> = suites
+        .into_iter()
+        .filter(|(_, suite_shard)| shard.is_none_or(|s| s == *suite_shard))
+        .map(|(suite, _)| suite)
+        .collect();
+    if selected.is_empty() {
+        return Ok(());
+    }
     let mut args = vec![
         "test".to_string(),
         "-p".to_string(),
@@ -1104,7 +1229,7 @@ fn itest_cmd() -> Result<()> {
         "--features".to_string(),
         "local-itest".to_string(),
     ];
-    for suite in local_suites {
+    for suite in selected {
         args.push("--test".to_string());
         args.push(suite);
     }
@@ -1116,18 +1241,23 @@ fn itest_cmd() -> Result<()> {
     Ok(())
 }
 
-/// The breez-itest suites `make itest` runs, from a list kept outside xtask so that
-/// adding one does not change build code. Each name must be a file in its tests folder.
-fn local_itest_suites() -> Result<Vec<String>> {
+/// The breez-itest suites `make itest` runs and the shard of each, from a list
+/// kept outside xtask so that adding one does not change build code. Each name
+/// must be a file in its tests folder.
+fn local_itest_suites() -> Result<Vec<(String, ItestShard)>> {
     let root = PathBuf::from(workspace_metadata()?.workspace_root.as_str());
     let dir = root.join("crates/breez-sdk/breez-itest");
     let list = dir.join("local-suites.txt");
     let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
     let mut suites = Vec::new();
-    for name in text.lines().map(str::trim) {
-        if name.is_empty() || name.starts_with('#') {
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        let mut fields = line.split_whitespace();
+        let (Some(name), Some(shard), None) = (fields.next(), fields.next(), fields.next()) else {
+            bail!("{}: {line:?} is not `<suite> <shard>`", list.display());
+        };
         let valid = name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
@@ -1138,7 +1268,16 @@ fn local_itest_suites() -> Result<Vec<String>> {
                 dir.display()
             );
         }
-        suites.push(name.to_string());
+        let shard = ItestShard::from_str(shard, false)
+            .ok()
+            .filter(|s| *s != ItestShard::Spark)
+            .with_context(|| {
+                format!(
+                    "{}: {name} names no breez-itest shard: {shard:?}",
+                    list.display()
+                )
+            })?;
+        suites.push((name.to_string(), shard));
     }
     if suites.is_empty() {
         bail!("{} lists no suites", list.display());
@@ -1343,6 +1482,6 @@ mod tests {
     #[test]
     fn local_itest_suites_load() {
         let suites = super::local_itest_suites().unwrap();
-        assert!(suites.contains(&"deposit_withdraw".to_string()));
+        assert!(suites.iter().any(|(suite, _)| suite == "deposit_withdraw"));
     }
 }

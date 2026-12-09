@@ -100,9 +100,10 @@ jobs:
           # crates/breez-sdk/bindings/Makefile changes.
           key: gobley-uniffi-bindgen-9d658a6750f44d690e4143e609ba3dd65df432e8-${{ runner.os }}
 
+      # The react-native check builds its bindings from the simulator target only.
       - name: Install Rust targets (iOS)
         if: matrix.ios-targets
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+        run: rustup target add aarch64-apple-ios-sim
 
       - name: Setup .NET
         if: matrix.dotnet-version

@@ -1450,7 +1450,8 @@ Future<CrossChainRoutePair?> _selectCrossChainRoute(BreezSdk sdk, CrossChainRout
     final route = routes.first;
     print(
       'Auto-selected route: ${route.asset} on ${route.chain}'
-      '${_maybeTruncateAddress(route.contractAddress)} [${route.provider}]',
+      '${_maybeTruncateAddress(route.contractAddress)} [${route.provider}]'
+      '${_requestedAmountLabel(route)}',
     );
     return route;
   }
@@ -1460,7 +1461,8 @@ Future<CrossChainRoutePair?> _selectCrossChainRoute(BreezSdk sdk, CrossChainRout
     final route = routes[i];
     print(
       '  ${i + 1}. ${route.asset} on ${route.chain}'
-      '${_maybeTruncateAddress(route.contractAddress)} [${route.provider}]',
+      '${_maybeTruncateAddress(route.contractAddress)} [${route.provider}]'
+      '${_requestedAmountLabel(route)}',
     );
   }
 
@@ -1471,6 +1473,12 @@ Future<CrossChainRoutePair?> _selectCrossChainRoute(BreezSdk sdk, CrossChainRout
     return null;
   }
   return routes[choice - 1];
+}
+
+String _requestedAmountLabel(CrossChainRoutePair route) {
+  final requested = route.requestedAmount;
+  if (requested == null) return '';
+  return ', requests $requested base units';
 }
 
 String _maybeTruncateAddress(String? addr) {

@@ -58,7 +58,7 @@ func DispatchBridgingCommand(args []string, sdk *breez_sdk_spark.BreezSdk, rl *r
 
 func handleBridgingCreate(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []string) error {
 	fs := flag.NewFlagSet("bridging create", flag.ContinueOnError)
-	amountStr := fs.String("amount", "", "Amount in stablecoin base units")
+	amountStr := fs.String("amount", "", "Amount in stablecoin base units. Omit to pay the amount the recipient's URI requests")
 	refundAddress := fs.String("refund-address", "", "The payer's address on the source chain, refunded if delivery fails")
 	feesIncluded := fs.Bool("fees-included", false, "Deduct fees from the amount instead of adding them on top")
 	maxSlippageStr := fs.String("max-slippage-bps", "", "Maximum slippage in basis points")
@@ -67,8 +67,8 @@ func handleBridgingCreate(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, 
 	}
 
 	positional := fs.Args()
-	if len(positional) < 1 || *amountStr == "" {
-		fmt.Println("Usage: bridging create <recipient> --amount <amount> [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+	if len(positional) < 1 {
+		fmt.Println("Usage: bridging create <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
 		return nil
 	}
 	recipient := positional[0]
@@ -90,15 +90,16 @@ func handleBridgingCreate(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, 
 		return err
 	}
 
-	amount, ok := new(big.Int).SetString(*amountStr, 10)
-	if !ok {
-		return fmt.Errorf("invalid amount: %s", *amountStr)
-	}
-
 	req := breez_sdk_spark.CreateBridgeRequest{
 		Recipient: recipient,
 		Route:     route,
-		Amount:    amount,
+	}
+	if *amountStr != "" {
+		amount, ok := new(big.Int).SetString(*amountStr, 10)
+		if !ok {
+			return fmt.Errorf("invalid amount: %s", *amountStr)
+		}
+		req.Amount = &amount
 	}
 	if *refundAddress != "" {
 		req.RefundAddress = refundAddress
@@ -132,7 +133,7 @@ func handleBridgingCreate(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, 
 
 func handleBridgingFromCashApp(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []string) error {
 	fs := flag.NewFlagSet("bridging from-cash-app", flag.ContinueOnError)
-	amountStr := fs.String("amount", "", "Amount in the destination stablecoin's base units (6 decimals for USDC/USDT)")
+	amountStr := fs.String("amount", "", "Amount in the destination stablecoin's base units (6 decimals for USDC/USDT). Omit to pay the amount the recipient's URI requests")
 	refundAddress := fs.String("refund-address", "", "Lightning address, $cashtag or amountless BOLT11 invoice refunded if the payment fails before the swap")
 	feesIncluded := fs.Bool("fees-included", false, "Deduct fees from the amount instead of adding them on top")
 	maxSlippageStr := fs.String("max-slippage-bps", "", "Maximum slippage in basis points")
@@ -141,8 +142,8 @@ func handleBridgingFromCashApp(sdk *breez_sdk_spark.BreezSdk, rl *readline.Insta
 	}
 
 	positional := fs.Args()
-	if len(positional) < 1 || *amountStr == "" {
-		fmt.Println("Usage: bridging from-cash-app <recipient> --amount <amount> [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>]")
+	if len(positional) < 1 {
+		fmt.Println("Usage: bridging from-cash-app <recipient> [--amount <amount>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>]")
 		return nil
 	}
 	recipient := positional[0]
@@ -171,11 +172,6 @@ func handleBridgingFromCashApp(sdk *breez_sdk_spark.BreezSdk, rl *readline.Insta
 		return err
 	}
 
-	amount, ok := new(big.Int).SetString(*amountStr, 10)
-	if !ok {
-		return fmt.Errorf("invalid amount: %s", *amountStr)
-	}
-
 	var feePolicy *breez_sdk_spark.FeePolicy
 	if *feesIncluded {
 		fp := breez_sdk_spark.FeePolicyFeesIncluded
@@ -185,8 +181,14 @@ func handleBridgingFromCashApp(sdk *breez_sdk_spark.BreezSdk, rl *readline.Insta
 	req := breez_sdk_spark.CreateBridgeRequest{
 		Recipient: recipient,
 		Route:     route,
-		Amount:    amount,
 		FeePolicy: feePolicy,
+	}
+	if *amountStr != "" {
+		amount, ok := new(big.Int).SetString(*amountStr, 10)
+		if !ok {
+			return fmt.Errorf("invalid amount: %s", *amountStr)
+		}
+		req.Amount = &amount
 	}
 	if *refundAddress != "" {
 		req.RefundAddress = refundAddress
@@ -266,7 +268,7 @@ func handleBridgingToCashApp(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instanc
 	req := breez_sdk_spark.CreateBridgeRequest{
 		Recipient:     recipient,
 		Route:         route,
-		Amount:        amount,
+		Amount:        &amount,
 		RefundAddress: refundAddress,
 		FeePolicy:     feePolicy,
 	}
@@ -383,10 +385,16 @@ func bridgeAmountLabel(route breez_sdk_spark.BridgeRoutePair) string {
 	default:
 		side = route.Destination
 	}
+	var unit string
 	if strings.EqualFold(side.Asset, "BTC") {
-		return "amount in sats"
+		unit = "amount in sats"
+	} else {
+		unit = fmt.Sprintf("amount in %s, %d decimals", side.Asset, side.Decimals)
 	}
-	return fmt.Sprintf("amount in %s, %d decimals", side.Asset, side.Decimals)
+	if route.RequestedAmount != nil && *route.RequestedAmount != nil {
+		return fmt.Sprintf("%s, requests %v", unit, *route.RequestedAmount)
+	}
+	return unit
 }
 
 func bridgeSideLabel(side breez_sdk_spark.BridgeRoutePairSide) string {

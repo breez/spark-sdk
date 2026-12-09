@@ -72,14 +72,11 @@ impl BreezSdk {
             target_overpay_bps,
         } = request.payment_request
         {
-            let amount = request.amount.ok_or(SdkError::InvalidInput(
-                "Amount is required for cross-chain sends".to_string(),
-            ))?;
             return prepare::cross_chain::prepare(
                 self,
                 address,
                 route,
-                amount,
+                request.amount,
                 request.token_identifier.clone(),
                 request.conversion_options.clone(),
                 request.fee_policy.unwrap_or_default(),

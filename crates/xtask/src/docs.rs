@@ -507,14 +507,31 @@ fn check_doc_snippets_react_native_cmd(skip_binding_gen: bool) -> Result<()> {
             anyhow::bail!("`npx patch-package` failed in packages/react-native");
         }
 
-        // TODO: Skip building binaries (right now building just for ios as it's enough to generate the bindings)
-        // Run `yarn ubrn:ios`
+        // The bindings come out the same from any build, so this builds one
+        // simulator library in debug rather than every iOS target in release,
+        // as `yarn ubrn:ios` does.
         let status = Command::new("yarn")
-            .arg("ubrn:ios")
+            .args([
+                "ubrn",
+                "build",
+                "ios",
+                "--config",
+                "ubrn.config.yaml",
+                "--targets",
+                "aarch64-apple-ios-sim",
+                "--and-generate",
+            ])
             .current_dir(&react_native_pkg_dir)
             .status()?;
         if !status.success() {
-            anyhow::bail!("`yarn ubrn:ios` failed in packages/react-native");
+            anyhow::bail!("`yarn ubrn build ios` failed in packages/react-native");
+        }
+        let status = Command::new("yarn")
+            .arg("post-ubrn")
+            .current_dir(&react_native_pkg_dir)
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("`yarn post-ubrn` failed in packages/react-native");
         }
 
         // Run `yarn prepare`

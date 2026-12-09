@@ -1750,7 +1750,8 @@ public static class Commands
             var route = routes[0];
             Console.WriteLine(
                 $"Auto-selected route: {route.asset} on {route.chain}" +
-                $"{MaybeTruncateAddress(route.contractAddress)} [{route.provider}]");
+                $"{MaybeTruncateAddress(route.contractAddress)} [{route.provider}]" +
+                $"{RequestedAmountLabel(route)}");
             return route;
         }
 
@@ -1760,7 +1761,8 @@ public static class Commands
             var r = routes[i];
             Console.WriteLine(
                 $"  {i + 1}. {r.asset} on {r.chain}" +
-                $"{MaybeTruncateAddress(r.contractAddress)} [{r.provider}]");
+                $"{MaybeTruncateAddress(r.contractAddress)} [{r.provider}]" +
+                $"{RequestedAmountLabel(r)}");
         }
 
         var line = readline("Select route: ");
@@ -1771,6 +1773,13 @@ public static class Commands
         }
 
         return routes[choice - 1];
+    }
+
+    private static string RequestedAmountLabel(CrossChainRoutePair route)
+    {
+        return route.requestedAmount is { } amount
+            ? $", requests {amount} base units"
+            : "";
     }
 
     private static string MaybeTruncateAddress(string? addr)

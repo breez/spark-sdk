@@ -57,13 +57,12 @@ func printBridgingHelp() {
 
 func handleBridgingCreate(_ sdk: BreezSdk, _ args: [String]) async throws {
     let fp = FlagParser(args)
-    guard let recipient = fp.positional.first,
-          let amountStr = fp.get("amount"),
-          let amount = BInt(amountStr) else {
-        print("Usage: bridging create <recipient> --amount <amount> [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+    guard let recipient = fp.positional.first else {
+        print("Usage: bridging create <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
         return
     }
 
+    let amount: BInt? = fp.get("amount").flatMap { BInt($0) }
     let refundAddress = fp.get("refund-address")
     let feesIncluded = fp.has("fees-included")
     let maxSlippageBps = fp.get("max-slippage-bps").flatMap { UInt32($0) }
@@ -95,13 +94,12 @@ func handleBridgingCreate(_ sdk: BreezSdk, _ args: [String]) async throws {
 
 func handleBridgingFromCashApp(_ sdk: BreezSdk, _ args: [String]) async throws {
     let fp = FlagParser(args)
-    guard let recipient = fp.positional.first,
-          let amountStr = fp.get("amount"),
-          let amount = BInt(amountStr) else {
-        print("Usage: bridging from-cash-app <recipient> --amount <amount> [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+    guard let recipient = fp.positional.first else {
+        print("Usage: bridging from-cash-app <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
         return
     }
 
+    let amount: BInt? = fp.get("amount").flatMap { BInt($0) }
     let refundAddress = fp.get("refund-address")
     let feesIncluded = fp.has("fees-included")
     let maxSlippageBps = fp.get("max-slippage-bps").flatMap { UInt32($0) }
@@ -242,10 +240,16 @@ private func bridgeAmountLabel(_ route: BridgeRoutePair) -> String {
     case .source: side = route.source
     case .destination: side = route.destination
     }
+    let unit: String
     if side.asset.lowercased() == "btc" {
-        return "amount in sats"
+        unit = "amount in sats"
+    } else {
+        unit = "amount in \(side.asset), \(side.decimals) decimals"
     }
-    return "amount in \(side.asset), \(side.decimals) decimals"
+    if let requested = route.requestedAmount {
+        return "\(unit), requests \(requested)"
+    }
+    return unit
 }
 
 private func bridgeSideLabel(_ side: BridgeRoutePairSide) -> String {
