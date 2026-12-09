@@ -1442,6 +1442,6 @@ mod tests {
     #[test]
     fn local_itest_suites_load() {
         let suites = super::local_itest_suites().unwrap();
-        assert!(suites.contains(&"deposit_withdraw".to_string()));
+        assert!(suites.iter().any(|(suite, _)| suite == "deposit_withdraw"));
     }
 }
