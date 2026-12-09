@@ -1216,14 +1216,8 @@ fn check_lightning_address_accepts(
         .ok()
         .and_then(|sats| sats.checked_mul(1000))
         .ok_or_else(|| SdkError::InvalidInput("Amount is too large".to_string()))?;
-    validate_user_input(
-        amount_msat,
-        &None,
-        recipient.pay_request.min_sendable,
-        recipient.pay_request.max_sendable,
-        0,
-    )
-    .map_err(|e| SdkError::InvalidInput(e.to_string()))
+    validate_user_input(amount_msat, &None, &recipient.pay_request.clone().into())
+        .map_err(|e| SdkError::InvalidInput(e.to_string()))
 }
 
 fn create_bridge_response(prepared: CrossChainReceivePrepared) -> CreateBridgeResponse {

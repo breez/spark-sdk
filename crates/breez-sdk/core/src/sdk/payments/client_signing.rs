@@ -1,7 +1,7 @@
 use bitcoin::secp256k1::schnorr;
 use spark_wallet::{
-    CoopExitFeeQuote, ExitSpeed, PreparedTokenPackage, PreparedTokenPull, SendPackagePreparation,
-    SparkAddress, TokenRecipient,
+    CoopExitFeeQuote, ExitSpeed, LightningSendAmounts, PreparedTokenPackage, PreparedTokenPull,
+    SendPackagePreparation, SparkAddress, TokenRecipient,
 };
 
 use crate::{
@@ -157,7 +157,9 @@ async fn build_spark_package(
         let fee = match &prepare_response.payment_method {
             SendPaymentMethod::SparkAddress { fee, .. }
             | SendPaymentMethod::SparkInvoice { fee, .. } => *fee,
-            _ => 0,
+            SendPaymentMethod::BitcoinAddress { .. }
+            | SendPaymentMethod::Bolt11Invoice { .. }
+            | SendPaymentMethod::CrossChainAddress { .. } => 0,
         };
         return build_token_package(
             sdk,
@@ -222,8 +224,10 @@ async fn build_lightning_package(
         .spark_wallet
         .prepare_lightning_send_package(
             &invoice_details.invoice.bolt11,
-            Some(receiver_sat),
-            Some(lightning_fee_sats),
+            LightningSendAmounts {
+                amount_sat: Some(receiver_sat),
+                max_fee_sat: Some(lightning_fee_sats),
+            },
             None,
         )
         .await?;

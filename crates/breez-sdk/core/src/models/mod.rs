@@ -180,7 +180,10 @@ pub enum PaymentStatus {
 impl PaymentStatus {
     /// Returns true if the payment status is final (either Completed or Failed)
     pub fn is_final(&self) -> bool {
-        matches!(self, PaymentStatus::Completed | PaymentStatus::Failed)
+        match self {
+            PaymentStatus::Completed | PaymentStatus::Failed => true,
+            PaymentStatus::Pending => false,
+        }
     }
 }
 

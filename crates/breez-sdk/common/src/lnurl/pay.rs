@@ -33,13 +33,7 @@ pub async fn validate_lnurl_pay<C: HttpClient + ?Sized>(
     validate_success_action_url: Option<bool>,
     dns_preflight: bool,
 ) -> LnurlResult<ValidatedCallbackResponse> {
-    validate_user_input(
-        user_amount_msat,
-        comment,
-        pay_request.min_sendable,
-        pay_request.max_sendable,
-        pay_request.comment_allowed,
-    )?;
+    validate_user_input(user_amount_msat, comment, pay_request)?;
 
     let callback_url = build_pay_callback_url(user_amount_msat, comment, pay_request)?;
     let trust = security::callback_trust(&pay_request.url);
@@ -96,20 +90,19 @@ pub fn build_pay_callback_url(
     Ok(url.to_string())
 }
 
+/// Checks the amount and comment against the bounds `pay_request` sets.
 pub fn validate_user_input(
     user_amount_msat: u64,
     comment: &Option<String>,
-    condition_min_amount_msat: u64,
-    condition_max_amount_msat: u64,
-    condition_max_comment_len: u16,
+    pay_request: &LnurlPayRequestDetails,
 ) -> LnurlResult<()> {
     ensure_sdk!(
-        user_amount_msat >= condition_min_amount_msat,
+        user_amount_msat >= pay_request.min_sendable,
         LnurlError::general("Amount is smaller than the minimum allowed")
     );
 
     ensure_sdk!(
-        user_amount_msat <= condition_max_amount_msat,
+        user_amount_msat <= pay_request.max_sendable,
         LnurlError::general("Amount is bigger than the maximum allowed")
     );
 
@@ -117,7 +110,7 @@ pub fn validate_user_input(
         return Ok(());
     };
 
-    if comment.len() > condition_max_comment_len as usize {
+    if comment.len() > pay_request.comment_allowed as usize {
         return Err(LnurlError::general(
             "Comment is longer than the maximum allowed comment length",
         ));
@@ -492,12 +485,31 @@ pub(crate) mod tests {
 
     #[macros::test_all]
     fn test_lnurl_pay_validate_input() {
-        assert!(validate_user_input(100_000, &None, 0, 100_000, 0).is_ok());
-        assert!(validate_user_input(100_000, &Some("test".into()), 0, 100_000, 5).is_ok());
+        assert!(validate_user_input(100_000, &None, &get_test_pay_req_data(0, 100_000, 0)).is_ok());
+        assert!(
+            validate_user_input(
+                100_000,
+                &Some("test".into()),
+                &get_test_pay_req_data(0, 100_000, 5)
+            )
+            .is_ok()
+        );
 
-        assert!(validate_user_input(5000, &None, 10_000, 100_000, 5).is_err());
-        assert!(validate_user_input(200_000, &None, 10_000, 100_000, 5).is_err());
-        assert!(validate_user_input(100_000, &Some("test".into()), 10_000, 100_000, 0).is_err());
+        assert!(
+            validate_user_input(5000, &None, &get_test_pay_req_data(10_000, 100_000, 5)).is_err()
+        );
+        assert!(
+            validate_user_input(200_000, &None, &get_test_pay_req_data(10_000, 100_000, 5))
+                .is_err()
+        );
+        assert!(
+            validate_user_input(
+                100_000,
+                &Some("test".into()),
+                &get_test_pay_req_data(10_000, 100_000, 0)
+            )
+            .is_err()
+        );
     }
 
     #[macros::test_all]

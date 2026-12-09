@@ -1,9 +1,9 @@
 use super::{
-    CoopExitFeeQuote, CoopExitParams, ExitSpeed, LeafSelection, PayLightningInvoiceResult,
-    PreparedTransfer, PublicKey, ReservationPurpose, SendPackagePreparation, SparkAddress,
-    SparkWallet, SparkWalletError, TargetAmounts, TransferId, TreeNode, TreeNodeId, WalletTransfer,
-    create_transfer, debug, error, select_leaves_by_target_amounts, with_node_id_keys,
-    with_reserved_leaves,
+    CoopExitFeeQuote, CoopExitParams, ExitSpeed, LeafSelection, LightningSendAmounts,
+    PayLightningInvoiceResult, PreparedTransfer, PublicKey, ReservationPurpose,
+    SendPackagePreparation, SparkAddress, SparkWallet, SparkWalletError, TargetAmounts, TransferId,
+    TreeNode, TreeNodeId, WalletTransfer, create_transfer, debug, error,
+    select_leaves_by_target_amounts, with_node_id_keys, with_reserved_leaves,
 };
 
 impl SparkWallet {
@@ -207,13 +207,12 @@ impl SparkWallet {
     pub async fn prepare_lightning_send_package(
         &self,
         invoice: &str,
-        amount_to_send: Option<u64>,
-        max_fee_sat: Option<u64>,
+        amounts: LightningSendAmounts,
         transfer_id: Option<TransferId>,
     ) -> Result<SendPackagePreparation, SparkWalletError> {
         let (total_amount_sat, _) = self
             .lightning_service
-            .validate_payment(invoice, max_fee_sat, amount_to_send, false)
+            .validate_payment(invoice, amounts, false)
             .await?;
 
         let target_amounts = TargetAmounts::new_amount_and_fee(total_amount_sat, None);

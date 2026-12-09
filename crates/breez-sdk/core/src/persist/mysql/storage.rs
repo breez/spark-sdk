@@ -19,11 +19,11 @@ use crate::{
     PaymentMethod, PaymentStatus, SparkHtlcDetails, SparkHtlcStatus,
     error::DepositClaimError,
     persist::{
-        ChainTransaction, LeafRecovery, Payment, PaymentMetadata, SetLnurlMetadataItem, Storage,
-        StorageError, StorageListPaymentsRequest, StoragePaymentDetailsFilter,
-        StoredCrossChainSwap, StoredWatchtowerExitOutput, UpdateDepositPayload, UpdateLeafRecovery,
-        UpdateWatchedAddressPayload, WatchedDepositAddress, WatchtowerExitRecovery,
-        parse_payment_status,
+        ChainTransaction, LeafRecovery, Payment, PaymentMetadata, PaymentUpdate,
+        SetLnurlMetadataItem, Storage, StorageError, StorageListPaymentsRequest,
+        StoragePaymentDetailsFilter, StoredCrossChainSwap, StoredWatchtowerExitOutput,
+        UpdateDepositPayload, UpdateLeafRecovery, UpdateWatchedAddressPayload,
+        WatchedDepositAddress, WatchtowerExitRecovery, parse_payment_status, payment_update,
     },
     sync_storage::{
         IncomingChange, OutgoingChange, Record, RecordChange, RecordId, UnversionedRecordChange,
@@ -1378,21 +1378,18 @@ impl Storage for MysqlStorage {
             let stored_status =
                 Self::get_payment_status_in_tx(&mut tx, &self.identity, &payment.id).await?;
 
-            // Guard against downgrading a terminal status.
-            if let Some(stored) = stored_status
-                && stored.is_final()
-                && stored != payment.status
-            {
-                warn!(
-                    "Skipping payment update (would replace terminal status): id={} stored={stored:?} new={:?}",
-                    payment.id, payment.status
-                );
-                tx.commit().await.map_err(map_db_error)?;
-                return Ok(false);
-            }
-
-            let same_status = stored_status == Some(payment.status);
-            if same_status {
+            let emit = match payment_update(stored_status, payment.status) {
+                PaymentUpdate::Skip => {
+                    warn!(
+                        "Skipping payment update (would replace terminal status): id={} stored={stored_status:?} new={:?}",
+                        payment.id, payment.status
+                    );
+                    tx.commit().await.map_err(map_db_error)?;
+                    return Ok(false);
+                }
+                PaymentUpdate::Write { emit } => emit,
+            };
+            if !emit {
                 tracing::debug!(
                     "Skipping redundant payment event: id={} status={:?}",
                     payment.id, payment.status
@@ -1400,7 +1397,7 @@ impl Storage for MysqlStorage {
             }
             Self::insert_payment_in_tx(&mut tx, &self.identity, payment).await?;
             tx.commit().await.map_err(map_db_error)?;
-            Ok(!same_status)
+            Ok(emit)
         }
         .await;
 

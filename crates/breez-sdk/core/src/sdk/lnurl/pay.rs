@@ -3,6 +3,7 @@ use breez_sdk_common::lnurl::{
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
 use tracing::info;
+use utils::amount::{msat_to_sat_ceil, msat_to_sat_floor, sat_to_msat};
 
 use crate::{
     ConversionEstimate, ConversionType, FeePolicy, InputType, LnurlPayContext, LnurlPayInfo,
@@ -93,8 +94,7 @@ pub(super) async fn prepare(
         .try_into()
         .map_err(|_| SdkError::InvalidInput("Amount too large for LNURL".to_string()))?;
 
-    let success_data =
-        query_lnurl_invoice(sdk, &request, amount_sats.saturating_mul(1_000)).await?;
+    let success_data = query_lnurl_invoice(sdk, &request, sat_to_msat(amount_sats)).await?;
 
     let prepare_response = sdk
         .prepare_send_payment(crate::PrepareSendPaymentRequest {
@@ -152,8 +152,8 @@ async fn prepare_fees_included(
     }
 
     // 1. Validate amount is within LNURL limits
-    let min_sendable_sats = request.pay_request.min_sendable.div_ceil(1000);
-    let max_sendable_sats = request.pay_request.max_sendable / 1000;
+    let min_sendable_sats = msat_to_sat_ceil(request.pay_request.min_sendable);
+    let max_sendable_sats = msat_to_sat_floor(request.pay_request.max_sendable);
 
     if amount_sats < min_sendable_sats {
         return Err(SdkError::InvalidInput(format!(
@@ -169,7 +169,7 @@ async fn prepare_fees_included(
 
     // 2. First query: get invoice for full amount to estimate fees.
     // Note: we don't intend to pay this invoice, it's only for fee estimation.
-    let first_data = query_lnurl_invoice(sdk, &request, amount_sats.saturating_mul(1_000)).await?;
+    let first_data = query_lnurl_invoice(sdk, &request, sat_to_msat(amount_sats)).await?;
 
     // 3. Get fee estimate for first invoice
     let first_fee = sdk
@@ -188,8 +188,7 @@ async fn prepare_fees_included(
     }
 
     // 5. Second query: get invoice for actual amount (back-to-back, no delay).
-    let success_data =
-        query_lnurl_invoice(sdk, &request, actual_amount.saturating_mul(1_000)).await?;
+    let success_data = query_lnurl_invoice(sdk, &request, sat_to_msat(actual_amount)).await?;
 
     // 6. Get actual fee for the smaller invoice
     let actual_fee = sdk
@@ -239,12 +238,13 @@ pub(super) async fn send(
 
     // For FeesIncluded, extract amount from the invoice (set during prepare)
     let receiver_amount_sats: u64 = if is_fees_included {
-        request
-            .prepare_response
-            .invoice_details
-            .amount_msat
-            .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))?
-            / 1000
+        msat_to_sat_floor(
+            request
+                .prepare_response
+                .invoice_details
+                .amount_msat
+                .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))?,
+        )
     } else {
         request.prepare_response.amount_sats
     };
@@ -420,11 +420,12 @@ pub(super) async fn build_package(
     }
 
     let receiver_amount_sats: u64 = if prepare_response.fee_policy == FeePolicy::FeesIncluded {
-        prepare_response
-            .invoice_details
-            .amount_msat
-            .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))?
-            / 1000
+        msat_to_sat_floor(
+            prepare_response
+                .invoice_details
+                .amount_msat
+                .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))?,
+        )
     } else {
         prepare_response.amount_sats
     };

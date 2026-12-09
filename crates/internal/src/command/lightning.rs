@@ -2,7 +2,9 @@ use bitcoin::hashes::{Hash, sha256};
 use clap::Subcommand;
 use qrcode_rs::{EcLevel, QrCode, render::unicode};
 use rand::rngs::OsRng;
-use spark_wallet::{InvoiceDescription, InvoicePreimage, Preimage, SparkWallet};
+use spark_wallet::{
+    InvoiceDescription, InvoicePreimage, LightningSendAmounts, Preimage, SparkWallet,
+};
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum LightningCommand {
@@ -140,7 +142,15 @@ pub async fn handle_command(
             prefer_spark,
         } => {
             let payment = wallet
-                .pay_lightning_invoice(&invoice, max_fee_sat, amount_to_send, prefer_spark, None)
+                .pay_lightning_invoice(
+                    &invoice,
+                    LightningSendAmounts {
+                        amount_sat: amount_to_send,
+                        max_fee_sat,
+                    },
+                    prefer_spark,
+                    None,
+                )
                 .await?;
             println!("{payment:#?}");
         }

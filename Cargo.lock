@@ -1583,6 +1583,7 @@ dependencies = [
  "tower-service",
  "tracing",
  "url",
+ "utils",
  "wasm-bindgen-test",
 ]
 
