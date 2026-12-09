@@ -36,6 +36,7 @@ make build-wasm         # Build for WASM target
 ```bash
 make cargo-test         # Run Rust unit tests
 make cargo-test NEXTEST=1  # Same, test binaries in parallel through cargo-nextest, as CI runs them
+cargo xtask test --no-docker  # Unit tests without Docker: tests that need a container are counted as left out
 make wasm-test          # Run WASM tests (browser + Node.js)
 make itest              # Integration tests (requires Docker)
 make itest SHARD=exit   # One of the parts CI runs on its own runner (see breez-itest/local-suites.txt)
@@ -49,12 +50,17 @@ make flutter-itest      # Same scenarios via the Dart CLI port (after `just code
 
 Shared behavioral scenarios (JSON, shared verbatim across language CLI runners,
 never ported) live in `crates/breez-sdk/cli/tests/scenarios/`; see its README
-for the schema and the sync contract.
+for the schema and the sync contract. A plain `cargo test` ignores them, and the
+itest targets above include them.
 
 Run a single test:
 ```bash
 cargo test <test_name> -p <package>
 ```
+
+Through cargo test, `cargo xtask test` ends with one summary line, and fails when
+no test ran. Core's tests build with the features its dev-dependency on itself
+lists, so a test module behind any other feature does not run.
 
 **Node.js version**: the WASM targets (`make wasm-test`, `make wasm-itest` and the
 wasm snippet checks) need Node.js 22 or later, the npm package's minimum. CI runs
@@ -66,10 +72,11 @@ lockfile installs without a C++ toolchain (npm/cli#9837).
 
 ```bash
 make check              # Run all checks (rules, deps, docs, fmt, clippy, JS lint, tests) - use before committing
-make check-rules        # Check the docs/dev rules a machine can verify, on lines added since origin/main
+make check-rules        # Check the docs/dev rules a machine can verify, on lines added since origin/main and in new files
 make deps-check         # Lock file in step, no unused dependencies, sources allowed by deny.toml
 make docs-lint          # Spelling, markdownlint on docs/, and links to files and anchors
 make fmt-check          # Check formatting
+make check-static       # The four above, plus the workflow script tests and the passkey and RN copy checks: every check that runs no tests
 make fmt-fix            # Fix formatting
 make clippy-check       # Run clippy lints (cargo + WASM)
 make clippy-fix         # Fix clippy issues

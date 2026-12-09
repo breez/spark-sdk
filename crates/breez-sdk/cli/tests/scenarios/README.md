@@ -32,8 +32,9 @@ smoke suite.
   adding one runner, not porting tests.
 - **A wasm runner failure on a Sync CLI PR means the port regressed** (or
   relies on behavior that was not ported): fix the port, not the scenario.
-- Both suites soft-skip unless `FAUCET_USERNAME` is set, so the plain
-  workspace test job stays hermetic. Scenarios that require docker also skip
+- A plain `cargo test` reports the Rust scenarios as ignored; the make targets
+  above run them with `--include-ignored`. Even there, both suites soft-skip
+  unless `FAUCET_USERNAME` is set. Scenarios that require docker also skip
   when the docker daemon is unreachable.
 
 ## How a runner executes a scenario

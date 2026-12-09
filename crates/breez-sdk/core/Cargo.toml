@@ -111,7 +111,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dev-dependencies]
 testcontainers.workspace = true
 testcontainers-modules = { workspace = true, features = ["postgres", "mysql"] }
-breez-sdk-spark = { workspace = true, features = ["sqlite", "postgres", "mysql"] }
+breez-sdk-spark = { workspace = true, features = ["sqlite", "postgres", "mysql", "passkey", "turnkey"] }
 rcgen.workspace = true
 
 # WASM dev dependencies

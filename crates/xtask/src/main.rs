@@ -1,6 +1,7 @@
 mod docs;
 mod package;
 mod rules;
+mod test_run;
 
 use std::collections::HashSet;
 use std::fs;
@@ -115,6 +116,11 @@ enum Commands {
         /// parallel rather than one after another
         #[arg(long)]
         nextest: bool,
+
+        /// Run without Docker: tests that need a container are counted as left out,
+        /// not as failed
+        #[arg(long)]
+        no_docker: bool,
 
         /// Extra args passed after `--` to cargo test
         #[arg(last = true)]
@@ -258,8 +264,9 @@ fn main() -> Result<()> {
             test,
             doc,
             nextest,
+            no_docker,
             rest,
-        } => test_cmd(package, test, doc, nextest, rest),
+        } => test_cmd(package, test, doc, nextest, no_docker, rest),
         Commands::WasmTest {
             package,
             browser,
@@ -418,6 +425,7 @@ fn test_cmd(
     test: Option<String>,
     doc: bool,
     nextest: bool,
+    no_docker: bool,
     rest: Vec<String>,
 ) -> Result<()> {
     // breez-itest runs a local cluster only under `local-itest`, which this
@@ -445,39 +453,66 @@ fn test_cmd(
         scope.extend(["-p".to_string(), pkg.clone()]);
     }
 
-    if nextest && !doc {
+    let by_nextest = nextest && !doc;
+    let mut tally = test_run::Tally::default();
+    if by_nextest {
+        if no_docker {
+            bail!(
+                "--no-docker reads the report of cargo test, so it does not combine with --nextest"
+            );
+        }
         nextest_run(&scope, test.as_deref(), &rest)?;
         // nextest runs no doctests.
         if package.is_none() && test.is_none() {
-            run_cargo_test(&scope, true, None, &[])?;
+            tally.add(run_cargo_test(&scope, true, None, &[], false)?);
         }
     } else {
-        run_cargo_test(&scope, doc, test.as_deref(), &rest)?;
+        tally.add(run_cargo_test(
+            &scope,
+            doc,
+            test.as_deref(),
+            &rest,
+            no_docker,
+        )?);
     }
 
     // Run spark crate tests again with arbitrary_precision enabled to exercise
     // regression tests for serde-rs/json#505 (tagged enum + f64 deserialization).
     if package.is_none() {
-        let status = Command::new("cargo")
-            .args([
-                "test",
-                "-p",
-                "spark",
-                "--features",
-                "test-arbitrary-precision",
-                "--no-fail-fast",
-            ])
-            .status()
-            .with_context(|| "failed to run spark arbitrary_precision tests")?;
-        if !status.success() {
-            bail!("spark arbitrary_precision tests failed");
-        }
+        let mut c = Command::new("cargo");
+        c.args([
+            "test",
+            "-p",
+            "spark",
+            "--features",
+            "test-arbitrary-precision",
+            "--no-fail-fast",
+        ]);
+        tally.add(test_run::run(c, no_docker)?);
     }
 
-    Ok(())
+    if by_nextest {
+        // nextest reported the tests it ran. This covers what cargo test ran after it.
+        if tally == test_run::Tally::default() {
+            return Ok(());
+        }
+        println!(
+            "{} (doctests and the arbitrary_precision run)",
+            tally.summary(false)
+        );
+    } else {
+        println!("{}", tally.summary(no_docker));
+    }
+    tally.verdict(no_docker)
 }
 
-fn run_cargo_test(scope: &[String], doc: bool, test: Option<&str>, rest: &[String]) -> Result<()> {
+fn run_cargo_test(
+    scope: &[String],
+    doc: bool,
+    test: Option<&str>,
+    rest: &[String],
+    no_docker: bool,
+) -> Result<test_run::Tally> {
     let mut c = Command::new("cargo");
     c.args(["test", "--no-fail-fast"]).args(scope);
     if doc {
@@ -489,11 +524,7 @@ fn run_cargo_test(scope: &[String], doc: bool, test: Option<&str>, rest: &[Strin
     if !rest.is_empty() {
         c.arg("--").args(rest);
     }
-    let status = c.status().with_context(|| "failed to run cargo test")?;
-    if !status.success() {
-        bail!("tests failed");
-    }
-    Ok(())
+    test_run::run(c, no_docker)
 }
 
 /// Runs the tests with cargo-nextest. `rest` takes the libtest arguments the
@@ -507,11 +538,17 @@ fn nextest_run(scope: &[String], test: Option<&str>, rest: &[String]) -> Result<
     }
     let mut filters = Vec::new();
     for arg in rest {
-        match arg.strip_prefix("--test-threads=") {
-            Some(threads) => {
+        match (arg.as_str(), arg.strip_prefix("--test-threads=")) {
+            (_, Some(threads)) => {
                 c.args(["--test-threads", threads]);
             }
-            None => filters.push(arg),
+            ("--include-ignored", _) => {
+                c.args(["--run-ignored", "all"]);
+            }
+            ("--ignored", _) => {
+                c.args(["--run-ignored", "only"]);
+            }
+            _ => filters.push(arg),
         }
     }
     if !filters.is_empty() {

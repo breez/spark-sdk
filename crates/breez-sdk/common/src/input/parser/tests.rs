@@ -800,6 +800,7 @@ async fn test_bip353_address_lookup_name() {
 
 /// Integration test for BIP353 address resolution using real DNS.   
 #[async_test_all]
+#[ignore = "resolves a live DNS name: run with --ignored"]
 async fn test_bip353_real_dns() {
     use crate::dns::Resolver;
     use platform_utils::DefaultHttpClient;

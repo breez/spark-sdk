@@ -22,8 +22,10 @@ More in [docs/dev/architecture.md](docs/dev/architecture.md).
 ```bash
 make build              # Build workspace (excludes WASM)
 make cargo-test         # Rust unit tests
+cargo xtask test --no-docker  # Rust unit tests without Docker: container tests are left out, not failed
 make wasm-test          # WASM tests (Node.js 22 or later)
 make check              # fmt, clippy, JS lint, tests: run before committing
+make check-static       # every check that runs no tests, in minutes: run before pushing
 cargo test <name> -p <package>
 ```
 
