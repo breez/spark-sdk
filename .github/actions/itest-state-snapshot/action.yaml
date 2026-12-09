@@ -35,3 +35,8 @@ runs:
         openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SNAPSHOT_KEY \
           -in /tmp/itest-snapshot/state-snapshot.tar.enc |
           tar -C crates/spark-itest -xf -
+
+    - name: Say the cache did not hold the snapshot
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "::warning::The cache does not hold this tree's state snapshot, so this job builds it"
