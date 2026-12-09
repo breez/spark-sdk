@@ -744,7 +744,21 @@ impl SynchronousTreeService {
         // Select the exact leaves that match the target amounts
         let new_leaf_nodes: Vec<TreeNode> = new_leaves.iter().map(|p| p.leaf.clone()).collect();
         let target_leaves =
-            select_helper::select_leaves_by_target_amounts(&new_leaf_nodes, target_amounts)?;
+            match select_helper::select_leaves_by_target_amounts(&new_leaf_nodes, target_amounts) {
+                Ok(target_leaves) => target_leaves,
+                Err(e) => {
+                    // The swap consumed the reserved leaves: finalize, keeping its output.
+                    error!("No selection from the swapped leaves: {e:?}, finalizing");
+                    if let Err(finalize_err) = self
+                        .state
+                        .finalize_reservation(&reservation.id, Some(&new_leaf_nodes))
+                        .await
+                    {
+                        error!("Failed to finalize reservation: {finalize_err:?}");
+                    }
+                    return Err(e);
+                }
+            };
         let reserved_leaves = [
             target_leaves.amount_leaves,
             target_leaves.fee_leaves.unwrap_or_default(),

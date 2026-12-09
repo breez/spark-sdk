@@ -39,12 +39,7 @@ const indexesOf = (selected) =>
 /** Both selections the stores make, as leaf indexes. */
 function select(store, values, target) {
   const leaves = leavesOf(values);
-  const minimumTarget =
-    target === null
-      ? 0
-      : target.type === "amountAndFee"
-        ? target.amountSats + (target.feeSats ?? 0)
-        : target.denominations.reduce((sum, d) => sum + d, 0);
+  const minimumTarget = target === null ? 0 : store._totalSats(target);
   return {
     exact: indexesOf(store._selectLeavesByTargetAmounts(leaves, target)),
     minimum: indexesOf(store._selectLeavesByMinimumAmount(leaves, minimumTarget)),
