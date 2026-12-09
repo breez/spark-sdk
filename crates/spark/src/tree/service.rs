@@ -703,6 +703,13 @@ impl SynchronousTreeService {
     }
 
     /// Performs a swap and updates the reservation with the new leaves.
+    /// Settles a reservation whose leaves a swap consumed, keeping the swap's output.
+    async fn finalize_swapped(&self, id: &LeavesReservationId, new_leaves: &[TreeNode]) {
+        if let Err(e) = self.state.finalize_reservation(id, Some(new_leaves)).await {
+            error!("Failed to finalize reservation: {e:?}");
+        }
+    }
+
     async fn perform_swap_and_update_reservation(
         &self,
         reservation: LeavesReservation,
@@ -747,15 +754,9 @@ impl SynchronousTreeService {
             match select_helper::select_leaves_by_target_amounts(&new_leaf_nodes, target_amounts) {
                 Ok(target_leaves) => target_leaves,
                 Err(e) => {
-                    // The swap consumed the reserved leaves: finalize, keeping its output.
                     error!("No selection from the swapped leaves: {e:?}, finalizing");
-                    if let Err(finalize_err) = self
-                        .state
-                        .finalize_reservation(&reservation.id, Some(&new_leaf_nodes))
-                        .await
-                    {
-                        error!("Failed to finalize reservation: {finalize_err:?}");
-                    }
+                    self.finalize_swapped(&reservation.id, &new_leaf_nodes)
+                        .await;
                     return Err(e);
                 }
             };
