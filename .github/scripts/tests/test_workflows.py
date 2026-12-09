@@ -547,3 +547,11 @@ class CliRunsOnItsOwn(unittest.TestCase):
         ignored = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")["env"]["IGNORED_CHECKS"]
         for lang in (e["lang"] for e in self.cli["jobs"]["check"]["strategy"]["matrix"]["include"]):
             self.assertIsNone(re.match(ignored, lang))
+
+    def test_the_sync_gate_does_not_take_a_sync_job_for_a_cli_check(self):
+        # The gate compares a PR's checks with the base commit's by name, and the sync
+        # jobs run on that commit.
+        import yaml
+        with open(os.path.join(ROOT, ".github/workflows/sync-cli.yml")) as f:
+            sync = yaml.safe_load(f)["jobs"]["sync"]["name"]
+        self.assertNotEqual(sync, self.cli["jobs"]["check"]["name"])
