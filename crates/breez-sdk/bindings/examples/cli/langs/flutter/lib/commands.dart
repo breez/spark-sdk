@@ -352,6 +352,10 @@ Future<void> _handleReceive(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> 
     ..addOption('sender-public-key', abbr: 's')
     ..addFlag('hodl', defaultsTo: false)
     ..addOption('preimage', help: 'Preimage (hex) for the bolt11 invoice (conflicts with --hodl)')
+    ..addOption(
+      'description-hash',
+      help: 'Description hash (hex SHA-256) for the bolt11 invoice (conflicts with -d)',
+    )
     ..addFlag('new-address', defaultsTo: false, help: 'Get a new bitcoin deposit address')
     ..addOption(
       'cross-chain-max-slippage-bps',
@@ -376,6 +380,11 @@ Future<void> _handleReceive(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> 
   final callerPreimage = results.option('preimage');
   if (hodl && callerPreimage != null) {
     print('--hodl and --preimage conflict: use one or the other');
+    return;
+  }
+  final descriptionHash = results.option('description-hash');
+  if (description != null && descriptionHash != null) {
+    print('--description and --description-hash conflict: use one or the other');
     return;
   }
   final newAddress = results.flag('new-address');
@@ -412,8 +421,11 @@ Future<void> _handleReceive(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> 
         print('Payment hash: $paymentHash');
         print('Save the preimage! Use `claim-htlc-payment` with it to settle.');
       }
+      final Bolt11InvoiceDescription invoiceDescription = descriptionHash != null
+          ? HashBolt11InvoiceDescription(descriptionHash)
+          : MemoBolt11InvoiceDescription(description ?? '');
       paymentMethod = Bolt11InvoiceReceivePaymentMethod(
-        description: description ?? '',
+        description: invoiceDescription,
         amountSats: amount,
         expirySecs: expirySecs,
         paymentHash: paymentHash,

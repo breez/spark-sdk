@@ -16,6 +16,7 @@
  */
 
 import {
+  Bolt11InvoiceDescription,
   InputType_Tags,
   ReceivePaymentMethod,
   SendPaymentMethod_Tags,
@@ -504,7 +505,7 @@ async function handleListPayments(sdk: BreezSdkInterface, _tokenIssuer: TokenIss
 async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerInterface, args: string[]): Promise<string> {
   const method = parseFlag(args, '--method', '-m')
   if (!method) {
-    return 'Usage: receive -m <method> [options]\nMethods: sparkaddress, sparkinvoice, bitcoin, bolt11, crosschain\n\nOptions:\n  -d, --description <desc>       Optional description\n  -a, --amount <amount>          Amount in sats or token base units\n  -t, --token-identifier <id>    Token identifier (sparkinvoice/crosschain)\n  -e, --expiry-secs <secs>       Expiry time in seconds from now\n  -s, --sender-public-key <key>  Sender public key (sparkinvoice only)\n  --hodl                         Create a HODL invoice (bolt11 only)\n  --preimage <hex>               Preimage (hex) for bolt11 invoice (conflicts with --hodl)\n  --cross-chain-max-slippage-bps   Max slippage bps (crosschain)\n  --cross-chain-fees-included      Deduct fees from amount (crosschain)\n  --cross-chain-target-overpay-bps Overpay buffer bps (crosschain)\n  --cross-chain-to-bitcoin         Deliver as Bitcoin instead of stable token\n  --cross-chain-refund-address <addr> Payer refund address (crosschain)'
+    return 'Usage: receive -m <method> [options]\nMethods: sparkaddress, sparkinvoice, bitcoin, bolt11, crosschain\n\nOptions:\n  -d, --description <desc>       Optional description\n  -a, --amount <amount>          Amount in sats or token base units\n  -t, --token-identifier <id>    Token identifier (sparkinvoice/crosschain)\n  -e, --expiry-secs <secs>       Expiry time in seconds from now\n  -s, --sender-public-key <key>  Sender public key (sparkinvoice only)\n  --hodl                         Create a HODL invoice (bolt11 only)\n  --preimage <hex>               Preimage (hex) for bolt11 invoice (conflicts with --hodl)\n  --description-hash <hex>       Description hash (hex SHA-256) for bolt11 invoice (conflicts with -d)\n  --cross-chain-max-slippage-bps   Max slippage bps (crosschain)\n  --cross-chain-fees-included      Deduct fees from amount (crosschain)\n  --cross-chain-target-overpay-bps Overpay buffer bps (crosschain)\n  --cross-chain-to-bitcoin         Deliver as Bitcoin instead of stable token\n  --cross-chain-refund-address <addr> Payer refund address (crosschain)'
   }
 
   const description = parseFlag(args, '--description', '-d')
@@ -514,6 +515,7 @@ async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerIn
   const senderPublicKey = parseFlag(args, '--sender-public-key', '-s')
   const hodl = hasFlag(args, '--hodl')
   const callerPreimage = parseFlag(args, '--preimage')
+  const descriptionHash = parseFlag(args, '--description-hash')
   const newAddress = hasFlag(args, '--new-address')
   const crossChainMaxSlippageBps = parseNumericFlag(args, '--cross-chain-max-slippage-bps')
   const crossChainFeesIncluded = hasFlag(args, '--cross-chain-fees-included')
@@ -564,6 +566,9 @@ async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerIn
       if (hodl && callerPreimage) {
         return 'Error: --hodl and --preimage are mutually exclusive'
       }
+      if (description && descriptionHash) {
+        return 'Error: --description and --description-hash are mutually exclusive'
+      }
 
       let paymentHash: string | undefined
 
@@ -581,7 +586,9 @@ async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerIn
 
       const amountSats = amount !== undefined ? amount : undefined
       paymentMethod = new ReceivePaymentMethod.Bolt11Invoice({
-        description: description ?? '',
+        description: descriptionHash
+          ? new Bolt11InvoiceDescription.Hash({ hash: descriptionHash })
+          : new Bolt11InvoiceDescription.Memo({ memo: description ?? '' }),
         amountSats,
         expirySecs,
         paymentHash,

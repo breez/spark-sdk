@@ -8,6 +8,7 @@ from breez_sdk_spark import (
     AssetFilter,
     AuthorizeTransferRequest,
     BatchRecipient,
+    Bolt11InvoiceDescription,
     BuyBitcoinRequest,
     CheckLightningAddressRequest,
     ClaimDepositRequest,
@@ -299,6 +300,8 @@ def _build_receive_parser():
                    help="Create a HODL invoice (bolt11 only)")
     p.add_argument("--preimage", default=None,
                    help="Preimage (hex) to create the bolt11 invoice for, instead of one the SDK generates")
+    p.add_argument("--description-hash", default=None,
+                   help="Description hash (hex SHA-256) for the bolt11 invoice, instead of a description")
     p.add_argument("--new-address", action="store_true", default=False,
                    help="Request a new bitcoin deposit address instead of reusing the current one")
     p.add_argument("--cross-chain-max-slippage-bps", type=int, default=None,
@@ -337,6 +340,9 @@ async def _handle_receive(sdk, _token_issuer, session, args):
         if args.hodl and args.preimage:
             print("--hodl and --preimage cannot be used together")
             return
+        if args.description and args.description_hash:
+            print("--description and --description-hash cannot be used together")
+            return
 
         payment_hash = None
         if args.hodl:
@@ -347,8 +353,13 @@ async def _handle_receive(sdk, _token_issuer, session, args):
             print(f"Payment hash: {payment_hash}")
             print("Save the preimage! Use `claim-htlc-payment` with it to settle.")
 
+        if args.description_hash:
+            invoice_description = Bolt11InvoiceDescription.HASH(hash=args.description_hash)
+        else:
+            invoice_description = Bolt11InvoiceDescription.MEMO(memo=args.description or "")
+
         payment_method = ReceivePaymentMethod.BOLT11_INVOICE(
-            description=args.description or "",
+            description=invoice_description,
             amount_sats=args.amount,
             expiry_secs=args.expiry_secs,
             payment_hash=payment_hash,
