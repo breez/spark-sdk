@@ -29,10 +29,10 @@ pub fn derive_into(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Generate implementation based on type
     let implementation = match &input.data {
         syn::Data::Struct(data_struct) => {
-            generate_struct_impl(source_name, target_type, data_struct)
+            generate_struct_impl(source_name, &target_type, data_struct)
         }
-        syn::Data::Enum(data_enum) => generate_enum_impl(source_name, target_type, data_enum),
-        _ => {
+        syn::Data::Enum(data_enum) => generate_enum_impl(source_name, &target_type, data_enum),
+        syn::Data::Union(_) => {
             return syn::Error::new_spanned(
                 input.ident,
                 "derive_into can only be used with structs or enums",
@@ -90,7 +90,7 @@ fn is_option_vec_type(ty: &Type) -> bool {
 
 fn generate_struct_impl(
     source_name: &Ident,
-    target_type: Path,
+    target_type: &Path,
     data_struct: &syn::DataStruct,
 ) -> proc_macro2::TokenStream {
     match &data_struct.fields {
@@ -159,7 +159,7 @@ fn generate_struct_impl(
 
 fn generate_enum_impl(
     source_name: &Ident,
-    target_type: Path,
+    target_type: &Path,
     data_enum: &syn::DataEnum,
 ) -> proc_macro2::TokenStream {
     let variant_conversions = data_enum.variants.iter().map(|variant| {
@@ -192,7 +192,7 @@ fn generate_enum_impl(
             syn::Fields::Unnamed(fields) => {
                 let field_count = fields.unnamed.len();
                 let field_names: Vec<_> = (0..field_count)
-                    .map(|i| syn::Ident::new(&format!("field{}", i), variant_name.span()))
+                    .map(|i| syn::Ident::new(&format!("field{i}"), variant_name.span()))
                     .collect();
 
                 let field_conversions = fields.unnamed.iter().enumerate().map(|(i, field)| {

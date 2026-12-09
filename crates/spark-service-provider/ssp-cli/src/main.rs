@@ -1,3 +1,5 @@
+// A command line tool prints by design.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
 #![cfg_attr(
     not(test),
     warn(

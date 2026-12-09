@@ -31,12 +31,12 @@ use breez_sdk_spark::{PrebuiltBackend, SessionStoreAdapter, StorageBackend, iden
 use platform_utils::tokio::sync::OnceCell;
 use wasm_bindgen::prelude::*;
 
-/// Configuration for PostgreSQL storage connection pool.
+/// Configuration for `PostgreSQL` storage connection pool.
 #[derive(Clone, serde::Serialize, serde::Deserialize, tsify_next::Tsify)]
 #[tsify(into_wasm_abi, from_wasm_abi)]
 #[serde(rename_all = "camelCase")]
 pub struct PostgresStorageConfig {
-    /// PostgreSQL connection string (URI format).
+    /// `PostgreSQL` connection string (URI format).
     ///
     /// TLS is controlled by the `sslmode` query parameter: `prefer`,
     /// `require`, and `verify-full` require TLS and verify the server
@@ -62,7 +62,7 @@ fn default_run_migration() -> bool {
     true
 }
 
-/// Creates a default PostgreSQL storage configuration with sensible defaults.
+/// Creates a default `PostgreSQL` storage configuration with sensible defaults.
 ///
 /// Default values (from pg.Pool):
 /// - `maxPoolSize`: 10
@@ -79,7 +79,7 @@ pub fn default_postgres_storage_config(connection_string: &str) -> PostgresStora
     }
 }
 
-/// Controls whether MySQL migrations create database-enforced foreign keys.
+/// Controls whether `MySQL` migrations create database-enforced foreign keys.
 #[derive(
     Clone,
     Copy,
@@ -100,12 +100,12 @@ pub enum MysqlForeignKeyMode {
     Disabled,
 }
 
-/// Configuration for MySQL storage connection pool. Targets MySQL 8.0+.
+/// Configuration for `MySQL` storage connection pool. Targets `MySQL` 8.0+.
 #[derive(Clone, serde::Serialize, serde::Deserialize, tsify_next::Tsify)]
 #[tsify(into_wasm_abi, from_wasm_abi)]
 #[serde(rename_all = "camelCase")]
 pub struct MysqlStorageConfig {
-    /// MySQL connection URL (e.g. `mysql://user:pass@host:3306/dbname`).
+    /// `MySQL` connection URL (e.g. `mysql://user:pass@host:3306/dbname`).
     ///
     /// TLS is controlled by the `ssl-mode` query parameter: `required` and
     /// `verify_identity` verify the server certificate chain and hostname,
@@ -133,7 +133,7 @@ pub struct MysqlStorageConfig {
     pub foreign_key_mode: MysqlForeignKeyMode,
 }
 
-/// Creates a default MySQL storage configuration with sensible defaults.
+/// Creates a default `MySQL` storage configuration with sensible defaults.
 ///
 /// Default values:
 /// - `maxPoolSize`: 10
@@ -155,8 +155,8 @@ pub fn default_mysql_storage_config(connection_string: &str) -> MysqlStorageConf
 /// The built-in storage backend a [`SdkBuilder`] uses.
 #[derive(Clone)]
 enum WasmStorageConfigKind {
-    /// File-based storage rooted at `storage_dir` (IndexedDB in the browser,
-    /// SQLite under Node.js).
+    /// File-based storage rooted at `storage_dir` (`IndexedDB` in the browser,
+    /// `SQLite` under Node.js).
     Default { storage_dir: String },
     /// `PostgreSQL`-backed storage.
     Postgres { config: PostgresStorageConfig },
@@ -174,8 +174,8 @@ pub struct WasmStorageConfig {
     kind: WasmStorageConfigKind,
 }
 
-/// File-based storage rooted at `storageDir` — IndexedDB in the browser,
-/// SQLite under Node.js.
+/// File-based storage rooted at `storageDir`: `IndexedDB` in the browser,
+/// `SQLite` under Node.js.
 #[wasm_bindgen(js_name = "defaultStorage")]
 #[must_use]
 pub fn default_storage_config(storage_dir: String) -> WasmStorageConfig {
@@ -236,7 +236,7 @@ pub struct SdkBuilder {
     storage: Option<Storage>,
     /// JS Postgres pool supplied via `withSharedContext(ctx_with_pool)`.
     context_postgres_pool: Option<SharedPostgresPool>,
-    /// JS MySQL pool supplied via `withSharedContext(ctx_with_pool)`.
+    /// JS `MySQL` pool supplied via `withSharedContext(ctx_with_pool)`.
     context_mysql_pool: Option<SharedMysqlPool>,
     account_number: Option<u32>,
 }
@@ -382,8 +382,9 @@ impl SdkBuilder {
     #[wasm_bindgen(js_name = "withSharedContext")]
     pub fn with_shared_context(mut self, context: &WasmSdkContext) -> Self {
         self.builder = self.builder.with_shared_context(context.inner.clone());
-        self.context_postgres_pool = context.postgres_pool.clone();
-        self.context_mysql_pool = context.mysql_pool.clone();
+        self.context_postgres_pool
+            .clone_from(&context.postgres_pool);
+        self.context_mysql_pool.clone_from(&context.mysql_pool);
         self
     }
 
@@ -414,7 +415,7 @@ impl SdkBuilder {
         self.builder = self.builder.with_rest_chain_service(
             url,
             api_type.into(),
-            credentials.map(|c| c.into()),
+            credentials.map(std::convert::Into::into),
         );
         self
     }
@@ -504,7 +505,7 @@ impl SdkBuilder {
 }
 
 /// Resolves a [`WasmStorageConfig`] into a [`StorageBackend`], opening a fresh
-/// database pool for the PostgreSQL / MySQL backends.
+/// database pool for the `PostgreSQL` / `MySQL` backends.
 async fn resolve_storage_config(
     config: WasmStorageConfig,
     identity: &[u8],
@@ -564,7 +565,7 @@ async fn build_postgres_storage_shared(
     build_postgres_storage(pool, identity, false).await
 }
 
-/// Builds the MySQL stores over a context-shared `pool`, running schema
+/// Builds the `MySQL` stores over a context-shared `pool`, running schema
 /// migrations at most once for that pool. See [`build_postgres_storage_shared`].
 async fn build_mysql_storage_shared(
     pool: &Rc<JsPool>,

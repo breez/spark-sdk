@@ -53,17 +53,17 @@ fn get_detailed_js_error(js_error: &JsValue) -> String {
         let error = js_sys::Error::from(js_error.clone());
         let message = error.message();
         let name = error.name();
-        return format!("JavaScript error: {} - {}", name, message);
+        return format!("JavaScript error: {name} - {message}");
     }
 
     if let Some(error_str) = js_error.as_string() {
-        return format!("JavaScript error: {}", error_str);
+        return format!("JavaScript error: {error_str}");
     }
 
     if let Ok(json_str) = js_sys::JSON::stringify(js_error)
         && let Some(json) = json_str.as_string()
     {
-        return format!("JavaScript error object: {}", json);
+        return format!("JavaScript error object: {json}");
     }
 
     "JavaScript token store operation failed (Unknown error type)".to_string()
@@ -339,6 +339,7 @@ impl TokenOutputStore for WasmTokenStore {
         let js_value = serde_wasm_bindgen::to_value(&wasm_outputs)
             .map_err(|e| TokenOutputServiceError::Generic(e.to_string()))?;
         // Convert SystemTime to milliseconds since epoch for JS
+        #[allow(clippy::cast_precision_loss)]
         let refresh_started_at_ms = refresh_started_at
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
@@ -485,9 +486,9 @@ impl TokenOutputStore for WasmTokenStore {
                     ReservationTarget::MinTotalValue(v) => WasmReservationTarget::MinTotalValue {
                         value: v.to_string(),
                     },
-                    ReservationTarget::MaxOutputCount(c) => {
-                        WasmReservationTarget::MaxOutputCount { value: *c as u32 }
-                    }
+                    ReservationTarget::MaxOutputCount(c) => WasmReservationTarget::MaxOutputCount {
+                        value: u32::try_from(*c).unwrap_or(u32::MAX),
+                    },
                 };
                 (token_id.clone(), wasm_target)
             })
@@ -549,9 +550,9 @@ impl TokenOutputStore for WasmTokenStore {
                     ReservationTarget::MinTotalValue(v) => WasmReservationTarget::MinTotalValue {
                         value: v.to_string(),
                     },
-                    ReservationTarget::MaxOutputCount(c) => {
-                        WasmReservationTarget::MaxOutputCount { value: *c as u32 }
-                    }
+                    ReservationTarget::MaxOutputCount(c) => WasmReservationTarget::MaxOutputCount {
+                        value: u32::try_from(*c).unwrap_or(u32::MAX),
+                    },
                 };
                 (token_id.clone(), wasm_target)
             })
@@ -658,8 +659,11 @@ impl TokenOutputStore for WasmTokenStore {
         let ms = result.as_f64().ok_or_else(|| {
             TokenOutputServiceError::Generic("now() did not return a number".to_string())
         })?;
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let duration = std::time::Duration::from_millis(ms as u64);
-        Ok(SystemTime::UNIX_EPOCH + duration)
+        SystemTime::UNIX_EPOCH
+            .checked_add(duration)
+            .ok_or_else(|| TokenOutputServiceError::Generic("now() is out of range".to_string()))
     }
 }
 

@@ -16,6 +16,12 @@
 # path is allowed not to resolve there.
 disallowed-methods = [
   { path = "tokio::task::spawn", reason = "spawn via platform_utils::spawn so the task keeps the current span", allow-invalid = true },
+  { path = "tokio::runtime::Handle::spawn", reason = "spawn via platform_utils::spawn so the task keeps the current span", allow-invalid = true },
+  { path = "tokio::task::JoinSet::spawn", reason = "spawn via platform_utils::spawn so the task keeps the current span", allow-invalid = true },
+  { path = "tokio::task::spawn_blocking", reason = "blocking work has no thread to run on in WASM, and the task loses the current span", allow-invalid = true },
+  { path = "std::thread::spawn", reason = "WASM has no threads: spawn via platform_utils::spawn" },
+  { path = "std::thread::sleep", reason = "blocks the async runtime, and panics in WASM: await platform_utils::tokio::time::sleep" },
+  { path = "futures::executor::block_on", reason = "blocks the async runtime, and can deadlock it: await the future", allow-invalid = true },
   { path = "reqwest::Client::new", reason = "build clients via platform_utils::create_http_client_with_proxy so they honour Config.proxy" },
   { path = "reqwest::Client::builder", reason = "build clients via platform_utils::create_http_client_with_proxy so they honour Config.proxy" },
   { path = "reqwest::ClientBuilder::new", reason = "build clients via platform_utils::create_http_client_with_proxy so they honour Config.proxy" },
@@ -27,3 +33,4 @@ allow-indexing-slicing-in-tests = true
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+allow-print-in-tests = true

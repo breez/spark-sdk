@@ -25,7 +25,7 @@ use crate::{
 /// native `PostgresBackend`/`MysqlBackend` fix.
 pub(crate) type SharedPostgresPool = (Rc<JsPool>, bool, Rc<OnceCell<()>>);
 
-/// A context-shared MySQL pool: like [`SharedPostgresPool`] plus the
+/// A context-shared `MySQL` pool: like [`SharedPostgresPool`] plus the
 /// foreign-key mode the stores were configured with.
 pub(crate) type SharedMysqlPool = (Rc<JsPool>, bool, MysqlForeignKeyMode, Rc<OnceCell<()>>);
 
@@ -63,13 +63,13 @@ pub struct WasmSdkContextConfig {
     #[tsify(optional)]
     pub connections_per_operator: Option<u32>,
 
-    /// PostgreSQL backend configuration. When set, SDKs constructed with
-    /// this context store their data in PostgreSQL via the shared pool.
+    /// `PostgreSQL` backend configuration. When set, SDKs constructed with
+    /// this context store their data in `PostgreSQL` via the shared pool.
     #[tsify(optional)]
     pub postgres_config: Option<PostgresStorageConfig>,
 
-    /// MySQL backend configuration. When set, SDKs constructed with this
-    /// context store their data in MySQL via the shared pool.
+    /// `MySQL` backend configuration. When set, SDKs constructed with this
+    /// context store their data in `MySQL` via the shared pool.
     #[tsify(optional)]
     pub mysql_config: Option<MysqlStorageConfig>,
 

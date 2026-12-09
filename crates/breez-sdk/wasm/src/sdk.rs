@@ -14,7 +14,44 @@ use crate::{
     event::{EventListener, WasmEventListener},
     issuer::TokenIssuer,
     logger::{Logger, WasmTracingLayer},
-    models::{chain_service::RecommendedFees, *},
+    models::{
+        AddContactRequest, AuthorizeTransferRequest, BridgeFromCashAppRequest,
+        BridgeFromCashAppResponse, BridgeToCashAppRequest, BridgeToCashAppResponse,
+        BuildUnsignedBatchPackageRequest, BuildUnsignedLnurlPayPackageRequest,
+        BuildUnsignedPullPackageRequest, BuildUnsignedTransferPackageRequest, BuyBitcoinRequest,
+        BuyBitcoinResponse, CheckLightningAddressRequest, CheckMessageRequest,
+        CheckMessageResponse, CheckRecoverFundsRequest, CheckRecoverFundsResponse,
+        ClaimDepositRequest, ClaimDepositResponse, ClaimHtlcPaymentRequest,
+        ClaimHtlcPaymentResponse, ClaimTransferRequest, Config, ConnectRequest, Contact,
+        CreateTokenAllowanceRequest, CreateTokenAllowanceResponse, CrossChainRouteFilter,
+        CrossChainRoutePair, ExportUnilateralExitStateResponse, FetchClaimDepositQuoteRequest,
+        FetchClaimDepositQuoteResponse, FetchConversionLimitsRequest,
+        FetchConversionLimitsResponse, FetchHtlcPaymentsRequest, FetchHtlcPaymentsResponse,
+        FetchLightningSendStatusRequest, FetchLightningSendStatusResponse, GetInfoRequest,
+        GetInfoResponse, GetPaymentRequest, GetPaymentResponse, GetTokensMetadataRequest,
+        GetTokensMetadataResponse, ImportUnilateralExitStateRequest,
+        ImportUnilateralExitStateResponse, InputType, LightningAddressInfo, ListContactsRequest,
+        ListFiatCurrenciesResponse, ListFiatRatesResponse, ListPaymentsRequest,
+        ListPaymentsResponse, ListTokenAllowancesRequest, ListTokenAllowancesResponse,
+        ListUnclaimedDepositsRequest, ListUnclaimedDepositsResponse, LnurlAuthRequestDetails,
+        LnurlCallbackStatus, LnurlPayRequest, LnurlPayResponse, LnurlWithdrawRequest,
+        LnurlWithdrawResponse, Network, OptimizeLeavesRequest, OptimizeLeavesResponse,
+        PrepareLnurlPayRequest, PrepareLnurlPayResponse, PreparePaymentLinkRequest,
+        PreparePaymentLinkResponse, PreparePullPaymentRequest, PreparePullPaymentResponse,
+        PrepareRecoverFundsRequest, PrepareRecoverFundsResponse, PrepareSendBatchRequest,
+        PrepareSendBatchResponse, PrepareSendPaymentRequest, PrepareSendPaymentResponse,
+        PublishSignedLnurlPayPackageRequest, PublishSignedLnurlPayResponse,
+        PublishSignedPullPackageRequest, PublishSignedTransferPackageRequest,
+        PublishSignedTransferPackageResponse, PullPaymentRequest, PullPaymentResponse,
+        ReceivePaymentRequest, ReceivePaymentResponse, RecoverFundsRequest, RecoverFundsResponse,
+        RefundDepositRequest, RefundDepositResponse, RefundPendingConversionsResponse,
+        RegisterLightningAddressRequest, RegisterWebhookRequest, RegisterWebhookResponse,
+        RevokeTokenAllowanceRequest, SendBatchRequest, SendBatchResponse, SendPaymentRequest,
+        SendPaymentResponse, SignMessageRequest, SignMessageResponse, SparkConfig, SparkStatus,
+        SyncWalletRequest, SyncWalletResponse, TransferAuthorization, UnregisterWebhookRequest,
+        UnsignedTransferPackage, UpdateContactRequest, UpdateUserSettingsRequest, UserSettings,
+        Webhook, chain_service::RecommendedFees,
+    },
     sdk_builder::SdkBuilder,
 };
 
@@ -629,7 +666,7 @@ impl BreezSdk {
             .sdk
             .get_lightning_address()
             .await?
-            .map(|resp| resp.into()))
+            .map(std::convert::Into::into))
     }
 
     #[wasm_bindgen(js_name = "registerLightningAddress")]

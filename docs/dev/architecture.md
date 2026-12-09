@@ -61,6 +61,7 @@ Storage → SyncedStorage → Breez Sync Service (multi-device)
 - MSRV 1.88 for the crates the SDK ships: the bindings, the wasm package and the workspace crates they depend on. Each of their manifests contains `rust-version.workspace = true`, so clippy lints them against 1.88. A new crate the SDK ships, or one a shipped crate depends on, needs the same line: `cargo xtask check-rules` fails without it.
 - Binaries and test crates declare no `rust-version`, so clippy lints them against the pinned toolchain (`rust-toolchain.toml`).
 - Resolver 3: when cargo resolves new versions (`cargo update`, `cargo add`), it prefers releases that support the lowest `rust-version` in the workspace, for every crate. When a binary needs a newer release, its version requirement names it (see `async-graphql`).
-- Clippy: pedantic + suspicious + complexity + perf warnings enabled
+- Clippy: pedantic + suspicious + complexity + perf warnings enabled, plus restriction lints against debugging leftovers (`dbg_macro`, `todo`, `print_stdout`). Every shipped crate inherits them with `[lints] workspace = true`, and `cargo xtask check-rules` fails without it. `clippy.toml` bans the spawns and blocking calls that skip `platform_utils::spawn` or stall the async runtime.
+- The crates the wasm package builds read the clock through `platform_utils::time`: `std::time::Instant` and `SystemTime` panic on wasm32-unknown-unknown. `cargo xtask check-rules` fails on them there.
 - Release builds use LTO and `opt-level = "z"` for size optimization
 - Uses `cargo xtask` for build automation (aliased in `.cargo/config.toml`)

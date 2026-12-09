@@ -30,7 +30,7 @@ const TEST_IDENTITY: [u8; 33] = [
     0x20,
 ];
 
-/// Helper to create a WasmTokenStore instance for testing
+/// Helper to create a `WasmTokenStore` instance for testing
 async fn create_test_token_store(test_name: &str) -> WasmTokenStore {
     let conn_string_js = create_test_connection_string(test_name)
         .await

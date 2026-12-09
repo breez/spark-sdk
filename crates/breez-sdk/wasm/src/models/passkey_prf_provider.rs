@@ -60,13 +60,11 @@ impl WasmPrfProvider {
         let key = JsValue::from_str(name);
         *cell.get_or_init(|| {
             js_sys::Reflect::has(target, &key).unwrap_or(false)
-                && js_sys::Reflect::get(target, &key)
-                    .map(|v| v.is_function())
-                    .unwrap_or(false)
+                && js_sys::Reflect::get(target, &key).is_ok_and(|v| v.is_function())
         })
     }
 
-    /// Whether the browser advertises WebAuthn immediate mediation, the
+    /// Whether the browser advertises `WebAuthn` immediate mediation, the
     /// signal the WASM `PasskeyClient` surfaces as
     /// `supportsImmediateMediation()`. A provider that omits the method is
     /// treated as unsupported (`false`); a custom provider opts in by

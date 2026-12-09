@@ -136,7 +136,7 @@ impl ExternalBreezSignerHandle {
         self.inner
             .derive_public_key(path)
             .await
-            .map(|pk| pk.into())
+            .map(std::convert::Into::into)
             .map_err(|e| JsValue::from_str(&format!("{e:?}")))
     }
 
@@ -149,7 +149,7 @@ impl ExternalBreezSignerHandle {
         self.inner
             .sign_ecdsa(message.into(), path)
             .await
-            .map(|sig| sig.into())
+            .map(std::convert::Into::into)
             .map_err(|e| JsValue::from_str(&format!("{e:?}")))
     }
 
@@ -162,7 +162,7 @@ impl ExternalBreezSignerHandle {
         self.inner
             .sign_ecdsa_recoverable(message.into(), path)
             .await
-            .map(|sig| sig.into())
+            .map(std::convert::Into::into)
             .map_err(|e| JsValue::from_str(&format!("{e:?}")))
     }
 
@@ -191,7 +191,7 @@ impl ExternalBreezSignerHandle {
         self.inner
             .sign_hash_schnorr(hash, path)
             .await
-            .map(|sig| sig.into())
+            .map(std::convert::Into::into)
             .map_err(|e| JsValue::from_str(&format!("{e:?}")))
     }
 
@@ -204,7 +204,7 @@ impl ExternalBreezSignerHandle {
         self.inner
             .hmac_sha256(message, path)
             .await
-            .map(|h| h.into())
+            .map(std::convert::Into::into)
             .map_err(|e| JsValue::from_str(&format!("{e:?}")))
     }
 }
@@ -276,9 +276,8 @@ impl breez_sdk_spark::signer::ExternalBreezSigner for WasmExternalBreezSigner {
         let result = future
             .await
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
-        let wasm_pubkey: PublicKeyBytes = serde_wasm_bindgen::from_value(result).map_err(|e| {
-            SignerError::Generic(format!("Failed to deserialize public key: {}", e))
-        })?;
+        let wasm_pubkey: PublicKeyBytes = serde_wasm_bindgen::from_value(result)
+            .map_err(|e| SignerError::Generic(format!("Failed to deserialize public key: {e}")))?;
         Ok(wasm_pubkey.into())
     }
 
@@ -297,7 +296,7 @@ impl breez_sdk_spark::signer::ExternalBreezSigner for WasmExternalBreezSigner {
             .await
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
         let wasm_sig: EcdsaSignatureBytes = serde_wasm_bindgen::from_value(result)
-            .map_err(|e| SignerError::Generic(format!("Failed to deserialize signature: {}", e)))?;
+            .map_err(|e| SignerError::Generic(format!("Failed to deserialize signature: {e}")))?;
         Ok(wasm_sig.into())
     }
 
@@ -316,10 +315,7 @@ impl breez_sdk_spark::signer::ExternalBreezSigner for WasmExternalBreezSigner {
             .await
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
         let bytes: Vec<u8> = serde_wasm_bindgen::from_value(result).map_err(|e| {
-            SignerError::Generic(format!(
-                "Failed to deserialize recoverable signature: {}",
-                e
-            ))
+            SignerError::Generic(format!("Failed to deserialize recoverable signature: {e}"))
         })?;
         Ok(core_types::RecoverableEcdsaSignatureBytes::new(bytes))
     }
@@ -333,9 +329,8 @@ impl breez_sdk_spark::signer::ExternalBreezSigner for WasmExternalBreezSigner {
         let result = future
             .await
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
-        serde_wasm_bindgen::from_value(result).map_err(|e| {
-            SignerError::Generic(format!("Failed to deserialize encrypted data: {}", e))
-        })
+        serde_wasm_bindgen::from_value(result)
+            .map_err(|e| SignerError::Generic(format!("Failed to deserialize encrypted data: {e}")))
     }
 
     async fn decrypt_ecies(&self, message: Vec<u8>, path: String) -> Result<Vec<u8>, SignerError> {
@@ -366,7 +361,7 @@ impl breez_sdk_spark::signer::ExternalBreezSigner for WasmExternalBreezSigner {
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
         let wasm_sig: SchnorrSignatureBytes =
             serde_wasm_bindgen::from_value(result).map_err(|e| {
-                SignerError::Generic(format!("Failed to deserialize schnorr signature: {}", e))
+                SignerError::Generic(format!("Failed to deserialize schnorr signature: {e}"))
             })?;
         Ok(wasm_sig.into())
     }
@@ -386,7 +381,7 @@ impl breez_sdk_spark::signer::ExternalBreezSigner for WasmExternalBreezSigner {
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
         let wasm_hash: HashedMessageBytes =
             serde_wasm_bindgen::from_value(result).map_err(|e| {
-                SignerError::Generic(format!("Failed to deserialize HMAC-SHA256 hash: {}", e))
+                SignerError::Generic(format!("Failed to deserialize HMAC-SHA256 hash: {e}"))
             })?;
         Ok(wasm_hash.into())
     }
@@ -490,9 +485,8 @@ impl breez_sdk_spark::signer::ExternalSigningSigner for WasmExternalSigningSigne
         let result = future
             .await
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
-        let wasm_pubkey: PublicKeyBytes = serde_wasm_bindgen::from_value(result).map_err(|e| {
-            SignerError::Generic(format!("Failed to deserialize public key: {}", e))
-        })?;
+        let wasm_pubkey: PublicKeyBytes = serde_wasm_bindgen::from_value(result)
+            .map_err(|e| SignerError::Generic(format!("Failed to deserialize public key: {e}")))?;
         Ok(wasm_pubkey.into())
     }
 
@@ -511,7 +505,7 @@ impl breez_sdk_spark::signer::ExternalSigningSigner for WasmExternalSigningSigne
             .await
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
         let wasm_sig: EcdsaSignatureBytes = serde_wasm_bindgen::from_value(result)
-            .map_err(|e| SignerError::Generic(format!("Failed to deserialize signature: {}", e)))?;
+            .map_err(|e| SignerError::Generic(format!("Failed to deserialize signature: {e}")))?;
         Ok(wasm_sig.into())
     }
 
@@ -530,10 +524,7 @@ impl breez_sdk_spark::signer::ExternalSigningSigner for WasmExternalSigningSigne
             .await
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
         let bytes: Vec<u8> = serde_wasm_bindgen::from_value(result).map_err(|e| {
-            SignerError::Generic(format!(
-                "Failed to deserialize recoverable signature: {}",
-                e
-            ))
+            SignerError::Generic(format!("Failed to deserialize recoverable signature: {e}"))
         })?;
         Ok(core_types::RecoverableEcdsaSignatureBytes::new(bytes))
     }
@@ -553,7 +544,7 @@ impl breez_sdk_spark::signer::ExternalSigningSigner for WasmExternalSigningSigne
             .map_err(|e| SignerError::Generic(format!("JS error: {e:?}")))?;
         let wasm_sig: SchnorrSignatureBytes =
             serde_wasm_bindgen::from_value(result).map_err(|e| {
-                SignerError::Generic(format!("Failed to deserialize schnorr signature: {}", e))
+                SignerError::Generic(format!("Failed to deserialize schnorr signature: {e}"))
             })?;
         Ok(wasm_sig.into())
     }

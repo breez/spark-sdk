@@ -1,4 +1,4 @@
-//! Verifies that the JS-side MySQL tree-store and token-store migrations
+//! Verifies that the JS-side `MySQL` tree-store and token-store migrations
 //! honor `MysqlForeignKeyMode` in both directions: `Disabled` leaves no FK
 //! constraints behind, `Enforced` creates the composite multi-tenant FKs.
 //! Mirrors the native `test_new_with_*_foreign_key_mode` tests in
@@ -64,6 +64,7 @@ fn config_with_mode(connection_string: &str, mode: MysqlForeignKeyMode) -> Mysql
     config
 }
 
+#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 async fn count_fks(connection_string: &str, tables: &[&str]) -> u64 {
     let table_values: Vec<JsValue> = tables.iter().map(|t| JsValue::from_str(t)).collect();
     let count_js = count_mysql_foreign_keys(connection_string, table_values)
@@ -119,7 +120,7 @@ async fn test_token_store_disabled_foreign_key_mode() {
 
 /// `Enforced` mode runs both initial-FK adds and the multi-tenant rewrites:
 /// the originals are dropped in migration 2 and replaced by the composite
-/// `*_user` variants — final FK count is 1 on brz_tree_leaves, 2 on brz_token_outputs.
+/// `*_user` variants. The final FK count is 1 on `brz_tree_leaves`, 2 on `brz_token_outputs`.
 #[wasm_bindgen_test]
 async fn test_tree_store_enforced_foreign_key_mode() {
     let conn_string = fresh_test_db("my_tree_fk_enforced").await;
