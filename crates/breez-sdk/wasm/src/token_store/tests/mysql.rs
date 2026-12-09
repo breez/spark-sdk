@@ -167,3 +167,230 @@ async fn test_reserve_by_outpoints_spans_tokens() {
     let store = create_test_token_store("mysql_token_by_outpoints_spans_tokens").await;
     breez_sdk_spark::token_store_tests::test_reserve_by_outpoints_spans_tokens(&store).await;
 }
+
+#[wasm_bindgen_test]
+async fn test_set_tokens_outputs() {
+    let store = create_test_token_store("my_tok_set_tokens_outputs").await;
+    breez_sdk_spark::token_store_tests::test_set_tokens_outputs(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_set_tokens_outputs_with_update() {
+    let store = create_test_token_store("my_tok_set_tokens_outputs_with_update").await;
+    breez_sdk_spark::token_store_tests::test_set_tokens_outputs_with_update(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_insert_token_outputs() {
+    let store = create_test_token_store("my_tok_insert_token_outputs").await;
+    breez_sdk_spark::token_store_tests::test_insert_token_outputs(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_token_outputs_and_cancel() {
+    let store = create_test_token_store("my_tok_reserve_token_outputs_and_cancel").await;
+    breez_sdk_spark::token_store_tests::test_reserve_token_outputs_and_cancel(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_token_outputs_and_finalize() {
+    let store = create_test_token_store("my_tok_reserve_token_outputs_and_finalize").await;
+    breez_sdk_spark::token_store_tests::test_reserve_token_outputs_and_finalize(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_token_outputs_and_set_add_output() {
+    let store = create_test_token_store("my_tok_reserve_token_outputs_and_set_add_ou").await;
+    breez_sdk_spark::token_store_tests::test_reserve_token_outputs_and_set_add_output(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_token_outputs_and_set_remove_reserved_output() {
+    let store = create_test_token_store("my_tok_reserve_token_outputs_and_set_remove").await;
+    breez_sdk_spark::token_store_tests::test_reserve_token_outputs_and_set_remove_reserved_output(
+        &store,
+    )
+    .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_multiple_parallel_reservations() {
+    let store = create_test_token_store("my_tok_multiple_parallel_reservations").await;
+    breez_sdk_spark::token_store_tests::test_multiple_parallel_reservations(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_insufficient_outputs() {
+    let store = create_test_token_store("my_tok_reserve_insufficient_outputs").await;
+    breez_sdk_spark::token_store_tests::test_reserve_insufficient_outputs(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_nonexistent_token() {
+    let store = create_test_token_store("my_tok_reserve_nonexistent_token").await;
+    breez_sdk_spark::token_store_tests::test_reserve_nonexistent_token(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_exact_amount_match() {
+    let store = create_test_token_store("my_tok_reserve_exact_amount_match").await;
+    breez_sdk_spark::token_store_tests::test_reserve_exact_amount_match(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_multiple_outputs_combination() {
+    let store = create_test_token_store("my_tok_reserve_multiple_outputs_combination").await;
+    breez_sdk_spark::token_store_tests::test_reserve_multiple_outputs_combination(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_all_available_outputs() {
+    let store = create_test_token_store("my_tok_reserve_all_available_outputs").await;
+    breez_sdk_spark::token_store_tests::test_reserve_all_available_outputs(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_zero_amount() {
+    let store = create_test_token_store("my_tok_reserve_zero_amount").await;
+    breez_sdk_spark::token_store_tests::test_reserve_zero_amount(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_cancel_nonexistent_reservation() {
+    let store = create_test_token_store("my_tok_cancel_nonexistent_reservation").await;
+    breez_sdk_spark::token_store_tests::test_cancel_nonexistent_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_finalize_nonexistent_reservation() {
+    let store = create_test_token_store("my_tok_finalize_nonexistent_reservation").await;
+    breez_sdk_spark::token_store_tests::test_finalize_nonexistent_reservation(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_set_removes_all_tokens() {
+    let store = create_test_token_store("my_tok_set_removes_all_tokens").await;
+    breez_sdk_spark::token_store_tests::test_set_removes_all_tokens(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_single_large_output() {
+    let store = create_test_token_store("my_tok_reserve_single_large_output").await;
+    breez_sdk_spark::token_store_tests::test_reserve_single_large_output(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_get_token_outputs_none_found() {
+    let store = create_test_token_store("my_tok_get_token_outputs_none_found").await;
+    breez_sdk_spark::token_store_tests::test_get_token_outputs_none_found(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_set_reconciles_reservation_with_empty_outputs() {
+    let store = create_test_token_store("my_tok_set_reconciles_reservation_with_empt").await;
+    breez_sdk_spark::token_store_tests::test_set_reconciles_reservation_with_empty_outputs(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_token_outputs_selection_strategy_smallest_first() {
+    let store = create_test_token_store("my_tok_reserve_token_outputs_selection_stra").await;
+    breez_sdk_spark::token_store_tests::test_reserve_token_outputs_selection_strategy_smallest_first(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_token_outputs_selection_strategy_largest_first() {
+    let store = create_test_token_store("my_tok_reserve_token_outputs_selection_stra").await;
+    breez_sdk_spark::token_store_tests::test_reserve_token_outputs_selection_strategy_largest_first(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_max_output_count_smallest_first() {
+    let store = create_test_token_store("my_tok_reserve_max_output_count_smallest_fi").await;
+    breez_sdk_spark::token_store_tests::test_reserve_max_output_count_smallest_first(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_max_output_count_largest_first() {
+    let store = create_test_token_store("my_tok_reserve_max_output_count_largest_fir").await;
+    breez_sdk_spark::token_store_tests::test_reserve_max_output_count_largest_first(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_max_output_count_more_than_available() {
+    let store = create_test_token_store("my_tok_reserve_max_output_count_more_than_a").await;
+    breez_sdk_spark::token_store_tests::test_reserve_max_output_count_more_than_available(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_max_output_count_zero_rejected() {
+    let store = create_test_token_store("my_tok_reserve_max_output_count_zero_reject").await;
+    breez_sdk_spark::token_store_tests::test_reserve_max_output_count_zero_rejected(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_for_payment_affects_balance() {
+    let store = create_test_token_store("my_tok_reserve_for_payment_affects_balance").await;
+    breez_sdk_spark::token_store_tests::test_reserve_for_payment_affects_balance(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_get_token_balances_includes_zero_spendable() {
+    let store = create_test_token_store("my_tok_get_token_balances_includes_zero_spe").await;
+    breez_sdk_spark::token_store_tests::test_get_token_balances_includes_zero_spendable(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_reserve_for_swap_does_not_affect_balance() {
+    let store = create_test_token_store("my_tok_reserve_for_swap_does_not_affect_bal").await;
+    breez_sdk_spark::token_store_tests::test_reserve_for_swap_does_not_affect_balance(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_mixed_reservation_purposes_balance() {
+    let store = create_test_token_store("my_tok_mixed_reservation_purposes_balance").await;
+    breez_sdk_spark::token_store_tests::test_mixed_reservation_purposes_balance(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_set_tokens_outputs_skipped_during_active_swap() {
+    let store = create_test_token_store("my_tok_set_tokens_outputs_skipped_during_ac").await;
+    breez_sdk_spark::token_store_tests::test_set_tokens_outputs_skipped_during_active_swap(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_set_tokens_outputs_skipped_after_swap_completes_during_refresh() {
+    let store = create_test_token_store("my_tok_set_tokens_outputs_skipped_after_swa").await;
+    breez_sdk_spark::token_store_tests::test_set_tokens_outputs_skipped_after_swap_completes_during_refresh(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_insert_outputs_preserved_by_set_tokens_outputs() {
+    let store = create_test_token_store("my_tok_insert_outputs_preserved_by_set_toke").await;
+    breez_sdk_spark::token_store_tests::test_insert_outputs_preserved_by_set_tokens_outputs(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_spent_outputs_not_restored_by_set_tokens_outputs() {
+    let store = create_test_token_store("my_tok_spent_outputs_not_restored_by_set_to").await;
+    breez_sdk_spark::token_store_tests::test_spent_outputs_not_restored_by_set_tokens_outputs(
+        &store,
+    )
+    .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_finalize_swap_marks_spent_and_tracks_completion() {
+    let store = create_test_token_store("my_tok_finalize_swap_marks_spent_and_tracks").await;
+    breez_sdk_spark::token_store_tests::test_finalize_swap_marks_spent_and_tracks_completion(
+        &store,
+    )
+    .await;
+}

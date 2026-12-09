@@ -261,3 +261,33 @@ async fn test_session_overwrite_clears_refresh_token() {
     let store = create_test_session_store("pg_session_overwrite_refresh").await;
     spark_wallet::session_store_tests::test_overwrite_clears_refresh_token(&store).await;
 }
+
+#[wasm_bindgen_test]
+async fn test_session_get_session_not_found() {
+    let store = create_test_session_store("pg_session_get_session_not_found").await;
+    spark_wallet::session_store_tests::test_get_session_not_found(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_session_set_and_get() {
+    let store = create_test_session_store("pg_session_set_and_get").await;
+    spark_wallet::session_store_tests::test_set_and_get(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_session_overwrite_session() {
+    let store = create_test_session_store("pg_session_overwrite_session").await;
+    spark_wallet::session_store_tests::test_overwrite_session(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_session_sessions_are_isolated_by_key() {
+    let store = create_test_session_store("pg_session_sessions_are_isolated_by_key").await;
+    spark_wallet::session_store_tests::test_sessions_are_isolated_by_key(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_session_get_after_unrelated_set() {
+    let store = create_test_session_store("pg_session_get_after_unrelated_set").await;
+    spark_wallet::session_store_tests::test_get_after_unrelated_set(&store).await;
+}

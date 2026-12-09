@@ -111,6 +111,16 @@ async def connect_with_passkey():
     return sdk
 
 
+async def sign_in_existing_user():
+    prf_provider = CustomPrfProvider()
+    passkey = PasskeyClient(prf_provider, None, None)
+
+    # ANCHOR: sign-in
+    # Returning-user-only sign-in. No fall-through to register.
+    return await passkey.sign_in(SignInRequest(label="personal"))
+    # ANCHOR_END: sign-in
+
+
 async def register_new_passkey():
     prf_provider = CustomPrfProvider()
     passkey = PasskeyClient(prf_provider, None, None)

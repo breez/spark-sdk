@@ -12,16 +12,58 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use regex_lite::Regex;
 
-const SHARED_STORAGE_TESTS: &str = "crates/breez-sdk/core/src/persist/tests.rs";
+/// A shared test suite, and the test module of every implementation that runs it.
+struct SharedSuite {
+    tests: &'static str,
+    harnesses: &'static [&'static str],
+}
 
-const STORAGE_HARNESSES: &[&str] = &[
-    "crates/breez-sdk/core/src/persist/sqlite.rs",
-    "crates/breez-sdk/core/src/persist/postgres/storage.rs",
-    "crates/breez-sdk/core/src/persist/mysql/storage.rs",
-    "crates/breez-sdk/wasm/src/persist/tests/web.rs",
-    "crates/breez-sdk/wasm/src/persist/tests/node.rs",
-    "crates/breez-sdk/wasm/src/persist/tests/postgres.rs",
-    "crates/breez-sdk/wasm/src/persist/tests/mysql.rs",
+const SHARED_SUITES: &[SharedSuite] = &[
+    SharedSuite {
+        tests: "crates/breez-sdk/core/src/persist/tests.rs",
+        harnesses: &[
+            "crates/breez-sdk/core/src/persist/sqlite.rs",
+            "crates/breez-sdk/core/src/persist/postgres/storage.rs",
+            "crates/breez-sdk/core/src/persist/mysql/storage.rs",
+            "crates/breez-sdk/wasm/src/persist/tests/web.rs",
+            "crates/breez-sdk/wasm/src/persist/tests/node.rs",
+            "crates/breez-sdk/wasm/src/persist/tests/postgres.rs",
+            "crates/breez-sdk/wasm/src/persist/tests/mysql.rs",
+        ],
+    },
+    SharedSuite {
+        tests: "crates/spark/src/tree/tests.rs",
+        harnesses: &[
+            "crates/spark/src/tree/store.rs",
+            "crates/spark-sqlite/src/lib.rs",
+            "crates/spark-postgres/src/tree_store.rs",
+            "crates/spark-mysql/src/tree_store.rs",
+            "crates/breez-sdk/wasm/src/tree_store/tests/web.rs",
+            "crates/breez-sdk/wasm/src/tree_store/tests/node.rs",
+            "crates/breez-sdk/wasm/src/tree_store/tests/postgres.rs",
+            "crates/breez-sdk/wasm/src/tree_store/tests/mysql.rs",
+        ],
+    },
+    SharedSuite {
+        tests: "crates/spark/src/token/tests.rs",
+        harnesses: &[
+            "crates/spark/src/token/store/tests.rs",
+            "crates/spark-postgres/src/token_store.rs",
+            "crates/spark-mysql/src/token_store.rs",
+            "crates/breez-sdk/wasm/src/token_store/tests/postgres.rs",
+            "crates/breez-sdk/wasm/src/token_store/tests/mysql.rs",
+        ],
+    },
+    SharedSuite {
+        tests: "crates/spark/src/session_store/tests.rs",
+        harnesses: &[
+            "crates/spark/src/session_store/mod.rs",
+            "crates/spark-postgres/src/session_store.rs",
+            "crates/spark-mysql/src/session_store.rs",
+            "crates/breez-sdk/wasm/src/persist/tests/postgres.rs",
+            "crates/breez-sdk/wasm/src/persist/tests/mysql.rs",
+        ],
+    },
 ];
 
 /// Where the SDK creates Postgres and MySQL schema objects that share a database
@@ -36,6 +78,37 @@ const SHARED_DB_SCHEMA_PREFIXES: &[&str] = &[
 ];
 
 const SNIPPETS: &str = "docs/breez-sdk/snippets/";
+const GUIDE: &str = "docs/breez-sdk/src/";
+/// Snippets a language leaves out on purpose, as `(file:anchor, languages)`. The guide
+/// says why next to each.
+const SNIPPET_GAPS: &[(&str, &[&str])] = &[
+    // Fetch exposes no proxy control.
+    ("config:config-proxy", &["Javascript"]),
+    // Server storage is not offered on mobile, and React Native and Flutter build apps,
+    // not the services that server mode and a treasury run in. The guide says so.
+    (
+        "sdk_building:init-sdk-postgres",
+        &["React Native", "Flutter"],
+    ),
+    ("sdk_building:init-sdk-mysql", &["React Native", "Flutter"]),
+    ("sdk_building:init-sdk-server", &["React Native", "Flutter"]),
+    (
+        "sdk_building:server-mode-provisioning",
+        &["React Native", "Flutter"],
+    ),
+    (
+        "sdk_building:server-mode-request-handler",
+        &["React Native", "Flutter"],
+    ),
+    (
+        "sdk_building:init-sdk-treasury",
+        &["React Native", "Flutter"],
+    ),
+];
+
+/// The crates the SDK ships. They and every workspace crate they depend on build
+/// with the workspace MSRV.
+const SHIPPED_CRATES: &[&str] = &["breez-sdk-spark-bindings", "breez-sdk-spark-wasm"];
 const SNIPPET_MAX_COLUMNS: usize = 100;
 /// A token this long is an invoice, address or LNURL literal, which must not be split.
 const UNBREAKABLE_TOKEN: usize = 60;
@@ -60,6 +133,8 @@ pub fn check_rules_cmd(
     let added = added_lines(merge_base)?;
     let mut failures = Vec::new();
     failures.extend(storage_test_parity()?);
+    failures.extend(snippet_anchors()?);
+    failures.extend(shipped_crates_msrv()?);
     failures.extend(shared_db_prefix(&added)?);
     failures.extend(snippet_line_length(&added)?);
     failures.extend(no_dashes(&added));
@@ -127,28 +202,205 @@ fn git(args: &[&str]) -> Result<String> {
 }
 
 fn storage_test_parity() -> Result<Vec<String>> {
-    let shared = fs::read_to_string(SHARED_STORAGE_TESTS)?;
-    let test_fn = Regex::new(r"(?m)^pub async fn (\w+)").unwrap();
-    let tests: Vec<&str> = test_fn
-        .captures_iter(&shared)
-        .map(|c| c.get(1).unwrap().as_str())
-        .collect();
     let mut failures = Vec::new();
-    for harness in STORAGE_HARNESSES {
-        let text = fs::read_to_string(harness)?;
-        for test in &tests {
-            let call = Regex::new(&format!(r"tests::{test}\b")).unwrap();
-            if !call.is_match(&text) {
+    for suite in SHARED_SUITES {
+        let shared = fs::read_to_string(suite.tests)?;
+        for harness in suite.harnesses {
+            let text = fs::read_to_string(harness)?;
+            for test in tests_not_run(&shared, &text) {
                 failures.push(format!(
                     "{harness}: does not run the shared storage test `{test}`.\n  \
-                     Fix: add a test in its test module that calls `{test}` from \
-                     {SHARED_STORAGE_TESTS}, like the other shared tests there. Every \
-                     storage implementation runs the whole suite (docs/dev/storage.md)."
+                     Fix: add a test in its test module that calls `{test}` from {}, \
+                     like the other shared tests there. Every storage implementation runs \
+                     the whole suite (docs/dev/storage.md).",
+                    suite.tests
                 ));
             }
         }
     }
     Ok(failures)
+}
+
+/// The suite's tests that `harness` never names, other than as the name of its own
+/// wrapper function.
+fn tests_not_run(suite: &str, harness: &str) -> Vec<String> {
+    let test_fn = Regex::new(r"(?m)^pub async fn (test_\w+)").unwrap();
+    // A test's name in a string, such as the database a wrapper names after it, is not a call.
+    let strings_and_comments = Regex::new(r#""(?:[^"\\\n]|\\.)*"|//[^\n]*"#).unwrap();
+    let harness = strings_and_comments.replace_all(harness, "");
+    test_fn
+        .captures_iter(suite)
+        .map(|c| c[1].to_string())
+        .filter(|test| {
+            let named = Regex::new(&format!(r"\b{test}\b")).unwrap();
+            let defined = Regex::new(&format!(r"\bfn\s+{test}\b")).unwrap();
+            named.find_iter(&harness).count() == defined.find_iter(&harness).count()
+        })
+        .collect()
+}
+
+/// Every `{{#tabs file:anchor}}` in the guide, defined in every language. The guide
+/// drops a language that lacks the anchor without a word.
+fn snippet_anchors() -> Result<Vec<String>> {
+    let tabs = Regex::new(r"\{\{#tabs\s+([^:]+):([\w-]+)\}\}").unwrap();
+    let mut pages = Vec::new();
+    markdown_files(Path::new(GUIDE), &mut pages)?;
+    pages.sort();
+    let mut failures = Vec::new();
+    let mut seen = BTreeSet::new();
+    for page in pages {
+        let text = fs::read_to_string(&page)?;
+        for c in tabs.captures_iter(&text) {
+            let (file, anchor) = (c[1].trim(), &c[2]);
+            let snippet = format!("{file}:{anchor}");
+            if !seen.insert(snippet.clone()) {
+                continue;
+            }
+            let gaps = SNIPPET_GAPS
+                .iter()
+                .find(|(s, _)| *s == snippet)
+                .map_or(&[][..], |(_, langs)| *langs);
+            let missing: Vec<String> = snippet_paths(file)
+                .into_iter()
+                .filter(|(lang, _)| !gaps.contains(lang))
+                .filter(|(_, paths)| !paths.iter().any(|p| defines_anchor(p, anchor)))
+                .map(|(lang, paths)| format!("{lang} ({})", paths[0]))
+                .collect();
+            if !missing.is_empty() {
+                failures.push(format!(
+                    "{}: the snippet `{snippet}` is missing in {}.\n  \
+                     Fix: add the `ANCHOR: {anchor}` region to each, like the other \
+                     languages have it, or list the language in SNIPPET_GAPS in \
+                     crates/xtask/src/rules.rs when the platform cannot do it and the \
+                     guide says so (docs/dev/guide-docs.md).",
+                    page.display(),
+                    missing.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(failures)
+}
+
+fn markdown_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            markdown_files(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Where each language keeps the snippets of `file`, as the guide's preprocessor
+/// (`get_language_paths` in docs/breez-sdk/snippets-processor) looks them up.
+fn snippet_paths(file: &str) -> Vec<(&'static str, Vec<String>)> {
+    let pascal: String = file
+        .split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect();
+    let kotlin = "kotlin_mpp_lib/shared/src";
+    let kotlin_pkg = "kotlin/com/example/kotlinmpplib";
+    vec![
+        ("Rust", vec![format!("{SNIPPETS}rust/src/{file}.rs")]),
+        (
+            "Swift",
+            vec![format!(
+                "{SNIPPETS}swift/BreezSdkSnippets/Sources/{pascal}.swift"
+            )],
+        ),
+        (
+            "Kotlin",
+            vec![
+                format!("{SNIPPETS}{kotlin}/commonMain/{kotlin_pkg}/{pascal}.kt"),
+                format!("{SNIPPETS}{kotlin}/androidMain/{kotlin_pkg}/{pascal}.kt"),
+            ],
+        ),
+        ("C#", vec![format!("{SNIPPETS}csharp/{pascal}.cs")]),
+        ("Javascript", vec![format!("{SNIPPETS}wasm/{file}.ts")]),
+        (
+            "React Native",
+            vec![format!("{SNIPPETS}react-native/{file}.ts")],
+        ),
+        (
+            "Flutter",
+            vec![format!("{SNIPPETS}flutter/lib/{file}.dart")],
+        ),
+        ("Python", vec![format!("{SNIPPETS}python/src/{file}.py")]),
+        ("Go", vec![format!("{SNIPPETS}go/{file}.go")]),
+    ]
+}
+
+fn defines_anchor(path: &str, anchor: &str) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let start = Regex::new(&format!(r"(?m)(//|#) ANCHOR: {anchor}\s*$")).unwrap();
+    let end = Regex::new(&format!(r"(?m)(//|#) ANCHOR_END: {anchor}\s*$")).unwrap();
+    start.is_match(&text) && end.is_match(&text)
+}
+
+/// Shipped crates, and the workspace crates they depend on, that do not build with
+/// the workspace MSRV.
+fn shipped_crates_msrv() -> Result<Vec<String>> {
+    let meta = cargo_metadata::MetadataCommand::new().no_deps().exec()?;
+    let root = fs::read_to_string(meta.workspace_root.join("Cargo.toml"))?;
+    let msrv = Regex::new(r#"(?m)^rust-version\s*=\s*"([^"]+)""#)
+        .unwrap()
+        .captures(&root)
+        .map(|c| c[1].to_string())
+        .context("no rust-version in the workspace Cargo.toml")?;
+    let members: BTreeMap<&str, &cargo_metadata::Package> = meta
+        .workspace_packages()
+        .into_iter()
+        .map(|p| (p.name.as_str(), p))
+        .collect();
+    let mut shipped = BTreeSet::new();
+    let mut stack: Vec<&str> = SHIPPED_CRATES.to_vec();
+    while let Some(name) = stack.pop() {
+        let Some(package) = members.get(name) else {
+            continue;
+        };
+        if !shipped.insert(name) {
+            continue;
+        }
+        stack.extend(
+            package
+                .dependencies
+                .iter()
+                .filter(|d| d.kind != cargo_metadata::DependencyKind::Development)
+                .filter(|d| d.path.is_some())
+                .map(|d| d.name.as_str()),
+        );
+    }
+    Ok(shipped
+        .into_iter()
+        .filter_map(|name| {
+            let package = members[name];
+            let declared = package.rust_version.as_ref().map(ToString::to_string);
+            let matches = declared
+                .as_deref()
+                .is_some_and(|v| v == msrv || v.strip_suffix(".0") == Some(msrv.as_str()));
+            (!matches).then(|| {
+                format!(
+                    "{}: `{name}` ships with the SDK but does not build with the workspace \
+                     MSRV {msrv}.\n  Fix: add `rust-version.workspace = true` under \
+                     [package] (docs/dev/architecture.md).",
+                    package
+                        .manifest_path
+                        .strip_prefix(&meta.workspace_root)
+                        .unwrap_or(&package.manifest_path)
+                )
+            })
+        })
+        .collect())
 }
 
 fn shared_db_prefix(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<Vec<String>> {
@@ -370,6 +622,62 @@ mod tests {
         assert!(failure.starts_with(
             "crates/breez-sdk/bindings/examples/cli/langs/swift/main.swift: changes to the language CLIs."
         ));
+    }
+
+    #[test]
+    fn a_harness_runs_tests_by_path_or_in_a_list() {
+        let suite = "pub async fn test_a(s: &S) {}\npub async fn test_b(s: &S) {}\npub async fn helper() {}\n";
+        assert!(tests_not_run(suite, "shared::test_a(&s).await;\ntest_b,\n").is_empty());
+    }
+
+    #[test]
+    fn a_wrapper_without_the_call_does_not_run_the_test() {
+        let suite = "pub async fn test_a(s: &S) {}\n";
+        let harness = "async fn test_a() {\n    let s = store();\n}\n";
+        assert_eq!(tests_not_run(suite, harness), vec!["test_a".to_string()]);
+    }
+
+    #[test]
+    fn a_test_named_only_in_a_string_or_comment_is_not_run() {
+        let suite = "pub async fn test_a(s: &S) {}\n";
+        let harness = "async fn test_a() {\n    let s = store(\"test_a\"); // test_a\n}\n";
+        assert_eq!(tests_not_run(suite, harness), vec!["test_a".to_string()]);
+    }
+
+    #[test]
+    fn snippet_paths_follow_the_preprocessor() {
+        let source = include_str!("../../../docs/breez-sdk/snippets-processor/src/main.rs");
+        let start = source.find("fn get_language_paths").unwrap();
+        let body = &source[start..];
+        let body = &body[..body[3..].find("fn ").unwrap()];
+        let entry = Regex::new(r#"(?s)\("([^"]+)",\s*"[^"]+",\s*vec!\[(.*?)\]\)"#).unwrap();
+        let path = Regex::new(
+            r#"format!\("snippets/([^"]+)",\s*(capitalize_first\(file_base\)|file_base)\)"#,
+        )
+        .unwrap();
+        let read: Vec<(String, Vec<String>)> = entry
+            .captures_iter(body)
+            .map(|e| {
+                let paths = path
+                    .captures_iter(&e[2])
+                    .map(|p| {
+                        let name = if &p[2] == "file_base" {
+                            "buying_bitcoin"
+                        } else {
+                            "BuyingBitcoin"
+                        };
+                        format!("{SNIPPETS}{}", p[1].replace("{}", name))
+                    })
+                    .collect();
+                (e[1].to_string(), paths)
+            })
+            .collect();
+        let ours: Vec<(String, Vec<String>)> = snippet_paths("buying_bitcoin")
+            .into_iter()
+            .map(|(lang, paths)| (lang.to_string(), paths))
+            .collect();
+        assert_eq!(read.len(), 9);
+        assert_eq!(ours, read);
     }
 
     #[test]

@@ -29,6 +29,13 @@ All implementations run the **same shared test suite** in `crates/breez-sdk/core
 
 JS implementations also have migration files (`migrations.cjs`) alongside their `index.cjs`.
 
+The wallet's own stores follow the same pattern, each with a shared suite every
+implementation runs: the tree store (`crates/spark/src/tree/tests.rs`), the token
+store (`crates/spark/src/token/tests.rs`) and the session store
+(`crates/spark/src/session_store/tests.rs`). `cargo xtask check-rules` lists the
+harnesses of all four suites in `SHARED_SUITES` and fails when one of them skips a
+shared test.
+
 ## Postgres/MySQL `brz_` Naming Convention
 
 All SDK-owned Postgres and MySQL schema identifiers (tables, indexes, and named constraints such as PKs and FKs) are prefixed with `brz_` (e.g. `brz_payments`, `brz_idx_payments_user_timestamp`, `brz_fk_token_outputs_metadata_user`). This isolates the SDK's schema from customer-managed tables sharing the same database.

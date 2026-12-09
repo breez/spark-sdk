@@ -4,7 +4,7 @@ A treasury wallet is a single wallet the service itself owns, held in one long-l
 
 This is a standard deployment. Background tasks stay on and the instance stays connected, so the rest of this guide applies unchanged. Build the config with {{#name default_config}}, not {{#name default_server_config}}: that preset turns off the background tasks a treasury relies on and exists for the [multi-user configuration](server_mode.md).
 
-Three defaults are chosen for a mobile wallet and are worth changing:
+Three defaults are chosen for a mobile wallet and are worth changing. React Native and Flutter build apps rather than services, so this example does not cover them:
 
 {{#tabs sdk_building:init-sdk-treasury}}
 

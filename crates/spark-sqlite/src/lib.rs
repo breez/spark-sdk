@@ -1322,6 +1322,7 @@ mod tests {
         test_get_leaves_with_status,
         // set_leaves core
         test_set_leaves,
+        test_set_leaves_across_chunk_boundary,
         test_set_leaves_replaces_fully,
         test_set_leaves_with_reservations,
         test_set_leaves_preserves_reservations_for_in_flight_swaps,

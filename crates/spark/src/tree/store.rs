@@ -1302,6 +1302,14 @@ mod tests {
     }
 
     #[async_test_all]
+    async fn test_stored_chain_survives_refresh_and_dies_with_its_leaf() {
+        shared_tests::test_stored_chain_survives_refresh_and_dies_with_its_leaf(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
     async fn test_reparented_leaf_needs_its_chain_again() {
         shared_tests::test_reparented_leaf_needs_its_chain_again(&InMemoryTreeStore::new()).await;
     }

@@ -60,6 +60,9 @@ async function ensureContainer() {
       MYSQL_ROOT_PASSWORD: MYSQL_PASSWORD,
       MYSQL_DATABASE: "template_test",
     })
+    // Each test's pool keeps its connections until they idle out, so a whole run holds more than
+    // the default limit of 151.
+    .withCommand(["--max-connections=1000"])
     .withExposedPorts(MYSQL_PORT)
     .withWaitStrategy(
       Wait.forLogMessage(/ready for connections.*port: 3306/, 1)

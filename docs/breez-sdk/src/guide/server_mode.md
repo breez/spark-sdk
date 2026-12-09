@@ -14,6 +14,8 @@ When the server must not be able to send payments on its own, this configuration
 
 ## Selecting the configuration
 
+**Note:** React Native and Flutter build apps rather than services, so the examples on this page do not cover them.
+
 Build the config with {{#name default_server_config}} instead of {{#name default_config}}:
 
 {{#tabs sdk_building:init-sdk-server}}

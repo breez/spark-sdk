@@ -61,6 +61,9 @@ async function ensureContainer() {
       POSTGRES_PASSWORD: PG_PASSWORD,
       POSTGRES_DB: "template_test",
     })
+    // Each test's pool keeps its connections until they idle out, so a whole run holds more than
+    // the default limit of 100.
+    .withCommand(["postgres", "-c", "max_connections=1000"])
     .withExposedPorts(PG_PORT)
     .withWaitStrategy(
       Wait.forLogMessage(/database system is ready to accept connections/, 2)

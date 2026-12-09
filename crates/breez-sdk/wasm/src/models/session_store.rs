@@ -28,6 +28,10 @@ impl breez_sdk_spark::SessionStore for WasmSessionStore {
         let result = JsFuture::from(promise)
             .await
             .map_err(js_error_to_session_store_error)?;
+        // The bundled stores resolve to null when no session is stored.
+        if result.is_null() || result.is_undefined() {
+            return Err(breez_sdk_spark::SessionStoreError::NotFound);
+        }
         let session: Session = serde_wasm_bindgen::from_value(result).map_err(|e| {
             breez_sdk_spark::SessionStoreError::Generic(format!(
                 "Failed to deserialize session: {e}"
@@ -74,6 +78,7 @@ pub struct DefaultSessionStore {
 
 #[wasm_bindgen]
 impl DefaultSessionStore {
+    /// Rejects with "Session not found" when no session is stored for the key.
     #[wasm_bindgen(js_name = "getSession")]
     pub async fn get_session(&self, service_identity_key: String) -> Result<Session, JsValue> {
         let pk = parse_pubkey(&service_identity_key).map_err(session_err_to_js)?;
@@ -106,6 +111,7 @@ fn session_err_to_js(e: breez_sdk_spark::SessionStoreError) -> JsValue {
 
 #[wasm_bindgen(typescript_custom_section)]
 const SESSION_STORE_INTERFACE: &'static str = r#"export interface SessionStore {
+    /** Rejects with "Session not found" when no session is stored for the key. */
     getSession: (serviceIdentityKey: string) => Promise<Session>;
     setSession: (serviceIdentityKey: string, session: Session) => Promise<void>;
 }"#;
