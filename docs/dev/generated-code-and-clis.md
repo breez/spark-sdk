@@ -16,10 +16,10 @@ The committed tree always has every edit applied, so fresh clones build without 
 
 The **Rust CLI** (`crates/breez-sdk/cli/`) is the source of truth. Any PR can change it.
 
-The **language CLIs** (`crates/breez-sdk/bindings/examples/cli/langs/`) are ported from it by the **Sync CLI Languages** workflow (`sync-cli.yml`). When a push to main changes the Rust CLI, the workflow opens its own PR (like #1437) that ports the change to every language, and adds fix commits when that PR's CI fails. Those fix commits make the smallest change that passes the build.
+The **language CLIs** (`crates/breez-sdk/bindings/examples/cli/langs/`) are ported from it by the **Sync CLI Languages** workflow (`sync-cli.yml`). When a push to main changes the Rust CLI, the workflow opens its own PR (like #1437) that ports the change to every language, and adds fix commits for CI failures its base commit does not share. Those fix commits make the smallest change that passes the build.
 
 **A feature PR never changes a language CLI**, not even to keep it compiling after a public API change. Change the Rust CLI instead. If the change breaks a language CLI, the CLI matrix and Flutter CI jobs fail on the PR, then on main, and stay red until the sync PR merges. That is expected: leave them broken.
 
 The workflow runs only when a push to main changes `crates/breez-sdk/cli/src/`, `crates/breez-sdk/cli/README.md` or `crates/breez-sdk/cli/tests/scenarios/`. If a PR breaks a language CLI without changing those, no sync PR follows: say so in the PR description so a maintainer can follow up.
 
-Apart from the sync PR, the language CLIs change only in a PR about them alone that a person asked for, such as a dependency bump or a fix the sync PR could not make. A maintainer adds the `cli-langs` label to it. CI fails any other PR that changes a language CLI, and locally `cargo xtask check-rules` fails on such a change unless you pass `--allow-language-clis`.
+Apart from the sync PR, the language CLIs change only in a PR about them alone that a person asked for, such as a dependency bump or a fix the sync PR could not make. A maintainer adds the `cli-langs` label to it, and its author passes `--allow-language-clis` to `cargo xtask check-rules` locally. CI and `cargo xtask check-rules` fail any other PR that changes a language CLI.
