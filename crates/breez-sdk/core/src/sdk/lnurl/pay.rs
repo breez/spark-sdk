@@ -18,6 +18,7 @@ use crate::{
         helpers::process_success_action,
         payments::{client_signing, conversion, send, validation},
     },
+    utils::fees,
 };
 
 /// Validates an LNURL pay request and returns the (possibly upgraded) fee policy.
@@ -145,27 +146,12 @@ async fn prepare_fees_included(
     amount_sats: u64,
     conversion_estimate: Option<ConversionEstimate>,
 ) -> Result<PrepareLnurlPayResponse, SdkError> {
-    if amount_sats == 0 {
-        return Err(SdkError::InvalidInput(
-            "Amount must be greater than 0".to_string(),
-        ));
-    }
-
     // 1. Validate amount is within LNURL limits
-    let min_sendable_sats = request.pay_request.min_sendable.div_ceil(1000);
-    let max_sendable_sats = request.pay_request.max_sendable / 1000;
-
-    if amount_sats < min_sendable_sats {
-        return Err(SdkError::InvalidInput(format!(
-            "Amount ({amount_sats} sats) is below LNURL minimum ({min_sendable_sats} sats)"
-        )));
-    }
-
-    if amount_sats > max_sendable_sats {
-        return Err(SdkError::InvalidInput(format!(
-            "Amount ({amount_sats} sats) exceeds LNURL maximum ({max_sendable_sats} sats)"
-        )));
-    }
+    let min_sendable_sats = fees::check_lnurl_sendable_range(
+        amount_sats,
+        request.pay_request.min_sendable,
+        request.pay_request.max_sendable,
+    )?;
 
     // 2. First query: get invoice for full amount to estimate fees.
     // Note: we don't intend to pay this invoice, it's only for fee estimation.
@@ -178,14 +164,8 @@ async fn prepare_fees_included(
         .await?;
 
     // 4. Calculate actual send amount (amount - fee)
-    let actual_amount = amount_sats.saturating_sub(first_fee);
-
-    // Validate against LNURL minimum
-    if actual_amount < min_sendable_sats {
-        return Err(SdkError::InvalidInput(format!(
-            "Amount after fees ({actual_amount} sats) is below LNURL minimum ({min_sendable_sats} sats)"
-        )));
-    }
+    let actual_amount =
+        fees::lnurl_fees_included_invoice_amount(amount_sats, first_fee, min_sendable_sats)?;
 
     // 5. Second query: get invoice for actual amount (back-to-back, no delay).
     let success_data =
@@ -197,12 +177,7 @@ async fn prepare_fees_included(
         .fetch_lightning_send_fee_estimate(&success_data.pr, None)
         .await?;
 
-    // If fee increased between queries, fail (user must retry)
-    if actual_fee > first_fee {
-        return Err(SdkError::Generic(
-            "Fee increased between queries. Please retry.".to_string(),
-        ));
-    }
+    fees::check_lnurl_fee_not_increased(first_fee, actual_fee)?;
 
     // Parse the invoice to get details
     let parsed = sdk.parse(&success_data.pr).await?;
@@ -238,16 +213,11 @@ pub(super) async fn send(
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
 
     // For FeesIncluded, extract amount from the invoice (set during prepare)
-    let receiver_amount_sats: u64 = if is_fees_included {
-        request
-            .prepare_response
-            .invoice_details
-            .amount_msat
-            .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))?
-            / 1000
-    } else {
-        request.prepare_response.amount_sats
-    };
+    let receiver_amount_sats = fees::lnurl_receiver_amount_sats(
+        request.prepare_response.fee_policy,
+        request.prepare_response.invoice_details.amount_msat,
+        request.prepare_response.amount_sats,
+    )?;
 
     // Calculate amount override for FeesIncluded operations
     let amount_override = if is_fees_included {
@@ -265,7 +235,7 @@ pub(super) async fn send(
 
         // Reconcile the prepare-time fee against the re-estimated fee, overpaying
         // by the difference to respect the prepared amount.
-        let overpayment = crate::utils::fees::fee_overpayment(fees_included_fee, current_fee)?;
+        let overpayment = fees::fee_overpayment(fees_included_fee, current_fee)?;
 
         if overpayment > 0 {
             tracing::info!(
@@ -419,15 +389,11 @@ pub(super) async fn build_package(
         ));
     }
 
-    let receiver_amount_sats: u64 = if prepare_response.fee_policy == FeePolicy::FeesIncluded {
-        prepare_response
-            .invoice_details
-            .amount_msat
-            .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))?
-            / 1000
-    } else {
-        prepare_response.amount_sats
-    };
+    let receiver_amount_sats = fees::lnurl_receiver_amount_sats(
+        prepare_response.fee_policy,
+        prepare_response.invoice_details.amount_msat,
+        prepare_response.amount_sats,
+    )?;
 
     let internal = PrepareSendPaymentResponse {
         payment_method: SendPaymentMethod::Bolt11Invoice {
