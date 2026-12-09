@@ -155,9 +155,7 @@ impl RegtestFaucet {
     /// # Returns
     /// The transaction hash of the funding transaction
     pub async fn fund_address(&self, address: &str, amount_sats: u64) -> Result<String> {
-        const MAX_RETRIES: u32 = 3;
-
-        let _slot = FaucetSlot::acquire(&self.config.url).await?;
+        const MAX_RETRIES: u32 = 5;
 
         info!(
             "Requesting funds from faucet: {} sats to address {}",
@@ -168,7 +166,9 @@ impl RegtestFaucet {
 
         for attempt in 0..=MAX_RETRIES {
             if attempt > 0 {
-                let backoff = Duration::from_secs(2u64.pow(attempt));
+                // The faucet rate-limits over a window of many seconds, so the
+                // wait grows to a minute, and holds no slot.
+                let backoff = Duration::from_secs((2u64 << attempt).min(60));
                 warn!(
                     "Faucet request failed, retrying in {}s (attempt {}/{})",
                     backoff.as_secs(),
@@ -178,6 +178,7 @@ impl RegtestFaucet {
                 tokio::time::sleep(backoff).await;
             }
 
+            let _slot = FaucetSlot::acquire(&self.config.url).await?;
             match self.try_fund_address(address, amount_sats).await {
                 Ok(txid) => return Ok(txid),
                 Err(e) => last_error = Some(e),
