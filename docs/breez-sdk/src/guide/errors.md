@@ -136,6 +136,12 @@ The SDK stopped the optimization to free funds for a higher-priority operation, 
 
 The funding provided for a unilateral exit can't cover its on-chain fees. {{#name required_sats}} is the minimum needed. See [Troubleshooting](./recover_funds.md#troubleshooting).
 
+<h3 id="stale-recovery-quote">
+    <a class="header" href="#stale-recovery-quote">StaleRecoveryQuote</a>
+</h3>
+
+The chain shows a step of the exit done that the quote from {{#name prepare_recover_funds}} does not, so a build from it would fund a step that is already in a block. Prepare the recovery again and build from the new quote. See [Troubleshooting](./recover_funds.md#troubleshooting).
+
 <h3 id="token-allowance">
     <a class="header" href="#token-allowance">TokenAllowance</a>
 </h3>

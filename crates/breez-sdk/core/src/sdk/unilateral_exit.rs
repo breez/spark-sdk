@@ -199,10 +199,9 @@ impl BreezSdk {
     /// Builds and signs a unilateral exit of exactly `leaf_ids` from the actual
     /// funding UTXOs, in topological broadcast order, without broadcasting.
     ///
-    /// It reads on-chain state first: an already-confirmed fan-out or CPFP node
-    /// is not rebuilt, and a leaf refund already on-chain (recognized by the
-    /// leaf's refund address, so any refund variant counts) is swept directly.
-    /// Re-running after partial progress therefore resumes rather than restarts.
+    /// It plans over the chain state of the quote, so a node or refund the quote
+    /// shows on-chain is not rebuilt, and refuses a quote the chain has moved
+    /// past with `StaleRecoveryQuote`.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) async fn build_unilateral_exit(
         &self,
@@ -225,6 +224,23 @@ impl BreezSdk {
             .collect::<Result<Vec<_>, SdkError>>()?;
         let supplied_any = !supplied.is_empty();
 
+        let chain_state = exit_chain_state_from_model(exit_chain_state)?;
+        let context = self
+            .spark_wallet
+            .load_exit_context(spark_wallet::ExitLeafSelection::Specific(leaf_ids))
+            .await?;
+        if chain_moved_since_quote(
+            queries,
+            &context.tree_nodes,
+            &context.leaf_ids,
+            btc_network,
+            &chain_state,
+        )
+        .await
+        {
+            return Err(SdkError::stale_recovery_quote());
+        }
+
         // A prior run spends the funding it was given, so what the caller hands
         // back may name outputs that are gone. Follow them to what they became
         // before planning, so the plan is made over what can actually be spent.
@@ -235,11 +251,6 @@ impl BreezSdk {
             return Err(SdkError::insufficient_cpfp_funds(single_utxo_funding_sats));
         }
         let fee_rate_sat_per_kw = sat_per_kw_from_vbyte(fee_rate_sat_per_vbyte);
-        let chain_state = exit_chain_state_from_model(exit_chain_state)?;
-        let context = self
-            .spark_wallet
-            .load_exit_context(spark_wallet::ExitLeafSelection::Specific(leaf_ids))
-            .await?;
         let prepared_exit = self.spark_wallet.prepare_unilateral_exit_plan(
             &context,
             fee_rate_sat_per_kw,
@@ -861,6 +872,49 @@ async fn resolve_exit_chain_state(
         "resolve_exit_chain_state: what the chain has already done"
     );
     (state, sweeps)
+}
+
+/// Whether `now` shows a step of the exit done that `quoted` does not: a
+/// confirmed node, a refund that landed, changed or was swept, or a stopped leaf.
+/// Only that direction counts: a lookup that failed leaves a node out of a read.
+fn chain_moved_past(quoted: &WalletExitChainState, now: &WalletExitChainState) -> bool {
+    let outpoint = |state: &WalletExitRefundState| match state {
+        WalletExitRefundState::OnChain { tx, vout, .. } => Some((tx.compute_txid(), *vout)),
+        WalletExitRefundState::Swept => None,
+    };
+    let node_confirmed = now
+        .nodes
+        .iter()
+        .any(|n| !quoted.nodes.iter().any(|q| q.node_id == n.node_id));
+    let refund_moved = now.refunds.iter().any(|refund| {
+        match quoted.refunds.iter().find(|q| q.leaf_id == refund.leaf_id) {
+            None => true,
+            Some(q) => match (&q.state, &refund.state) {
+                (WalletExitRefundState::Swept, _) => false,
+                (_, WalletExitRefundState::Swept) => true,
+                (a, b) => outpoint(a) != outpoint(b),
+            },
+        }
+    });
+    let leaf_stopped = now
+        .stopped_leaves
+        .iter()
+        .any(|leaf| !quoted.stopped_leaves.contains(leaf));
+    node_confirmed || refund_moved || leaf_stopped
+}
+
+/// Reads the exit chain state again and compares it with the quoted one. Sweeps
+/// the read finds are dropped.
+async fn chain_moved_since_quote(
+    queries: &mut ChainQueries,
+    tree_nodes: &HashMap<TreeNodeId, TreeNode>,
+    leaf_ids: &[TreeNodeId],
+    network: bitcoin::Network,
+    quoted: &WalletExitChainState,
+) -> bool {
+    let refund_addresses = leaf_refund_addresses(tree_nodes, leaf_ids, network);
+    let (now, _) = resolve_exit_chain_state(queries, tree_nodes, leaf_ids, &refund_addresses).await;
+    chain_moved_past(quoted, &now)
 }
 
 /// Reads back the state a caller carried over from `prepare_recover_funds`.
@@ -2210,5 +2264,126 @@ mod tests {
         assert!(!diverged);
         assert_eq!(status, ExitTransactionStatus::Unverified);
         assert_eq!(requests, 3);
+    }
+
+    fn state_of(
+        nodes: &[&str],
+        refunds: Vec<WalletExitRefund>,
+        stopped: &[&str],
+    ) -> WalletExitChainState {
+        WalletExitChainState {
+            nodes: nodes
+                .iter()
+                .map(|n| WalletConfirmedExitNode {
+                    block_height: None,
+                    node_id: TreeNodeId::from_str(n).unwrap(),
+                    confirmed_by: WalletExitNodeConfirmation::Cpfp,
+                })
+                .collect(),
+            refunds,
+            stopped_leaves: stopped
+                .iter()
+                .map(|l| TreeNodeId::from_str(l).unwrap())
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn on_chain_refund(leaf_id: &str, parent: u8, vout: u32) -> WalletExitRefund {
+        WalletExitRefund {
+            leaf_id: TreeNodeId::from_str(leaf_id).unwrap(),
+            state: WalletExitRefundState::OnChain {
+                block_height: None,
+                tx: timelocked_tx(Txid::from_byte_array([parent; 32]), 0),
+                vout,
+                value: 1_000,
+            },
+        }
+    }
+
+    fn swept_refund(leaf_id: &str) -> WalletExitRefund {
+        WalletExitRefund {
+            leaf_id: TreeNodeId::from_str(leaf_id).unwrap(),
+            state: WalletExitRefundState::Swept,
+        }
+    }
+
+    #[test]
+    fn stale_quote_when_a_node_confirmed() {
+        let quoted = state_of(&["n1"], vec![], &[]);
+        let now = state_of(&["n1", "n2"], vec![], &[]);
+        assert!(chain_moved_past(&quoted, &now));
+    }
+
+    #[test]
+    fn stale_quote_when_a_refund_landed_or_was_swept() {
+        let none = state_of(&[], vec![], &[]);
+        let on_chain = state_of(&[], vec![on_chain_refund("leaf", 1, 0)], &[]);
+        let swept = state_of(&[], vec![swept_refund("leaf")], &[]);
+        let other_tx = state_of(&[], vec![on_chain_refund("leaf", 2, 0)], &[]);
+        assert!(chain_moved_past(&none, &on_chain));
+        assert!(chain_moved_past(&on_chain, &swept));
+        assert!(chain_moved_past(&on_chain, &other_tx));
+    }
+
+    #[test]
+    fn stale_quote_when_a_leaf_stopped() {
+        let quoted = state_of(&[], vec![], &[]);
+        let now = state_of(&[], vec![], &["leaf"]);
+        assert!(chain_moved_past(&quoted, &now));
+    }
+
+    #[test]
+    fn stale_quote_not_when_the_read_shows_no_more() {
+        let quoted = state_of(&["n1"], vec![on_chain_refund("leaf", 1, 0)], &[]);
+        let mut now = quoted.clone();
+        now.nodes[0].block_height = Some(10);
+        assert!(!chain_moved_past(&quoted, &now));
+
+        let quoted = state_of(&["n1"], vec![swept_refund("leaf")], &[]);
+        assert!(!chain_moved_past(&quoted, &WalletExitChainState::default()));
+
+        let mut quoted = state_of(&["n1"], vec![], &[]);
+        quoted.unverifiable_confirmed_nodes = vec![TreeNodeId::from_str("n1").unwrap()];
+        let now = state_of(&["n1"], vec![], &[]);
+        assert!(!chain_moved_past(&quoted, &now));
+
+        let quoted = state_of(&[], vec![], &[]);
+        let mut now = state_of(&[], vec![], &[]);
+        now.unverified_nodes = vec![TreeNodeId::from_str("n1").unwrap()];
+        assert!(!chain_moved_past(&quoted, &now));
+    }
+
+    #[macros::async_test_all]
+    async fn stale_quote_read_again_once_its_node_confirmed() {
+        let exited = exited_leaf("leaf", 5);
+        let nodes = exited.tree_nodes.clone();
+        let leaf_id = exited.leaf_id.clone();
+        let chain = Arc::new(exited.chain);
+        let network = bitcoin::Network::Regtest;
+
+        let mut queries = ChainQueries::new(chain.clone());
+        assert!(
+            chain_moved_since_quote(
+                &mut queries,
+                &nodes,
+                std::slice::from_ref(&leaf_id),
+                network,
+                &WalletExitChainState::default()
+            )
+            .await
+        );
+
+        let mut read = ChainQueries::new(chain.clone());
+        let quoted = resolve_exit_chain_state(
+            &mut read,
+            &nodes,
+            std::slice::from_ref(&leaf_id),
+            &leaf_refund_addresses(&nodes, std::slice::from_ref(&leaf_id), network),
+        )
+        .await
+        .0;
+        let mut fresh = ChainQueries::new(chain);
+        assert!(!chain_moved_since_quote(&mut fresh, &nodes, &[leaf_id], network, &quoted).await);
     }
 }
