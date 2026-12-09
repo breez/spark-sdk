@@ -57,6 +57,19 @@ runs:
           fi
         done
 
+    # A job that does not build the images itself builds a missing one when its
+    # tests start, which costs minutes. This says so in the run's summary.
+    - name: Say which images the cache did not hold
+      if: inputs.build != 'true'
+      shell: bash
+      run: |
+        while IFS='=' read -r image tag; do
+          case "$image" in spark-so|spark-migrations) continue ;; esac
+          if ! docker image inspect "$image:$tag" > /dev/null 2>&1; then
+            echo "::warning::The cache does not hold $image:$tag, so this job builds it"
+          fi
+        done < /tmp/itest-images/tags
+
     # Built rather than cached, see above. On top of their private base image,
     # which the registry serves to Actions for free, that takes seconds.
     - name: Build the operator images
