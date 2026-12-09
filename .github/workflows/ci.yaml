@@ -648,11 +648,6 @@ jobs:
         working-directory: crates/breez-sdk/bindings/examples/cli
         run: make check-flutter
 
-  cli:
-    name: CLI
-    uses: ./.github/workflows/cli-ci.yml
-    secrets: inherit
-
   docs:
     name: Docs
     uses: ./.github/workflows/docs-ci.yml

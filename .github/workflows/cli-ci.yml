@@ -1,7 +1,24 @@
-name: CLI static analysis
+name: CLI
 
 on:
-  workflow_call:
+  pull_request:
+    paths:
+      - "crates/breez-sdk/**"
+      - "packages/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "Makefile"
+      - ".github/workflows/cli-ci.yml"
+      - ".github/actions/setup-build/**"
+      - ".github/actions/lnurl-image-cache/**"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 # Version pins for the kmp-* matrix jobs. Bump these in lockstep with the
 # canonical source so the cache keys invalidate alongside the binary itself.

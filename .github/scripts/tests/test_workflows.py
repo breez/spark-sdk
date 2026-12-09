@@ -1,4 +1,4 @@
-import json, os, subprocess, tempfile, unittest
+import json, os, re, subprocess, tempfile, unittest
 from support import ROOT, SCRIPTS, load, step, run_step
 
 try:
@@ -503,3 +503,39 @@ class LoopSteps(unittest.TestCase):
         text = read(summary)
         self.assertEqual(text.splitlines()[0], "**breez-loop:** done. Nothing is left for a person.")
         self.assertEqual(read(self.env["GITHUB_STEP_SUMMARY"]).strip(), text.strip())
+
+
+class CliRunsOnItsOwn(unittest.TestCase):
+    PATHS = [
+        "crates/breez-sdk/**", "packages/**", "Cargo.toml", "Cargo.lock",
+        "rust-toolchain.toml", "Makefile", ".github/workflows/cli-ci.yml",
+        ".github/actions/setup-build/**", ".github/actions/lnurl-image-cache/**",
+    ]
+
+    def setUp(self):
+        import yaml
+        workflows = os.path.join(ROOT, ".github/workflows")
+        with open(os.path.join(workflows, "cli-ci.yml")) as f:
+            self.cli = yaml.safe_load(f)
+        with open(os.path.join(workflows, "ci.yaml")) as f:
+            self.ci = yaml.safe_load(f)
+        self.on = self.cli.get("on") or self.cli[True]
+
+    def test_pull_requests_run_it_only_when_a_cli_input_changes(self):
+        self.assertEqual(self.on["pull_request"], {"paths": self.PATHS})
+        self.assertNotIn("workflow_call", self.on)
+
+    def test_every_push_to_main_runs_it(self):
+        self.assertEqual(self.on["push"], {"branches": ["main"]})
+
+    def test_it_runs_by_hand(self):
+        self.assertIn("workflow_dispatch", self.on)
+
+    def test_ci_no_longer_calls_it(self):
+        self.assertNotIn("cli", self.ci["jobs"])
+        self.assertFalse([j for j in self.ci["jobs"].values() if "cli-ci.yml" in j.get("uses", "")])
+
+    def test_the_sync_gate_still_waits_for_it(self):
+        ignored = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")["env"]["IGNORED_CHECKS"]
+        for lang in (e["lang"] for e in self.cli["jobs"]["check"]["strategy"]["matrix"]["include"]):
+            self.assertIsNone(re.match(ignored, lang))
