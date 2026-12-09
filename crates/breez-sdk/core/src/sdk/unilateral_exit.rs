@@ -229,7 +229,7 @@ impl BreezSdk {
             .spark_wallet
             .load_exit_context(spark_wallet::ExitLeafSelection::Specific(leaf_ids))
             .await?;
-        if chain_moved_since_quote(
+        if is_quote_stale_on_chain(
             queries,
             &context.tree_nodes,
             &context.leaf_ids,
@@ -874,20 +874,25 @@ async fn resolve_exit_chain_state(
     (state, sweeps)
 }
 
-/// Whether `now` shows a step of the exit done that `quoted` does not: a
-/// confirmed node, a refund that landed, changed or was swept, or a stopped leaf.
-/// Only that direction counts: a lookup that failed leaves a node out of a read,
-/// or puts it in on the operators' word alone, which is not the chain moving.
-fn chain_moved_past(quoted: &WalletExitChainState, now: &WalletExitChainState) -> bool {
+/// Whether `now` shows a step of the exit done that `quoted` does not: a node
+/// confirmed, or confirmed another way, a refund that landed, moved or was swept,
+/// or a stopped leaf. Only that direction counts: a lookup that failed leaves a
+/// node out of a read, or puts it in on the operators' word alone.
+fn is_quote_stale(quoted: &WalletExitChainState, now: &WalletExitChainState) -> bool {
     let outpoint = |state: &WalletExitRefundState| match state {
-        WalletExitRefundState::OnChain { tx, vout, .. } => Some((tx.compute_txid(), *vout)),
+        WalletExitRefundState::OnChain { tx, vout, .. } => {
+            Some(OutPoint::new(tx.compute_txid(), *vout))
+        }
         WalletExitRefundState::Swept => None,
     };
-    let node_confirmed = now.nodes.iter().any(|n| {
-        !quoted.nodes.iter().any(|q| q.node_id == n.node_id)
-            && !now.unverifiable_confirmed_nodes.contains(&n.node_id)
+    let has_new_node = now.nodes.iter().any(|n| {
+        !now.unverifiable_confirmed_nodes.contains(&n.node_id)
+            && !quoted
+                .nodes
+                .iter()
+                .any(|q| q.node_id == n.node_id && q.confirmed_by == n.confirmed_by)
     });
-    let refund_moved = now.refunds.iter().any(|refund| {
+    let has_refund_moved = now.refunds.iter().any(|refund| {
         match quoted.refunds.iter().find(|q| q.leaf_id == refund.leaf_id) {
             None => true,
             Some(q) => match (&q.state, &refund.state) {
@@ -897,16 +902,16 @@ fn chain_moved_past(quoted: &WalletExitChainState, now: &WalletExitChainState) -
             },
         }
     });
-    let leaf_stopped = now
+    let has_new_stopped_leaf = now
         .stopped_leaves
         .iter()
         .any(|leaf| !quoted.stopped_leaves.contains(leaf));
-    node_confirmed || refund_moved || leaf_stopped
+    has_new_node || has_refund_moved || has_new_stopped_leaf
 }
 
 /// Reads the exit chain state again and compares it with the quoted one. Sweeps
 /// the read finds are not stored: preparing again stores them.
-async fn chain_moved_since_quote(
+async fn is_quote_stale_on_chain(
     queries: &mut ChainQueries,
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
     leaf_ids: &[TreeNodeId],
@@ -915,8 +920,8 @@ async fn chain_moved_since_quote(
 ) -> bool {
     let refund_addresses = leaf_refund_addresses(tree_nodes, leaf_ids, network);
     let (now, _) = resolve_exit_chain_state(queries, tree_nodes, leaf_ids, &refund_addresses).await;
-    let moved = chain_moved_past(quoted, &now);
-    if moved {
+    let stale = is_quote_stale(quoted, &now);
+    if stale {
         debug!(
             quoted_nodes = quoted.nodes.len(),
             nodes = now.nodes.len(),
@@ -924,10 +929,10 @@ async fn chain_moved_since_quote(
             refunds = now.refunds.len(),
             quoted_stopped = quoted.stopped_leaves.len(),
             stopped = now.stopped_leaves.len(),
-            "chain_moved_since_quote: the chain is past the quote"
+            "is_quote_stale_on_chain: the chain is past the quote"
         );
     }
-    moved
+    stale
 }
 
 /// Reads back the state a caller carried over from `prepare_recover_funds`.
@@ -2322,10 +2327,18 @@ mod tests {
     }
 
     #[test]
+    fn stale_quote_when_a_node_confirmed_another_way() {
+        let quoted = state_of(&["n1"], vec![], &[]);
+        let mut now = quoted.clone();
+        now.nodes[0].confirmed_by = WalletExitNodeConfirmation::Direct;
+        assert!(is_quote_stale(&quoted, &now));
+    }
+
+    #[test]
     fn stale_quote_when_a_node_confirmed() {
         let quoted = state_of(&["n1"], vec![], &[]);
         let now = state_of(&["n1", "n2"], vec![], &[]);
-        assert!(chain_moved_past(&quoted, &now));
+        assert!(is_quote_stale(&quoted, &now));
     }
 
     #[test]
@@ -2334,16 +2347,16 @@ mod tests {
         let on_chain = state_of(&[], vec![on_chain_refund("leaf", 1, 0)], &[]);
         let swept = state_of(&[], vec![swept_refund("leaf")], &[]);
         let other_tx = state_of(&[], vec![on_chain_refund("leaf", 2, 0)], &[]);
-        assert!(chain_moved_past(&none, &on_chain));
-        assert!(chain_moved_past(&on_chain, &swept));
-        assert!(chain_moved_past(&on_chain, &other_tx));
+        assert!(is_quote_stale(&none, &on_chain));
+        assert!(is_quote_stale(&on_chain, &swept));
+        assert!(is_quote_stale(&on_chain, &other_tx));
     }
 
     #[test]
     fn stale_quote_when_a_leaf_stopped() {
         let quoted = state_of(&[], vec![], &[]);
         let now = state_of(&[], vec![], &["leaf"]);
-        assert!(chain_moved_past(&quoted, &now));
+        assert!(is_quote_stale(&quoted, &now));
     }
 
     #[test]
@@ -2351,25 +2364,25 @@ mod tests {
         let quoted = state_of(&["n1"], vec![on_chain_refund("leaf", 1, 0)], &[]);
         let mut now = quoted.clone();
         now.nodes[0].block_height = Some(10);
-        assert!(!chain_moved_past(&quoted, &now));
+        assert!(!is_quote_stale(&quoted, &now));
 
         let quoted = state_of(&["n1"], vec![swept_refund("leaf")], &[]);
-        assert!(!chain_moved_past(&quoted, &WalletExitChainState::default()));
+        assert!(!is_quote_stale(&quoted, &WalletExitChainState::default()));
 
         let mut quoted = state_of(&["n1"], vec![], &[]);
         quoted.unverifiable_confirmed_nodes = vec![TreeNodeId::from_str("n1").unwrap()];
         let now = state_of(&["n1"], vec![], &[]);
-        assert!(!chain_moved_past(&quoted, &now));
+        assert!(!is_quote_stale(&quoted, &now));
 
         let quoted = state_of(&[], vec![], &[]);
         let mut now = state_of(&[], vec![], &[]);
         now.unverified_nodes = vec![TreeNodeId::from_str("n1").unwrap()];
-        assert!(!chain_moved_past(&quoted, &now));
+        assert!(!is_quote_stale(&quoted, &now));
 
         let quoted = state_of(&[], vec![], &[]);
         let mut now = state_of(&["n2"], vec![], &[]);
         now.unverifiable_confirmed_nodes = vec![TreeNodeId::from_str("n2").unwrap()];
-        assert!(!chain_moved_past(&quoted, &now));
+        assert!(!is_quote_stale(&quoted, &now));
     }
 
     #[macros::async_test_all]
@@ -2382,7 +2395,7 @@ mod tests {
         let nodes = HashMap::from([(leaf.id.clone(), leaf.clone())]);
         let mut queries = ChainQueries::new(Arc::new(ChainStub::default()));
         assert!(
-            !chain_moved_since_quote(
+            !is_quote_stale_on_chain(
                 &mut queries,
                 &nodes,
                 &[leaf.id],
@@ -2403,7 +2416,7 @@ mod tests {
 
         let mut queries = ChainQueries::new(chain.clone());
         assert!(
-            chain_moved_since_quote(
+            is_quote_stale_on_chain(
                 &mut queries,
                 &nodes,
                 std::slice::from_ref(&leaf_id),
@@ -2423,6 +2436,6 @@ mod tests {
         .await
         .0;
         let mut fresh = ChainQueries::new(chain);
-        assert!(!chain_moved_since_quote(&mut fresh, &nodes, &[leaf_id], network, &quoted).await);
+        assert!(!is_quote_stale_on_chain(&mut fresh, &nodes, &[leaf_id], network, &quoted).await);
     }
 }
