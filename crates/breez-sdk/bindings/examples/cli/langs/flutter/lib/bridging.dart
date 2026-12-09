@@ -93,19 +93,23 @@ ArgResults? _parseArgs(ArgParser parser, List<String> args, String usage) {
 
 Future<void> _handleCreate(BreezSdk sdk, List<String> args) async {
   final parser = ArgParser(usageLineLength: 80)
-    ..addOption('amount', mandatory: true, help: 'Amount in the base units the chosen route names')
+    ..addOption(
+      'amount',
+      help: 'Amount in the base units the chosen route names (omit to pay requested amount)',
+    )
     ..addOption('refund-address', help: "Payer's address on the source chain for refunds")
     ..addFlag('fees-included', defaultsTo: false, help: 'Deduct fees from the amount')
     ..addOption('max-slippage-bps', help: 'Maximum slippage in basis points');
-  final results = _parseArgs(parser, args, 'bridging create <recipient> --amount <amount> [options]');
+  final results = _parseArgs(parser, args, 'bridging create <recipient> [--amount <amount>] [options]');
   if (results == null) return;
 
   if (results.rest.isEmpty) {
-    print('Usage: bridging create <recipient> --amount <amount> [options]');
+    print('Usage: bridging create <recipient> [--amount <amount>] [options]');
     return;
   }
   final recipient = results.rest.first;
-  final amount = parseU128(results.option('amount')!);
+  final amountStr = results.option('amount');
+  final amount = amountStr != null ? parseU128(amountStr) : null;
   final refundAddress = results.option('refund-address');
   final feesIncluded = results.flag('fees-included');
   final maxSlippageBpsStr = results.option('max-slippage-bps');
@@ -138,22 +142,30 @@ Future<void> _handleCreate(BreezSdk sdk, List<String> args) async {
 
 Future<void> _handleFromCashApp(BreezSdk sdk, List<String> args) async {
   final parser = ArgParser(usageLineLength: 80)
-    ..addOption('amount', mandatory: true, help: 'Amount in the base units the chosen route names')
+    ..addOption(
+      'amount',
+      help: 'Amount in the base units the chosen route names (omit to pay requested amount)',
+    )
     ..addOption(
       'refund-address',
       help: 'Lightning address, \$cashtag or amountless BOLT11 invoice refunded if the payment fails',
     )
     ..addFlag('fees-included', defaultsTo: false, help: 'Deduct fees from the amount')
     ..addOption('max-slippage-bps', help: 'Maximum slippage in basis points');
-  final results = _parseArgs(parser, args, 'bridging from-cash-app <recipient> --amount <amount> [options]');
+  final results = _parseArgs(
+    parser,
+    args,
+    'bridging from-cash-app <recipient> [--amount <amount>] [options]',
+  );
   if (results == null) return;
 
   if (results.rest.isEmpty) {
-    print('Usage: bridging from-cash-app <recipient> --amount <amount> [options]');
+    print('Usage: bridging from-cash-app <recipient> [--amount <amount>] [options]');
     return;
   }
   final recipient = results.rest.first;
-  final amount = parseU128(results.option('amount')!);
+  final amountStr = results.option('amount');
+  final amount = amountStr != null ? parseU128(amountStr) : null;
   final refundAddress = results.option('refund-address');
   final feesIncluded = results.flag('fees-included');
   final maxSlippageBpsStr = results.option('max-slippage-bps');
@@ -307,10 +319,12 @@ String _amountLabel(BridgeRoutePair route) {
     BridgeAmountSide.source => route.source,
     BridgeAmountSide.destination => route.destination,
   };
-  if (side.asset.toLowerCase() == 'btc') {
-    return 'amount in sats';
-  }
-  return 'amount in ${side.asset}, ${side.decimals} decimals';
+  final unit = side.asset.toLowerCase() == 'btc'
+      ? 'amount in sats'
+      : 'amount in ${side.asset}, ${side.decimals} decimals';
+  final requested = route.requestedAmount;
+  if (requested != null) return '$unit, requests $requested';
+  return unit;
 }
 
 String _sideLabel(BridgeRoutePairSide side) {

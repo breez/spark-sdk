@@ -29,7 +29,7 @@ function registerBridgingCommands(program, getSdk, rl) {
     .command('create')
     .description('Create a bridge that pays a recipient from another chain or over Lightning. Returns what the payer pays.')
     .argument('<recipient>', 'Who to pay: a Spark address, a Lightning address or Cash App $cashtag, a Bitcoin address, or an EVM/Solana/Tron/XRP/Zcash address')
-    .requiredOption('--amount <number>', 'Amount in the base units the chosen route names')
+    .option('--amount <number>', 'Amount in the base units the chosen route names. Omit it to pay the amount the recipient\'s URI requests')
     .option('--refund-address <address>', 'The payer\'s address on the source chain, refunded if delivery fails')
     .option('--fees-included', 'Deduct fees from the amount instead of adding them on top', false)
     .option('--max-slippage-bps <bps>', 'Maximum slippage in basis points', parseInt)
@@ -42,7 +42,7 @@ function registerBridgingCommands(program, getSdk, rl) {
       const response = await client.createBridge({
         recipient,
         route,
-        amount: BigInt(options.amount),
+        amount: options.amount != null ? BigInt(options.amount) : undefined,
         refundAddress: options.refundAddress,
         feePolicy,
         maxSlippageBps: options.maxSlippageBps
@@ -58,7 +58,7 @@ function registerBridgingCommands(program, getSdk, rl) {
     .command('from-cash-app')
     .description('Bridge from Cash App to USDC/USDT or a native coin on an external chain, or to Bitcoin on-chain. Returns a cash.app link for the payer to open.')
     .argument('<recipient>', 'Recipient address on the destination chain (EVM/Solana/Tron/XRP/Zcash), or a Bitcoin address')
-    .requiredOption('--amount <number>', 'Amount in the base units the chosen route names')
+    .option('--amount <number>', 'Amount in the base units the chosen route names. Omit it to pay the amount the recipient\'s URI requests')
     .option('--refund-address <address>', 'Lightning address, $cashtag or amountless BOLT11 invoice refunded if the payment fails before the swap')
     .option('--fees-included', 'Deduct fees from the amount instead of adding them on top', false)
     .option('--max-slippage-bps <bps>', 'Maximum slippage in basis points', parseInt)
@@ -72,7 +72,7 @@ function registerBridgingCommands(program, getSdk, rl) {
       const response = await client.bridgeFromCashApp({
         recipient,
         route,
-        amount: BigInt(options.amount),
+        amount: options.amount != null ? BigInt(options.amount) : undefined,
         refundAddress: options.refundAddress,
         feePolicy,
         maxSlippageBps: options.maxSlippageBps
@@ -174,10 +174,13 @@ function routeLabel(route) {
 
 function amountLabel(route) {
   const side = route.amountSide === 'source' ? route.source : route.destination
-  if (side.asset.toLowerCase() === 'btc') {
-    return 'amount in sats'
+  const unit = side.asset.toLowerCase() === 'btc'
+    ? 'amount in sats'
+    : `amount in ${side.asset}, ${side.decimals} decimals`
+  if (route.requestedAmount != null) {
+    return `${unit}, requests ${route.requestedAmount}`
   }
-  return `amount in ${side.asset}, ${side.decimals} decimals`
+  return unit
 }
 
 function sideLabel(side) {

@@ -44,8 +44,12 @@ def _amount_label(route):
     else:
         side = route.destination
     if side.asset.upper() == "BTC":
-        return "amount in sats"
-    return f"amount in {side.asset}, {side.decimals} decimals"
+        unit = "amount in sats"
+    else:
+        unit = f"amount in {side.asset}, {side.decimals} decimals"
+    if route.requested_amount is not None:
+        return f"{unit}, requests {route.requested_amount}"
+    return unit
 
 
 def _route_label(route):
@@ -104,8 +108,9 @@ def _build_create_parser():
     p.add_argument("recipient",
                    help="Who to pay: a Spark address, a Lightning address or Cash App $cashtag, "
                    "a Bitcoin address, or an EVM/Solana/Tron/XRP/Zcash address")
-    p.add_argument("--amount", type=int, required=True,
-                   help="Amount in the base units the chosen route names")
+    p.add_argument("--amount", type=int, default=None,
+                   help="Amount in the base units the chosen route names. "
+                   "Omit it to pay the amount the recipient's URI requests")
     p.add_argument("--refund-address", default=None,
                    help="The payer's address on the source chain, refunded if delivery fails")
     p.add_argument("--fees-included", action="store_true", default=False,
@@ -150,8 +155,9 @@ def _build_from_cash_app_parser():
     p.add_argument("recipient",
                    help="Recipient address on the destination chain "
                    "(EVM/Solana/Tron/XRP/Zcash), or a Bitcoin address")
-    p.add_argument("--amount", type=int, required=True,
-                   help="Amount in the base units the chosen route names")
+    p.add_argument("--amount", type=int, default=None,
+                   help="Amount in the base units the chosen route names. "
+                   "Omit it to pay the amount the recipient's URI requests")
     p.add_argument("--refund-address", default=None,
                    help="Lightning address, $cashtag or amountless BOLT11 invoice "
                    "refunded if the payment fails before the swap")

@@ -477,8 +477,8 @@ func handlePay(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []stri
 	fs := flag.NewFlagSet("pay", flag.ContinueOnError)
 	paymentRequest := fs.String("r", "", "The payment request to pay")
 	fs.StringVar(paymentRequest, "payment-request", "", "The payment request")
-	amountStr := fs.String("a", "", "Optional amount")
-	fs.StringVar(amountStr, "amount", "", "Optional amount")
+	amountStr := fs.String("a", "", "Optional amount. Omit to pay the amount a cross-chain URI requests")
+	fs.StringVar(amountStr, "amount", "", "Optional amount. Omit to pay the amount a cross-chain URI requests")
 	tokenId := fs.String("t", "", "Optional token identifier")
 	fs.StringVar(tokenId, "token-identifier", "", "Optional token identifier")
 	idempotencyKey := fs.String("i", "", "Optional idempotency key")
@@ -1647,15 +1647,17 @@ func selectCrossChainRoute(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance,
 
 	if len(routes) == 1 {
 		route := routes[0]
-		fmt.Printf("Auto-selected route: %s on %s%s [%v]\n",
-			route.Asset, route.Chain, maybeTruncateAddress(route.ContractAddress), route.Provider)
+		fmt.Printf("Auto-selected route: %s on %s%s [%v]%s\n",
+			route.Asset, route.Chain, maybeTruncateAddress(route.ContractAddress), route.Provider,
+			requestedAmountLabel(route))
 		return route, nil
 	}
 
 	fmt.Println("Available cross-chain routes:")
 	for i, route := range routes {
-		fmt.Printf("  %d. %s on %s%s [%v]\n",
-			i+1, route.Asset, route.Chain, maybeTruncateAddress(route.ContractAddress), route.Provider)
+		fmt.Printf("  %d. %s on %s%s [%v]%s\n",
+			i+1, route.Asset, route.Chain, maybeTruncateAddress(route.ContractAddress), route.Provider,
+			requestedAmountLabel(route))
 	}
 
 	line, err := readlinePrompt(rl, "Select route: ")
@@ -1682,6 +1684,13 @@ func maybeTruncateAddress(addr *string) string {
 		return fmt.Sprintf(" (%s...%s)", c[:6], c[len(c)-6:])
 	}
 	return fmt.Sprintf(" (%s)", c)
+}
+
+func requestedAmountLabel(route breez_sdk_spark.CrossChainRoutePair) string {
+	if route.RequestedAmount != nil && *route.RequestedAmount != nil {
+		return fmt.Sprintf(", requests %v base units", *route.RequestedAmount)
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------------------

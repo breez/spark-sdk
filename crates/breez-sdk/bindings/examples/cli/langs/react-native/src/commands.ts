@@ -1569,6 +1569,13 @@ function serviceFeeDenomination(asset: string | undefined | null, decimals: numb
   return asset
 }
 
+function requestedAmountLabel(route: CrossChainRoutePair): string {
+  if (route.requestedAmount != null) {
+    return `, requests ${route.requestedAmount} base units`
+  }
+  return ''
+}
+
 function maybeTruncateAddress(addr: string | undefined | null): string {
   if (!addr) return ''
   if (addr.length > 12) {
@@ -1591,7 +1598,8 @@ async function selectCrossChainRoute(
   if (routes.length === 1) {
     const route = routes[0]
     const message = `Auto-selected route: ${route.asset} on ${route.chain}` +
-      `${maybeTruncateAddress(route.contractAddress)} [${CrossChainProvider[route.provider] ?? route.provider}]`
+      `${maybeTruncateAddress(route.contractAddress)} [${CrossChainProvider[route.provider] ?? route.provider}]` +
+      requestedAmountLabel(route)
     return { route, message }
   }
 
@@ -1600,7 +1608,8 @@ async function selectCrossChainRoute(
     const r = routes[i]
     routeLines.push(
       `  ${i + 1}. ${r.asset} on ${r.chain}` +
-      `${maybeTruncateAddress(r.contractAddress)} [${CrossChainProvider[r.provider] ?? r.provider}]`
+      `${maybeTruncateAddress(r.contractAddress)} [${CrossChainProvider[r.provider] ?? r.provider}]` +
+      requestedAmountLabel(r)
     )
   }
 
