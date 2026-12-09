@@ -132,7 +132,7 @@ wasm-typecheck:
 flutter-check:
 	cargo xtask flutter-check
 
-# SHARD=<name> runs one part of the suites, as CI does (`cargo xtask itest --help`).
+# SHARD=<name> runs one part of the suites, as CI does (see breez-itest/local-suites.txt).
 ITEST_SHARD_ARG = $(if $(SHARD),--shard $(SHARD))
 
 itest:

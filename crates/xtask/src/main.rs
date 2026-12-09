@@ -1142,29 +1142,25 @@ fn wasm_clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// A part of `make itest` that runs on a runner of its own in CI.
+/// A part of `make itest` that CI runs on a runner of its own. Each breez-itest
+/// local suite names its shard in `local-suites.txt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ItestShard {
     /// The spark-itest tests.
     Spark,
-    /// Every other test of the split breez-itest suite.
-    Exit1,
-    /// The rest of the split breez-itest suite.
-    Exit2,
-    /// The breez-itest suites in `ITEST_BREEZ_1_SUITES`.
+    /// The suites `local-suites.txt` puts in this shard.
+    Exit,
+    /// The suites `local-suites.txt` puts in this shard.
+    #[value(name = "breez-1")]
     Breez1,
-    /// Every other breez-itest local suite, so a new suite lands here.
+    /// The suites `local-suites.txt` puts in this shard.
+    #[value(name = "breez-2")]
     Breez2,
 }
 
-/// Split over two shards: on one runner it takes about 20 minutes.
-const ITEST_SPLIT_SUITE: &str = "unilateral_exit";
-
-/// The local suites the `breez-1` shard runs, about as long together as each
-/// of the other shards.
-const ITEST_BREEZ_1_SUITES: &[&str] = &["rtsync", "breez_sdk_tests", "tokens"];
-
 fn itest_cmd(shard: Option<ItestShard>) -> Result<()> {
+    // Read first, so that a mistake in the list fails before any build.
+    let suites = local_itest_suites()?;
     let sh = prepare_itest_images(ITEST_IMAGES)?;
     ensure_itest_state(&sh)?;
 
@@ -1178,54 +1174,14 @@ fn itest_cmd(shard: Option<ItestShard>) -> Result<()> {
         .run()?;
     }
 
-    let local_suites = local_itest_suites()?;
-    for suite in ITEST_BREEZ_1_SUITES.iter().chain([&ITEST_SPLIT_SUITE]) {
-        if !local_suites.iter().any(|s| s == suite) {
-            bail!("itest shard suite {suite:?} is not in local-suites.txt");
-        }
+    let selected: Vec<String> = suites
+        .into_iter()
+        .filter(|(_, suite_shard)| shard.is_none_or(|s| s == *suite_shard))
+        .map(|(suite, _)| suite)
+        .collect();
+    if selected.is_empty() {
+        return Ok(());
     }
-    let (suites, filters) = match shard {
-        Some(ItestShard::Spark) => return Ok(()),
-        None => (local_suites, Vec::new()),
-        Some(ItestShard::Exit1) => (
-            vec![ITEST_SPLIT_SUITE.to_string()],
-            half_of_local_suite(&sh, ITEST_SPLIT_SUITE, 0)?,
-        ),
-        Some(ItestShard::Exit2) => (
-            vec![ITEST_SPLIT_SUITE.to_string()],
-            half_of_local_suite(&sh, ITEST_SPLIT_SUITE, 1)?,
-        ),
-        Some(ItestShard::Breez1) => (
-            ITEST_BREEZ_1_SUITES
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            Vec::new(),
-        ),
-        Some(ItestShard::Breez2) => (
-            local_suites
-                .into_iter()
-                .filter(|s| s != ITEST_SPLIT_SUITE && !ITEST_BREEZ_1_SUITES.contains(&s.as_str()))
-                .collect(),
-            Vec::new(),
-        ),
-    };
-
-    let mut args = local_suite_test_args(&suites);
-    args.push("--no-fail-fast".to_string());
-    args.push("--".to_string());
-    args.push("--test-threads=2".to_string());
-    if !filters.is_empty() {
-        args.push("--exact".to_string());
-        args.extend(filters);
-    }
-    cmd!(sh, "cargo {args...}").run()?;
-
-    Ok(())
-}
-
-/// `cargo test` arguments that select `suites` from breez-itest's local suites.
-fn local_suite_test_args(suites: &[String]) -> Vec<String> {
     let mut args = vec![
         "test".to_string(),
         "-p".to_string(),
@@ -1233,42 +1189,35 @@ fn local_suite_test_args(suites: &[String]) -> Vec<String> {
         "--features".to_string(),
         "local-itest".to_string(),
     ];
-    for suite in suites {
+    for suite in selected {
         args.push("--test".to_string());
-        args.push(suite.clone());
+        args.push(suite);
     }
-    args
+    args.push("--no-fail-fast".to_string());
+    args.push("--".to_string());
+    args.push("--test-threads=2".to_string());
+    cmd!(sh, "cargo {args...}").run()?;
+
+    Ok(())
 }
 
-/// The names of every other test in `suite`, starting at `part` (0 or 1), so
-/// that the two halves together run each test once.
-fn half_of_local_suite(sh: &Shell, suite: &str, part: usize) -> Result<Vec<String>> {
-    let args = local_suite_test_args(&[suite.to_string()]);
-    let listing = cmd!(sh, "cargo {args...} -- --list --format terse").read()?;
-    let mut names: Vec<String> = listing
-        .lines()
-        .filter_map(|line| line.strip_suffix(": test"))
-        .map(ToString::to_string)
-        .collect();
-    if names.is_empty() {
-        bail!("{suite} lists no tests");
-    }
-    names.sort();
-    Ok(names.into_iter().skip(part).step_by(2).collect())
-}
-
-/// The breez-itest suites `make itest` runs, from a list kept outside xtask so that
-/// adding one does not change build code. Each name must be a file in its tests folder.
-fn local_itest_suites() -> Result<Vec<String>> {
+/// The breez-itest suites `make itest` runs and the shard of each, from a list
+/// kept outside xtask so that adding one does not change build code. Each name
+/// must be a file in its tests folder.
+fn local_itest_suites() -> Result<Vec<(String, ItestShard)>> {
     let root = PathBuf::from(workspace_metadata()?.workspace_root.as_str());
     let dir = root.join("crates/breez-sdk/breez-itest");
     let list = dir.join("local-suites.txt");
     let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
     let mut suites = Vec::new();
-    for name in text.lines().map(str::trim) {
-        if name.is_empty() || name.starts_with('#') {
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        let mut fields = line.split_whitespace();
+        let (Some(name), Some(shard), None) = (fields.next(), fields.next(), fields.next()) else {
+            bail!("{}: {line:?} is not `<suite> <shard>`", list.display());
+        };
         let valid = name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
@@ -1279,7 +1228,16 @@ fn local_itest_suites() -> Result<Vec<String>> {
                 dir.display()
             );
         }
-        suites.push(name.to_string());
+        let shard = ItestShard::from_str(shard, false)
+            .ok()
+            .filter(|s| *s != ItestShard::Spark)
+            .with_context(|| {
+                format!(
+                    "{}: {name} names no breez-itest shard: {shard:?}",
+                    list.display()
+                )
+            })?;
+        suites.push((name.to_string(), shard));
     }
     if suites.is_empty() {
         bail!("{} lists no suites", list.display());

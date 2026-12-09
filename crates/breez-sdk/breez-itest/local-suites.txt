@@ -1,20 +1,23 @@
 # The breez-itest suites that take an `Environment` and pass on a local stack,
-# one per line. `make itest` runs them. Left out: lnurl, whose payment flows
-# need a second Lightning node to pay from. The rest of breez-itest reaches the
-# deployed regtest and runs in `make breez-itest`.
-breez_sdk_tests
-coop_exit_local
-deposit_withdraw
-exit_state_events
-external_signer
-idempotency_tests
-lightning_hodl
-lightning_send_server_mode
-lightning_send_status
-message_signing
-optimization
-rtsync
-spark_htlcs
-static_deposit_instant
-tokens
-unilateral_exit
+# one per line with the CI shard that runs it. `make itest` runs them all, and
+# `make itest SHARD=<shard>` runs one shard. The shards are `exit`, `breez-1` and
+# `breez-2` (plus `spark`, for spark-itest); keep each under about 20 minutes, and
+# put a new suite in `breez-2` unless it is long. Left out: lnurl, whose payment
+# flows need a second Lightning node to pay from. The rest of breez-itest reaches
+# the deployed regtest and runs in `make breez-itest`.
+breez_sdk_tests             breez-1
+coop_exit_local             breez-2
+deposit_withdraw            breez-2
+exit_state_events           breez-2
+external_signer             breez-2
+idempotency_tests           breez-2
+lightning_hodl              breez-2
+lightning_send_server_mode  breez-2
+lightning_send_status       breez-2
+message_signing             breez-2
+optimization                breez-2
+rtsync                      breez-1
+spark_htlcs                 breez-2
+static_deposit_instant      breez-2
+tokens                      breez-1
+unilateral_exit             exit

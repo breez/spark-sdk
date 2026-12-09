@@ -313,9 +313,9 @@ jobs:
       matrix:
         backend:
           - { name: in-memory, target: itest }
-        # On one runner the suites take over an hour. `cargo xtask itest --help`
-        # says what each shard runs.
-        shard: [spark, exit1, exit2, breez1, breez2]
+        # On one runner the suites take over an hour. Each breez-itest suite
+        # names its shard in crates/breez-sdk/breez-itest/local-suites.txt.
+        shard: [spark, exit, breez-1, breez-2]
     env:
       FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
       FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
@@ -356,7 +356,7 @@ jobs:
         backend:
           - { name: postgres, target: spark-itest-pg }
           - { name: mysql,    target: spark-itest-mysql }
-        shard: [spark, exit1, exit2, breez1, breez2]
+        shard: [spark, exit, breez-1, breez-2]
     env:
       FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
       FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}

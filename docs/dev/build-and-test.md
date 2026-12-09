@@ -38,7 +38,7 @@ make cargo-test         # Run Rust unit tests
 make cargo-test NEXTEST=1  # Same, test binaries in parallel through cargo-nextest, as CI runs them
 make wasm-test          # Run WASM tests (browser + Node.js)
 make itest              # Integration tests (requires Docker)
-make itest SHARD=exit1  # One of the parts CI runs on its own runner (cargo xtask itest --help)
+make itest SHARD=exit   # One of the parts CI runs on its own runner (see breez-itest/local-suites.txt)
 make breez-itest        # Breez integration tests (requires faucet credentials)
 make cli-itest          # Shared CLI scenarios via the Rust CLI (faucet credentials; Docker for lnurl)
 make wasm-itest         # Same scenarios via the wasm CLI port + npm-API smoke suite (Node >= 22)
