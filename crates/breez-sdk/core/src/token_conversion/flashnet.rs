@@ -156,6 +156,25 @@ async fn link_legs(
     }
 }
 
+/// Nests a self-transfer's sent leg under its received leg, the payment the
+/// user sees.
+async fn link_self_transfer(
+    storage: &Arc<dyn Storage>,
+    sent_payment_id: &str,
+    received_payment_id: &str,
+) {
+    let metadata = PaymentMetadata {
+        parent_payment_id: Some(received_payment_id.to_string()),
+        ..Default::default()
+    };
+    if let Err(e) = storage
+        .insert_payment_metadata(sent_payment_id.to_string(), metadata)
+        .await
+    {
+        warn!("Could not link {sent_payment_id} to {received_payment_id}: {e}");
+    }
+}
+
 /// Builds the resolved metadata for a conversion. Carries the prior AMM fields
 /// (`conversion_id`, `fee`, `purpose`, `amount_adjustment`) forward when
 /// present; otherwise emits a placeholder keyed on `fallback_pool_id` with a
@@ -1414,6 +1433,15 @@ impl FlashnetTokenConverter {
 
         let (sent_payment_id, received_payment_id, refund_payment_id) =
             tokio::try_join!(sent_fut, received_fut, refund_fut)?;
+
+        // After a successful swap this runs before `process_conversion_payments`
+        // records either leg, so the received leg's payment events already
+        // carry the conversion.
+        if *purpose == ConversionPurpose::SelfTransfer
+            && let Some(received_payment_id) = &received_payment_id
+        {
+            link_self_transfer(&self.storage, &sent_payment_id, received_payment_id).await;
+        }
 
         if let Some(refund_payment_id) = refund_payment_id
             && received_payment_id.is_none()
@@ -2719,6 +2747,100 @@ mod tests {
             panic!("expected an AMM record");
         };
         assert_eq!(conversion_id, "conversion");
+    }
+
+    /// Recording a self-transfer nests its sent leg under the received leg,
+    /// so the received leg's payment events already carry the conversion.
+    /// Other purposes leave the link to the caller.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn recording_a_self_transfer_nests_the_sent_leg_under_the_received_leg() {
+        for (purpose, nests) in [
+            (ConversionPurpose::SelfTransfer, true),
+            (ConversionPurpose::AutoConversion, false),
+        ] {
+            let StrandedFixture {
+                converter, storage, ..
+            } = stranded_input_converter(None).await;
+            storage
+                .apply_payment_update(Payment {
+                    id: DELIVERY.to_string(),
+                    payment_type: crate::PaymentType::Receive,
+                    status: crate::PaymentStatus::Completed,
+                    amount: 1_000_000,
+                    fees: 0,
+                    timestamp: 2,
+                    method: crate::PaymentMethod::Spark,
+                    details: Some(PaymentDetails::Spark {
+                        invoice_details: None,
+                        htlc_details: None,
+                        conversion_info: None,
+                    }),
+                    conversion_details: None,
+                })
+                .await
+                .unwrap();
+            let sent = AssetTransfer::Spark(spark_wallet::WalletTransfer::from_transfer(
+                spark_wallet::Transfer {
+                    id: TransferId::from_str(STRANDED_INPUT).unwrap(),
+                    sender_identity_public_key: sample_pool_key(),
+                    receiver_identity_public_key: sample_pool_key(),
+                    status: spark_wallet::TransferStatus::Completed,
+                    total_value: 2000,
+                    expiry_time: None,
+                    leaves: Vec::new(),
+                    created_time: Some(1),
+                    updated_time: Some(1),
+                    transfer_type: spark_wallet::TransferType::Transfer,
+                    spark_invoice: None,
+                },
+                None,
+                None,
+                sample_pool_key(),
+                sample_pool_key(),
+            ));
+
+            let (sent_payment_id, received_payment_id, _) =
+                Box::pin(converter.update_payment_conversion_info(
+                    &sample_pool_key(),
+                    &sent,
+                    Some(DELIVERY.to_string()),
+                    None,
+                    true,
+                    None,
+                    &purpose,
+                    None,
+                    None,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(sent_payment_id, STRANDED_INPUT);
+            assert_eq!(received_payment_id.as_deref(), Some(DELIVERY));
+
+            let listed: Vec<String> = storage
+                .list_payments(StorageListPaymentsRequest::default())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            let delivery = crate::utils::payments::get_payment_with_conversion_details(
+                DELIVERY.to_string(),
+                Arc::clone(&storage),
+            )
+            .await
+            .unwrap();
+            if nests {
+                assert_eq!(listed, vec![DELIVERY.to_string()], "{purpose:?}");
+                let details = delivery.conversion_details.expect("the nested sent leg");
+                assert_eq!(details.status, ConversionStatus::Completed);
+                assert_eq!(details.conversions.len(), 1);
+                assert_eq!(details.conversions[0].from.amount, 2000);
+            } else {
+                assert_eq!(listed.len(), 2, "{purpose:?} leaves both legs listed");
+                assert!(delivery.conversion_details.is_none());
+            }
+        }
     }
 
     /// With no swap listed for the input, it is clawed back and recorded as

@@ -66,3 +66,5 @@ To convert between Bitcoin and a token without paying anyone, send the payment t
 - **A token to Bitcoin**: set the {{#name amount}} in sats to receive, with {{#enum ConversionType::ToBitcoin}} naming the token to convert from.
 
 The SDK runs the conversion and makes no further payment. The payment list shows one receive for the converted amount, and {{#name send_payment}} returns the same receive. Its {{#name conversion_details}} describe the conversion, with the amount spent on the {{#name from}} side. See [conversion details](./stable_balance.md#conversion-details) for the fields. The payment that funded the conversion is nested under the receive and is not listed on its own.
+
+Its payment events are the receive's, and carry the same {{#name conversion_details}}, so check them before showing the conversion as a payment someone sent you.

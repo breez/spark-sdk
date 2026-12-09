@@ -246,10 +246,7 @@ pub(super) async fn convert_token_send_payment_internal(
             .await;
     }
 
-    // Step 2: Early-link conversion children (self-transfer only)
-    pre_link_conversion_children(sdk, &conversion_response, &conversion_purpose).await?;
-
-    // Step 3: Trigger sync, wait for conversion, then send
+    // Step 2: Trigger sync, wait for conversion, then send
     complete_conversion_and_send(
         sdk,
         conversion_options,
@@ -393,29 +390,6 @@ fn conversion_token_identifier(
         } => Some(from_token_identifier.clone()),
         ConversionType::FromBitcoin => request.prepare_response.token_identifier.clone(),
     }
-}
-
-/// Links conversion child payments to their parent to hide them from `list_payments`.
-///
-/// Only self-transfers are linked immediately (parent is the conversion receive, known upfront).
-/// All other cases are deferred until after the actual send completes.
-async fn pre_link_conversion_children(
-    sdk: &BreezSdk,
-    conversion_response: &TokenConversionResponse,
-    conversion_purpose: &ConversionPurpose,
-) -> Result<(), SdkError> {
-    if *conversion_purpose == ConversionPurpose::SelfTransfer {
-        sdk.storage
-            .insert_payment_metadata(
-                conversion_response.sent_payment_id.clone(),
-                PaymentMetadata {
-                    parent_payment_id: Some(conversion_response.received_payment_id.clone()),
-                    ..Default::default()
-                },
-            )
-            .await?;
-    }
-    Ok(())
 }
 
 /// Waits for conversion to complete, then sends the actual payment.
