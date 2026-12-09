@@ -27,7 +27,7 @@ Shared end-to-end scenarios live in [`crates/breez-sdk/cli/tests/scenarios/`](..
 
 ## Sync Prompts
 
-The `sync-prompts/` directory contains per-language prompt configs (TOML) and a shared prompt template. Rendered for a language, they are its porting guide: the conventions and file map to follow when porting a change in a PR. The [sync-cli](../../../../../.github/workflows/sync-cli.yml) workflow renders the same prompt after a merge.
+The `sync-prompts/` directory contains per-language prompt configs (TOML) and a shared prompt template. Rendered for a language, Steps 1 to 4b are its porting guide: the conventions and file map to follow when porting a change in a PR. The steps after them are for the sync job. The [sync-cli](../../../../../.github/workflows/sync-cli.yml) workflow renders the same prompt after a merge.
 
 ```bash
 python3 sync-prompts/generate.py --prompt-only flutter   # Print the porting guide

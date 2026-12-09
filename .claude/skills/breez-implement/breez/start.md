@@ -23,9 +23,11 @@ Run these steps before `SKILL.md`. Stop at the first one that fails.
 6. Commit messages carry no `Co-Authored-By` or other attribution line.
 7. A task that changes the Rust CLI (`crates/breez-sdk/cli/`) or the public API
    ports the change to every language CLI under
-   `crates/breez-sdk/bindings/examples/cli/langs/` in the same task, following
-   that language's guide from
-   `python3 crates/breez-sdk/bindings/examples/cli/sync-prompts/generate.py <lang> --prompt-only`.
+   `crates/breez-sdk/bindings/examples/cli/langs/` in the same task.
+   `python3 crates/breez-sdk/bindings/examples/cli/sync-prompts/generate.py <lang> --prompt-only`
+   prints the sync job's prompt for a language: port only this change with its
+   Steps 1 to 4b, and skip the rest (the findings file, the no-commit rule, other
+   drift).
    Run `make -C crates/breez-sdk/bindings/examples/cli check-<lang>` for each
    language whose toolchain is installed and leave the others (Swift needs
    macOS) to CI. Put this rule in every implementer, reviewer and fixer dispatch
