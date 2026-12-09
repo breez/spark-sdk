@@ -482,8 +482,9 @@ class LoopSteps(unittest.TestCase):
         code, _ = run_step(script(LOOP, "ci", "Start CI on the branch"),
                            {**self.env, "BRANCH": branch}, calls=calls)
         self.assertEqual(code, 0)
-        self.assertEqual(calls, [["api", "-X", "POST", "repos/o/r/actions/workflows/ci.yaml/dispatches",
-                                  "-f", f"ref={branch}", "-f", "inputs[triggered_by]=claude-loop on PR 7"]])
+        self.assertEqual(calls, [["api", "-X", "POST", f"repos/o/r/actions/workflows/{wf}/dispatches",
+                                  "-f", f"ref={branch}", "-f", "inputs[triggered_by]=claude-loop on PR 7"]
+                                 for wf in ("ci.yaml", "cli-ci.yml")])
 
     def test_summary_posts_what_the_script_writes(self):
         page = {"data": {"repository": {"pullRequest": {"reviewThreads": {
@@ -507,8 +508,11 @@ class LoopSteps(unittest.TestCase):
 
 class CliRunsOnItsOwn(unittest.TestCase):
     PATHS = [
-        "crates/breez-sdk/**", "packages/**", "Cargo.toml", "Cargo.lock",
-        "rust-toolchain.toml", "Makefile", ".github/workflows/cli-ci.yml",
+        "crates/breez-sdk/**", "packages/**", "crates/spark/**", "crates/spark-wallet/**",
+        "crates/spark-sqlite/**", "crates/spark-postgres/**", "crates/spark-mysql/**",
+        "crates/flashnet/**", "crates/macros/**", "crates/platform-utils/**", "crates/utils/**",
+        "crates/xtask/**", "Cargo.toml", "Cargo.lock",
+        "rust-toolchain.toml", ".cargo/config.toml", "Makefile", ".github/workflows/cli-ci.yml",
         ".github/actions/setup-build/**", ".github/actions/lnurl-image-cache/**",
     ]
 
@@ -530,6 +534,10 @@ class CliRunsOnItsOwn(unittest.TestCase):
 
     def test_it_runs_by_hand(self):
         self.assertIn("workflow_dispatch", self.on)
+
+    def test_a_dispatch_takes_the_same_input_and_run_name_as_ci(self):
+        self.assertEqual(self.on["workflow_dispatch"], (self.ci.get("on") or self.ci[True])["workflow_dispatch"])
+        self.assertEqual(self.cli["run-name"], self.ci["run-name"])
 
     def test_ci_no_longer_calls_it(self):
         self.assertNotIn("cli", self.ci["jobs"])

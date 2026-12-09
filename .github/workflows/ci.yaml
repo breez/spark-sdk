@@ -71,7 +71,7 @@ jobs:
         run: cargo xtask sync-passkey-core --check
 
       # Read when the job runs rather than from the event, so a re-run after
-      # editing the PR's title, body or labels sees the edit.
+      # editing the PR's title or body sees the edit.
       - name: Read the PR
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:

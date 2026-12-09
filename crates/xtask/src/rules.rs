@@ -662,6 +662,7 @@ fn pr_text_dashes(text: &str) -> Option<String> {
             .to_string()
     })
 }
+
 fn listed(items: &[String]) -> String {
     let shown = items
         .iter()

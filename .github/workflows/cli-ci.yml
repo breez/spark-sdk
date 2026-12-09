@@ -5,9 +5,20 @@ on:
     paths:
       - "crates/breez-sdk/**"
       - "packages/**"
+      - "crates/spark/**"
+      - "crates/spark-wallet/**"
+      - "crates/spark-sqlite/**"
+      - "crates/spark-postgres/**"
+      - "crates/spark-mysql/**"
+      - "crates/flashnet/**"
+      - "crates/macros/**"
+      - "crates/platform-utils/**"
+      - "crates/utils/**"
+      - "crates/xtask/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - ".cargo/config.toml"
       - "Makefile"
       - ".github/workflows/cli-ci.yml"
       - ".github/actions/setup-build/**"
@@ -15,6 +26,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+        triggered_by:
+          description: Who triggered this run
+          required: false
+          default: manual
+
+run-name: ${{ inputs.triggered_by != '' && format('CI triggered by {0}', inputs.triggered_by) || github.event.head_commit.message || github.ref_name }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

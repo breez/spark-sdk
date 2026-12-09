@@ -266,6 +266,8 @@ jobs:
         run: |
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/dispatches" \
             -f ref="$BRANCH" -f "inputs[triggered_by]=claude-loop on PR $PR"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/cli-ci.yml/dispatches" \
+            -f ref="$BRANCH" -f "inputs[triggered_by]=claude-loop on PR $PR"
 
   summary:
     needs: [start, review-1, fix-1, verify-1, review-2, fix-2, verify-2, review-3, ci]
