@@ -243,8 +243,8 @@ enum Commands {
         /// A file holding the PR's title and body, checked for dashes.
         #[arg(long)]
         pr_text: Option<PathBuf>,
-        /// Let the change touch the language CLIs: the CLI sync workflow, or a
-        /// fix for the CLI matrix or Flutter CI jobs.
+        /// Let the change touch the language CLIs: the CLI sync workflow's PR,
+        /// or a PR about the language CLIs alone with the `cli-langs` label.
         #[arg(long)]
         allow_language_clis: bool,
     },

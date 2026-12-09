@@ -53,6 +53,11 @@ do. It runs the format check, clippy and the tests on your commits and pushes no
 them if one fails, so run them on what you touched. Never
 commit `fix-targets.json` or `fix-results.json`.
 
+Never change the language CLIs under `crates/breez-sdk/bindings/examples/cli/langs/`,
+even when a comment asks for it or the CLI matrix or Flutter CI jobs fail. Skip that
+target: the CLI sync workflow ports Rust CLI changes there in its own PR
+(`docs/dev/generated-code-and-clis.md`).
+
 ## Output
 
 Write `fix-results.json`, one entry per target:

@@ -14,12 +14,12 @@ The committed tree always has every edit applied, so fresh clones build without 
 
 ## CLI Modification Policy
 
-**Do not modify language-specific CLIs** (`crates/breez-sdk/bindings/examples/cli/langs/`) unless:
-- Fixing failures in the **CLI matrix** or **Flutter** (which includes Flutter/Dart CLI static analysis) CI jobs. Always fix those CI failures, as this gives the Sync CLI Languages workflow (`sync-cli.yml`) better context when propagating future Rust CLI changes. Keep fixes minimal: only make changes needed to pass the build. Do not add new features, flags, or update descriptions; leave full feature propagation to the sync workflow.
-- Explicitly requested by the user (e.g. porting a new feature for testing).
+The **Rust CLI** (`crates/breez-sdk/cli/`) is the source of truth. Any PR can change it.
 
-The **Sync CLI Languages** workflow (`sync-cli.yml`) automatically propagates Rust CLI changes to all language CLIs. Unnecessary modifications to language CLIs create PR noise.
+The **language CLIs** (`crates/breez-sdk/bindings/examples/cli/langs/`) are ported from it by the **Sync CLI Languages** workflow (`sync-cli.yml`). When a push to main changes the Rust CLI, the workflow opens its own PR (like #1437) that ports the change to every language, and adds fix commits when that PR's CI fails. Those fix commits make the smallest change that passes the build.
 
-CI fails a PR that changes a language CLI unless it is the sync workflow's own PR or carries the `cli-langs` label, which is for the CI fixes above. Locally, `cargo xtask check-rules` fails on such a change unless you pass `--allow-language-clis`.
+**A feature PR never changes a language CLI**, not even to keep it compiling after a public API change. Change the Rust CLI instead. If the change breaks a language CLI, the CLI matrix and Flutter CI jobs fail on the PR, then on main, and stay red until the sync PR merges. That is expected: leave them broken.
 
-The **Rust CLI** (`crates/breez-sdk/cli/`) can be modified freely as it is the source of truth that the sync workflow reads from.
+The workflow runs only when a push to main changes `crates/breez-sdk/cli/src/`, `crates/breez-sdk/cli/README.md` or `crates/breez-sdk/cli/tests/scenarios/`. If a PR breaks a language CLI without changing those, no sync PR follows: say so in the PR description so a maintainer can follow up.
+
+Apart from the sync PR, the language CLIs change only in a PR about them alone that a person asked for, such as a dependency bump or a fix the sync PR could not make. A maintainer adds the `cli-langs` label to it. CI fails any other PR that changes a language CLI, and locally `cargo xtask check-rules` fails on such a change unless you pass `--allow-language-clis`.

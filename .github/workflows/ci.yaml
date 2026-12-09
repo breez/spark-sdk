@@ -88,8 +88,8 @@ jobs:
           if [ "$IS_PR" = true ]; then
             jq -r '.title + "\n\n" + (.body // "")' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr.txt"
             args+=(--pr-text "$RUNNER_TEMP/pr.txt")
-            # The CLI sync workflow's own PR, and a labelled fix for the CLI matrix
-            # or Flutter jobs, are the changes allowed in the language CLIs.
+            # The CLI sync workflow's own PR, and a PR about the language CLIs
+            # alone that a maintainer labelled, may change the language CLIs.
             if jq -e '(.head.ref == "claude/sync-cli" and .head.repo.full_name == .base.repo.full_name)
                       or any(.labels[]; .name == "cli-langs")' "$RUNNER_TEMP/pr.json" > /dev/null; then
               args+=(--allow-language-clis)

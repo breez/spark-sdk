@@ -23,10 +23,12 @@ Run these steps before `SKILL.md`. Stop at the first one that fails.
 6. Commit messages carry no `Co-Authored-By` or other attribution line.
 7. Never change files under `crates/breez-sdk/bindings/examples/cli/langs/`,
    the language CLIs, even when a task or the plan's Global Constraints ask
-   for it. The CLI sync workflow (`sync-cli.yml`) ports Rust CLI changes there
-   and opens its own PR. Skip that part of the task and add it to "Rulings I
-   made" as left to the CLI sync workflow. Put this rule in every implementer,
-   reviewer and fixer dispatch as a global constraint. Reviewers do not ask for
-   language CLI updates or count a skipped one as missing work. The Rust CLI
-   under `crates/breez-sdk/cli/` may change as the plan says.
+   for it, or when a public API change stops them compiling and the CLI matrix
+   or Flutter CI jobs fail. The CLI sync workflow (`sync-cli.yml`) ports Rust
+   CLI changes there and opens its own PR. Skip that part of the task and add
+   it to "Rulings I made" as left to the CLI sync workflow. Put this rule in
+   every implementer, reviewer and fixer dispatch as a global constraint.
+   Reviewers do not ask for language CLI updates or count a skipped one, or a
+   language CLI that no longer builds, as missing work. The Rust CLI under
+   `crates/breez-sdk/cli/` may change as the plan says.
 8. Then continue with `SKILL.md`.

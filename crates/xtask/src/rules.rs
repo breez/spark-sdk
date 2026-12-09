@@ -546,10 +546,11 @@ fn language_cli_changes<'a>(changed: impl Iterator<Item = &'a str>) -> Option<St
     }
     Some(format!(
         "{}: changes to the language CLIs.\n  \
-         Fix: undo them and change the Rust CLI in crates/breez-sdk/cli/ instead; the CLI \
-         sync workflow ports it to every language. A fix for the CLI matrix or Flutter CI \
-         jobs is the exception: add the `cli-langs` label to the PR and re-run this job, \
-         or pass --allow-language-clis locally (docs/dev/generated-code-and-clis.md).",
+         Fix: undo them and change the Rust CLI in crates/breez-sdk/cli/ instead. After \
+         this PR merges, the CLI sync workflow ports the change to every language in its \
+         own PR. Do not fix the language CLIs here even if the CLI matrix or Flutter CI \
+         jobs fail: they stay red until the sync PR merges \
+         (docs/dev/generated-code-and-clis.md).",
         listed(&touched)
     ))
 }
@@ -622,6 +623,8 @@ mod tests {
         assert!(failure.starts_with(
             "crates/breez-sdk/bindings/examples/cli/langs/swift/main.swift: changes to the language CLIs."
         ));
+        assert!(!failure.contains("cli-langs"));
+        assert!(!failure.contains("--allow-language-clis"));
     }
 
     #[test]
