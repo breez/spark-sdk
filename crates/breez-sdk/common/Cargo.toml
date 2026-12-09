@@ -39,6 +39,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 spark.workspace = true
+utils.workspace = true
 spark-wallet.workspace = true
 futures.workspace = true
 url.workspace = true

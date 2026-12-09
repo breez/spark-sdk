@@ -13,6 +13,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use regex_lite::Regex;
 
+mod amounts;
 mod layers;
 mod parity;
 
@@ -141,6 +142,7 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     failures.extend(shared_db_prefix(&added)?);
     failures.extend(snippet_line_length(&added)?);
     failures.extend(no_dashes(&added));
+    failures.extend(amounts::amount_conversions(&added)?);
     if let Some(path) = pr_text {
         let text = fs::read_to_string(path)
             .with_context(|| format!("cannot read the PR text in {}", path.display()))?;

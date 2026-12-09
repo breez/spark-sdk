@@ -53,7 +53,16 @@ fn derive_htlc_details_from_ssp(
     let status = match transfer.status {
         TransferStatus::Completed => SparkHtlcStatus::PreimageShared,
         TransferStatus::Expired | TransferStatus::Returned => SparkHtlcStatus::Returned,
-        _ => SparkHtlcStatus::WaitingForPreimage,
+        TransferStatus::SenderInitiated
+        | TransferStatus::SenderKeyTweakPending
+        | TransferStatus::SenderKeyTweaked
+        | TransferStatus::ReceiverKeyTweaked
+        | TransferStatus::ReceiverRefundSigned
+        | TransferStatus::SenderInitiatedCoordinator
+        | TransferStatus::ReceiverKeyTweakLocked
+        | TransferStatus::ReceiverKeyTweakApplied
+        | TransferStatus::ApplyingSenderKeyTweak
+        | TransferStatus::Unknown => SparkHtlcStatus::WaitingForPreimage,
     };
     Ok(SparkHtlcDetails {
         payment_hash: payment_hash.to_string(),
@@ -136,7 +145,11 @@ impl PaymentMethod {
             TransferType::CooperativeExit => PaymentMethod::Withdraw,
             TransferType::UtxoSwap => PaymentMethod::Deposit,
             TransferType::Transfer => PaymentMethod::Spark,
-            _ => PaymentMethod::Unknown,
+            TransferType::Swap
+            | TransferType::CounterSwap
+            | TransferType::PrimarySwapV3
+            | TransferType::CounterSwapV3
+            | TransferType::Unknown => PaymentMethod::Unknown,
         }
     }
 }
@@ -315,16 +328,7 @@ impl TryFrom<WalletTransfer> for Payment {
             TransferDirection::Incoming => PaymentType::Receive,
             TransferDirection::Outgoing => PaymentType::Send,
         };
-        let mut status = match transfer.status {
-            TransferStatus::Completed => PaymentStatus::Completed,
-            TransferStatus::SenderKeyTweaked
-                if transfer.direction == TransferDirection::Outgoing =>
-            {
-                PaymentStatus::Completed
-            }
-            TransferStatus::Expired | TransferStatus::Returned => PaymentStatus::Failed,
-            _ => PaymentStatus::Pending,
-        };
+        let mut status = payment_status_of_transfer(transfer.status, &transfer.direction);
         let (fees_sat, mut amount_sat) = match transfer.clone().user_request {
             Some(user_request) => match user_request {
                 SspUserRequest::LightningSendRequest(r) => {
@@ -361,7 +365,8 @@ impl TryFrom<WalletTransfer> for Payment {
                         .saturating_sub(r.credit_amount.as_sats().unwrap_or(0));
                     (fee_sat, transfer.total_value_sat)
                 }
-                _ => (0, transfer.total_value_sat),
+                SspUserRequest::LeavesSwapRequest(_)
+                | SspUserRequest::LightningReceiveRequest(_) => (0, transfer.total_value_sat),
             },
             None => (0, transfer.total_value_sat),
         };
@@ -414,6 +419,29 @@ impl TryFrom<WalletTransfer> for Payment {
     }
 }
 
+fn payment_status_of_transfer(
+    status: TransferStatus,
+    direction: &TransferDirection,
+) -> PaymentStatus {
+    match status {
+        TransferStatus::Completed => PaymentStatus::Completed,
+        TransferStatus::SenderKeyTweaked => match direction {
+            TransferDirection::Outgoing => PaymentStatus::Completed,
+            TransferDirection::Incoming => PaymentStatus::Pending,
+        },
+        TransferStatus::Expired | TransferStatus::Returned => PaymentStatus::Failed,
+        TransferStatus::SenderInitiated
+        | TransferStatus::SenderKeyTweakPending
+        | TransferStatus::ReceiverKeyTweaked
+        | TransferStatus::ReceiverRefundSigned
+        | TransferStatus::SenderInitiatedCoordinator
+        | TransferStatus::ReceiverKeyTweakLocked
+        | TransferStatus::ReceiverKeyTweakApplied
+        | TransferStatus::ApplyingSenderKeyTweak
+        | TransferStatus::Unknown => PaymentStatus::Pending,
+    }
+}
+
 impl TryFrom<&WalletTransfer> for HtlcPayment {
     type Error = SdkError;
     fn try_from(transfer: &WalletTransfer) -> Result<Self, Self::Error> {
@@ -458,7 +486,14 @@ impl Payment {
             | LightningSendStatus::PreimageProvidingFailed
             | LightningSendStatus::UserSwapReturnFailed
             | LightningSendStatus::UserSwapReturned => PaymentStatus::Failed,
-            _ => PaymentStatus::Pending,
+            LightningSendStatus::Created
+            | LightningSendStatus::RequestValidated
+            | LightningSendStatus::LightningPaymentInitiated
+            | LightningSendStatus::PreimageProvided
+            | LightningSendStatus::TransferCompleted
+            | LightningSendStatus::UserTransferValidationFailed
+            | LightningSendStatus::PendingUserSwapReturn
+            | LightningSendStatus::Unknown => PaymentStatus::Pending,
         };
         if payment.payment_preimage.is_some() {
             status = PaymentStatus::Completed;

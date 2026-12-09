@@ -3800,8 +3800,53 @@ pub async fn test_payment_terminal_status_is_not_replaced(storage: Box<dyn Stora
         .await
         .unwrap();
 
-    let stored_payment = storage.get_payment_by_id(payment.id).await.unwrap();
+    let stored_payment = storage.get_payment_by_id(payment.id.clone()).await.unwrap();
     assert_eq!(stored_payment.status, PaymentStatus::Completed);
+
+    // Every stored status against every incoming one.
+    for stored in all_payment_statuses() {
+        for incoming in all_payment_statuses() {
+            let mut pair = payment.clone();
+            pair.id = format!("payment_terminal_guard_{stored}_{incoming}");
+            pair.status = stored;
+            assert!(storage.apply_payment_update(pair.clone()).await.unwrap());
+
+            pair.status = incoming;
+            let should_emit = storage.apply_payment_update(pair.clone()).await.unwrap();
+            let (expect_emit, expect_status) = expected_status_update(stored, incoming);
+            assert_eq!(should_emit, expect_emit, "{stored} then {incoming}: emit");
+            let kept = storage.get_payment_by_id(pair.id).await.unwrap().status;
+            assert_eq!(
+                kept, expect_status,
+                "{stored} then {incoming}: stored status"
+            );
+        }
+    }
+}
+
+fn all_payment_statuses() -> [PaymentStatus; 3] {
+    // Fails to compile when a status is added, until it is listed below.
+    match PaymentStatus::Pending {
+        PaymentStatus::Pending | PaymentStatus::Completed | PaymentStatus::Failed => {}
+    }
+    [
+        PaymentStatus::Pending,
+        PaymentStatus::Completed,
+        PaymentStatus::Failed,
+    ]
+}
+
+/// Whether a payment stored as `stored` and updated to `incoming` emits an event, and
+/// the status it keeps. Written out rather than derived from `is_final`, so that a
+/// change to the rule shows up here.
+fn expected_status_update(stored: PaymentStatus, incoming: PaymentStatus) -> (bool, PaymentStatus) {
+    if stored == incoming {
+        return (false, stored);
+    }
+    match stored {
+        PaymentStatus::Pending => (true, incoming),
+        PaymentStatus::Completed | PaymentStatus::Failed => (false, stored),
+    }
 }
 
 /// Tests that `insert_payment_metadata` preserves existing fields when updating with partial data.

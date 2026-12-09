@@ -450,15 +450,6 @@ pub enum OrderStatus {
     Unknown,
 }
 
-impl OrderStatus {
-    /// Final statuses for the orders the SDK quotes. `FallbackDelivered` is
-    /// final too, but only follows a quote into an address-named token, which
-    /// the SDK doesn't request.
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Refunded)
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct StatusResponse {
     pub order: Order,

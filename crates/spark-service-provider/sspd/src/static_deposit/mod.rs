@@ -21,8 +21,9 @@ use spark::operator::OperatorPool;
 use spark::operator::rpc::OperatorRpcError;
 use spark::operator::rpc::spark as pb;
 use spark::services::{
-    LeafKeyTweak, ServiceError, TransferId, TransferService, UtxoSwapRequestType,
-    serialize_instant_static_deposit_claim_payload, serialize_static_deposit_claim_payload,
+    InstantDepositClaimAmounts, LeafKeyTweak, ServiceError, TransferId, TransferService,
+    UtxoSwapRequestType, serialize_instant_static_deposit_claim_payload,
+    serialize_static_deposit_claim_payload,
 };
 use spark::signer::{SecretSource, Signer};
 use spark::tree::TreeNode;
@@ -756,8 +757,10 @@ impl StaticDepositService {
 
         let statement = serialize_instant_static_deposit_claim_payload(
             network,
-            quote.credit_amount_sats,
-            quote.deposit_amount_sats,
+            InstantDepositClaimAmounts {
+                credit_sats: quote.credit_amount_sats,
+                deposit_sats: quote.deposit_amount_sats,
+            },
             &quote.destination_address,
             &quote_signature_der,
         );

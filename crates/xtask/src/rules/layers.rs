@@ -99,6 +99,34 @@ fn edges(
     failures
 }
 
+/// The directories of the crates the SDK ships, from the crate layer table.
+pub fn shipped_directories() -> Result<Vec<String>> {
+    let text =
+        fs::read_to_string(ARCHITECTURE).with_context(|| format!("cannot read {ARCHITECTURE}"))?;
+    Ok(shipped_directories_in(&text))
+}
+
+fn shipped_directories_in(text: &str) -> Vec<String> {
+    let (table, _) = parse_table(text);
+    table_rows(text)
+        .filter_map(|cells| {
+            let name = cells.first()?.trim_matches('`');
+            let dir = cells.get(2)?.trim_matches('`');
+            matches!(table.get(name), Some(Layer::Shipped(_))).then(|| format!("{dir}/"))
+        })
+        .collect()
+}
+
+fn table_rows(text: &str) -> impl Iterator<Item = Vec<&str>> {
+    text.split_once(TABLE_HEADING)
+        .map_or("", |(_, s)| s)
+        .lines()
+        .skip_while(|l| !l.starts_with('|'))
+        .take_while(|l| l.starts_with('|'))
+        .skip(2)
+        .map(|row| row.trim_matches('|').split('|').map(str::trim).collect())
+}
+
 /// The crate layer table: one row per crate, `| `name` | layer | role |`.
 fn parse_table(text: &str) -> (BTreeMap<String, Layer>, Vec<String>) {
     let mut table = BTreeMap::new();
@@ -160,6 +188,17 @@ Some prose.
 
 ## Next
 ";
+
+    #[test]
+    fn shipped_directories_skip_tools() {
+        let doc = "## Crate layers\n\n| Crate | Layer | Directory | Role |\n|---|---|---|---|\n\
+                   | `spark` | 2 | `crates/spark` | Protocol |\n\
+                   | `xtask` | tool | `crates/xtask` | Build |\n";
+        assert_eq!(
+            shipped_directories_in(doc),
+            vec!["crates/spark/".to_string()]
+        );
+    }
 
     #[test]
     fn the_table_gives_each_crate_a_layer() {

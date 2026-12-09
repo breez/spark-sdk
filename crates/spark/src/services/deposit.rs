@@ -64,22 +64,31 @@ pub const MIN_RELAY_FEE_SAT_PER_VBYTE: u64 = 1;
 /// Witness structure: 1 (stack items) + 1 (sig length varint) + 64 (signature) = 66 bytes
 const SCHNORR_SIG_WITNESS_VBYTES: u64 = 17;
 
+/// The two amounts an instant static deposit claim signs. Swapped, they still make a
+/// well-formed statement, so their names are what keeps them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstantDepositClaimAmounts {
+    /// What the claim credits the wallet.
+    pub credit_sats: u64,
+    /// The value of the deposit output being claimed.
+    pub deposit_sats: u64,
+}
+
 /// Builds the instant static deposit claim user statement. The field order and
 /// encoding must byte-match what the SSP validates for a 0-conf claim.
 pub fn serialize_instant_static_deposit_claim_payload(
     network: Network,
-    credit_amount_sats: u64,
-    deposit_amount_sats: u64,
+    amounts: InstantDepositClaimAmounts,
     static_deposit_address: &str,
     quote_signature: &[u8],
 ) -> Vec<u8> {
     TaggedHasher::new(&CLAIM_INSTANT_STATIC_DEPOSIT_TAG)
         .add_string(&network.to_string())
         .add_u64(INSTANT_UTXO_SWAP_REQUEST_TYPE)
-        .add_u64(credit_amount_sats)
+        .add_u64(amounts.credit_sats)
         .add_u64(0) // secondary credit amount, always 0
         .add_string(static_deposit_address)
-        .add_u64(deposit_amount_sats)
+        .add_u64(amounts.deposit_sats)
         .add_bytes(quote_signature)
         .signable_message()
 }
@@ -1264,8 +1273,10 @@ impl DepositService {
 
             serialize_instant_static_deposit_claim_payload(
                 self.network,
-                credit_amount_sats,
-                deposit_amount_sats,
+                InstantDepositClaimAmounts {
+                    credit_sats: credit_amount_sats,
+                    deposit_sats: deposit_amount_sats,
+                },
                 &static_deposit_address,
                 &quote_signature_bytes,
             )

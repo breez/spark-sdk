@@ -3,6 +3,7 @@ use breez_sdk_common::lnurl::{
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
 use tracing::info;
+use utils::amount::sat_to_msat;
 
 use crate::{
     ConversionEstimate, ConversionType, FeePolicy, InputType, LnurlPayContext, LnurlPayInfo,
@@ -94,8 +95,7 @@ pub(super) async fn prepare(
         .try_into()
         .map_err(|_| SdkError::InvalidInput("Amount too large for LNURL".to_string()))?;
 
-    let success_data =
-        query_lnurl_invoice(sdk, &request, amount_sats.saturating_mul(1_000)).await?;
+    let success_data = query_lnurl_invoice(sdk, &request, sat_to_msat(amount_sats)).await?;
 
     let prepare_response = sdk
         .prepare_send_payment(crate::PrepareSendPaymentRequest {
@@ -155,7 +155,7 @@ async fn prepare_fees_included(
 
     // 2. First query: get invoice for full amount to estimate fees.
     // Note: we don't intend to pay this invoice, it's only for fee estimation.
-    let first_data = query_lnurl_invoice(sdk, &request, amount_sats.saturating_mul(1_000)).await?;
+    let first_data = query_lnurl_invoice(sdk, &request, sat_to_msat(amount_sats)).await?;
 
     // 3. Get fee estimate for first invoice
     let first_fee = sdk
@@ -168,8 +168,7 @@ async fn prepare_fees_included(
         fees::lnurl_fees_included_invoice_amount(amount_sats, first_fee, min_sendable_sats)?;
 
     // 5. Second query: get invoice for actual amount (back-to-back, no delay).
-    let success_data =
-        query_lnurl_invoice(sdk, &request, actual_amount.saturating_mul(1_000)).await?;
+    let success_data = query_lnurl_invoice(sdk, &request, sat_to_msat(actual_amount)).await?;
 
     // 6. Get actual fee for the smaller invoice
     let actual_fee = sdk
