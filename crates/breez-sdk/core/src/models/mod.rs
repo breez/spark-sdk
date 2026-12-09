@@ -3626,9 +3626,8 @@ pub struct PerBranchFunding {
 }
 
 /// What the chain has already done to an exit's leaves, as
-/// `prepare_recover_funds` found it. `recover_funds` builds only the steps this
-/// does not cover, and refuses the quote when the chain shows a step done that
-/// this does not.
+/// `prepare_recover_funds` found it. `recover_funds` builds only the steps it
+/// does not cover.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExitChainState {

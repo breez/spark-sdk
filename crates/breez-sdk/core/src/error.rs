@@ -221,7 +221,7 @@ pub enum SdkError {
     },
 
     /// The chain shows a step of the exit done that the recovery quote does not.
-    #[error("The chain has moved since this recovery was prepared")]
+    #[error("This recovery quote is out of date: prepare the recovery again")]
     StaleRecoveryQuote {
         /// Guide section explaining how to prepare the recovery again.
         docs_url: String,
