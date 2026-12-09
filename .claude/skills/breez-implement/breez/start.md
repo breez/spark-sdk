@@ -29,7 +29,9 @@ Run these steps before `SKILL.md`. Stop at the first one that fails.
    Steps 1 to 4b, and skip the rest (the findings file, the no-commit rule, other
    drift).
    Run `make -C crates/breez-sdk/bindings/examples/cli check-<lang>` for each
-   language whose toolchain is installed and leave the others (Swift needs
-   macOS) to CI. Put this rule in every implementer, reviewer and fixer dispatch
+   language whose toolchain is installed and leave the others to CI. Swift needs
+   macOS. For Flutter run only `dart format` as its guide's Step 8 says: the
+   analyzer needs bindings that only `just codegen` in `packages/flutter`
+   generates. Put this rule in every implementer, reviewer and fixer dispatch
    as a global constraint.
 8. Then continue with `SKILL.md`.
