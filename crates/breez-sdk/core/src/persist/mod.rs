@@ -1232,6 +1232,8 @@ pub(crate) struct CachedTx {
     clippy::indexing_slicing,
     clippy::panic,
     clippy::string_slice,
+    clippy::todo,
+    clippy::unimplemented,
     clippy::unreachable,
     clippy::unwrap_used,
     reason = "the shared storage test suite: a panic is a failed test"

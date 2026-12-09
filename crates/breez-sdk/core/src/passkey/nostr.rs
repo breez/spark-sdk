@@ -219,10 +219,6 @@ impl Relay {
 
     /// Stored events matching `filter`, up to the relay's `EOSE`. Events that
     /// fail verification or do not match the filter are dropped.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "indexing a JSON value yields Null for a missing element, it does not panic"
-    )]
     async fn fetch(&mut self, filter: &Filter) -> Result<Vec<Event>, String> {
         let subscription_id = format!("{:016x}", rand::random::<u64>());
         let req = json!(["REQ", subscription_id, filter]);
@@ -232,21 +228,23 @@ impl Relay {
         let mut retried = false;
         loop {
             let message = self.recv().await?;
-            if message[1] != subscription_id.as_str() {
+            if field(&message, 1) != subscription_id.as_str() {
                 continue;
             }
-            match message[0].as_str() {
-                Some("EVENT") => match serde_json::from_value::<Event>(message[2].clone()) {
-                    Ok(event) if filter.matches(&event) && event.verify() => events.push(event),
-                    _ => warn!(relay = %self.url, "Dropping an invalid event"),
-                },
+            match field(&message, 0).as_str() {
+                Some("EVENT") => {
+                    match serde_json::from_value::<Event>(field(&message, 2).clone()) {
+                        Ok(event) if filter.matches(&event) && event.verify() => events.push(event),
+                        _ => warn!(relay = %self.url, "Dropping an invalid event"),
+                    }
+                }
                 Some("EOSE") => {
                     // The events are in hand: a failed CLOSE does not matter.
                     let _ = self.send(&json!(["CLOSE", subscription_id])).await;
                     return Ok(events);
                 }
                 Some("CLOSED") => {
-                    let reason = message[2].as_str().unwrap_or_default();
+                    let reason = field(&message, 2).as_str().unwrap_or_default();
                     if reason.starts_with("auth-required:") && !retried {
                         self.wait_for_auth().await?;
                         retried = true;
@@ -262,10 +260,6 @@ impl Relay {
         }
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "indexing a JSON value yields Null for a missing element, it does not panic"
-    )]
     async fn publish(&mut self, event: &Event) -> Result<(), String> {
         let message = json!(["EVENT", event]);
         let id = event.id.to_string();
@@ -274,12 +268,12 @@ impl Relay {
             let mut retried = false;
             loop {
                 let reply = self.recv().await?;
-                if reply[0] != "OK" || reply[1] != id.as_str() {
+                if field(&reply, 0) != "OK" || field(&reply, 1) != id.as_str() {
                     continue;
                 }
-                let reason = reply[3].as_str().unwrap_or_default();
+                let reason = field(&reply, 3).as_str().unwrap_or_default();
                 // A relay already holding the event has what we wanted.
-                if reply[2] == true || reason.starts_with("duplicate:") {
+                if field(&reply, 2) == true || reason.starts_with("duplicate:") {
                     return Ok(());
                 }
                 if retried || !reason.starts_with("auth-required:") {
@@ -307,10 +301,6 @@ impl Relay {
     }
 
     /// The next relay message, answering NIP-42 challenges along the way.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "indexing a JSON value yields Null for a missing element, it does not panic"
-    )]
     async fn recv(&mut self) -> Result<Value, String> {
         loop {
             let text = match self.socket.next().await {
@@ -329,9 +319,9 @@ impl Relay {
             let Ok(message) = serde_json::from_str::<Value>(text.as_str()) else {
                 continue;
             };
-            match message[0].as_str() {
+            match field(&message, 0).as_str() {
                 Some("AUTH") => {
-                    let challenge = message[1].as_str().unwrap_or_default();
+                    let challenge = field(&message, 1).as_str().unwrap_or_default();
                     let tags = vec![
                         vec!["challenge".to_string(), challenge.to_string()],
                         vec!["relay".to_string(), self.url.clone()],
@@ -344,19 +334,19 @@ impl Relay {
                 Some("OK")
                     if self
                         .auth_event
-                        .is_some_and(|id| message[1] == id.to_string()) =>
+                        .is_some_and(|id| *field(&message, 1) == id.to_string()) =>
                 {
-                    let accepted = message[2] == true;
+                    let accepted = field(&message, 2) == true;
                     if accepted {
                         info!(relay = %self.url, "Authenticated to relay");
                     } else {
-                        warn!(relay = %self.url, "Relay authentication failed: {}", message[3]);
+                        warn!(relay = %self.url, "Relay authentication failed: {}", field(&message, 3));
                     }
                     self.authenticated = Some(accepted);
                     // Surfaced so a caller waiting on the outcome wakes up.
                     return Ok(message);
                 }
-                Some("NOTICE") => debug!(relay = %self.url, "Relay notice: {}", message[1]),
+                Some("NOTICE") => debug!(relay = %self.url, "Relay notice: {}", field(&message, 1)),
                 _ => return Ok(message),
             }
         }
@@ -547,6 +537,11 @@ fn collect<T>(urls: &[String], results: Vec<Result<T, String>>) -> Result<Vec<T>
         warn!("Relay failed: {error}");
     }
     Ok(successes)
+}
+
+/// Element `i` of a relay message, `Null` when the message is shorter.
+fn field(message: &Value, i: usize) -> &Value {
+    message.get(i).unwrap_or(&Value::Null)
 }
 
 #[cfg(test)]

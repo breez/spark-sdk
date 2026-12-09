@@ -176,6 +176,8 @@ get_unwrap = "warn"
 indexing_slicing = "warn"
 panic = "warn"
 string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
 unreachable = "warn"
 unwrap_used = "warn"
 
