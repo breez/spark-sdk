@@ -426,6 +426,7 @@ mod tests {
                 limits: None,
             }],
             delivery_methods: vec![DeliveryMethod::Spark],
+            requested_amount: None,
         }
     }
 

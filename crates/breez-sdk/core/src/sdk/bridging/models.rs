@@ -53,6 +53,12 @@ pub struct BridgeRoutePair {
     /// The side whose base units [`CreateBridgeRequest::amount`] is in, per
     /// its `decimals`.
     pub amount_side: BridgeAmountSide,
+    /// The amount the recipient's URI requests, in `destination` base units,
+    /// rounded up to its `decimals`. Set on a route paying the stablecoin the
+    /// URI names. Leave [`CreateBridgeRequest::amount`] unset to pay it.
+    #[serde(default)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub requested_amount: Option<u128>,
 }
 
 /// The side of a [`BridgeRoutePair`] whose base units an amount is in.
@@ -95,8 +101,10 @@ pub struct CreateBridgeRequest {
     /// `decimals`: the recipient's stablecoin when they are paid in one,
     /// otherwise what the payer pays (sats over Lightning, or their
     /// stablecoin). A stablecoin amount at parity is the USD value:
-    /// `1_000_000` is 1 USDC at 6 decimals.
-    pub amount: u128,
+    /// `1_000_000` is 1 USDC at 6 decimals. Unset pays the amount the
+    /// recipient's URI requests, which the route's `requested_amount` shows.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub amount: Option<u128>,
     /// The payer's address on the source chain, where the deposit is refunded
     /// if the recipient can't be paid. Required to pay a Lightning address or
     /// when the payer sends from an exchange, and advised for BSC and Tron:

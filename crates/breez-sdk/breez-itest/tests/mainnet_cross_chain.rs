@@ -620,7 +620,7 @@ async fn test_cross_chain_07_bridge_native_coin_quotes() -> Result<()> {
     let request = |fee_policy| CreateBridgeRequest {
         recipient: recipient.clone(),
         route: route.clone(),
-        amount: 20_000,
+        amount: Some(20_000),
         refund_address: None,
         fee_policy: Some(fee_policy),
         max_slippage_bps: None,
@@ -666,7 +666,7 @@ async fn test_cross_chain_07_bridge_native_coin_quotes() -> Result<()> {
     let bitcoin_request = |amount| CreateBridgeRequest {
         recipient: bitcoin_address.clone(),
         route: route.clone(),
-        amount,
+        amount: Some(amount),
         refund_address: None,
         fee_policy: None,
         max_slippage_bps: None,

@@ -6,10 +6,11 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use super::{
-    CheckRecoverFundsRequest, CrossChainAcceptedAsset, CrossChainAddressDetails,
-    CrossChainAddressFamily, CrossChainProvider, CrossChainRouteFilter, CrossChainRouteLimits,
-    CrossChainRoutePair, DeliveryMethod, DepositInfo, MaxFee, MaxOnchainFee, PaymentRequest,
-    ReceivePaymentMethod, RecoverFundsLeaf, RecoverFundsResponse, RecoveryMethod, SparkAsset,
+    BridgeAmountSide, BridgeRoutePair, BridgeRoutePairSide, CheckRecoverFundsRequest,
+    CrossChainAcceptedAsset, CrossChainAddressDetails, CrossChainAddressFamily, CrossChainAmount,
+    CrossChainProvider, CrossChainRouteFilter, CrossChainRouteLimits, CrossChainRoutePair,
+    DeliveryMethod, DepositInfo, MaxFee, MaxOnchainFee, PaymentRequest, ReceivePaymentMethod,
+    RecoverFundsLeaf, RecoverFundsResponse, RecoveryMethod, SparkAsset,
 };
 
 // Values the SDK returns must be accepted back, BigInts included, inside the
@@ -34,6 +35,7 @@ fn route_with_limits() -> CrossChainRoutePair {
             }),
         }],
         delivery_methods: vec![DeliveryMethod::Spark],
+        requested_amount: None,
     }
 }
 
@@ -56,24 +58,91 @@ fn payment_request_accepts_a_route_with_amount_limits() {
 
 #[wasm_bindgen_test]
 fn route_filter_accepts_address_details_with_an_amount() {
-    let filter = CrossChainRouteFilter::Send {
-        address_details: CrossChainAddressDetails {
-            address: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e".to_string(),
-            address_family: CrossChainAddressFamily::Evm,
-            contract_address: None,
-            chain_id: Some(1),
-            amount: Some(5_000_000),
+    for amount in [
+        CrossChainAmount::BaseUnits { amount: 5_000_000 },
+        CrossChainAmount::Decimal {
+            amount: "5.50".to_string(),
         },
-        delivery_method: None,
+    ] {
+        let filter = CrossChainRouteFilter::Send {
+            address_details: CrossChainAddressDetails {
+                address: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e".to_string(),
+                address_family: CrossChainAddressFamily::Evm,
+                contract_address: None,
+                chain_id: Some(1),
+                amount: Some(amount),
+            },
+            delivery_method: None,
+        };
+        let js = filter.into_js().unwrap();
+        let CrossChainRouteFilter::Send {
+            address_details, ..
+        } = CrossChainRouteFilter::from_js(js).unwrap()
+        else {
+            panic!("expected a send filter");
+        };
+        assert!(matches!(
+            address_details.amount,
+            Some(CrossChainAmount::BaseUnits { amount: 5_000_000 })
+                | Some(CrossChainAmount::Decimal { .. })
+        ));
+        if let Some(CrossChainAmount::Decimal { amount }) = address_details.amount {
+            assert_eq!(amount, "5.50");
+        }
+    }
+}
+
+#[wasm_bindgen_test]
+fn amount_reads_from_a_tagged_object() {
+    let js = js_sys::JSON::parse(r#"{ "type": "baseUnits", "amount": "5500000" }"#).unwrap();
+    assert!(matches!(
+        CrossChainAmount::from_js(js).unwrap(),
+        CrossChainAmount::BaseUnits { amount: 5_500_000 }
+    ));
+    let js = js_sys::JSON::parse(r#"{ "type": "decimal", "amount": "5.50" }"#).unwrap();
+    assert!(matches!(
+        CrossChainAmount::from_js(js).unwrap(),
+        CrossChainAmount::Decimal { amount } if amount == "5.50"
+    ));
+}
+
+#[wasm_bindgen_test]
+fn payment_request_keeps_the_routes_requested_amount() {
+    let request = PaymentRequest::CrossChain {
+        address: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM".to_string(),
+        route: CrossChainRoutePair {
+            requested_amount: Some(5_500_000),
+            ..route_with_limits()
+        },
+        max_slippage_bps: None,
+        target_overpay_bps: None,
     };
-    let js = filter.into_js().unwrap();
-    let CrossChainRouteFilter::Send {
-        address_details, ..
-    } = CrossChainRouteFilter::from_js(js).unwrap()
-    else {
-        panic!("expected a send filter");
+    let js = request.into_js().unwrap();
+    let PaymentRequest::CrossChain { route, .. } = PaymentRequest::from_js(js).unwrap() else {
+        panic!("expected a cross-chain request");
     };
-    assert_eq!(address_details.amount, Some(5_000_000));
+    assert_eq!(route.requested_amount, Some(5_500_000));
+}
+
+#[wasm_bindgen_test]
+fn bridge_route_keeps_its_requested_amount() {
+    let side = |chain: &str, asset: &str| BridgeRoutePairSide {
+        chain: chain.to_string(),
+        chain_id: None,
+        asset: asset.to_string(),
+        contract_address: None,
+        decimals: 6,
+    };
+    let route = BridgeRoutePair {
+        provider: CrossChainProvider::Orchestra,
+        source: side("lightning", "BTC"),
+        destination: side("solana", "USDC"),
+        limits: None,
+        amount_side: BridgeAmountSide::Destination,
+        requested_amount: Some(5_500_000),
+    };
+    let route = BridgeRoutePair::from_js(route.into_js().unwrap()).unwrap();
+    assert_eq!(route.requested_amount, Some(5_500_000));
 }
 
 #[wasm_bindgen_test]

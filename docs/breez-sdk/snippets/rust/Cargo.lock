@@ -420,6 +420,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-tungstenite-wasm",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "turnkey_enclave_encrypt",
  "url",

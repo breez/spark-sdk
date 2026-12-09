@@ -27,6 +27,7 @@ pub(super) fn to_bridge_route_pair(route: &RouteWithLimits) -> BridgeRoutePair {
         amount_side: amount_side(&destination.asset),
         destination,
         limits,
+        requested_amount: None,
     }
 }
 

@@ -5,8 +5,8 @@ mod parser;
 pub(crate) mod percent_encode;
 
 pub use cross_chain::{
-    CrossChainAddressFamily, detect_address_family, format_cross_chain_uri, parse_cross_chain_uri,
-    try_parse_cross_chain_address,
+    CrossChainAddressFamily, decimal_to_base_units, detect_address_family, format_cross_chain_uri,
+    parse_cross_chain_uri, try_parse_cross_chain_address,
 };
 pub use error::*;
 pub use models::*;

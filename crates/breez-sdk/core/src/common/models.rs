@@ -25,6 +25,8 @@ pub enum ParseError {
     InputTooLong,
     #[error("Bip-21 error: {0}")]
     Bip21Error(Bip21Error),
+    #[error("Cross-chain URI error: {0}")]
+    CrossChainUriError(CrossChainUriError),
     #[error("invalid input")]
     InvalidInput,
     #[error("Lnurl error: {0}")]
@@ -33,6 +35,18 @@ pub enum ParseError {
     ServiceConnectivity(ServiceConnectivityError),
     #[error("Invalid external input parser: {0}")]
     InvalidExternalInputParser(String),
+}
+
+/// Why a recognized cross-chain URI can't be paid.
+#[derive(Clone, Debug, Error)]
+#[macros::derive_from(breez_sdk_common::input::CrossChainUriError)]
+pub enum CrossChainUriError {
+    #[error("amount '{0}' is malformed")]
+    InvalidAmount(String),
+    /// A parameter the payment must carry, such as Solana Pay's `reference`,
+    /// which a cross-chain payment can't.
+    #[error("parameter '{0}' can't be carried by a cross-chain payment")]
+    UnsupportedParameter(String),
 }
 
 #[derive(Clone, Debug, Error)]
@@ -309,7 +323,23 @@ pub struct CrossChainAddressDetails {
     pub address_family: CrossChainAddressFamily,
     pub contract_address: Option<String>,
     pub chain_id: Option<u64>,
-    pub amount: Option<u128>,
+    /// The amount the URI requests. To pay it, leave the amount unset when
+    /// preparing the payment or creating the bridge.
+    pub amount: Option<CrossChainAmount>,
+}
+
+/// An amount requested by a cross-chain URI, in the unit the URI gives it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[macros::derive_from(breez_sdk_common::input::CrossChainAmount)]
+#[macros::derive_into(breez_sdk_common::input::CrossChainAmount)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum CrossChainAmount {
+    /// In the asset's base units, as EIP-681 gives it.
+    BaseUnits { amount: u128 },
+    /// A decimal number of the asset itself (USDC, SOL), as the URI writes it:
+    /// `"5.50"`. Solana Pay and Tron URIs give it, as does an EVM URI's
+    /// `amount=`.
+    Decimal { amount: String },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
