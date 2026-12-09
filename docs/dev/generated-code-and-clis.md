@@ -14,12 +14,8 @@ The committed tree always has every edit applied, so fresh clones build without 
 
 ## CLI Modification Policy
 
-**Do not modify language-specific CLIs** (`crates/breez-sdk/bindings/examples/cli/langs/`) unless:
-- Fixing failures in the **CLI matrix** or **Flutter** (which includes Flutter/Dart CLI static analysis) CI jobs. Always fix those CI failures, as this gives the Sync CLI Languages workflow (`sync-cli.yml`) better context when propagating future Rust CLI changes. Keep fixes minimal: only make changes needed to pass the build. Do not add new features, flags, or update descriptions; leave full feature propagation to the sync workflow.
-- Explicitly requested by the user (e.g. porting a new feature for testing).
+The **Rust CLI** (`crates/breez-sdk/cli/`) is the source of truth. A PR that changes it or the public SDK API ports the change to every language CLI under `crates/breez-sdk/bindings/examples/cli/langs/` in the same PR, and keeps the CLI and Flutter jobs green.
 
-The **Sync CLI Languages** workflow (`sync-cli.yml`) automatically propagates Rust CLI changes to all language CLIs. Unnecessary modifications to language CLIs create PR noise.
+`python3 crates/breez-sdk/bindings/examples/cli/sync-prompts/generate.py <lang> --prompt-only` prints a language's porting guide (its conventions and file map). `make -C crates/breez-sdk/bindings/examples/cli check-<lang>` checks one language.
 
-CI fails a PR that changes a language CLI unless it is the sync workflow's own PR or carries the `cli-langs` label, which is for the CI fixes above. Locally, `cargo xtask check-rules` fails on such a change unless you pass `--allow-language-clis`.
-
-The **Rust CLI** (`crates/breez-sdk/cli/`) can be modified freely as it is the source of truth that the sync workflow reads from.
+The CLI jobs (`.github/workflows/cli-ci.yml`) run on PRs that touch `crates/breez-sdk/`, `packages/`, the Cargo files or the `Makefile`, and on every push to main. The **Sync CLI Languages** workflow (`sync-cli.yml`) still runs after a merge that changes the Rust CLI and opens a PR only for drift the PR missed.
