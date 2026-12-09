@@ -24,6 +24,7 @@ make build              # Build workspace (excludes WASM)
 make cargo-test         # Rust unit tests
 make wasm-test          # WASM tests (Node.js 22 or later)
 make check              # fmt, clippy, JS lint, tests: run before committing
+make check-static       # every check that runs no tests, in minutes: run before pushing
 cargo test <name> -p <package>
 ```
 

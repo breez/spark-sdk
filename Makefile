@@ -16,7 +16,23 @@ build-target-%: install-target-%
 build-release:
 	cargo xtask build --release
 
-check: check-rules deps-check docs-lint fmt-check clippy-check wasm-js-lint test flutter-check
+check: check-static clippy-check wasm-js-lint test flutter-check
+
+# Every check that runs no tests and needs no Flutter, including three that CI
+# runs as jobs of their own. Run it before pushing.
+check-static: check-rules deps-check docs-lint fmt-check workflow-scripts-test passkey-core-check rn-post-ubrn-check
+
+# The tests of the Python scripts the GitHub workflows run. They need PyYAML.
+workflow-scripts-test:
+	python3 -m unittest discover -s .github/scripts/tests
+
+# The copies of CredentialManagerPrfCore match the canonical file.
+passkey-core-check:
+	cargo xtask sync-passkey-core --check
+
+# The generated React Native files hold the edits post-ubrn.js re-applies.
+rn-post-ubrn-check:
+	cd packages/react-native && node ./scripts/post-ubrn.js --check
 
 check-rules:
 	cargo xtask check-rules
@@ -215,9 +231,6 @@ breez-itest-mainnet:
 # recovered even when the conversion tests fail. No-op without the secrets above.
 breez-itest-mainnet-teardown:
 	cargo xtask test --package breez-sdk-itest --test mainnet_teardown -- --test-threads=1
-
-claude-check:
-	make fmt-check clippy-check cargo-test
 
 open-core-rustdocs:
 	cd crates/breez-sdk/core && cargo doc --no-deps --open

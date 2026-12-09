@@ -68,6 +68,7 @@ make check-rules        # Check the docs/dev rules a machine can verify, on line
 make deps-check         # Lock file in step, no unused dependencies, sources allowed by deny.toml
 make docs-lint          # Spelling, markdownlint on docs/, and links to files and anchors
 make fmt-check          # Check formatting
+make check-static       # The four above, plus the workflow script tests and the passkey and RN copy checks: every check that runs no tests
 make fmt-fix            # Fix formatting
 make clippy-check       # Run clippy lints (cargo + WASM)
 make clippy-fix         # Fix clippy issues
