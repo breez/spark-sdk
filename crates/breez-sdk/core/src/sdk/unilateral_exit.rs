@@ -876,16 +876,17 @@ async fn resolve_exit_chain_state(
 
 /// Whether `now` shows a step of the exit done that `quoted` does not: a
 /// confirmed node, a refund that landed, changed or was swept, or a stopped leaf.
-/// Only that direction counts: a lookup that failed leaves a node out of a read.
+/// Only that direction counts: a lookup that failed leaves a node out of a read,
+/// or puts it in on the operators' word alone, which is not the chain moving.
 fn chain_moved_past(quoted: &WalletExitChainState, now: &WalletExitChainState) -> bool {
     let outpoint = |state: &WalletExitRefundState| match state {
         WalletExitRefundState::OnChain { tx, vout, .. } => Some((tx.compute_txid(), *vout)),
         WalletExitRefundState::Swept => None,
     };
-    let node_confirmed = now
-        .nodes
-        .iter()
-        .any(|n| !quoted.nodes.iter().any(|q| q.node_id == n.node_id));
+    let node_confirmed = now.nodes.iter().any(|n| {
+        !quoted.nodes.iter().any(|q| q.node_id == n.node_id)
+            && !now.unverifiable_confirmed_nodes.contains(&n.node_id)
+    });
     let refund_moved = now.refunds.iter().any(|refund| {
         match quoted.refunds.iter().find(|q| q.leaf_id == refund.leaf_id) {
             None => true,
@@ -904,7 +905,7 @@ fn chain_moved_past(quoted: &WalletExitChainState, now: &WalletExitChainState) -
 }
 
 /// Reads the exit chain state again and compares it with the quoted one. Sweeps
-/// the read finds are dropped.
+/// the read finds are not stored: preparing again stores them.
 async fn chain_moved_since_quote(
     queries: &mut ChainQueries,
     tree_nodes: &HashMap<TreeNodeId, TreeNode>,
@@ -914,7 +915,19 @@ async fn chain_moved_since_quote(
 ) -> bool {
     let refund_addresses = leaf_refund_addresses(tree_nodes, leaf_ids, network);
     let (now, _) = resolve_exit_chain_state(queries, tree_nodes, leaf_ids, &refund_addresses).await;
-    chain_moved_past(quoted, &now)
+    let moved = chain_moved_past(quoted, &now);
+    if moved {
+        debug!(
+            quoted_nodes = quoted.nodes.len(),
+            nodes = now.nodes.len(),
+            quoted_refunds = quoted.refunds.len(),
+            refunds = now.refunds.len(),
+            quoted_stopped = quoted.stopped_leaves.len(),
+            stopped = now.stopped_leaves.len(),
+            "chain_moved_since_quote: the chain is past the quote"
+        );
+    }
+    moved
 }
 
 /// Reads back the state a caller carried over from `prepare_recover_funds`.
@@ -2352,6 +2365,32 @@ mod tests {
         let mut now = state_of(&[], vec![], &[]);
         now.unverified_nodes = vec![TreeNodeId::from_str("n1").unwrap()];
         assert!(!chain_moved_past(&quoted, &now));
+
+        let quoted = state_of(&[], vec![], &[]);
+        let mut now = state_of(&["n2"], vec![], &[]);
+        now.unverifiable_confirmed_nodes = vec![TreeNodeId::from_str("n2").unwrap()];
+        assert!(!chain_moved_past(&quoted, &now));
+    }
+
+    #[macros::async_test_all]
+    async fn stale_quote_not_when_the_lookup_fails_and_operators_say_on_chain() {
+        let leaf = spark_wallet::tree_store_tests::create_test_node_with_parent(
+            "leaf",
+            None,
+            spark_wallet::TreeNodeStatus::OnChain,
+        );
+        let nodes = HashMap::from([(leaf.id.clone(), leaf.clone())]);
+        let mut queries = ChainQueries::new(Arc::new(ChainStub::default()));
+        assert!(
+            !chain_moved_since_quote(
+                &mut queries,
+                &nodes,
+                &[leaf.id],
+                bitcoin::Network::Regtest,
+                &WalletExitChainState::default()
+            )
+            .await
+        );
     }
 
     #[macros::async_test_all]
