@@ -519,7 +519,13 @@ jobs:
         id: lnurl-image
         uses: ./.github/actions/lnurl-image-cache
 
+      - name: Check for Rust CLI changes
+        id: rust-cli
+        uses: ./.github/actions/rust-cli-changes
+
       - name: Run WASM binding tests
+        env:
+          SKIP_CLI_SCENARIOS: ${{ steps.rust-cli.outputs.changed }}
         run: make wasm-itest
 
       - name: Export lnurl server image for caching

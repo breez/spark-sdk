@@ -20,6 +20,9 @@ const portReady = fs.existsSync(
 )
 const faucetConfigured = Boolean(process.env.FAUCET_USERNAME)
 const haveDocker = dockerAvailable()
+// CI sets this on a pull request that changes the Rust CLI or a scenario:
+// the port catches up only in the CLI sync PR that follows the merge.
+const skipScenarios = process.env.SKIP_CLI_SCENARIOS === 'true'
 
 for (const [name, scenario] of loadScenarios()) {
   test(`scenario ${name}`, async (t) => {
@@ -28,6 +31,10 @@ for (const [name, scenario] of loadScenarios()) {
     const unknown = (scenario.requires ?? []).find((r) => r !== 'faucet' && r !== 'docker')
     if (unknown !== undefined) {
       throw new Error(`unknown requirement '${unknown}'`)
+    }
+    if (skipScenarios) {
+      t.skip('the pull request changes the Rust CLI or a scenario')
+      return
     }
     if (!faucetConfigured) {
       t.skip('FAUCET_USERNAME not set')

@@ -27,6 +27,10 @@ smoke suite.
   changing the Rust CLI and the scenario in the same PR; the rust runner
   (`make cli-itest`, a step in the `Rust CLI binding tests` CI job) proves
   the new behavior.
+- **The ports run the scenarios once they have caught up.** On a PR that
+  changes the Rust CLI or a scenario, CI skips the Swift, Kotlin and wasm
+  runners (`.github/actions/rust-cli-changes`). The CLI sync PR that follows
+  the merge runs them, and so does every push to main.
 - **Runners are per-language and thin.** They only know how to spawn their
   CLI, feed stdin, and evaluate the assertions below. Adding a language means
   adding one runner, not porting tests.

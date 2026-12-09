@@ -1,0 +1,32 @@
+name: 'Check for Rust CLI changes'
+description: >
+  Whether the pull request changes the Rust CLI or a shared scenario. The
+  language CLI ports catch up with such a change only in the CLI sync PR
+  that follows its merge, so their scenario runs would fail on it.
+outputs:
+  changed:
+    description: "'true' on a pull request that changes them, 'false' otherwise"
+    value: ${{ steps.check.outputs.changed }}
+runs:
+  using: 'composite'
+  steps:
+    - name: Check what the pull request changes
+      id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        IS_PR: ${{ github.event_name == 'pull_request' }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        changed=false
+        if [ "$IS_PR" = true ]; then
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[].filename') || {
+            echo "::warning::Could not list the files this PR changes, so the scenarios run."
+            files=
+          }
+          if grep -qE '^crates/breez-sdk/cli/(src/|tests/scenarios/[^/]*\.json$)' <<< "$files"; then
+            changed=true
+            echo "::notice::This PR changes the Rust CLI or a scenario, so the language CLI ports skip the scenarios. They run them once the CLI sync PR ports the change."
+          fi
+        fi
+        echo "changed=$changed" >> "$GITHUB_OUTPUT"

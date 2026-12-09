@@ -23,3 +23,5 @@ The **Sync CLI Languages** workflow (`sync-cli.yml`) automatically propagates Ru
 CI fails a PR that changes a language CLI unless it is the sync workflow's own PR or carries the `cli-langs` label, which is for the CI fixes above. Locally, `cargo xtask check-rules` fails on such a change unless you pass `--allow-language-clis`.
 
 The **Rust CLI** (`crates/breez-sdk/cli/`) can be modified freely as it is the source of truth that the sync workflow reads from.
+
+The language CLIs run the shared scenarios too, so a PR that changes the Rust CLI or a scenario would fail on them until the sync PR ports it. CI skips their scenario runs on such a PR, and runs them on the sync PR and on main (`crates/breez-sdk/cli/tests/scenarios/README.md`).

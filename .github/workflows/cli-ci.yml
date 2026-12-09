@@ -179,25 +179,30 @@ jobs:
         working-directory: crates/breez-sdk/bindings/examples/cli
         run: make check-${{ matrix.lang }}
 
+      - name: Check for Rust CLI changes
+        if: matrix.scenarios
+        id: rust-cli
+        uses: ./.github/actions/rust-cli-changes
+
       # The lnurl scenario builds the breez-lnurl-built image; restore the
       # cross-job cache so it is not rebuilt here (Linux runners only:
       # macOS runners have no docker and skip the scenario instead).
       - name: Restore lnurl server image
-        if: matrix.scenarios && runner.os == 'Linux'
+        if: matrix.scenarios && steps.rust-cli.outputs.changed != 'true' && runner.os == 'Linux'
         id: lnurl-image
         uses: ./.github/actions/lnurl-image-cache
 
       # Reuses the local bindings built by the check step. Soft-skips
       # without the faucet secrets (fork PRs).
       - name: Run binding scenarios
-        if: matrix.scenarios
+        if: matrix.scenarios && steps.rust-cli.outputs.changed != 'true'
         env:
           FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
           FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
         run: make ${{ matrix.scenarios }}
 
       - name: Export lnurl server image for caching
-        if: matrix.scenarios && runner.os == 'Linux' && steps.lnurl-image.outputs.cache-hit != 'true'
+        if: matrix.scenarios && steps.rust-cli.outputs.changed != 'true' && runner.os == 'Linux' && steps.lnurl-image.outputs.cache-hit != 'true'
         run: |
           docker image inspect breez-lnurl-built:latest > /dev/null 2>&1 \
             && docker save breez-lnurl-built:latest -o /tmp/breez-lnurl-built.tar \
