@@ -35,6 +35,7 @@ make build-wasm         # Build for WASM target
 
 ```bash
 make cargo-test         # Run Rust unit tests
+cargo xtask test --no-docker  # The same without Docker: tests that need a container are counted as left out
 make wasm-test          # Run WASM tests (browser + Node.js)
 make itest              # Integration tests (requires Docker)
 make breez-itest        # Breez integration tests (requires faucet credentials)
@@ -47,12 +48,17 @@ make flutter-itest      # Same scenarios via the Dart CLI port (after `just code
 
 Shared behavioral scenarios (JSON, shared verbatim across language CLI runners,
 never ported) live in `crates/breez-sdk/cli/tests/scenarios/`; see its README
-for the schema and the sync contract.
+for the schema and the sync contract. A plain `cargo test` ignores them, and the
+itest targets above include them.
 
 Run a single test:
 ```bash
 cargo test <test_name> -p <package>
 ```
+
+`cargo xtask test` ends with one summary line, and fails when no test ran. Core's
+tests build with the features its dev-dependency on itself lists, so a test module
+behind any other feature does not run.
 
 **Node.js version**: the WASM targets (`make wasm-test`, `make wasm-itest` and the
 wasm snippet checks) need Node.js 22 or later, the npm package's minimum. CI runs

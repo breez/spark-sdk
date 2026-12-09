@@ -169,7 +169,7 @@ compat-itest:
 # Soft-skips without FAUCET_USERNAME/FAUCET_PASSWORD; lnurl scenarios also
 # need Docker. Two threads to bound faucet pressure.
 cli-itest:
-	cargo xtask test --package cli --test scenarios -- --test-threads=2
+	cargo xtask test --package cli --test scenarios -- --include-ignored --test-threads=2
 
 # WASM binding e2e tests: the shared CLI scenarios driven through the wasm
 # CLI port, plus an npm-API smoke suite. Builds the local npm package first,
@@ -187,7 +187,7 @@ wasm-itest:
 swift-itest:
 	$(MAKE) -C crates/breez-sdk/bindings/examples/cli/langs/swift setup build
 	SCENARIO_CLI="$(CURDIR)/crates/breez-sdk/bindings/examples/cli/langs/swift/.build/debug/breez-cli" \
-		cargo xtask test --package cli --test scenarios -- --test-threads=2
+		cargo xtask test --package cli --test scenarios -- --include-ignored --test-threads=2
 
 # Kotlin binding e2e tests: the shared CLI scenarios driven through the
 # kotlin-multiplatform CLI port's JVM target, which shares the generated
@@ -196,7 +196,7 @@ kotlin-itest:
 	$(MAKE) -C crates/breez-sdk/bindings/examples/cli/langs/kotlin-multiplatform setup
 	cd crates/breez-sdk/bindings/examples/cli/langs/kotlin-multiplatform && ./gradlew jar -q --console=plain
 	SCENARIO_CLI="java -jar $(CURDIR)/crates/breez-sdk/bindings/examples/cli/langs/kotlin-multiplatform/build/libs/breez-sdk-spark-cli-1.0-SNAPSHOT.jar" \
-		cargo xtask test --package cli --test scenarios -- --test-threads=2
+		cargo xtask test --package cli --test scenarios -- --include-ignored --test-threads=2
 
 # Flutter binding e2e tests: the shared CLI scenarios driven through the Dart
 # CLI port, run with `dart run` (the port uses dart:mirrors, so it stays on the
@@ -205,7 +205,7 @@ kotlin-itest:
 flutter-itest:
 	$(MAKE) -C crates/breez-sdk/bindings/examples/cli/langs/flutter setup
 	SCENARIO_CLI="dart run $(CURDIR)/crates/breez-sdk/bindings/examples/cli/langs/flutter/bin/breez_cli.dart" \
-		cargo xtask test --package cli --test scenarios -- --test-threads=2
+		cargo xtask test --package cli --test scenarios -- --include-ignored --test-threads=2
 
 breez-itest:
 	cargo xtask test --package breez-sdk-itest -- --test-threads=8

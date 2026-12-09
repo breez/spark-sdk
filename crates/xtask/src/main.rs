@@ -1,6 +1,7 @@
 mod docs;
 mod package;
 mod rules;
+mod test_run;
 
 use std::collections::HashSet;
 use std::fs;
@@ -110,6 +111,11 @@ enum Commands {
         /// Run only doctests
         #[arg(long)]
         doc: bool,
+
+        /// Run without Docker: tests that need a container are counted as left out,
+        /// not as failed
+        #[arg(long)]
+        no_docker: bool,
 
         /// Extra args passed after `--` to cargo test
         #[arg(last = true)]
@@ -247,8 +253,9 @@ fn main() -> Result<()> {
             package,
             test,
             doc,
+            no_docker,
             rest,
-        } => test_cmd(package, test, doc, rest),
+        } => test_cmd(package, test, doc, no_docker, rest),
         Commands::WasmTest {
             package,
             browser,
@@ -406,6 +413,7 @@ fn test_cmd(
     package: Option<String>,
     test: Option<String>,
     doc: bool,
+    no_docker: bool,
     rest: Vec<String>,
 ) -> Result<()> {
     // breez-itest runs a local cluster only under `local-itest`, which this
@@ -436,31 +444,25 @@ fn test_cmd(
     if !rest.is_empty() {
         c.arg("--").args(&rest);
     }
-    let status = c.status().with_context(|| "failed to run cargo test")?;
-    if !status.success() {
-        bail!("tests failed");
-    }
+    let mut tally = test_run::run(c, no_docker)?;
 
     // Run spark crate tests again with arbitrary_precision enabled to exercise
     // regression tests for serde-rs/json#505 (tagged enum + f64 deserialization).
     if package.is_none() {
-        let status = Command::new("cargo")
-            .args([
-                "test",
-                "-p",
-                "spark",
-                "--features",
-                "test-arbitrary-precision",
-                "--no-fail-fast",
-            ])
-            .status()
-            .with_context(|| "failed to run spark arbitrary_precision tests")?;
-        if !status.success() {
-            bail!("spark arbitrary_precision tests failed");
-        }
+        let mut c = Command::new("cargo");
+        c.args([
+            "test",
+            "-p",
+            "spark",
+            "--features",
+            "test-arbitrary-precision",
+            "--no-fail-fast",
+        ]);
+        tally.add(test_run::run(c, no_docker)?);
     }
 
-    Ok(())
+    println!("{}", tally.summary(no_docker));
+    tally.verdict(no_docker)
 }
 
 fn packages_with_wasm_tests(meta: &Metadata) -> Vec<Package> {
