@@ -1,4 +1,4 @@
-import json, os, re, subprocess, tempfile, unittest
+import json, os, re, shutil, subprocess, tempfile, unittest
 from support import ROOT, SCRIPTS, load, step, run_step
 
 try:
@@ -528,6 +528,27 @@ class CliRunsOnItsOwn(unittest.TestCase):
     def test_pull_requests_run_it_only_when_a_cli_input_changes(self):
         self.assertEqual(self.on["pull_request"], {"paths": self.PATHS})
         self.assertNotIn("workflow_call", self.on)
+
+    def test_the_paths_cover_every_crate_the_cli_jobs_build(self):
+        # The jobs build the bindings, the wasm package and the Rust CLI, and the
+        # scenarios run through xtask.
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is not installed")
+        meta = json.loads(subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+            cwd=ROOT, capture_output=True, check=True, text=True).stdout)
+        by_name = {p["name"]: p for p in meta["packages"]}
+        roots = ["breez-sdk-spark-bindings", "breez-sdk-spark-wasm", "cli", "xtask"]
+        seen, todo = set(roots), list(roots)
+        while todo:
+            name = todo.pop()
+            for dep in by_name[name]["dependencies"]:
+                if dep.get("path") and dep["name"] not in seen and (dep["kind"] != "dev" or name in roots):
+                    seen.add(dep["name"])
+                    todo.append(dep["name"])
+        dirs = {os.path.relpath(os.path.dirname(by_name[n]["manifest_path"]), ROOT) + "/" for n in seen}
+        prefixes = [p[:-2] for p in self.on["pull_request"]["paths"] if p.endswith("/**")]
+        self.assertEqual(sorted(d for d in dirs if not any(d.startswith(p) for p in prefixes)), [])
 
     def test_every_push_to_main_runs_it(self):
         self.assertEqual(self.on["push"], {"branches": ["main"]})
