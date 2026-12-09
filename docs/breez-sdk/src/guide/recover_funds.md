@@ -165,7 +165,7 @@ If the funding is below what the exit needs, it returns {{#enum SdkError::Insuff
 
 A very thin-margin exit can fail even when the funding is sufficient: {{#name recover_funds}} returns an error when the value of the sweep's inputs is not more than the sweep's fee. Exit higher-value leaves with {{#enum ExitLeafSelection::Specific}}, lower the {{#name fee_rate_sat_per_vbyte}}, or wait for a cheaper fee rate.
 
-The set it builds depends on what is already on-chain. Because each tree transaction spends an output of the one above it, and with per-branch funding each CPFP child also spends the change of the one before it, the exit is one connected chain, so to continue it correctly the SDK reads confirmed on-chain state through its chain service: a step already confirmed comes back as {{#enum ExitTransactionStatus::Confirmed}} and is not rebuilt. If the chain service cannot resolve a step, the SDK falls back to the status the operators reported: a node the operators already consider on-chain is left as-is rather than fee-bumped (bumping an already-confirmed node would invalidate the rest of the chain), and any node whose state still cannot be determined comes back as {{#enum ExitTransactionStatus::Unverified}} rather than failing the build. For a more reliable source you can supply your own chain service (see [Customizing the SDK](customizing.md#with-chain-service)).
+The set it builds depends on what is already on-chain. Because each tree transaction spends an output of the one above it, and with per-branch funding each CPFP child also spends the change of the one before it, the exit is one connected chain, so to continue it correctly the SDK reads confirmed on-chain state through its chain service, once when you prepare and again when you build: a step already confirmed comes back as {{#enum ExitTransactionStatus::Confirmed}} and is not rebuilt. If a step confirmed after you prepared the quote, the build fails with {{#enum SdkError::StaleRecoveryQuote}}, and you prepare again. If the chain service cannot resolve a step, the SDK falls back to the status the operators reported: a node the operators already consider on-chain is left as-is rather than fee-bumped (bumping an already-confirmed node would invalidate the rest of the chain), and any node whose state still cannot be determined comes back as {{#enum ExitTransactionStatus::Unverified}} rather than failing the build. For a more reliable source you can supply your own chain service (see [Customizing the SDK](customizing.md#with-chain-service)).
 
 {{#tabs recover_funds:recover-funds}}
 
@@ -270,6 +270,8 @@ Either way you can add more: pass the old funding *and* a fresh UTXO when the ex
 
 The exit is short only when what you gave it, once followed, cannot cover what remains. Then it returns {{#enum SdkError::InsufficientCpfpFunds}} with the amount it needs.
 
+Calling again with the same quote fails with {{#enum SdkError::StaleRecoveryQuote}} once a step confirmed after you prepared it. Prepare again, and fund the new quote.
+
 ## Starting over
 
 Each of the following sends you back to {{#name prepare_recover_funds}} and {{#name recover_funds}}. In every case you build the recovery again from scratch: you never hand a previously built transaction back to the SDK.
@@ -279,6 +281,8 @@ Each of the following sends you back to {{#name prepare_recover_funds}} and {{#n
 **{{#name check_recover_funds}} returned {{#enum RecoveryVerdict::Redo}}.** The chain no longer matches the recovery you hold, so those transactions cannot finish. Prepare and build again the same way: the new recovery picks the funds up from wherever they are, in the tree or on-chain.
 
 **An {{#enum ExitTransactionStatus::Unverified}} transaction was rejected.** The chain service failed a request the SDK needed for it, so the funding it uses may already be spent by an earlier fee-bumping child. Call {{#name check_recover_funds}} again once the chain service is healthy. It reads the spend of each input of the transaction and of its fee-bumping child, your funding included, and replaces the status with what it finds. It returns {{#enum RecoveryVerdict::Redo}} when it finds one of those inputs spent by another transaction in a block. For a cooperative recovery {{#name check_recover_funds}} settles it as well: the SDK reports the recovery as {{#enum ExitTransactionStatus::Ready}} once the chain service shows the output it spends in a block.
+
+**{{#name recover_funds}} returned {{#enum SdkError::StaleRecoveryQuote}}.** A step of the exit confirmed after you prepared the quote. Prepare again, naming the same leaves with {{#enum ExitLeafSelection::Specific}}, and build from the new quote.
 
 **A leaf is in {{#name failed}}.** Once its error is dealt with (see [Troubleshooting](#troubleshooting)), prepare its recovery again with {{#enum ExitLeafSelection::Specific}} and build. That makes a separate recovery, followed on its own.
 
@@ -324,6 +328,7 @@ An out of date value can restore leaves that have since been spent, so the balan
 | {{#name total_fee_sats}} is close to or above {{#name recoverable_value_sats}} | The funding is a single UTXO for several {{#name per_branch}} entries, so the fees include the shared fan-out fee | Fund one UTXO per {{#name per_branch}} entry to drop the fan-out fee, recover fewer leaves with {{#enum ExitLeafSelection::Specific}}, or wait for a lower fee rate |
 | {{#name recover_funds}} returns an error that the total value is not enough to cover the fee | The value of the sweep's inputs is not more than the sweep's fee | Exit higher-value leaves with {{#enum ExitLeafSelection::Specific}}, lower the {{#name fee_rate_sat_per_vbyte}}, or wait for a cheaper fee rate |
 | {{#enum SdkError::InsufficientCpfpFunds}} | The funding you gave, once followed to what it became, is below what the exit needs | Fund at least {{#name single_utxo_sats}}, or the amount in each {{#name PerBranchFunding}}; you can pass fresh UTXOs alongside the old ones |
+| {{#enum SdkError::StaleRecoveryQuote}} | A step of the exit confirmed after you prepared the quote | Prepare again, naming the same leaves, and build from the new quote |
 | {{#enum SdkError::InvalidInput}} about the destination | The address is malformed, or belongs to another network | Use an address of the network the SDK is configured for |
 | {{#enum SdkError::InvalidInput}}: a leaf has no funds this wallet can recover cooperatively | The quote lists a cooperative leaf this wallet has no record of, for example a quote made by another wallet | Prepare again with this wallet |
 | {{#enum SdkError::InvalidInput}} asking for a funding kind | A step of a unilateral exit in the quote has a CPFP child | Prepare the recovery with a {{#name funding_kind}} |

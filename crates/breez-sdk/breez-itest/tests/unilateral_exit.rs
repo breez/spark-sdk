@@ -1083,6 +1083,154 @@ async fn test_first_package_confirmed_resumes(#[case] backend: SignerBackend) ->
     Ok(())
 }
 
+/// A quote prepared before a step of the exit confirmed is refused by the build,
+/// and preparing again with the same request builds from what is now on-chain.
+#[apply(each_backend)]
+#[test_log::test(tokio::test)]
+async fn test_build_refuses_a_quote_the_chain_moved_past(
+    #[case] backend: SignerBackend,
+) -> Result<()> {
+    let sdk = new_local_sdk(backend).await?;
+    deposit_and_claim(&sdk, Amount::from_sat(LEAF_SATS)).await?;
+    let cpfp = fund_p2tr_utxo(&sdk.fixtures.bitcoind, Amount::from_sat(CPFP_SATS)).await?;
+
+    let quote = sdk
+        .sdk
+        .prepare_recover_funds(PrepareRecoverFundsRequest {
+            fee_rate_sat_per_vbyte: FEE_RATE,
+            funding_kind: Some(CpfpFundingKind::P2tr),
+            funding_strategy: None,
+            destination: cpfp.address.to_string(),
+            selection: ExitLeafSelection::All,
+        })
+        .await?;
+    let first = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: quote.clone(),
+                funding_inputs: vec![cpfp_input(&cpfp)],
+            },
+            Some(signer_for(&cpfp.secret_key.secret_bytes())?),
+        )
+        .await?;
+    let first_pkg = first
+        .transactions
+        .iter()
+        .find(|t| is_package(t))
+        .expect("a node/refund package");
+    let confirmed_txid = first_pkg.txid.clone();
+    broadcast_and_mine(&sdk, first_pkg).await?;
+
+    // The first pass spent our CPFP UTXO chain, so fund a fresh one.
+    let cpfp = fund_p2tr_utxo(&sdk.fixtures.bitcoind, Amount::from_sat(CPFP_SATS)).await?;
+    let err = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: quote,
+                funding_inputs: vec![cpfp_input(&cpfp)],
+            },
+            Some(signer_for(&cpfp.secret_key.secret_bytes())?),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SdkError::StaleRecoveryQuote { .. }),
+        "got {err:?}"
+    );
+
+    let fresh_quote = sdk
+        .sdk
+        .prepare_recover_funds(PrepareRecoverFundsRequest {
+            fee_rate_sat_per_vbyte: FEE_RATE,
+            funding_kind: Some(CpfpFundingKind::P2tr),
+            funding_strategy: None,
+            destination: cpfp.address.to_string(),
+            selection: ExitLeafSelection::All,
+        })
+        .await?;
+    let second = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: fresh_quote,
+                funding_inputs: vec![cpfp_input(&cpfp)],
+            },
+            Some(signer_for(&cpfp.secret_key.secret_bytes())?),
+        )
+        .await?;
+    let resumed = second
+        .transactions
+        .iter()
+        .find(|t| t.txid == confirmed_txid)
+        .expect("the mined package must still appear");
+    assert!(matches!(
+        resumed.status,
+        ExitTransactionStatus::Confirmed { .. }
+    ));
+    Ok(())
+}
+
+/// A confirmed fan-out is not part of the quote's chain state, so a quote
+/// prepared before it confirmed still builds, funded from the fan-out's outputs.
+#[apply(each_backend)]
+#[test_log::test(tokio::test)]
+async fn test_build_after_only_the_fan_out_confirmed(#[case] backend: SignerBackend) -> Result<()> {
+    let sdk = new_local_sdk(backend).await?;
+    deposit_and_claim(&sdk, Amount::from_sat(LEAF_SATS)).await?;
+    deposit_and_claim(&sdk, Amount::from_sat(LEAF_SATS)).await?;
+    let cpfp = fund_p2tr_utxo(&sdk.fixtures.bitcoind, Amount::from_sat(CPFP_SATS * 4)).await?;
+    let funding = vec![cpfp_input(&cpfp)];
+    let key = cpfp.secret_key.secret_bytes();
+
+    let quote = sdk
+        .sdk
+        .prepare_recover_funds(PrepareRecoverFundsRequest {
+            fee_rate_sat_per_vbyte: FEE_RATE,
+            funding_kind: Some(CpfpFundingKind::P2tr),
+            funding_strategy: None,
+            destination: cpfp.address.to_string(),
+            selection: ExitLeafSelection::All,
+        })
+        .await?;
+    let first = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: quote.clone(),
+                funding_inputs: funding.clone(),
+            },
+            Some(signer_for(&key)?),
+        )
+        .await?;
+    let fan_out_txid = confirm_fan_out(&sdk, &first).await?;
+
+    let second = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: quote,
+                funding_inputs: funding,
+            },
+            Some(signer_for(&key)?),
+        )
+        .await?;
+    assert!(
+        !second
+            .transactions
+            .iter()
+            .any(|t| matches!(t.kind, RecoveryTxKind::FanOut)),
+        "the confirmed fan-out is not built again"
+    );
+    assert!(
+        funded_from(&second, &fan_out_txid)?,
+        "the build is paid out of the confirmed fan-out's outputs"
+    );
+    assert_eq!(second.leaves.len(), 2);
+    Ok(())
+}
+
 /// The sweep opts into RBF (BIP125): every input signals it, and once broadcast
 /// with confirmed ancestors bitcoind reports the sweep as `bip125-replaceable`.
 /// So an under-fee sweep sitting unconfirmed can be replaced by a higher-fee
