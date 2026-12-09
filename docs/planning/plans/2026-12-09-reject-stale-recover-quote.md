@@ -94,7 +94,7 @@ Expected: FAIL to compile, then, once the variant, constant, constructor and `do
 
 Then add the `errors.md` section. Its text, with the heading markup the other sections use:
 
-> The chain shows a step of the exit done that the quote from {{#name prepare_recover_funds}} does not, so a build from it would fund a step that is already in a block. Prepare the recovery again and build from the new quote. See [Troubleshooting](./recover_funds.md#troubleshooting).
+> The chain shows a step of the exit done that the quote from {{#name prepare_recover_funds}} does not, so a build from it would fund a step that is already in a block. Prepare the recovery again and build from the new quote. See `[Troubleshooting](./recover_funds.md#troubleshooting)`.
 
 Run: `cargo test -p breez-sdk-spark --lib docs_url_tests`
 Expected: PASS.
