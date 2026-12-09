@@ -1,15 +1,44 @@
 # Architecture
 
-## Crate Structure
+## Crate layers
 
-- **crates/breez-sdk/core** - Main SDK library with public API (`BreezSdk`)
-- **crates/breez-sdk/common** - Shared utilities, LNURL support, networking, sync protocol
-- **crates/breez-sdk/bindings** - UniFFI bindings for Go, Kotlin, Python, React Native, Swift
-- **crates/breez-sdk/wasm** - WebAssembly bindings for JavaScript/TypeScript
-- **crates/breez-sdk/cli** - Command-line interface for testing
-- **crates/spark** - Low-level Spark protocol (addresses, signing, operators, tokens)
-- **crates/spark-wallet** - High-level wallet operations wrapping Spark protocol
-- **crates/xtask** - Custom build tasks (powers `make` commands via `cargo xtask`)
+Each workspace crate sits on a layer, and its dependencies (other than
+dev-dependencies) sit on lower layers. The crates on a numbered layer ship with
+the SDK; a `tool` crate is a tool or a test, may depend on anything, and no
+shipped crate depends on it. `breez-sdk-spark` also does not depend on `spark`
+directly: it uses the protocol through `spark-wallet`.
+
+`cargo xtask check-rules` reads this table and checks every manifest against it,
+so a new crate needs a row.
+
+| Crate | Layer | Directory | Role |
+|---|---|---|---|
+| `lnurl-models` | 0 | `crates/breez-sdk/lnurl-models` | Types the LNURL server and the SDK share |
+| `macros` | 0 | `crates/macros` | Proc macros: test attributes, model derives, tracing spans, async trait and wasm helpers |
+| `utils` | 0 | `crates/utils` | ECIES encryption |
+| `platform-utils` | 1 | `crates/platform-utils` | HTTP client, spawning and time, for native and wasm |
+| `spark` | 2 | `crates/spark` | The Spark protocol: addresses, signing, operators, tokens, the store traits |
+| `spark-wallet` | 3 | `crates/spark-wallet` | Wallet operations on top of the protocol |
+| `breez-sdk-common` | 4 | `crates/breez-sdk/common` | Input parsing, LNURL, networking, the sync protocol |
+| `flashnet` | 4 | `crates/flashnet` | Flashnet client: AMM pools for token conversion, Orchestra for cross-chain payments |
+| `spark-mysql` | 4 | `crates/spark-mysql` | MySQL tree, token and session stores |
+| `spark-postgres` | 4 | `crates/spark-postgres` | PostgreSQL tree, token and session stores |
+| `spark-sqlite` | 4 | `crates/spark-sqlite` | SQLite tree store |
+| `breez-sdk-spark` | 5 | `crates/breez-sdk/core` | The SDK and its public API (`BreezSdk`) |
+| `breez-sdk-spark-bindings` | 6 | `crates/breez-sdk/bindings` | UniFFI bindings for Go, Kotlin, Python, React Native, Swift |
+| `breez-sdk-spark-wasm` | 6 | `crates/breez-sdk/wasm` | WebAssembly bindings for JavaScript and TypeScript |
+| `breez-sdk-bench` | tool | `crates/breez-sdk/breez-bench` | Payment benchmarks |
+| `breez-sdk-itest` | tool | `crates/breez-sdk/breez-itest` | Integration tests of the SDK |
+| `cli` | tool | `crates/breez-sdk/cli` | The Rust CLI, which the language CLIs follow |
+| `lnurl` | tool | `crates/breez-sdk/lnurl` | The LNURL server |
+| `macro_test` | tool | `crates/macro_test` | Tests of `macros` |
+| `nip65-publisher` | tool | `crates/nip65-publisher` | Publishes the Breez NIP-65 relay list |
+| `spark-cli` | tool | `crates/internal` | A CLI for Spark wallets, including unilateral exits |
+| `spark-itest` | tool | `crates/spark-itest` | Integration tests of the protocol and the wallet |
+| `ssp-cli` | tool | `crates/spark-service-provider/ssp-cli` | A command line for the gRPC services of `sspd` |
+| `sspd` | tool | `crates/spark-service-provider/sspd` | A Spark service provider for the itests and the local regtest |
+| `uniffi-bindgen` | tool | `crates/breez-sdk/uniffi-bindgen` | Generates the UniFFI language bindings |
+| `xtask` | tool | `crates/xtask` | The build automation behind every `make` target |
 
 ## Key Abstractions
 

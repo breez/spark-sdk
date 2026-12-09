@@ -4,9 +4,15 @@
 
 When changing the SDK's public interface, update these files:
 
-1. **crates/breez-sdk/core/src/models.rs** - Add UniFFI macros to interface types
-2. **crates/breez-sdk/wasm/src/models.rs** - Update exported structs/enums
+1. **crates/breez-sdk/core/src/models/mod.rs** - Add UniFFI macros to interface types
+2. **crates/breez-sdk/wasm/src/models/mod.rs** - Update exported structs/enums
 3. **crates/breez-sdk/wasm/src/sdk.rs** - Update WASM interface
+
+`cargo xtask check-rules` holds the wasm package to core. Each method core exports
+through UniFFI on `BreezSdk`, `SdkBuilder` or `TokenIssuer` needs a wrapper in
+`sdk.rs`, `sdk_builder.rs` or `issuer.rs`. Each TypeScript interface for a type
+JavaScript implements, such as `Storage`, must list the members its extern block
+calls, with the same parameters, and `bigint` for a 64 or 128 bit integer.
 
 Flutter's Dart bindings are generated from the UniFFI annotations by uniffi-dart (`just codegen` in `packages/flutter`), so they need no hand-written changes. The exception is a new `Config` field: add it to `copyWith` in `packages/flutter/lib/src/config_extensions.dart`.
 

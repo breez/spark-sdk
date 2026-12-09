@@ -13,6 +13,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use regex_lite::Regex;
 
+mod layers;
+mod parity;
+
 /// A shared test suite, and the test module of every implementation that runs it.
 struct SharedSuite {
     tests: &'static str,
@@ -138,6 +141,9 @@ pub fn check_rules_cmd(
     failures.extend(storage_test_parity()?);
     failures.extend(snippet_anchors()?);
     failures.extend(shipped_crates_msrv()?);
+    failures.extend(layers::crate_layers()?);
+    failures.extend(parity::ts_interfaces()?);
+    failures.extend(parity::sdk_methods()?);
     failures.extend(shared_db_prefix(&added)?);
     failures.extend(snippet_line_length(&added)?);
     failures.extend(no_dashes(&added));
