@@ -398,7 +398,7 @@ pub fn default_server_config(network: Network) -> Config {
 /// point at a staging environment) before passing the [`Config`] to [`connect`].
 #[expect(
     clippy::expect_used,
-    reason = "operator ids index the built-in pool of a few operators"
+    reason = "built-in operator ids are small indexes, so they fit in u32"
 )]
 fn default_spark_config(network: Network) -> crate::models::SparkConfig {
     use crate::models::{SparkSigningOperator, SparkSspConfig};

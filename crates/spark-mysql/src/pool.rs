@@ -45,7 +45,9 @@ pub fn create_pool(config: &MysqlStorageConfig) -> Result<Pool, MysqlError> {
     let mut builder = connection_opts(config)?;
 
     let max = std::cmp::max(config.max_pool_size, 1) as usize;
-    let constraints = PoolConstraints::new(0, max).unwrap_or_default();
+    let constraints = PoolConstraints::new(0, max)
+        .or_else(|| PoolConstraints::new(0, 10))
+        .unwrap_or_default();
     let mut pool_opts = PoolOpts::default().with_constraints(constraints);
 
     if let Some(secs) = config.recycle_timeout_secs {

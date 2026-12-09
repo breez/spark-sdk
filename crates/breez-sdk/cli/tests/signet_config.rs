@@ -6,7 +6,7 @@
     clippy::string_slice,
     clippy::unreachable,
     clippy::unwrap_used,
-    reason = "test code: a panic is a failed test"
+    reason = "a panic in a test is a failed assertion"
 )]
 
 use std::{process::Stdio, time::Duration};

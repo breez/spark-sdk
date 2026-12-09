@@ -11,7 +11,7 @@
     clippy::string_slice,
     clippy::unreachable,
     clippy::unwrap_used,
-    reason = "test code: a panic is a failed test"
+    reason = "a panic in a test is a failed assertion"
 )]
 // Not SDK code: the spawn and reqwest rules in the root clippy.toml guard what
 // integrators ship.

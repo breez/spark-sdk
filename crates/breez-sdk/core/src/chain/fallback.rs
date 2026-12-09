@@ -42,34 +42,34 @@ impl FallbackChainService {
     }
 
     /// Backend indexes in priority order, demoted ones last.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`new` gives `demotions` one entry per backend, and indexes run over the backends"
+    )]
     fn attempt_order(&self) -> Vec<usize> {
         let now = Instant::now();
         let demotions = self
             .demotions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (healthy, demoted): (Vec<usize>, Vec<usize>) =
-            (0..self.backends.len()).partition(|&i| {
-                demotions
-                    .get(i)
-                    .is_none_or(|demotion| demotion.until.is_none_or(|until| until <= now))
-            });
+        let (healthy, demoted): (Vec<usize>, Vec<usize>) = (0..self.backends.len())
+            .partition(|&i| demotions[i].until.is_none_or(|until| until <= now));
         healthy.into_iter().chain(demoted).collect()
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`new` gives `demotions` one entry per backend, and indexes run over the backends"
+    )]
     fn record_success(&self, succeeded: usize, failed: &[usize]) {
         let mut demotions = self
             .demotions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(demotion) = demotions.get_mut(succeeded) {
-            *demotion = Demotion::default();
-        }
+        demotions[succeeded] = Demotion::default();
         let now = Instant::now();
         for &i in failed {
-            let Some(demotion) = demotions.get_mut(i) else {
-                continue;
-            };
+            let demotion = &mut demotions[i];
             // Concurrent calls that saw the same failure demote it only once.
             if demotion.until.is_some_and(|until| until > now) {
                 continue;
@@ -79,6 +79,10 @@ impl FallbackChainService {
         }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`new` gives `demotions` one entry per backend, and indexes run over the backends"
+    )]
     async fn call<T, F, Fut>(&self, op: F) -> Result<T, ChainServiceError>
     where
         F: Fn(Arc<dyn BitcoinChainService>) -> Fut,
@@ -87,10 +91,7 @@ impl FallbackChainService {
         let mut failed = Vec::new();
         let mut first_error = None;
         for i in self.attempt_order() {
-            let Some(backend) = self.backends.get(i) else {
-                continue;
-            };
-            match op(Arc::clone(backend)).await {
+            match op(self.backends[i].clone()).await {
                 Ok(value) => {
                     self.record_success(i, &failed);
                     return Ok(value);
