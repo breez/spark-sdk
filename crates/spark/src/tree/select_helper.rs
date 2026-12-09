@@ -25,8 +25,9 @@ pub fn select_leaves_by_target_amounts<L: LeafLike>(
             let amount_leaves = select_leaves_by_exact_amount(&remaining_leaves, *amount_sats)?
                 .ok_or(TreeServiceError::UnselectableAmount)?;
 
+            // A zero fee needs no fee leaves, as in the JavaScript tree stores.
             let fee_leaves = match fee_sats {
-                Some(fee_sats) => {
+                Some(fee_sats) if *fee_sats > 0 => {
                     // Remove the amount_leaves from remaining_leaves to avoid double spending
                     remaining_leaves.retain(|leaf| {
                         !amount_leaves
@@ -39,7 +40,7 @@ pub fn select_leaves_by_target_amounts<L: LeafLike>(
                             .ok_or(TreeServiceError::UnselectableAmount)?,
                     )
                 }
-                None => None,
+                _ => None,
             };
 
             Ok(TargetLeaves::new(amount_leaves, fee_leaves))
@@ -92,7 +93,9 @@ pub(super) fn select_leaves_by_exact_denominations<L: LeafLike>(
             .iter()
             .position(|l| l.leaf_value() == *denomination)
             .ok_or(TreeServiceError::UnselectableAmount)?;
-        selected_leaves.push(remaining_leaves.swap_remove(idx));
+        // `remove` keeps the order, so each denomination takes its first leaf, as in
+        // the JavaScript tree stores.
+        selected_leaves.push(remaining_leaves.remove(idx));
     }
 
     Ok(selected_leaves)
@@ -223,3 +226,6 @@ where
         }
     }
 }
+
+#[cfg(all(test, not(all(target_family = "wasm", target_os = "unknown"))))]
+mod tests;

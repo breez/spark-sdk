@@ -16,7 +16,7 @@ build-target-%: install-target-%
 build-release:
 	cargo xtask build --release
 
-check: check-static clippy-check wasm-js-lint test flutter-check
+check: check-static clippy-check wasm-js-lint wasm-js-test test flutter-check
 
 # Every check that runs no tests and needs no Flutter, including three that CI
 # runs as jobs of their own. Run it before pushing.
@@ -132,6 +132,11 @@ wasm-test-js-ssl-mode:
 
 wasm-js-lint:
 	cd crates/breez-sdk/wasm/js && npm ci && ESLINT_USE_FLAT_CONFIG=false npm run lint
+
+# Tests of the JS stores that need no database or npm install, such as the leaf
+# selection each tree store carries.
+wasm-js-test:
+	cd crates/breez-sdk/wasm/js && node --test tests/*.test.cjs
 
 # tsc type-checks the packed npm package under Node and browser project
 # settings, on TypeScript 5, 6 and 7, with skipLibCheck off. Run

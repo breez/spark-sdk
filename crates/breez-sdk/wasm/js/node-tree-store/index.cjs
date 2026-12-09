@@ -1168,7 +1168,8 @@ class NodeTreeStore {
    * Check if value is a power of two.
    */
   _isPowerOfTwo(value) {
-    return value > 0 && (value & (value - 1)) === 0;
+    // Not `value & (value - 1)`: bitwise operators keep only the low 32 bits.
+    return value > 0 && 2 ** Math.round(Math.log2(value)) === value;
   }
 }
 

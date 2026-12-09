@@ -149,6 +149,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: make wasm-js-lint
 
+      - name: Wasm JS test
+        if: ${{ !cancelled() }}
+        run: make wasm-js-test
+
       - name: Check git status
         if: ${{ !cancelled() }}
         uses: ./.github/actions/check-git-status

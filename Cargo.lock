@@ -7192,6 +7192,7 @@ dependencies = [
  "lightning-invoice",
  "macros",
  "platform-utils",
+ "proptest",
  "prost",
  "prost-types",
  "rand 0.8.6",
