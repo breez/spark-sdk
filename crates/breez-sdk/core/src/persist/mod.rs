@@ -424,6 +424,7 @@ pub struct PaymentMetadata {
 }
 
 /// What `apply_payment_update` does with an incoming payment, given the status stored.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PaymentUpdate {
     /// Leave the stored row: a final status is never replaced by another.
