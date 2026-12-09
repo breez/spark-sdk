@@ -16,6 +16,17 @@ calls, with the same parameters, and `bigint` for a 64 or 128 bit integer.
 
 Flutter's Dart bindings are generated from the UniFFI annotations by uniffi-dart (`just codegen` in `packages/flutter`), so they need no hand-written changes. The exception is a new `Config` field: add it to `copyWith` in `packages/flutter/lib/src/config_extensions.dart`.
 
+## Mirrored types and secrets
+
+`#[macros::derive_from(Source)]` converts every field of `Source`, so a field added to
+`Source` fails the build until the mirror has it. A mirror that leaves a field out on
+purpose names it: `#[macros::derive_from(Source, ignore(field))]`.
+
+A derived `Debug` prints every field, so a type in a shipped crate that holds a password,
+key, token or mnemonic implements `Debug` by hand and redacts it. In core,
+`debug_redacted!` (`crates/breez-sdk/core/src/utils/redact.rs`) does it. `cargo xtask
+check-rules` fails on a derived `Debug` over a field with a secret's name.
+
 ## Adding SdkError Variants
 
 Every `SdkError` variant (`crates/breez-sdk/core/src/error.rs`) has a section on the guide's errors page, `docs/breez-sdk/src/guide/errors.md`, whose id is the variant name in kebab-case (`<h3 id="deposit-too-small">`). A test fails when a variant has no section.

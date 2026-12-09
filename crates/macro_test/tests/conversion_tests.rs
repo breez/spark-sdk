@@ -22,6 +22,12 @@ mod source {
         pub field2: i32,
     }
 
+    pub struct StructWithIgnored {
+        pub field1: String,
+        #[expect(dead_code, reason = "the target leaves it out through `ignore`")]
+        pub internal: u64,
+    }
+
     pub struct TupleStruct(pub String, pub i32);
 
     pub struct UnitStruct;
@@ -96,6 +102,11 @@ mod target_from {
     pub struct StructWithOptionVec {
         pub field1: Option<Vec<String>>,
         pub field2: i32,
+    }
+
+    #[macros::derive_from(source::StructWithIgnored, ignore(internal))]
+    pub struct StructWithIgnored {
+        pub field1: String,
     }
 
     #[macros::derive_from(source::TupleStruct)]
@@ -315,6 +326,16 @@ mod tests {
         let target: target_from::StructWithOptionVec = source.into();
         assert_eq!(target.field1, Some(vec!["a".to_string(), "b".to_string()]));
         assert_eq!(target.field2, 42);
+    }
+
+    #[test]
+    fn test_derive_from_struct_with_ignored() {
+        let source = source::StructWithIgnored {
+            field1: "test".to_string(),
+            internal: 7,
+        };
+        let target: target_from::StructWithIgnored = source.into();
+        assert_eq!(target.field1, "test");
     }
 
     #[test]

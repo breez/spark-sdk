@@ -32,6 +32,30 @@ pub fn extern_wasm_bindgen(args: TokenStream, input: TokenStream) -> TokenStream
     wasm_bindgen::extern_wasm_bindgen(args, input)
 }
 
+/// Implements `From<Source>` for the annotated type, converting each field with `Into`.
+/// Every source field needs a target field of the same name, so a field added to the
+/// source fails the build instead of being dropped. A target that leaves source fields
+/// out on purpose names them in `ignore`:
+///
+/// ```
+/// mod source {
+///     pub struct Invoice { pub id: String, pub internal: u64 }
+/// }
+///
+/// #[macros::derive_from(source::Invoice, ignore(internal))]
+/// struct Invoice { id: String }
+/// ```
+///
+/// Without `ignore`, the unmapped field is a compile error:
+///
+/// ```compile_fail,E0027
+/// mod source {
+///     pub struct Invoice { pub id: String, pub internal: u64 }
+/// }
+///
+/// #[macros::derive_from(source::Invoice)]
+/// struct Invoice { id: String }
+/// ```
 #[proc_macro_attribute]
 pub fn derive_from(attr: TokenStream, item: TokenStream) -> TokenStream {
     derive_from::derive_from(attr, item)

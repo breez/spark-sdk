@@ -11,7 +11,7 @@ pub use connector::Socks5Connector;
 /// Hostnames are always resolved by the proxy, never locally, so a DNS query
 /// never reveals which host is being reached. There is deliberately no knob to
 /// turn that off.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProxyConfig {
     /// Proxy host. An IP address or a name resolvable on the local network:
     /// reaching the proxy itself is the one lookup that cannot go through it.
@@ -21,6 +21,23 @@ pub struct ProxyConfig {
     /// Both this and `password` must be set for authentication to be offered.
     pub username: Option<String>,
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            host,
+            port,
+            username,
+            password,
+        } = self;
+        f.debug_struct("ProxyConfig")
+            .field("host", host)
+            .field("port", port)
+            .field("username", username)
+            .field("password", &password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl ProxyConfig {

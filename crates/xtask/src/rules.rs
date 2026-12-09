@@ -15,6 +15,7 @@ use regex_lite::Regex;
 
 mod layers;
 mod parity;
+mod secret_debug;
 
 /// A shared test suite, and the test module of every implementation that runs it.
 struct SharedSuite {
@@ -144,6 +145,7 @@ pub fn check_rules_cmd(
     failures.extend(layers::crate_layers()?);
     failures.extend(parity::ts_interfaces()?);
     failures.extend(parity::sdk_methods()?);
+    failures.extend(secret_debug::secret_debug()?);
     failures.extend(shared_db_prefix(&added)?);
     failures.extend(snippet_line_length(&added)?);
     failures.extend(no_dashes(&added));
@@ -486,28 +488,20 @@ fn defines_anchor(path: &str, anchor: &str) -> bool {
     start.is_match(&text) && end.is_match(&text)
 }
 
-/// Shipped crates, and the workspace crates they depend on, that do not build with
-/// the workspace MSRV.
-fn shipped_crates_msrv() -> Result<Vec<String>> {
-    let meta = cargo_metadata::MetadataCommand::new().no_deps().exec()?;
-    let root = fs::read_to_string(meta.workspace_root.join("Cargo.toml"))?;
-    let msrv = Regex::new(r#"(?m)^rust-version\s*=\s*"([^"]+)""#)
-        .unwrap()
-        .captures(&root)
-        .map(|c| c[1].to_string())
-        .context("no rust-version in the workspace Cargo.toml")?;
+/// The shipped crates and the workspace crates they depend on, by name.
+fn shipped_packages(meta: &cargo_metadata::Metadata) -> BTreeMap<&str, &cargo_metadata::Package> {
     let members: BTreeMap<&str, &cargo_metadata::Package> = meta
         .workspace_packages()
         .into_iter()
         .map(|p| (p.name.as_str(), p))
         .collect();
-    let mut shipped = BTreeSet::new();
+    let mut shipped = BTreeMap::new();
     let mut stack: Vec<&str> = SHIPPED_CRATES.to_vec();
     while let Some(name) = stack.pop() {
         let Some(package) = members.get(name) else {
             continue;
         };
-        if !shipped.insert(name) {
+        if shipped.insert(name, *package).is_some() {
             continue;
         }
         stack.extend(
@@ -519,10 +513,22 @@ fn shipped_crates_msrv() -> Result<Vec<String>> {
                 .map(|d| d.name.as_str()),
         );
     }
-    Ok(shipped
+    shipped
+}
+
+/// Shipped crates, and the workspace crates they depend on, that do not build with
+/// the workspace MSRV.
+fn shipped_crates_msrv() -> Result<Vec<String>> {
+    let meta = cargo_metadata::MetadataCommand::new().no_deps().exec()?;
+    let root = fs::read_to_string(meta.workspace_root.join("Cargo.toml"))?;
+    let msrv = Regex::new(r#"(?m)^rust-version\s*=\s*"([^"]+)""#)
+        .unwrap()
+        .captures(&root)
+        .map(|c| c[1].to_string())
+        .context("no rust-version in the workspace Cargo.toml")?;
+    Ok(shipped_packages(&meta)
         .into_iter()
-        .filter_map(|name| {
-            let package = members[name];
+        .filter_map(|(name, package)| {
             let declared = package.rust_version.as_ref().map(ToString::to_string);
             let matches = declared
                 .as_deref()
