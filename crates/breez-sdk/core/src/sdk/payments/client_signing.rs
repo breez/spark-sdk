@@ -21,6 +21,7 @@ use crate::{
         ExternalPrepareTokenTransactionRequest, ExternalPrepareTransferRequest,
         ExternalTokenTransactionKind,
     },
+    utils::fees,
 };
 
 fn to_unsigned_package(
@@ -48,20 +49,6 @@ fn to_unsigned_package(
             fee_sat,
         },
     })
-}
-
-fn prefers_bolt11_spark_route(
-    prefer_spark: bool,
-    prepare_response: &PrepareSendPaymentResponse,
-) -> bool {
-    prefer_spark
-        && matches!(
-            &prepare_response.payment_method,
-            SendPaymentMethod::Bolt11Invoice {
-                spark_transfer_fee_sats: Some(_),
-                ..
-            }
-        )
 }
 
 fn reject_conversion(response: &PrepareSendPaymentResponse) -> Result<(), SdkError> {
@@ -108,7 +95,9 @@ pub(in crate::sdk) async fn build_unsigned_transfer_package(
                 }) => (*prefer_spark, *completion_timeout_secs),
                 _ => (sdk.config.prefer_spark_over_lightning, None),
             };
-            if prefers_bolt11_spark_route(prefer_spark, prepare_response) {
+            let (is_spark_route, spark_fee_sats) =
+                fees::bolt11_route_fee(prefer_spark, *spark_transfer_fee_sats, *lightning_fee_sats);
+            if is_spark_route {
                 let spark_address = sdk
                     .spark_wallet
                     .extract_spark_address(&invoice_details.invoice.bolt11)?
@@ -118,13 +107,13 @@ pub(in crate::sdk) async fn build_unsigned_transfer_package(
                 let receiver = spark_address
                     .to_address_string()
                     .map_err(|e| SdkError::Generic(e.to_string()))?;
-                if prepare_response.fee_policy == FeePolicy::FeesIncluded
-                    && invoice_details.amount_msat.is_none()
-                {
+                if fees::bolt11_deducts_fees(
+                    prepare_response.fee_policy,
+                    invoice_details.amount_msat,
+                    false,
+                ) {
                     let mut adjusted = prepare_response.clone();
-                    adjusted.amount = adjusted
-                        .amount
-                        .saturating_sub(u128::from(spark_transfer_fee_sats.unwrap_or(0)));
+                    adjusted.amount = adjusted.amount.saturating_sub(u128::from(spark_fee_sats));
                     return build_spark_package(sdk, &adjusted, &receiver, None).await;
                 }
                 return build_spark_package(sdk, prepare_response, &receiver, None).await;
@@ -205,18 +194,12 @@ async fn build_lightning_package(
     let amount_sat: u64 = prepare_response.amount.try_into()?;
     let fee_policy = prepare_response.fee_policy;
 
-    let receiver_sat =
-        if fee_policy == FeePolicy::FeesIncluded && invoice_details.amount_msat.is_none() {
-            let receiver = amount_sat.saturating_sub(lightning_fee_sats);
-            if receiver == 0 {
-                return Err(SdkError::InvalidInput(
-                    "Amount too small to cover fees".to_string(),
-                ));
-            }
-            receiver
-        } else {
-            amount_sat
-        };
+    let receiver_sat = if fees::bolt11_deducts_fees(fee_policy, invoice_details.amount_msat, false)
+    {
+        fees::fees_included_receiver_amount(amount_sat, lightning_fee_sats)?
+    } else {
+        amount_sat
+    };
 
     let prep = sdk
         .spark_wallet

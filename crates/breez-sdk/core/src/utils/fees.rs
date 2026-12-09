@@ -73,13 +73,8 @@ pub(crate) fn check_bolt11_amount_covers_fee(
     amount_sats: u64,
     lightning_fee_sats: u64,
 ) -> Result<(), SdkError> {
-    if fee_policy == FeePolicy::FeesIncluded
-        && invoice_amount_msat.is_none()
-        && amount_sats <= lightning_fee_sats
-    {
-        return Err(SdkError::InvalidInput(
-            "Amount too small to cover fees".to_string(),
-        ));
+    if bolt11_deducts_fees(fee_policy, invoice_amount_msat, false) {
+        fees_included_receiver_amount(amount_sats, lightning_fee_sats)?;
     }
     Ok(())
 }
@@ -252,9 +247,8 @@ mod tests {
 
     use FeePolicy::{FeesExcluded, FeesIncluded};
 
-    /// Asserts `result` is the error the case names: an `InvalidInput` or
-    /// `Generic` whose message contains `expected`, or `Ok` when `expected` is
-    /// `None`.
+    /// Asserts `result` is `Ok` with the wanted value, or an error whose full
+    /// text, variant prefix included, is the wanted string.
     fn assert_outcome<T: std::fmt::Debug + PartialEq>(
         case: &str,
         result: Result<T, SdkError>,
@@ -262,12 +256,7 @@ mod tests {
     ) {
         match (result, expected) {
             (Ok(got), Ok(want)) => assert_eq!(got, want, "{case}"),
-            (Err(SdkError::InvalidInput(msg) | SdkError::Generic(msg)), Err(want)) => {
-                assert!(
-                    msg.contains(want),
-                    "{case}: {msg:?} does not contain {want:?}"
-                );
-            }
+            (Err(err), Err(want)) => assert_eq!(err.to_string(), want, "{case}"),
             (got, want) => panic!("{case}: got {got:?}, want {want:?}"),
         }
     }
@@ -376,24 +365,15 @@ mod tests {
 
     #[test_all]
     fn test_fees_included_receiver_amount_table() {
+        const TOO_SMALL: &str = "Invalid input: Amount too small to cover fees";
         // (case, total_sats, fee_sats, expected)
         let cases = [
             ("fee leaves the rest", 1_000, 10, Ok(990)),
             ("fee leaves one sat", 11, 10, Ok(1)),
             ("zero fee", 1_000, 0, Ok(1_000)),
-            (
-                "fee equals total",
-                10,
-                10,
-                Err("Amount too small to cover fees"),
-            ),
-            (
-                "fee exceeds total",
-                5,
-                10,
-                Err("Amount too small to cover fees"),
-            ),
-            ("zero total", 0, 0, Err("Amount too small to cover fees")),
+            ("fee equals total", 10, 10, Err(TOO_SMALL)),
+            ("fee exceeds total", 5, 10, Err(TOO_SMALL)),
+            ("zero total", 0, 0, Err(TOO_SMALL)),
             ("max total", u64::MAX, 1, Ok(u64::MAX - 1)),
         ];
         for (case, total, fee, expected) in cases {
@@ -403,7 +383,7 @@ mod tests {
 
     #[test_all]
     fn test_check_bolt11_amount_covers_fee_table() {
-        const TOO_SMALL: &str = "Amount too small to cover fees";
+        const TOO_SMALL: &str = "Invalid input: Amount too small to cover fees";
         // (case, fee_policy, invoice_amount_msat, amount_sats, lightning_fee_sats, expected)
         let cases = [
             (
@@ -483,7 +463,7 @@ mod tests {
     #[test_all]
     fn test_check_conversion_covers_bolt11_table() {
         const TOO_SMALL: &str =
-            "Token conversion amount too small to cover invoice amount and fees";
+            "Invalid input: Token conversion amount too small to cover invoice amount and fees";
         // (case, converted_sats, invoice_amount_sats, lightning_fee_sats, expected)
         let cases = [
             (
@@ -542,21 +522,21 @@ mod tests {
                 0,
                 0,
                 1_000_000,
-                Err("Amount must be greater than 0"),
+                Err("Invalid input: Amount must be greater than 0"),
             ),
             (
                 "below minimum",
                 9,
                 10_000,
                 1_000_000,
-                Err("Amount (9 sats) is below LNURL minimum (10 sats)"),
+                Err("Invalid input: Amount (9 sats) is below LNURL minimum (10 sats)"),
             ),
             (
                 "above maximum",
                 1_001,
                 1_000,
                 1_000_000,
-                Err("Amount (1001 sats) exceeds LNURL maximum (1000 sats)"),
+                Err("Invalid input: Amount (1001 sats) exceeds LNURL maximum (1000 sats)"),
             ),
             // A sub-sat minimum rounds up, so 1_001 msat needs 2 sats.
             (
@@ -564,7 +544,7 @@ mod tests {
                 1,
                 1_001,
                 1_000_000,
-                Err("Amount (1 sats) is below LNURL minimum (2 sats)"),
+                Err("Invalid input: Amount (1 sats) is below LNURL minimum (2 sats)"),
             ),
             ("minimum rounds up, met", 2, 1_001, 1_000_000, Ok(2)),
             // A sub-sat maximum rounds down, so 1_999 msat allows 1 sat.
@@ -573,7 +553,7 @@ mod tests {
                 2,
                 1_000,
                 1_999,
-                Err("Amount (2 sats) exceeds LNURL maximum (1 sats)"),
+                Err("Invalid input: Amount (2 sats) exceeds LNURL maximum (1 sats)"),
             ),
             ("maximum rounds down, met", 1, 1_000, 1_999, Ok(1)),
         ];
@@ -598,14 +578,16 @@ mod tests {
                 1_000,
                 11,
                 990,
-                Err("Amount after fees (989 sats) is below LNURL minimum (990 sats)"),
+                Err(
+                    "Invalid input: Amount after fees (989 sats) is below LNURL minimum (990 sats)",
+                ),
             ),
             (
                 "fee exceeds amount",
                 10,
                 20,
                 1,
-                Err("Amount after fees (0 sats) is below LNURL minimum (1 sats)"),
+                Err("Invalid input: Amount after fees (0 sats) is below LNURL minimum (1 sats)"),
             ),
             // A zero minimum lets a fee that takes the whole amount through.
             ("fee takes it all, zero minimum", 10, 10, 0, Ok(0)),
@@ -621,7 +603,7 @@ mod tests {
 
     #[test_all]
     fn test_check_lnurl_fee_not_increased_table() {
-        const INCREASED: &str = "Fee increased between queries";
+        const INCREASED: &str = "Error: Fee increased between queries. Please retry.";
         // (case, estimated_fee_sats, invoice_fee_sats, expected)
         let cases = [
             ("unchanged", 10, 10, Ok(())),
@@ -670,7 +652,7 @@ mod tests {
                 FeesIncluded,
                 None,
                 1_000,
-                Err("Missing invoice amount"),
+                Err("Error: Missing invoice amount"),
             ),
             (
                 "excluded, uses prepared",
