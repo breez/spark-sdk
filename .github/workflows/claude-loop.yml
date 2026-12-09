@@ -266,8 +266,10 @@ jobs:
         run: |
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/dispatches" \
             -f ref="$BRANCH" -f "inputs[triggered_by]=claude-loop on PR $PR"
+          # A branch cut before cli-ci.yml took a dispatch runs the CLI jobs in its own CI.
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/cli-ci.yml/dispatches" \
-            -f ref="$BRANCH" -f "inputs[triggered_by]=claude-loop on PR $PR"
+            -f ref="$BRANCH" -f "inputs[triggered_by]=claude-loop on PR $PR" \
+            || echo "::notice::cli-ci.yml takes no dispatch on this branch"
 
   summary:
     needs: [start, review-1, fix-1, verify-1, review-2, fix-2, verify-2, review-3, ci]
