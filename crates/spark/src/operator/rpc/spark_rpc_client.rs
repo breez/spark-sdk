@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use super::error::Result;
@@ -340,25 +341,7 @@ impl SparkRpcClient {
         req: &QueryNodesPaginatedRequest,
         pf: PagingFilter,
     ) -> Result<PagingResult<(String, TreeNode)>> {
-        let response = self
-            .query_nodes(QueryNodesRequest {
-                source: req.source.clone(),
-                include_parents: req.include_parents,
-                limit: pf.limit_i64(),
-                offset: pf.offset_i64(),
-                network: req.network,
-                statuses: vec![],
-            })
-            .await?;
-
-        // Convert HashMap response to Vec for PagingResult
-        let items: Vec<_> = response.nodes.into_iter().collect();
-        let has_next = u64::try_from(items.len()).is_ok_and(|len| len == pf.limit);
-
-        Ok(PagingResult {
-            items,
-            next: if has_next { Some(pf.next()) } else { None },
-        })
+        query_nodes_page(|request| self.query_nodes(request), req, pf).await
     }
 
     #[instrument(level = "info", target = "spark::operator_rpc", skip_all, fields(operator_id = self.operator_id))]
@@ -817,6 +800,39 @@ impl Interceptor for HeaderInterceptor {
     }
 }
 
+/// The next page starts at the offset the operator returned, only when it is
+/// positive and past the requested one: `0` and `-1` mark the last page, and the
+/// item count is no cursor (owner queries can add ancestors or hit a server cap).
+async fn query_nodes_page<Query, Fut>(
+    query: Query,
+    req: &QueryNodesPaginatedRequest,
+    pf: PagingFilter,
+) -> Result<PagingResult<(String, TreeNode)>>
+where
+    Query: FnOnce(QueryNodesRequest) -> Fut,
+    Fut: Future<Output = Result<QueryNodesResponse>>,
+{
+    let response = query(QueryNodesRequest {
+        source: req.source.clone(),
+        include_parents: req.include_parents,
+        limit: pf.limit_i64(),
+        offset: pf.offset_i64(),
+        network: req.network,
+        statuses: vec![],
+    })
+    .await?;
+
+    let next = u64::try_from(response.offset)
+        .ok()
+        .filter(|&offset| offset > pf.offset)
+        .map(|offset| PagingFilter { offset, ..pf });
+
+    Ok(PagingResult {
+        items: response.nodes.into_iter().collect(),
+        next,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1010,5 +1026,66 @@ mod tests {
         assert!(matches!(result, Err(OperatorRpcError::Connection(_))));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(provider.refresh_calls.load(Ordering::SeqCst), 0);
+    }
+
+    async fn run_pager(source: Source, response_offset: i64) -> (usize, Vec<i64>) {
+        let offsets = std::sync::Mutex::new(Vec::new());
+        let req = QueryNodesPaginatedRequest {
+            include_parents: true,
+            source: Some(source.clone()),
+            ..Default::default()
+        };
+
+        let result = crate::utils::paging::pager(
+            |pf| {
+                query_nodes_page(
+                    |request| {
+                        assert_eq!(request.source, Some(source.clone()));
+                        assert!(request.include_parents);
+                        let mut offsets = offsets.lock().unwrap();
+                        offsets.push(request.offset);
+                        assert!(offsets.len() < 5, "pager keeps re-querying");
+                        let nodes = (0..2)
+                            .map(|i| (format!("node{i}"), TreeNode::default()))
+                            .collect();
+                        async move {
+                            Ok(QueryNodesResponse {
+                                nodes,
+                                offset: response_offset,
+                            })
+                        }
+                    },
+                    &req,
+                    pf,
+                )
+            },
+            PagingFilter::new(None, Some(2), None),
+        )
+        .await
+        .unwrap();
+
+        (result.items.len(), offsets.into_inner().unwrap())
+    }
+
+    fn node_ids_source() -> Source {
+        Source::NodeIds(TreeNodeIds {
+            node_ids: vec!["node0".to_string(), "node1".to_string()],
+        })
+    }
+
+    #[async_test_all]
+    async fn full_page_with_terminal_offset_is_not_requeried() {
+        assert_eq!(run_pager(node_ids_source(), -1).await, (2, vec![0]));
+    }
+
+    #[async_test_all]
+    async fn full_page_with_zero_offset_is_not_requeried() {
+        assert_eq!(run_pager(node_ids_source(), 0).await, (2, vec![0]));
+    }
+
+    #[async_test_all]
+    async fn positive_response_offset_is_the_next_cursor() {
+        let source = Source::OwnerIdentityPubkey(vec![2; 33]);
+        assert_eq!(run_pager(source, 7).await, (4, vec![0, 7]));
     }
 }
