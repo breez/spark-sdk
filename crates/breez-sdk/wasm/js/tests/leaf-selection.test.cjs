@@ -61,6 +61,7 @@ before(async () => {
 
 describe("leaf selection matches the Rust selection", () => {
   const { cases } = JSON.parse(fs.readFileSync(VECTORS, "utf8"));
+  test("the vectors file has cases", () => assert.ok(cases.length > 0));
   for (const name of Object.keys(STORES)) {
     test(name, () => {
       for (const c of cases) {
@@ -91,7 +92,12 @@ test("every store selects the same leaves as the others", () => {
   const names = Object.keys(STORES);
   for (let i = 0; i < 5000; i++) {
     const values = Array.from({ length: int(20) }, () =>
-      rand() < 0.75 ? 2 ** int(40) : 1 + int(2 ** 40)
+      rand() < 0.75
+        ? 2 ** int(40)
+        : rand() < 0.5
+          ? 1 + int(2 ** 40)
+          : // Some are powers of two in their low 32 bits only.
+            2 ** int(45) + 2 ** int(45)
     );
     const total = values.reduce((sum, v) => sum + v, 0);
     const subsetSum = () =>

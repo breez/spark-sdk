@@ -512,6 +512,13 @@ fn generate_vectors() -> Vectors {
             }),
         ),
         (
+            "denominations take the first leaf of each value",
+            &[4, 4, 4],
+            Some(Target::ExactDenominations {
+                denominations: vec![4, 4],
+            }),
+        ),
+        (
             "no denominations",
             &[4, 2],
             Some(Target::ExactDenominations {
@@ -541,12 +548,12 @@ fn generate_vectors() -> Vectors {
     for i in 0..300 {
         let n = rng.gen_range(0..=16);
         let values: Vec<u64> = (0..n)
-            .map(|_| {
-                if rng.gen_bool(0.75) {
-                    1u64 << rng.gen_range(0..12)
-                } else {
-                    rng.gen_range(1..3_000)
-                }
+            .map(|_| match rng.gen_range(0..20) {
+                0..15 => 1u64 << rng.gen_range(0..12),
+                // Large leaves, some of them not powers of two in bits above the
+                // low 32 only.
+                15 => (1u64 << rng.gen_range(28..45)) + (1u64 << rng.gen_range(28..45)),
+                _ => rng.gen_range(1..3_000),
             })
             .collect();
         let total: u64 = values.iter().sum();
@@ -590,6 +597,31 @@ fn generate_vectors() -> Vectors {
         };
         cases.push(run_case(format!("random {i}"), values, Some(target)));
     }
+    // Leaves of 2^28 sats and more, where a 32-bit power-of-two check goes wrong.
+    // Amounts are sums of power-of-two leaves, which the power-of-two pass can make.
+    for i in 0..100 {
+        let n = rng.gen_range(1..=10);
+        let values: Vec<u64> = (0..n)
+            .map(|_| {
+                let power = 1u64 << rng.gen_range(28..45);
+                if rng.gen_bool(0.3) {
+                    power + (1u64 << rng.gen_range(28..45))
+                } else {
+                    power
+                }
+            })
+            .collect();
+        let amount_sats = values
+            .iter()
+            .filter(|v| v.is_power_of_two() && rng.gen_bool(0.5))
+            .sum::<u64>()
+            .max(1);
+        let target = Target::AmountAndFee {
+            amount_sats,
+            fee_sats: None,
+        };
+        cases.push(run_case(format!("random large {i}"), values, Some(target)));
+    }
     Vectors { cases }
 }
 
@@ -608,12 +640,10 @@ fn shared_vectors_match_this_selection() {
     }
     let committed: Vectors =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    for case in committed.cases {
-        let expected = run_case(case.name.clone(), case.leaves.clone(), case.target.clone());
-        assert_eq!(
-            case, expected,
-            "{VECTORS_PATH} no longer matches the selection. If the change is intended, \
-             run with {UPDATE_VECTORS_VAR}=1 and check that the JavaScript stores agree"
-        );
-    }
+    assert!(
+        committed == generate_vectors(),
+        "{VECTORS_PATH} no longer matches the selection or the generator. If the change \
+         is intended, run with {UPDATE_VECTORS_VAR}=1 and check that the JavaScript \
+         stores agree"
+    );
 }
