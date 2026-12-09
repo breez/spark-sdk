@@ -451,10 +451,13 @@ async fn complete_conversion_and_send(
             SdkError::Generic(format!("Timeout waiting for conversion to complete: {e}"))
         })?;
 
-    // For self-transfers, suppress the event and return
+    // For self-transfers, suppress the event and return the received leg with
+    // its conversion details
     if *conversion_purpose == ConversionPurpose::SelfTransfer {
         *suppress_payment_event = true;
-        return Ok(SendPaymentResponse { payment });
+        return get_payment_with_conversion_details(payment.id, sdk.storage.clone())
+            .await
+            .map(|payment| SendPaymentResponse { payment });
     }
 
     // Determine the amount to use for the actual send (see compute_amount_override

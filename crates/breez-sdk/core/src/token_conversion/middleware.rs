@@ -84,6 +84,18 @@ mod tests {
     }
 
     #[async_test_all]
+    async fn success_of_a_conversion_child_with_conversion_details_is_suppressed() {
+        let mut payment = spark_payment(Some(amm_info()));
+        payment.conversion_details = Some(crate::ConversionDetails {
+            status: ConversionStatus::Completed,
+            conversions: vec![],
+        });
+        let event = SdkEvent::PaymentSucceeded { payment };
+
+        assert!(TokenConversionMiddleware.process(event).await.is_none());
+    }
+
+    #[async_test_all]
     async fn metadata_update_of_a_regular_payment_passes_through() {
         let event = SdkEvent::PaymentMetadataUpdated {
             payment: spark_payment(None),

@@ -260,14 +260,13 @@ impl BreezSdk {
         request: ListPaymentsRequest,
     ) -> Result<ListPaymentsResponse, SdkError> {
         use crate::utils::conversions::extract_conversion_info;
-        use crate::utils::payments::apply_conversion_details;
+        use crate::utils::payments::{apply_conversion_details, may_have_amm_children};
 
         let mut payments = self.storage.list_payments(request.into()).await?;
 
-        // Query child payments for payments that have conversion_details set (AMM)
         let parent_ids: Vec<String> = payments
             .iter()
-            .filter(|p| p.conversion_details.is_some())
+            .filter(|p| may_have_amm_children(p))
             .map(|p| p.id.clone())
             .collect();
 
@@ -278,15 +277,15 @@ impl BreezSdk {
         };
 
         for payment in &mut payments {
-            let has_conversion_details = payment.conversion_details.is_some();
+            let has_amm_children = may_have_amm_children(payment);
             let has_crosschain_info = extract_conversion_info(payment.details.clone())
                 .is_some_and(|info| !matches!(info, crate::ConversionInfo::Amm { .. }));
 
-            if !has_conversion_details && !has_crosschain_info {
+            if !has_amm_children && !has_crosschain_info {
                 continue;
             }
 
-            let child_payments = if has_conversion_details {
+            let child_payments = if has_amm_children {
                 related_payments_map.get(&payment.id).map(Vec::as_slice)
             } else {
                 None

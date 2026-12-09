@@ -319,7 +319,7 @@ pub(crate) async fn update_balances(
 /// and the payment's own conversion info.
 ///
 /// Builds conversions when either:
-/// - `conversion_details` is already set (AMM conversions via stable balance), or
+/// - the payment may have AMM legs linked to it (see [`may_have_amm_children`]), or
 /// - the payment carries cross-chain `ConversionInfo` (Orchestra/Boltz sends)
 pub async fn get_payment_with_conversion_details(
     id: String,
@@ -330,21 +330,33 @@ pub async fn get_payment_with_conversion_details(
     Ok(payment)
 }
 
+/// Whether AMM conversion legs may be linked to this payment as children: it
+/// has a stored conversion status, or it is a receive that is itself the
+/// delivered leg of a conversion (a self-transfer or a stable balance sweep).
+/// The latter takes its status from its own `ConversionInfo::Amm`.
+pub(crate) fn may_have_amm_children(payment: &Payment) -> bool {
+    payment.conversion_details.is_some()
+        || (payment.payment_type == PaymentType::Receive
+            && matches!(
+                extract_conversion_info(payment.details.clone()),
+                Some(ConversionInfo::Amm { .. })
+            ))
+}
+
 /// Enriches a single payment with its conversion details if applicable.
 pub(crate) async fn enrich_payment_conversions(
     payment: &mut Payment,
     storage: &Arc<dyn Storage>,
 ) -> Result<(), SdkError> {
-    let has_conversion_details = payment.conversion_details.is_some();
+    let has_amm_children = may_have_amm_children(payment);
     let has_crosschain_info = extract_conversion_info(payment.details.clone())
         .is_some_and(|info| !matches!(info, ConversionInfo::Amm { .. }));
 
-    if !has_conversion_details && !has_crosschain_info {
+    if !has_amm_children && !has_crosschain_info {
         return Ok(());
     }
 
-    // Fetch child payments if conversion_details is set (AMM case)
-    let child_payments = if has_conversion_details {
+    let child_payments = if has_amm_children {
         let map = storage
             .get_payments_by_parent_ids(vec![payment.id.clone()])
             .await?;
@@ -358,10 +370,10 @@ pub(crate) async fn enrich_payment_conversions(
 }
 
 /// Sets `payment.conversion_details` from the conversions built for it.
-/// `child_payments` are the AMM legs linked to a payment with a stored status.
+/// `child_payments` are the AMM legs linked to the payment.
 ///
-/// A payment without a stored status takes it from its cross-chain conversion
-/// info. A send whose stored status is `Completed` takes the status of a
+/// A payment without a stored status takes it from its own conversion info.
+/// A send whose stored status is `Completed` takes the status of a
 /// cross-chain leg that has not completed, since the stored status only
 /// covers the AMM leg that funded it.
 pub(crate) fn apply_conversion_details(payment: &mut Payment, child_payments: Option<&[Payment]>) {
@@ -1009,6 +1021,89 @@ mod tests {
         payment.conversion_details = None;
 
         enrich_payment_conversions(&mut payment, &test_storage())
+            .await
+            .unwrap();
+
+        assert!(payment.conversion_details.is_none());
+    }
+
+    #[test]
+    fn amm_children_are_looked_up_for_stored_status_or_an_amm_receive() {
+        assert!(may_have_amm_children(&parent_send_no_crosschain()));
+        assert!(may_have_amm_children(&spark_child(
+            "r",
+            PaymentType::Receive
+        )));
+        assert!(!may_have_amm_children(&token_child("s", PaymentType::Send)));
+
+        let mut crosschain_receive = spark_child("x", PaymentType::Receive);
+        crosschain_receive.details = Some(PaymentDetails::Spark {
+            invoice_details: None,
+            htlc_details: None,
+            conversion_info: Some(orchestra_info()),
+        });
+        assert!(!may_have_amm_children(&crosschain_receive));
+    }
+
+    /// A self-transfer as `send_payment` stores it: both legs carry AMM info,
+    /// the received leg has no stored status, and the sent leg is linked to it.
+    #[cfg(feature = "sqlite")]
+    async fn store_self_transfer(storage: &Arc<dyn Storage>, link_sent_leg: bool) {
+        for payment in [
+            spark_child("recv_1", PaymentType::Receive),
+            token_child("sent_1", PaymentType::Send),
+        ] {
+            storage.apply_payment_update(payment).await.unwrap();
+        }
+        for (id, parent) in [
+            ("recv_1", None),
+            ("sent_1", link_sent_leg.then(|| "recv_1".to_string())),
+        ] {
+            storage
+                .insert_payment_metadata(
+                    id.to_string(),
+                    PaymentMetadata {
+                        parent_payment_id: parent,
+                        conversion_info: Some(amm_info()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn self_transfer_receive_reports_its_amm_conversion() {
+        let storage = test_storage();
+        store_self_transfer(&storage, true).await;
+
+        let payment = get_payment_with_conversion_details("recv_1".to_string(), storage)
+            .await
+            .unwrap();
+
+        let details = payment
+            .conversion_details
+            .expect("the linked sent leg should give conversion details");
+        assert_eq!(details.status, ConversionStatus::Completed);
+        assert_eq!(details.conversions.len(), 1);
+        let conversion = &details.conversions[0];
+        assert_eq!(conversion.provider, ConversionProvider::Amm);
+        assert_eq!(
+            conversion.from.amount, 1_500_000,
+            "from is the sent token leg"
+        );
+        assert_eq!(conversion.to.amount, 1_500, "to is the received sats leg");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn amm_receive_without_a_linked_leg_has_no_conversion_details() {
+        let storage = test_storage();
+        store_self_transfer(&storage, false).await;
+
+        let payment = get_payment_with_conversion_details("recv_1".to_string(), storage)
             .await
             .unwrap();
 

@@ -55,3 +55,14 @@ When a conversion fails due to exceeding the maximum slippage, the conversion wi
 <h4>Developer note</h4>
 The conversion may result in some Bitcoin remaining in the wallet after the payment is sent. This remaining Bitcoin is to account for slippage in the conversion.
 </div>
+
+<h2 id="converting-your-own-balance">
+    <a class="header" href="#converting-your-own-balance">Converting your own balance</a>
+</h2>
+
+To convert between Bitcoin and a token without paying anyone, send the payment to your own Spark address, from {{#name receive_payment}} with {{#enum ReceivePaymentMethod::SparkAddress}}. Prepare it as shown above, setting the {{#name conversion_options}}:
+
+- **Bitcoin to a token**: set the {{#name token_identifier}} and the token {{#name amount}} to receive, with {{#enum ConversionType::FromBitcoin}}.
+- **A token to Bitcoin**: set the {{#name amount}} in sats to receive, with {{#enum ConversionType::ToBitcoin}} naming the token to convert from.
+
+The SDK runs the conversion and makes no further payment. The payment list shows one receive for the converted amount, and {{#name send_payment}} returns the same receive. Its {{#name conversion_details}} describe the conversion, with the amount spent on the {{#name from}} side. See [conversion details](./stable_balance.md#conversion-details) for the fields. The payment that funded the conversion is nested under the receive and is not listed on its own.
