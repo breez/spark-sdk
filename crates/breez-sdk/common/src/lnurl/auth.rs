@@ -137,13 +137,20 @@ pub async fn get_derivation_path<S: LnurlAuthSigner>(
         .hmac_sha256(&[c138, ChildNumber::from(0)], domain.as_bytes())
         .await?;
 
+    let path_element = |range: std::ops::Range<usize>| -> LnurlResult<ChildNumber> {
+        let bytes = hmac
+            .get(range)
+            .ok_or_else(|| LnurlError::General("hmac output is too short".to_string()))?;
+        Ok(ChildNumber::from(build_path_element_u32(bytes.try_into()?)))
+    };
+
     // m/138'/<long1>/<long2>/<long3>/<long4>
     Ok(vec![
         c138,
-        ChildNumber::from(build_path_element_u32(hmac[0..4].try_into()?)),
-        ChildNumber::from(build_path_element_u32(hmac[4..8].try_into()?)),
-        ChildNumber::from(build_path_element_u32(hmac[8..12].try_into()?)),
-        ChildNumber::from(build_path_element_u32(hmac[12..16].try_into()?)),
+        path_element(0..4)?,
+        path_element(4..8)?,
+        path_element(8..12)?,
+        path_element(12..16)?,
     ])
 }
 

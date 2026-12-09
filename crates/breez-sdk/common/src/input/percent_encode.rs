@@ -15,8 +15,8 @@ pub fn encode(input: &str) -> String {
             // All other characters must be percent-encoded
             _ => {
                 use std::fmt::Write;
-                result.push('%');
-                write!(result, "{byte:02X}").expect("writing to String cannot fail");
+                // Writing to a `String` cannot fail.
+                let _ = write!(result, "%{byte:02X}");
             }
         }
     }

@@ -1,5 +1,18 @@
 // The spawn and reqwest rules in the root clippy.toml guard shipped code, not tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::expect_used,
+        clippy::get_unwrap,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::unreachable,
+        clippy::unwrap_used,
+        reason = "a panic in a test is a failed assertion"
+    )
+)]
 
 pub mod breez_server;
 pub mod buy;
@@ -24,4 +37,14 @@ pub use platform_utils::{
 pub use platform_utils::HttpError as ServiceConnectivityError;
 
 #[cfg(any(test, feature = "test-utils"))]
+#[allow(
+    clippy::expect_used,
+    clippy::get_unwrap,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::unreachable,
+    clippy::unwrap_used,
+    reason = "test doubles: a panic fails the test that uses them"
+)]
 pub mod test_utils;

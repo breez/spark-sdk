@@ -30,7 +30,6 @@ use super::{
 const BIP_21_PREFIX: &str = "bitcoin:";
 const BIP_353_USER_BITCOIN_PAYMENT_PREFIX: &str = "user._bitcoin-payment";
 const LIGHTNING_PREFIX: &str = "lightning:";
-const LIGHTNING_PREFIX_LEN: usize = LIGHTNING_PREFIX.len();
 const LNURL_HRP: &str = "lnurl";
 
 /// The longest input the parser accepts, with room for a bitcoin: URI that
@@ -216,11 +215,7 @@ where
         input: &str,
         source: &PaymentRequestSource,
     ) -> Result<Option<InputType>, ParseError> {
-        let input = if has_lightning_prefix(input) {
-            &input[LIGHTNING_PREFIX_LEN..]
-        } else {
-            input
-        };
+        let input = strip_prefix_ignore_case(input, LIGHTNING_PREFIX).unwrap_or(input);
 
         if let Some(payment_method) = parse_lightning_payment_method(input, source) {
             return Ok(Some(payment_method));
@@ -497,24 +492,26 @@ fn is_local_domain(host: &str) -> bool {
     host == "localhost" || host == "127.0.0.1"
 }
 
-fn has_lightning_prefix(input: &str) -> bool {
-    has_prefix(input, LIGHTNING_PREFIX)
+fn has_prefix(input: &str, prefix: &str) -> bool {
+    strip_prefix_ignore_case(input, prefix).is_some()
 }
 
-fn has_prefix(input: &str, prefix: &str) -> bool {
+/// The rest of `input` after `prefix`, matched ASCII case-insensitively.
+fn strip_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     // `get` returns `None` for an input shorter than the prefix, and for one
     // with a multi-byte character across that offset, where slicing panics.
-    input
-        .get(..prefix.len())
-        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    let head = input.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    input.get(prefix.len()..)
 }
 
 fn replace_prefix(input: &str, prefix: &str, new_prefix: &str) -> String {
-    if !has_prefix(input, prefix) {
-        return String::from(input);
+    match strip_prefix_ignore_case(input, prefix) {
+        Some(rest) => format!("{new_prefix}{rest}"),
+        None => String::from(input),
     }
-
-    format!("{}{}", new_prefix, &input[prefix.len()..])
 }
 
 /// LUD-01: returns the value of a `lightning` query parameter on a plain
@@ -564,20 +561,20 @@ fn parse_bip_21(
     source: &PaymentRequestSource,
 ) -> Result<Option<Bip21Details>, Bip21Error> {
     // TODO: Support liquid BIP-21
-    if !has_bip_21_prefix(input) {
+    let Some(rest) = strip_prefix_ignore_case(input, BIP_21_PREFIX) else {
         return Ok(None);
-    }
+    };
 
     debug!("Parsing bip 21: {input}");
     let uri = input.to_string();
-    let input = &input[BIP_21_PREFIX.len()..];
+    let input = rest;
     let mut bip_21 = Bip21Details {
         uri,
         ..Default::default()
     };
 
-    let (address, params) = match input.find('?') {
-        Some(pos) => (&input[..pos], Some(&input[(pos.saturating_add(1))..])),
+    let (address, params) = match input.split_once('?') {
+        Some((address, params)) => (address, Some(params)),
         None => (input, None),
     };
 
@@ -953,11 +950,7 @@ fn parse_bolt12_invoice_request(
 }
 
 fn parse_lightning_payment_method(input: &str, source: &PaymentRequestSource) -> Option<InputType> {
-    let input = if has_lightning_prefix(input) {
-        &input[LIGHTNING_PREFIX_LEN..]
-    } else {
-        input
-    };
+    let input = strip_prefix_ignore_case(input, LIGHTNING_PREFIX).unwrap_or(input);
 
     if let Some(bolt11) = parse_bolt11(input, source) {
         return Some(InputType::Bolt11Invoice(bolt11));

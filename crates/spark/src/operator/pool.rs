@@ -59,9 +59,9 @@ impl OperatorPoolConfig {
     }
 
     /// Returns the coordinator operator.
-    #[expect(clippy::unwrap_used)] // `new` checks the index
+    #[expect(clippy::indexing_slicing, reason = "`new` checks the index")]
     pub fn get_coordinator(&self) -> &OperatorConfig {
-        self.operators.get(self.coordinator_index).unwrap()
+        &self.operators[self.coordinator_index]
     }
 
     /// Returns an iterator over all operators, including the coordinator.
@@ -158,9 +158,12 @@ impl OperatorPool {
         })
     }
     /// Returns the coordinator operator.
-    #[expect(clippy::unwrap_used)] // `connect` copies the index `OperatorPoolConfig` checked
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`connect` copies the index `OperatorPoolConfig` checked"
+    )]
     pub fn get_coordinator(&self) -> &Operator {
-        self.operators.get(self.coordinator_index).unwrap()
+        &self.operators[self.coordinator_index]
     }
 
     /// Returns an iterator over all operators, including the coordinator.

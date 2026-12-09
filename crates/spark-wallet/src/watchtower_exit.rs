@@ -386,14 +386,14 @@ fn recovery_of(
         }],
     };
     let vsize = recovery_tx.vsize() as u64;
-    recovery_tx.input[0].witness = Witness::new();
+    recovery_tx.input.first_mut()?.witness = Witness::new();
 
     let fee_sat = fee.to_sats(vsize);
     let payout = value.to_sat().checked_sub(fee_sat)?;
     if payout == 0 {
         return None;
     }
-    recovery_tx.output[0].value = Amount::from_sat(payout);
+    recovery_tx.output.first_mut()?.value = Amount::from_sat(payout);
     Some(UnsignedWatchtowerExitRecovery {
         tx: recovery_tx,
         fee_sat,

@@ -2532,11 +2532,9 @@ impl LnurlPayInfo {
         };
 
         for arr in metadata {
-            if arr.len() != 2 {
-                continue;
-            }
-            if let (Some(key), Some(value)) = (arr[0].as_str(), arr[1].as_str())
-                && key == "text/plain"
+            if let [key, value] = arr.as_slice()
+                && key.as_str() == Some("text/plain")
+                && let Some(value) = value.as_str()
             {
                 return Some(value.to_string());
             }

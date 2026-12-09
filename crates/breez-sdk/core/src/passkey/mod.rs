@@ -286,13 +286,19 @@ impl Passkey {
         // in this ceremony so subsequent label ops don't trigger another
         // PRF, even when this `PasskeyClient` is reused across credentials
         // (a follow-up `register` resolves to a different identity).
-        let keys = derive_nostr_keypair(&seeds[0])?;
+        let [nostr_seed, wallet_seed, ..] = seeds.as_slice() else {
+            return Err(PasskeyError::InvalidPrfOutput(format!(
+                "expected 2 PRF outputs, got {}",
+                seeds.len()
+            )));
+        };
+        let keys = derive_nostr_keypair(nostr_seed)?;
         *self.nostr_client.write().await =
             Some((self.store_builder)(keys, self.breez_api_key.clone()));
 
         // Build the wallet before reaching out to the label store so a
         // transient publish failure can't burn the PRF ceremony.
-        let mnemonic = prf_to_mnemonic(&seeds[1])?;
+        let mnemonic = prf_to_mnemonic(wallet_seed)?;
         let wallet = Wallet {
             seed: Seed::Mnemonic {
                 mnemonic,

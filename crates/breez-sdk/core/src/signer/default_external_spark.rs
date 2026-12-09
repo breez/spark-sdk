@@ -127,6 +127,7 @@ fn operator_shares(
 /// can inspect it, but the external request conveys only the leaf's id, which is
 /// all of the node the in-process signer consults. The remaining fields are
 /// placeholders.
+#[expect(clippy::expect_used, reason = "a constant key that parses")]
 fn node_with_id(id: TreeNodeId) -> TreeNode {
     let placeholder_key =
         bitcoin::secp256k1::PublicKey::from_slice(&[2; 33]).expect("valid placeholder public key");

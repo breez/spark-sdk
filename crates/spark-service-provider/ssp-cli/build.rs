@@ -1,3 +1,14 @@
+#![allow(
+    clippy::expect_used,
+    clippy::get_unwrap,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::unreachable,
+    clippy::unwrap_used,
+    reason = "a panic in a build script fails the build with its message"
+)]
+
 fn main() {
     tonic_build::configure()
         .emit_rerun_if_changed(true)

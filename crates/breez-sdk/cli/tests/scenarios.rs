@@ -3,7 +3,16 @@
 //! scenario name. A plain `cargo test` ignores them: the itest make targets run
 //! them, and even there the suite soft-skips unless `FAUCET_USERNAME` is set
 //! (see `harness::engine::run_scenario`).
-
+#![allow(
+    clippy::expect_used,
+    clippy::get_unwrap,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::unreachable,
+    clippy::unwrap_used,
+    reason = "test code: a panic is a failed test"
+)]
 // Not SDK code: the spawn and reqwest rules in the root clippy.toml guard what
 // integrators ship.
 #![allow(clippy::disallowed_methods)]

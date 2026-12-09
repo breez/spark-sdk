@@ -219,6 +219,10 @@ impl Relay {
 
     /// Stored events matching `filter`, up to the relay's `EOSE`. Events that
     /// fail verification or do not match the filter are dropped.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "indexing a JSON value yields Null for a missing element, it does not panic"
+    )]
     async fn fetch(&mut self, filter: &Filter) -> Result<Vec<Event>, String> {
         let subscription_id = format!("{:016x}", rand::random::<u64>());
         let req = json!(["REQ", subscription_id, filter]);
@@ -258,6 +262,10 @@ impl Relay {
         }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "indexing a JSON value yields Null for a missing element, it does not panic"
+    )]
     async fn publish(&mut self, event: &Event) -> Result<(), String> {
         let message = json!(["EVENT", event]);
         let id = event.id.to_string();
@@ -299,6 +307,10 @@ impl Relay {
     }
 
     /// The next relay message, answering NIP-42 challenges along the way.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "indexing a JSON value yields Null for a missing element, it does not panic"
+    )]
     async fn recv(&mut self) -> Result<Value, String> {
         loop {
             let text = match self.socket.next().await {

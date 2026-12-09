@@ -2099,7 +2099,7 @@ impl SparkWallet {
         destination: Address,
         fee_rate_sat_per_kw: u64,
     ) -> Result<bitcoin::Psbt, SparkWalletError> {
-        use bitcoin::psbt::{Input as PsbtInput, Output as PsbtOutput, Psbt};
+        use bitcoin::psbt::{Input as PsbtInput, Psbt};
 
         if refund_outputs.is_empty() {
             return Err(SparkWalletError::ValidationError(
@@ -2193,7 +2193,10 @@ impl SparkWallet {
         let mut psbt = Psbt::from_unsigned_tx(unsigned_tx.clone())
             .map_err(|e| SparkWalletError::Generic(format!("Failed to build sweep PSBT: {e}")))?;
 
-        for (i, refund_output) in refund_outputs.iter().enumerate() {
+        let mut inputs = Vec::with_capacity(psbt.inputs.len());
+        for (i, (refund_output, prev_output)) in
+            refund_outputs.iter().zip(&prev_outputs).enumerate()
+        {
             let sighash =
                 sighash_from_multi_input_tx(&unsigned_tx, i, &prev_outputs).map_err(|e| {
                     SparkWalletError::Generic(format!("Failed to compute sighash: {e}"))
@@ -2205,22 +2208,17 @@ impl SparkWallet {
                     &sighash.to_byte_array(),
                 )
                 .await?;
-            psbt.inputs[i] = PsbtInput {
-                witness_utxo: Some(prev_outputs[i].clone()),
+            inputs.push(PsbtInput {
+                witness_utxo: Some(prev_output.clone()),
                 final_script_witness: Some(Witness::from_slice(&[sig.serialize()])),
                 ..Default::default()
-            };
+            });
         }
-
-        for (offset, change_input) in cpfp_change_inputs.iter().enumerate() {
-            let i = refund_outputs.len().saturating_add(offset);
-            psbt.inputs[i] = PsbtInput {
-                witness_utxo: Some(change_input.witness_utxo.clone()),
-                ..Default::default()
-            };
-        }
-
-        psbt.outputs[0] = PsbtOutput::default();
+        inputs.extend(cpfp_change_inputs.iter().map(|change_input| PsbtInput {
+            witness_utxo: Some(change_input.witness_utxo.clone()),
+            ..Default::default()
+        }));
+        psbt.inputs = inputs;
         Ok(psbt)
     }
 

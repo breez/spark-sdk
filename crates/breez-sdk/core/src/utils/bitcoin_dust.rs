@@ -22,6 +22,7 @@ pub(crate) fn get_dust_limit_sats(address: &str) -> Result<u64, SdkError> {
 
 /// A payment to a silent payment address is a taproot output. Every taproot
 /// output script has the same length, so they share one dust limit.
+#[expect(clippy::expect_used, reason = "a constant program that parses")]
 fn taproot_dust_limit_sats() -> u64 {
     let program = WitnessProgram::new(WitnessVersion::V1, &[0u8; 32])
         .expect("32 bytes make a taproot witness program");

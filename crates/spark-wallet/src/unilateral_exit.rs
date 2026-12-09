@@ -1246,7 +1246,7 @@ fn walk_branch(
             index,
             block_height,
         } => {
-            for (i, node) in chain_nodes[..=index].iter().enumerate() {
+            for (i, node) in chain_nodes.iter().take(index.saturating_add(1)).enumerate() {
                 nodes.insert(
                     node.id.clone(),
                     NodeState::ConfirmedCpfp {
@@ -1269,7 +1269,7 @@ fn walk_branch(
         .checked_sub(1)
         .and_then(|i| chain_nodes.get(i))
         .map(|node| node.node_tx.compute_txid());
-    for node in &chain_nodes[start..] {
+    for node in chain_nodes.iter().skip(start) {
         let is_leaf = &node.id == leaf_id;
         let live_outpoint = match prev_confirmed_txid {
             Some(txid) => OutPoint {
@@ -1921,9 +1921,15 @@ impl CpfpChildren {
         let (index, swept) = *self.chain_of.get(&txid).ok_or_else(|| {
             SparkWalletError::Generic(format!("The exit plan has no funding for {txid}"))
         })?;
-        let child = build_cpfp_child(parent, &self.next[index], self.fee_rate_sat_per_kw)?;
-        self.next[index] = vec![child.change_input.clone()];
-        self.swept[index] |= swept;
+        let (Some(next), Some(chain_swept)) = (self.next.get_mut(index), self.swept.get_mut(index))
+        else {
+            return Err(SparkWalletError::Generic(format!(
+                "The exit plan has no chain {index}"
+            )));
+        };
+        let child = build_cpfp_child(parent, next, self.fee_rate_sat_per_kw)?;
+        *next = vec![child.change_input.clone()];
+        *chain_swept |= swept;
         Ok(child)
     }
 

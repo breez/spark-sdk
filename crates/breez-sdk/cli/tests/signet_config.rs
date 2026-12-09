@@ -1,3 +1,14 @@
+#![allow(
+    clippy::expect_used,
+    clippy::get_unwrap,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::unreachable,
+    clippy::unwrap_used,
+    reason = "test code: a panic is a failed test"
+)]
+
 use std::{process::Stdio, time::Duration};
 
 use tempfile::TempDir;

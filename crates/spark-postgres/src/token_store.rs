@@ -613,13 +613,13 @@ impl TokenOutputStore for PostgresTokenStore {
             .await
             .map_err(map_err)?;
 
-        if rows.is_empty() {
+        let Some(first) = rows.first() else {
             return Err(TokenOutputServiceError::Generic(
                 "Token outputs not found".to_string(),
             ));
-        }
+        };
 
-        let metadata = Self::metadata_from_row(&rows[0])?;
+        let metadata = Self::metadata_from_row(first)?;
         let mut result = TokenOutputsPerStatus {
             metadata,
             available: Vec::new(),

@@ -21,8 +21,8 @@ disallowed-methods = [
   { path = "reqwest::ClientBuilder::new", reason = "build clients via platform_utils::create_http_client_with_proxy so they honour Config.proxy" },
 ]
 
-# `crates/spark` and `crates/spark-wallet` warn on code that can panic, so wire
-# data cannot abort the wallet. Tests may panic: that is a failed assertion.
+# The workspace lints warn on code that can panic, so wire data cannot abort
+# the app embedding the SDK. Tests may panic: that is a failed assertion.
 allow-indexing-slicing-in-tests = true
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

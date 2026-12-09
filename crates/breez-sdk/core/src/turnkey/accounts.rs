@@ -377,12 +377,12 @@ fn derived_address(public_key: &str, address_format: &str) -> Result<Option<Stri
 pub(crate) fn decode_scalar_32(hex_str: &str) -> Result<[u8; 32], TurnkeyError> {
     let bytes =
         hex::decode(hex_str).map_err(|e| TurnkeyError::Deserialize(format!("scalar hex: {e}")))?;
-    if bytes.len() > 32 {
-        return Err(TurnkeyError::Deserialize("scalar exceeds 32 bytes".into()));
-    }
     let mut out = [0u8; 32];
-    let start = 32usize.saturating_sub(bytes.len());
-    out[start..].copy_from_slice(&bytes);
+    let tail = 32usize
+        .checked_sub(bytes.len())
+        .and_then(|start| out.get_mut(start..))
+        .ok_or_else(|| TurnkeyError::Deserialize("scalar exceeds 32 bytes".into()))?;
+    tail.copy_from_slice(&bytes);
     Ok(out)
 }
 
@@ -446,7 +446,7 @@ pub(crate) fn xpriv_from_secret(secret: SecretKey, network: Network) -> Xpriv {
         },
         depth: 0,
         parent_fingerprint: Fingerprint::default(),
-        child_number: ChildNumber::from_normal_idx(0).expect("0 is a valid child index"),
+        child_number: ChildNumber::Normal { index: 0 },
         private_key: secret,
         chain_code: ChainCode::from([0u8; 32]),
     }

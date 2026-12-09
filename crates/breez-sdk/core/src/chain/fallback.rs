@@ -48,8 +48,12 @@ impl FallbackChainService {
             .demotions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (healthy, demoted): (Vec<usize>, Vec<usize>) = (0..self.backends.len())
-            .partition(|&i| demotions[i].until.is_none_or(|until| until <= now));
+        let (healthy, demoted): (Vec<usize>, Vec<usize>) =
+            (0..self.backends.len()).partition(|&i| {
+                demotions
+                    .get(i)
+                    .is_none_or(|demotion| demotion.until.is_none_or(|until| until <= now))
+            });
         healthy.into_iter().chain(demoted).collect()
     }
 
@@ -58,10 +62,14 @@ impl FallbackChainService {
             .demotions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        demotions[succeeded] = Demotion::default();
+        if let Some(demotion) = demotions.get_mut(succeeded) {
+            *demotion = Demotion::default();
+        }
         let now = Instant::now();
         for &i in failed {
-            let demotion = &mut demotions[i];
+            let Some(demotion) = demotions.get_mut(i) else {
+                continue;
+            };
             // Concurrent calls that saw the same failure demote it only once.
             if demotion.until.is_some_and(|until| until > now) {
                 continue;
@@ -79,7 +87,10 @@ impl FallbackChainService {
         let mut failed = Vec::new();
         let mut first_error = None;
         for i in self.attempt_order() {
-            match op(self.backends[i].clone()).await {
+            let Some(backend) = self.backends.get(i) else {
+                continue;
+            };
+            match op(Arc::clone(backend)).await {
                 Ok(value) => {
                     self.record_success(i, &failed);
                     return Ok(value);

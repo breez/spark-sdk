@@ -1,14 +1,18 @@
-// Operators and the SSP supply most of the data this crate handles, and a
-// release build aborts on panic, so code that can panic is not allowed.
-#![warn(
-    unreachable_pub,
-    clippy::indexing_slicing,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic
+#![warn(unreachable_pub)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::arithmetic_side_effects,
+        clippy::expect_used,
+        clippy::get_unwrap,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::unreachable,
+        clippy::unwrap_used,
+        reason = "a panic or overflow in a test is a failed assertion"
+    )
 )]
-// An overflow in a test is a failed assertion, as with a panic.
-#![cfg_attr(test, allow(clippy::arithmetic_side_effects))]
 
 pub mod address;
 pub mod bitcoin;
