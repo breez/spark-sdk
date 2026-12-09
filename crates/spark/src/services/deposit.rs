@@ -69,9 +69,9 @@ const SCHNORR_SIG_WITNESS_VBYTES: u64 = 17;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InstantDepositClaimAmounts {
     /// What the claim credits the wallet.
-    pub credit_sats: u64,
+    pub credit_sat: u64,
     /// The value of the deposit output being claimed.
-    pub deposit_sats: u64,
+    pub deposit_sat: u64,
 }
 
 /// Builds the instant static deposit claim user statement. The field order and
@@ -85,10 +85,10 @@ pub fn serialize_instant_static_deposit_claim_payload(
     TaggedHasher::new(&CLAIM_INSTANT_STATIC_DEPOSIT_TAG)
         .add_string(&network.to_string())
         .add_u64(INSTANT_UTXO_SWAP_REQUEST_TYPE)
-        .add_u64(amounts.credit_sats)
+        .add_u64(amounts.credit_sat)
         .add_u64(0) // secondary credit amount, always 0
         .add_string(static_deposit_address)
-        .add_u64(amounts.deposit_sats)
+        .add_u64(amounts.deposit_sat)
         .add_bytes(quote_signature)
         .signable_message()
 }
@@ -1274,8 +1274,8 @@ impl DepositService {
             serialize_instant_static_deposit_claim_payload(
                 self.network,
                 InstantDepositClaimAmounts {
-                    credit_sats: credit_amount_sats,
-                    deposit_sats: deposit_amount_sats,
+                    credit_sat: credit_amount_sats,
+                    deposit_sat: deposit_amount_sats,
                 },
                 &static_deposit_address,
                 &quote_signature_bytes,

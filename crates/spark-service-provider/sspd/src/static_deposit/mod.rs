@@ -758,8 +758,8 @@ impl StaticDepositService {
         let statement = serialize_instant_static_deposit_claim_payload(
             network,
             InstantDepositClaimAmounts {
-                credit_sats: quote.credit_amount_sats,
-                deposit_sats: quote.deposit_amount_sats,
+                credit_sat: quote.credit_amount_sats,
+                deposit_sat: quote.deposit_amount_sats,
             },
             &quote.destination_address,
             &quote_signature_der,
