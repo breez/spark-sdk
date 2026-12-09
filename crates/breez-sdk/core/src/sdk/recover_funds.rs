@@ -128,12 +128,11 @@ impl BreezSdk {
         Ok(response)
     }
 
-    /// Builds and signs the recovery a `prepare_recover_funds` quote describes:
-    /// the operators co-sign each cooperative recovery, and `signer` signs the
-    /// spends of `funding_inputs` for the unilateral exit. Returns every
-    /// transaction in broadcast order, without broadcasting. Fails with
-    /// `SdkError::StaleRecoveryQuote` when the chain shows a step of the exit done
-    /// that the quote does not: prepare again.
+    /// Builds and signs the recovery a `prepare_recover_funds` quote describes: the
+    /// operators co-sign each cooperative recovery, and `signer` signs the spends of
+    /// the unilateral exit's `funding_inputs`. Returns every transaction in broadcast
+    /// order, without broadcasting. Fails with `SdkError::StaleRecoveryQuote` when
+    /// the chain shows a step of the exit done that the quote does not.
     pub async fn recover_funds(
         &self,
         request: RecoverFundsRequest,

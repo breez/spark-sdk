@@ -200,8 +200,8 @@ impl BreezSdk {
     /// funding UTXOs, in topological broadcast order, without broadcasting.
     ///
     /// It plans over the chain state of the quote, so a node or refund the quote
-    /// shows on-chain is not rebuilt, and refuses a quote the chain has moved
-    /// past with `StaleRecoveryQuote`.
+    /// shows on-chain is not rebuilt, and refuses a stale quote with
+    /// `StaleRecoveryQuote`.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) async fn build_unilateral_exit(
         &self,
@@ -920,8 +920,8 @@ async fn is_quote_stale_on_chain(
 ) -> bool {
     let refund_addresses = leaf_refund_addresses(tree_nodes, leaf_ids, network);
     let (now, _) = resolve_exit_chain_state(queries, tree_nodes, leaf_ids, &refund_addresses).await;
-    let stale = is_quote_stale(quoted, &now);
-    if stale {
+    let is_stale = is_quote_stale(quoted, &now);
+    if is_stale {
         debug!(
             quoted_nodes = quoted.nodes.len(),
             nodes = now.nodes.len(),
@@ -929,10 +929,10 @@ async fn is_quote_stale_on_chain(
             refunds = now.refunds.len(),
             quoted_stopped = quoted.stopped_leaves.len(),
             stopped = now.stopped_leaves.len(),
-            "is_quote_stale_on_chain: the chain is past the quote"
+            "is_quote_stale_on_chain: the quote is stale"
         );
     }
-    stale
+    is_stale
 }
 
 /// Reads back the state a caller carried over from `prepare_recover_funds`.
