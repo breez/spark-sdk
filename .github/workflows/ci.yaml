@@ -351,7 +351,9 @@ jobs:
         backend:
           - { name: postgres, target: spark-itest-pg }
           - { name: mysql,    target: spark-itest-mysql }
-        shard: [spark, exit, breez-1, breez-2]
+        # Only spark-itest's suites read the backend switch, so a run of
+        # another shard would repeat the in-memory one.
+        shard: [spark]
     env:
       FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
       FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}

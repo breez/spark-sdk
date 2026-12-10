@@ -160,11 +160,12 @@ ITEST_SHARD_ARG = $(if $(SHARD),--shard $(SHARD))
 itest:
 	cargo xtask itest $(ITEST_SHARD_ARG)
 
+# Only spark-itest's suites read the backend switch, so these run its shard alone.
 spark-itest-pg:
-	USE_POSTGRES_BACKEND=true cargo xtask itest $(ITEST_SHARD_ARG)
+	USE_POSTGRES_BACKEND=true cargo xtask itest --shard spark
 
 spark-itest-mysql:
-	USE_MYSQL_BACKEND=true cargo xtask itest $(ITEST_SHARD_ARG)
+	USE_MYSQL_BACKEND=true cargo xtask itest --shard spark
 
 # The spark-itest suites that reach the deployed regtest, which needs no cluster.
 deployed-itest:
