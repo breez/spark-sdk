@@ -11,6 +11,7 @@ use tracing::info;
 
 use crate::fixtures::{
     bitcoind::BitcoindFixture,
+    database::DatabaseFixture,
     network::ClusterNetwork,
     spark_so::{OperatorFixture, SparkSoFixture},
     sspd::{LdkSettings, SspdFixture},
@@ -22,6 +23,7 @@ pub use spark_itest_images::cluster::SSPD_WALLET_SEED_HEX;
 pub struct TestFixtures {
     pub fixture_id: FixtureId,
     pub bitcoind: BitcoindFixture,
+    pub database: DatabaseFixture,
     pub spark_so: SparkSoFixture,
     sspd: OnceCell<SspdFixture>,
     // Last, so it is dropped after the containers on it.
@@ -75,11 +77,19 @@ impl TestFixtures {
         let fixture_id = FixtureId::new();
         let network = ClusterNetwork::create(&fixture_id)?;
 
-        let mut bitcoind = BitcoindFixture::restored(&fixture_id).await?;
-        bitcoind.adopt_restored_wallet().await?;
+        // Joined rather than tried: the harness removes a container only once its
+        // start has finished.
+        let (bitcoind, database) = tokio::join!(
+            async {
+                let mut bitcoind = BitcoindFixture::restored(&fixture_id).await?;
+                bitcoind.adopt_restored_wallet().await?;
+                Ok::<_, anyhow::Error>(bitcoind)
+            },
+            DatabaseFixture::start(&fixture_id, true),
+        );
+        let (bitcoind, database) = (bitcoind?, database?);
 
-        // Create the SparkSoFixture with the docker_ref and bitcoind connection
-        let mut spark_so = SparkSoFixture::new(&fixture_id, &bitcoind).await?;
+        let mut spark_so = SparkSoFixture::new(&fixture_id, &bitcoind, &database).await?;
         spark_so.initialize().await?;
 
         info!("All test fixtures initialized");
@@ -87,6 +97,7 @@ impl TestFixtures {
         Ok(Self {
             fixture_id,
             bitcoind,
+            database,
             spark_so,
             sspd: OnceCell::new(),
             _network: network,
@@ -106,6 +117,7 @@ impl TestFixtures {
                     &self.fixture_id,
                     &self.bitcoind,
                     &self.spark_so.operators,
+                    &self.database,
                     SSPD_WALLET_SEED_HEX,
                     ldk,
                 )

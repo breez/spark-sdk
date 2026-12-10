@@ -57,6 +57,7 @@ impl LightningStack {
             &fixtures.fixture_id,
             &fixtures.bitcoind,
             &fixtures.spark_so.operators,
+            &fixtures.database,
             SSPD_WALLET_SEED_HEX,
             Some(&LdkSettings {
                 internal_url: format!("{}:{}", ssp_ldk.container_name, GRPC_PORT),

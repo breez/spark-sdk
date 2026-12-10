@@ -13,23 +13,18 @@ use testcontainers::core::wait::{ExitWaitStrategy, LogWaitStrategy};
 use testcontainers::core::{ContainerPort, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::NoTls;
 use tracing::{info, warn};
 
 use crate::fixtures::bitcoind::BitcoindFixture;
+use crate::fixtures::database;
+use crate::fixtures::database::{DatabaseFixture, operator_database};
 use crate::fixtures::keyshares::{MIN_AVAILABLE_KEYS, available_per_coordinator};
 use crate::fixtures::log::TracingConsumer;
 use crate::fixtures::setup::FixtureId;
-use crate::fixtures::state_snapshot;
 use crate::fixtures::wait_log::WaitForLogConsumer;
-
-const POSTGRES_USER: &str = "postgres";
-const POSTGRES_PASSWORD: &str = "postgres";
-const POSTGRES_DB: &str = "postgres";
-const POSTGRES_PORT: u16 = 5432;
 
 // Default ports for operators - starting from 8535
 const OPERATOR_PORT: u16 = 8535;
@@ -38,7 +33,6 @@ const OPERATOR_INTERNAL_PORT: u16 = 8537;
 pub use spark_itest_images::cluster::{MIN_SIGNERS, NUM_OPERATORS};
 
 pub struct OperatorFixture {
-    pub postgres: ContainerAsync<Postgres>,
     pub container: ContainerAsync<GenericImage>,
     pub index: usize,
     pub identifier: Identifier,
@@ -117,13 +111,24 @@ pub(crate) fn generate_self_signed_certificate(host_names: &[String]) -> Result<
 }
 
 impl SparkSoFixture {
-    pub async fn new(fixture_id: &FixtureId, bitcoind_fixture: &BitcoindFixture) -> Result<Self> {
-        Self::new_with_keyshares(fixture_id, bitcoind_fixture, StateSource::Snapshot).await
+    pub async fn new(
+        fixture_id: &FixtureId,
+        bitcoind_fixture: &BitcoindFixture,
+        database: &DatabaseFixture,
+    ) -> Result<Self> {
+        Self::new_with_keyshares(
+            fixture_id,
+            bitcoind_fixture,
+            database,
+            StateSource::Snapshot,
+        )
+        .await
     }
 
     pub async fn new_with_keyshares(
         fixture_id: &FixtureId,
         bitcoind_fixture: &BitcoindFixture,
+        database: &DatabaseFixture,
         state_source: StateSource,
     ) -> Result<Self> {
         // The entrypoint keeps so.config.yaml's values for an empty variable.
@@ -179,44 +184,16 @@ impl SparkSoFixture {
             let dkg_min_available_keys = dkg_min_available_keys.clone();
             let dkg_batch_size = dkg_batch_size.clone();
 
+            let postgres_host = database.host_name.clone();
+            let database_name = operator_database(i);
+            let internal_database_url = database.internal_url(&database_name);
+            let postgres_connectionstring = database.host_url(&database_name);
+
             // Create async task for each operator
             let operator_future = tokio::spawn(async move {
-                // Each operator gets their own postgres container for simplicity.
-                let postgres_container_name = format!("postgres-{i}-{fixture_id}");
-                let postgres = Postgres::default()
-                    .with_tag(spark_itest_images::cluster::POSTGRES_VERSION)
-                    .with_network(fixture_id.to_network())
-                    .with_container_name(&postgres_container_name)
-                    .with_mount(state_snapshot::mount())
-                    .start()
-                    .await?;
-
-                let postgres_port =
-                    crate::fixtures::published_port(&postgres, POSTGRES_PORT).await?;
-                let internal_postgres_connectionstring = format!(
-                    "postgres://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{postgres_container_name}:{POSTGRES_PORT}/{POSTGRES_DB}?sslmode=disable"
-                );
-                let postgres_connectionstring = format!(
-                    "postgres://{}:{}@{}:{}/{}?sslmode=disable",
-                    POSTGRES_USER, POSTGRES_PASSWORD, "127.0.0.1", postgres_port, POSTGRES_DB
-                );
-                match state_source {
-                    // Restore before migrating: the dump carries the schema, and
-                    // Atlas's revision table with it, so migrating afterwards
-                    // applies only the revisions the dump lacks.
-                    StateSource::Snapshot => {
-                        state_snapshot::restore_database(
-                            &fixture_id.to_network(),
-                            &postgres_container_name,
-                            &format!("operator-{i}"),
-                        )
-                        .await?;
-                        run_migrations(&fixture_id, i, &internal_postgres_connectionstring).await?;
-                        info!("Restored operator {i}'s database from the state snapshot");
-                    }
-                    StateSource::Dkg { .. } => {
-                        run_migrations(&fixture_id, i, &internal_postgres_connectionstring).await?;
-                    }
+                // A restored database already carries every revision.
+                if let StateSource::Dkg { .. } = state_source {
+                    run_migrations(&fixture_id, i, &internal_database_url).await?;
                 }
 
                 let secret_key = SecretKey::from_slice(&[i as u8 + 1; 32])?;
@@ -260,11 +237,11 @@ impl SparkSoFixture {
                     .with_env_var("SPARK_OPERATOR_KEY", hex::encode(secret_key.secret_bytes()))
                     .with_env_var("SPARK_THRESHOLD", MIN_SIGNERS.to_string())
                     // Postgres configuration
-                    .with_env_var("POSTGRES_HOST", &postgres_container_name)
-                    .with_env_var("POSTGRES_PORT", POSTGRES_PORT.to_string())
-                    .with_env_var("POSTGRES_USER", POSTGRES_USER)
-                    .with_env_var("POSTGRES_PASSWORD", POSTGRES_PASSWORD)
-                    .with_env_var("DB_NAME", POSTGRES_DB)
+                    .with_env_var("POSTGRES_HOST", &postgres_host)
+                    .with_env_var("POSTGRES_PORT", database::PORT.to_string())
+                    .with_env_var("POSTGRES_USER", database::USER)
+                    .with_env_var("POSTGRES_PASSWORD", database::PASSWORD)
+                    .with_env_var("DB_NAME", &database_name)
                     // Bitcoind connection
                     .with_env_var("BITCOIND_HOST", &internal_rpc_url)
                     .with_env_var("BITCOIND_ZMQPUBRAWBLOCK", &internal_zmqpubrawblock_url)
@@ -281,7 +258,6 @@ impl SparkSoFixture {
                 let public_key = secret_key.public_key(&secp);
 
                 let operator = OperatorFixture {
-                    postgres,
                     container,
                     identifier,
                     host_port,

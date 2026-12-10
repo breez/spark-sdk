@@ -16,6 +16,12 @@ pub const POSTGRES_VERSION: &str = "16-alpine";
 pub const BITCOIND_IMAGE: &str = "bitcoin/bitcoin";
 pub const BITCOIND_VERSION: &str = "31.0";
 
+pub const SSPD_DATABASE: &str = "sspd";
+
+pub fn operator_database(index: usize) -> String {
+    format!("operator_{index}")
+}
+
 pub const LEAVES_PER_DENOMINATION: u32 = 8;
 
 pub const MAX_DENOMINATION_POWER: u32 = 16;

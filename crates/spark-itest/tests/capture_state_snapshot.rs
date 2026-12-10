@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use spark::signer::{DefaultSigner, derive_identity_public_key};
 use spark_itest::fixtures::bitcoind::BitcoindFixture;
+use spark_itest::fixtures::database::{DatabaseFixture, SSPD_DATABASE, operator_database};
 use spark_itest::fixtures::network::ClusterNetwork;
 use spark_itest::fixtures::setup::{FixtureId, SSPD_WALLET_SEED_HEX};
 use spark_itest::fixtures::spark_so::{SparkSoFixture, StateSource};
@@ -16,7 +17,9 @@ use tracing::info;
 async fn ensure_state_snapshot() -> Result<()> {
     if let Err(e) = state_snapshot::check() {
         info!("Building a state snapshot: {e}");
-        return capture().await;
+        capture().await?;
+        state_snapshot::database_image().await?;
+        return Ok(());
     }
 
     // A change to what the daemon stores can leave the manifest unchanged, so the
@@ -25,7 +28,9 @@ async fn ensure_state_snapshot() -> Result<()> {
     let identity = derive_identity_public_key(&signer).await?;
     if let Err(e) = state_snapshot::verify(identity).await {
         info!("Rebuilding the state snapshot: {e}");
-        return capture().await;
+        capture().await?;
+        state_snapshot::database_image().await?;
+        return Ok(());
     }
 
     info!("State snapshot is current.");
@@ -40,15 +45,21 @@ async fn capture_state_snapshot() -> Result<()> {
 }
 
 async fn capture() -> Result<()> {
-    // Discarded first: the daemon's fixture restores a current snapshot, and this
-    // cluster's fresh bitcoind lacks that snapshot's chain.
+    // Discarded first, so a capture that fails partway leaves no manifest, which
+    // keeps a cluster from restoring the files it did write.
     state_snapshot::discard()?;
 
     let fixture_id = FixtureId::new();
     // Declared first, so it is dropped after the containers on it.
     let _network = ClusterNetwork::create(&fixture_id)?;
 
-    let mut bitcoind = BitcoindFixture::new(&fixture_id).await?;
+    // Joined rather than tried: the harness removes a container only once its
+    // start has finished.
+    let (bitcoind, database) = tokio::join!(
+        BitcoindFixture::new(&fixture_id),
+        DatabaseFixture::start(&fixture_id, false),
+    );
+    let (mut bitcoind, database) = (bitcoind?, database?);
     bitcoind.initialize().await?;
 
     info!(
@@ -58,6 +69,7 @@ async fn capture() -> Result<()> {
     let mut spark_so = SparkSoFixture::new_with_keyshares(
         &fixture_id,
         &bitcoind,
+        &database,
         StateSource::Dkg {
             target: keyshares::CAPTURE_KEYS_PER_COORDINATOR,
         },
@@ -70,6 +82,7 @@ async fn capture() -> Result<()> {
         &fixture_id,
         &bitcoind,
         &spark_so.operators,
+        &database,
         SSPD_WALLET_SEED_HEX,
         None,
     )
@@ -105,13 +118,13 @@ async fn capture() -> Result<()> {
     for operator in &spark_so.operators {
         state_snapshot::capture_database(
             &network,
-            &format!("postgres-{}-{fixture_id}", operator.index),
+            &database.host_name,
+            &operator_database(operator.index),
             &format!("operator-{}", operator.index),
         )
         .await?;
     }
-    state_snapshot::capture_database(&network, &format!("sspd-postgres-{fixture_id}"), "sspd")
-        .await?;
+    state_snapshot::capture_database(&network, &database.host_name, SSPD_DATABASE, "sspd").await?;
 
     bitcoind
         .stop_and_archive(&state_snapshot::bitcoind_datadir())

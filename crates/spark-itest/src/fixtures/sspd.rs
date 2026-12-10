@@ -11,17 +11,16 @@ use spark_wallet::{RetryConfig, ServiceProviderConfig};
 use testcontainers::core::{ContainerPort, Mount};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tonic::transport::Channel;
 use tracing::info;
 
 use crate::fixtures::bitcoind::BitcoindFixture;
+use crate::fixtures::database::{DatabaseFixture, SSPD_DATABASE};
 use crate::fixtures::log::{RecentLines, TracingConsumer};
 use crate::fixtures::setup::FixtureId;
 use crate::fixtures::spark_so::OperatorFixture;
-use crate::fixtures::state_snapshot;
 
 pub mod internal_api {
     #![allow(clippy::pedantic, clippy::all)]
@@ -37,10 +36,6 @@ const GRAPHQL_PORT: u16 = 8080;
 /// Outside Linux's ephemeral port range: a daemon whose own outbound connection
 /// took this port could not then listen on it.
 const INTERNAL_PORT: u16 = 8081;
-const POSTGRES_PORT: u16 = 5432;
-const POSTGRES_USER: &str = "postgres";
-const POSTGRES_PASSWORD: &str = "postgres";
-const POSTGRES_DB: &str = "postgres";
 
 pub use spark_itest_images::cluster::{LEAVES_PER_DENOMINATION, MAX_DENOMINATION_POWER};
 
@@ -65,7 +60,7 @@ pub struct LdkSettings {
 
 pub struct SspdFixture {
     pub container: ContainerAsync<GenericImage>,
-    pub postgres: ContainerAsync<Postgres>,
+    database_url: String,
     pub base_url: String,
     /// [`Self::base_url`] as a container on the cluster's docker network reaches it.
     pub network_base_url: String,
@@ -100,14 +95,14 @@ impl SspdFixture {
     }
 
     pub async fn leaf_store(&self) -> Result<sspd_lib::postgresql::PostgresLeafStore> {
-        let port = self.postgres.get_host_port_ipv4(POSTGRES_PORT).await?;
-        let url = format!(
-            "postgres://{POSTGRES_USER}:{POSTGRES_PASSWORD}@127.0.0.1:{port}/{POSTGRES_DB}"
-        );
         let network = bitcoin::Network::Regtest;
-        sspd_lib::postgresql::PostgresLeafStore::connect(&url, self.identity_public_key, network)
-            .await
-            .context("opening the daemon's leaf store")
+        sspd_lib::postgresql::PostgresLeafStore::connect(
+            &self.database_url,
+            self.identity_public_key,
+            network,
+        )
+        .await
+        .context("opening the daemon's leaf store")
     }
 
     /// `wallet_seed_hex` has to be [`crate::fixtures::setup::SSPD_WALLET_SEED_HEX`]
@@ -117,34 +112,13 @@ impl SspdFixture {
         fixture_id: &FixtureId,
         bitcoind: &BitcoindFixture,
         operators: &[OperatorFixture],
+        database: &DatabaseFixture,
         wallet_seed_hex: &str,
         ldk: Option<&LdkSettings>,
     ) -> Result<Self> {
         let config_dir = fixture_id.testdir()?;
         let container_name = format!("sspd-{fixture_id}");
-
-        let postgres_container_name = format!("sspd-postgres-{fixture_id}");
-        let postgres = Postgres::default()
-            .with_tag(spark_itest_images::cluster::POSTGRES_VERSION)
-            .with_network(fixture_id.to_network())
-            .with_container_name(&postgres_container_name)
-            .with_mount(state_snapshot::mount())
-            .start()
-            .await
-            .context("starting sspd's postgres")?;
-
-        let restored = state_snapshot::is_current();
-        if restored {
-            state_snapshot::restore_database(
-                &fixture_id.to_network(),
-                &postgres_container_name,
-                "sspd",
-            )
-            .await?;
-        }
-        let db_url = format!(
-            "postgres://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{postgres_container_name}:{POSTGRES_PORT}/{POSTGRES_DB}"
-        );
+        let db_url = database.internal_url(SSPD_DATABASE);
 
         let mut config = String::new();
         for operator in operators {
@@ -240,7 +214,7 @@ impl SspdFixture {
 
         Ok(Self {
             container,
-            postgres,
+            database_url: database.host_url(SSPD_DATABASE),
             base_url,
             network_base_url: format!("http://{container_name}:{GRAPHQL_PORT}"),
             internal_url,
