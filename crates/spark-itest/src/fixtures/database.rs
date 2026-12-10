@@ -61,7 +61,7 @@ impl DatabaseFixture {
                 .with_wait_for(WaitFor::message_on_stderr(READY))
         };
         let container = image
-            .with_exposed_port(ContainerPort::Tcp(PORT))
+            .with_mapped_port(crate::fixtures::host_port()?, ContainerPort::Tcp(PORT))
             .with_network(fixture_id.to_network())
             .with_container_name(&host_name)
             .with_env_var("POSTGRES_PASSWORD", PASSWORD)

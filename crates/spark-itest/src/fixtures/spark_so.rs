@@ -206,10 +206,13 @@ impl SparkSoFixture {
 
                 // Create container for this operator using the pre-generated host name
                 let container = crate::images::image(crate::images::SPARK_SO)?
-                    .with_exposed_port(ContainerPort::Tcp(OPERATOR_PORT))
                     .with_wait_for(WaitFor::Log(LogWaitStrategy::stdout(
                         "Waiting for updated operators.json file",
                     )))
+                    .with_mapped_port(
+                        crate::fixtures::host_port()?,
+                        ContainerPort::Tcp(OPERATOR_PORT),
+                    )
                     .with_log_consumer(log_consumer)
                     .with_network(fixture_id.to_network())
                     .with_container_name(&operator_host_name)
