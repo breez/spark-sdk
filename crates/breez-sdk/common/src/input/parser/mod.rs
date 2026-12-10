@@ -567,15 +567,14 @@ fn parse_bip_21(
 
     debug!("Parsing bip 21: {input}");
     let uri = input.to_string();
-    let input = rest;
     let mut bip_21 = Bip21Details {
         uri,
         ..Default::default()
     };
 
-    let (address, params) = match input.split_once('?') {
+    let (address, params) = match rest.split_once('?') {
         Some((address, params)) => (address, Some(params)),
-        None => (input, None),
+        None => (rest, None),
     };
 
     debug!("Parsing bip 21: input: {input} - address: {address} - params: {params:?}");

@@ -282,16 +282,16 @@ impl Passkey {
         user_id: Option<Vec<u8>>,
         publish_label: bool,
     ) -> Result<WalletSetup, PasskeyError> {
-        // Prime (or rebind) the Nostr client cache with the keys derived
-        // in this ceremony so subsequent label ops don't trigger another
-        // PRF, even when this `PasskeyClient` is reused across credentials
-        // (a follow-up `register` resolves to a different identity).
         let [nostr_seed, wallet_seed, ..] = seeds.as_slice() else {
             return Err(PasskeyError::InvalidPrfOutput(format!(
                 "expected 2 PRF outputs, got {}",
                 seeds.len()
             )));
         };
+        // Prime (or rebind) the Nostr client cache with the keys derived
+        // in this ceremony so subsequent label ops don't trigger another
+        // PRF, even when this `PasskeyClient` is reused across credentials
+        // (a follow-up `register` resolves to a different identity).
         let keys = derive_nostr_keypair(nostr_seed)?;
         *self.nostr_client.write().await =
             Some((self.store_builder)(keys, self.breez_api_key.clone()));
