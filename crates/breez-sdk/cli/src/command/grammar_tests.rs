@@ -657,6 +657,22 @@ fn buy_bitcoin() {
 }
 
 #[test]
+fn sell_bitcoin() {
+    let Command::SellBitcoin {
+        amount,
+        redirect_url,
+    } = parse_ok("sell-bitcoin --amount 25000000 --redirect-url https://x.com")
+    else {
+        panic!("expected SellBitcoin");
+    };
+    assert_eq!(amount, 25_000_000);
+    assert_eq!(redirect_url, "https://x.com");
+
+    parse_err("sell-bitcoin --amount 25000000");
+    parse_err("sell-bitcoin --redirect-url https://x.com");
+}
+
+#[test]
 fn bridge_from_cash_app() {
     let Command::Bridging(BridgingCommand::FromCashApp {
         recipient,

@@ -65,3 +65,22 @@ async fn buy_bitcoin_via_cashapp(sdk: &BreezSdk) -> Result<()> {
     // ANCHOR_END: buy-bitcoin-cashapp
     Ok(())
 }
+
+async fn sell_bitcoin(sdk: &BreezSdk) -> Result<()> {
+    // ANCHOR: sell-bitcoin
+    // USD amount to sell, in 6-decimal base units ($50)
+    let amount = 50_000_000;
+    // MoonPay opens this URL with the deposit details once the sale is created
+    let redirect_url = "https://example.com/sale-created".to_string();
+
+    let request = SellBitcoinRequest::Moonpay {
+        amount,
+        redirect_url,
+    };
+
+    let response = sdk.sell_bitcoin(request).await?;
+    info!("Open this URL in a browser to set up the sale:");
+    info!("{}", response.url);
+    // ANCHOR_END: sell-bitcoin
+    Ok(())
+}

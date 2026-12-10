@@ -1761,6 +1761,33 @@ pub struct BuyBitcoinResponse {
     pub cross_chain_info: Option<crate::cross_chain::CrossChainReceiveInfo>,
 }
 
+/// Request to sell Bitcoin for fiat using an external provider.
+///
+/// Each variant carries only the parameters relevant to that provider.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum SellBitcoinRequest {
+    /// `MoonPay`: the wallet sends USDC on Solana to `MoonPay`, which pays
+    /// the user in fiat. Requires `cross_chain_config`.
+    Moonpay {
+        /// USD amount to prefill the sale with, in 6-decimal base units
+        /// (`1_000_000` is $1).
+        amount: u128,
+        /// HTTPS URL, universal link or app link that `MoonPay` opens once
+        /// the sale is created. `MoonPay` adds the deposit address and the
+        /// USDC amount the wallet must send to complete the sale.
+        redirect_url: String,
+    },
+}
+
+/// Response containing a URL to set up the sale
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SellBitcoinResponse {
+    /// The URL to open in a browser to set up the sale
+    pub url: String,
+}
+
 /// Response from refunding pending conversions.
 #[derive(Debug, Clone, Serialize, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

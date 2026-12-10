@@ -56,3 +56,21 @@ func buyBitcoinViaCashapp(sdk: BreezSdk) async throws {
     print("\(response.url)")
     // ANCHOR_END: buy-bitcoin-cashapp
 }
+
+func sellBitcoin(sdk: BreezSdk) async throws {
+    // ANCHOR: sell-bitcoin
+    // USD amount to sell, in 6-decimal base units ($50)
+    let amount = BInt(50_000_000)
+    // MoonPay opens this URL with the deposit details once the sale is created
+    let redirectUrl = "https://example.com/sale-created"
+
+    let request = SellBitcoinRequest.moonpay(
+        amount: amount,
+        redirectUrl: redirectUrl
+    )
+
+    let response = try await sdk.sellBitcoin(request: request)
+    print("Open this URL in a browser to set up the sale:")
+    print("\(response.url)")
+    // ANCHOR_END: sell-bitcoin
+}

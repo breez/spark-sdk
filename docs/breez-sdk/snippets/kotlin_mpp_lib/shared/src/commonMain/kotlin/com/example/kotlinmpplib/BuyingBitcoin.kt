@@ -60,4 +60,22 @@ class BuyingBitcoin {
         // Log.v("Breez", "${response.url}")
         // ANCHOR_END: buy-bitcoin-cashapp
     }
+
+    suspend fun sellBitcoin(sdk: BreezSdk) {
+        // ANCHOR: sell-bitcoin
+        // USD amount to sell, in 6-decimal base units ($50)
+        val amount = BigInteger.fromLong(50_000_000L)
+        // MoonPay opens this URL with the deposit details once the sale is created
+        val redirectUrl = "https://example.com/sale-created"
+
+        val request = SellBitcoinRequest.Moonpay(
+            amount = amount,
+            redirectUrl = redirectUrl
+        )
+
+        val response = sdk.sellBitcoin(request)
+        // Log.v("Breez", "Open this URL in a browser to set up the sale:")
+        // Log.v("Breez", "${response.url}")
+        // ANCHOR_END: sell-bitcoin
+    }
 }

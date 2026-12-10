@@ -52,6 +52,7 @@
 - [Signing and verifying messages](guide/messages.md)
 - [Supporting fiat currencies](guide/fiat_currencies.md)
 - [Buying Bitcoin](guide/buy_bitcoin.md)
+- [Selling Bitcoin](guide/sell_bitcoin.md)
 - [Send and receive USDC/USDT](guide/cross_chain.md)
   - [Earning fees on USDC/USDT payments](guide/cross_chain_partner_fees.md)
 - [Cash App and USDC/USDT](guide/cash_app.md)

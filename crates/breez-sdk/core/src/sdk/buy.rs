@@ -3,7 +3,7 @@ use tracing::warn;
 
 use crate::{
     BuyBitcoinRequest, BuyBitcoinResponse, MoonpayDelivery, Network, ReceivePaymentMethod,
-    ReceivePaymentRequest,
+    ReceivePaymentRequest, SellBitcoinRequest, SellBitcoinResponse,
     cross_chain::{
         CrossChainFeeMode, CrossChainProvider, CrossChainReceiveInfo, CrossChainRouteFilter,
         CrossChainRoutePair, rescale_decimals,
@@ -16,7 +16,7 @@ use super::{BreezSdk, bridging::check_deposit_target, helpers::get_deposit_addre
 const SOLANA_CHAIN: &str = "solana";
 const USDC_ASSET: &str = "USDC";
 
-/// Decimal places of `MoonpayDelivery::CrossChain::amount`.
+/// Decimal places of the USD amounts in `MoonPay` requests.
 const USD_AMOUNT_DECIMALS: u32 = 6;
 
 #[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
@@ -98,6 +98,46 @@ impl BreezSdk {
             cross_chain_info: None,
         })
     }
+
+    /// Initiates a sale of the wallet's funds for fiat via an external
+    /// provider.
+    ///
+    /// Returns a URL the user should open to set up the sale. Once the sale
+    /// is created, the provider opens the request's redirect URL with the
+    /// deposit details, and the wallet completes the sale by paying them.
+    ///
+    /// - [`SellBitcoinRequest::Moonpay`]: Fiat for USDC on Solana, which the
+    ///   wallet sends to the deposit address as a USDC/USDT payment.
+    pub async fn sell_bitcoin(
+        &self,
+        request: SellBitcoinRequest,
+    ) -> Result<SellBitcoinResponse, SdkError> {
+        let SellBitcoinRequest::Moonpay {
+            amount,
+            redirect_url,
+        } = request;
+        if !url::Url::parse(&redirect_url).is_ok_and(|url| url.scheme() == "https") {
+            return Err(SdkError::InvalidInput(
+                "MoonPay requires an https redirect URL".to_string(),
+            ));
+        }
+        // `MoonPay` returns the USDC here when it can't complete the sale,
+        // and it arrives like a USDC purchase.
+        let (refund, _) = self
+            .quote_moonpay_usdc_solana(amount, CrossChainFeeMode::FeesIncluded)
+            .await?;
+        let url = self
+            .buy_bitcoin_provider
+            .sell_usdc_solana(
+                refund.deposit_address,
+                amount,
+                USD_AMOUNT_DECIMALS,
+                redirect_url,
+            )
+            .await
+            .map_err(|e| SdkError::Generic(format!("Failed to create sell bitcoin URL: {e}")))?;
+        Ok(SellBitcoinResponse { url })
+    }
 }
 
 impl BreezSdk {
@@ -144,9 +184,9 @@ impl BreezSdk {
         Ok((CashAppProvider::build_url(&invoice), info))
     }
 
-    /// Quotes a USDC-on-Solana receive for a `MoonPay` purchase to fund.
-    /// `amount` is in USD at 6 decimals. Returns the quote, with its deposit
-    /// rounded up to whole cents, and the route's decimals.
+    /// Quotes a USDC-on-Solana receive for a `MoonPay` purchase or refund to
+    /// fund. `amount` is in USD at 6 decimals. Returns the quote, with its
+    /// deposit rounded up to whole cents, and the route's decimals.
     async fn quote_moonpay_usdc_solana(
         &self,
         amount: u128,
@@ -157,7 +197,7 @@ impl BreezSdk {
             .get(CrossChainProvider::Orchestra)?;
         if amount == 0 {
             return Err(SdkError::InvalidInput(
-                "MoonPay cross-chain delivery requires a non-zero amount".to_string(),
+                "MoonPay requires a non-zero amount".to_string(),
             ));
         }
         let route = service

@@ -86,3 +86,26 @@ func BuyBitcoinViaCashapp(sdk *breez_sdk_spark.BreezSdk) error {
 	// ANCHOR_END: buy-bitcoin-cashapp
 	return nil
 }
+
+func SellBitcoin(sdk *breez_sdk_spark.BreezSdk) error {
+	// ANCHOR: sell-bitcoin
+	// USD amount to sell, in 6-decimal base units ($50)
+	amount := new(big.Int).SetInt64(50_000_000)
+	// MoonPay opens this URL with the deposit details once the sale is created
+	redirectUrl := "https://example.com/sale-created"
+
+	request := breez_sdk_spark.SellBitcoinRequestMoonpay{
+		Amount:      amount,
+		RedirectUrl: redirectUrl,
+	}
+
+	response, err := sdk.SellBitcoin(request)
+	if err != nil {
+		return err
+	}
+
+	log.Printf("Open this URL in a browser to set up the sale:")
+	log.Printf("%v", response.Url)
+	// ANCHOR_END: sell-bitcoin
+	return nil
+}

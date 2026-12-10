@@ -1,7 +1,8 @@
 import {
   type BreezSdk,
   BuyBitcoinRequest,
-  MoonpayDelivery
+  MoonpayDelivery,
+  SellBitcoinRequest
 } from '@breeztech/breez-sdk-spark-react-native'
 
 const buyBitcoin = async (sdk: BreezSdk) => {
@@ -60,4 +61,22 @@ const buyBitcoinViaCashapp = async (sdk: BreezSdk) => {
   console.log('Open this URL in Cash App to complete the purchase:')
   console.log(response.url)
   // ANCHOR_END: buy-bitcoin-cashapp
+}
+
+const sellBitcoin = async (sdk: BreezSdk) => {
+  // ANCHOR: sell-bitcoin
+  // USD amount to sell, in 6-decimal base units ($50)
+  const amount = BigInt(50_000_000)
+  // MoonPay opens this URL with the deposit details once the sale is created
+  const redirectUrl = 'https://example.com/sale-created'
+
+  const request = new SellBitcoinRequest.Moonpay({
+    amount,
+    redirectUrl
+  })
+
+  const response = await sdk.sellBitcoin(request)
+  console.log('Open this URL in a browser to set up the sale:')
+  console.log(response.url)
+  // ANCHOR_END: sell-bitcoin
 }

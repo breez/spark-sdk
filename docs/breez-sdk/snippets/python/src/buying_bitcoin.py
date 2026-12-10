@@ -4,6 +4,7 @@ from breez_sdk_spark import (
     BreezSdk,
     BuyBitcoinRequest,
     MoonpayDelivery,
+    SellBitcoinRequest,
 )
 
 
@@ -80,3 +81,25 @@ async def buy_bitcoin_via_cashapp(sdk: BreezSdk):
         logging.error(error)
         raise
     # ANCHOR_END: buy-bitcoin-cashapp
+
+
+async def sell_bitcoin(sdk: BreezSdk):
+    # ANCHOR: sell-bitcoin
+    # USD amount to sell, in 6-decimal base units ($50)
+    amount = 50_000_000
+    # MoonPay opens this URL with the deposit details once the sale is created
+    redirect_url = "https://example.com/sale-created"
+
+    try:
+        request = SellBitcoinRequest.MOONPAY(
+            amount=amount,
+            redirect_url=redirect_url,
+        )
+
+        response = await sdk.sell_bitcoin(request=request)
+        logging.debug("Open this URL in a browser to set up the sale:")
+        logging.debug(response.url)
+    except Exception as error:
+        logging.error(error)
+        raise
+    # ANCHOR_END: sell-bitcoin

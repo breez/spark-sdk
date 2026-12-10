@@ -69,5 +69,24 @@ namespace BreezSdkSnippets
             Console.WriteLine($"{response.url}");
             // ANCHOR_END: buy-bitcoin-cashapp
         }
+
+        async Task SellBitcoin(BreezSdk sdk)
+        {
+            // ANCHOR: sell-bitcoin
+            // USD amount to sell, in 6-decimal base units ($50)
+            var amount = new BigInteger(50_000_000);
+            // MoonPay opens this URL with the deposit details once the sale is created
+            var redirectUrl = "https://example.com/sale-created";
+
+            var request = new SellBitcoinRequest.Moonpay(
+                amount: amount,
+                redirectUrl: redirectUrl
+            );
+
+            var response = await sdk.SellBitcoin(request: request);
+            Console.WriteLine("Open this URL in a browser to set up the sale:");
+            Console.WriteLine($"{response.url}");
+            // ANCHOR_END: sell-bitcoin
+        }
     }
 }

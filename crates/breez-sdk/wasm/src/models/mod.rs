@@ -2493,6 +2493,16 @@ pub struct BuyBitcoinResponse {
     pub cross_chain_info: Option<CrossChainReceiveInfo>,
 }
 
+#[macros::extern_wasm_bindgen(breez_sdk_spark::SellBitcoinRequest)]
+pub enum SellBitcoinRequest {
+    Moonpay { amount: u128, redirect_url: String },
+}
+
+#[macros::extern_wasm_bindgen(breez_sdk_spark::SellBitcoinResponse)]
+pub struct SellBitcoinResponse {
+    pub url: String,
+}
+
 #[macros::extern_wasm_bindgen(breez_sdk_spark::RefundPendingConversionsResponse)]
 pub struct RefundPendingConversionsResponse {
     pub refunded: u32,

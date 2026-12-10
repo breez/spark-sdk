@@ -31,6 +31,7 @@ The Breez SDK is a nodeless integration that utilizes the Bitcoin-native Layer 2
 - [x] **[External Signer](/guide/external_signer.md)**: Bring your own key management.
 - [x] **[Turnkey Signer](/guide/turnkey.md)**: A built-in signer for server-side, non-custodial embedded wallets.
 - [x] **[Integrated On-ramps](/guide/buy_bitcoin.md)**: Let users buy bitcoin directly via Cash App and MoonPay.
+- [x] **[Integrated Off-ramps](/guide/sell_bitcoin.md)**: Let users sell bitcoin for fiat via MoonPay.
 - [x] **[Fiat Currencies](/guide/fiat_currencies.md)**: Real-time exchange rates to display value in fiat currencies.
 - [x] **[Multi-user Server Mode](/guide/server_mode.md)**: Run multiple user balances from a single backend server.
 - [x] **[Unilateral Exit](/guide/recover_funds.md)**: Users can always withdraw to the Bitcoin blockchain without the Spark operators.

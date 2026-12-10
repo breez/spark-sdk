@@ -56,3 +56,21 @@ Future<void> buyBitcoinViaCashapp(BreezSdk sdk) async {
   print(response.url);
   // ANCHOR_END: buy-bitcoin-cashapp
 }
+
+Future<void> sellBitcoin(BreezSdk sdk) async {
+  // ANCHOR: sell-bitcoin
+  // USD amount to sell, in 6-decimal base units ($50)
+  final amount = BigInt.from(50000000);
+  // MoonPay opens this URL with the deposit details once the sale is created
+  final redirectUrl = "https://example.com/sale-created";
+
+  final request = SellBitcoinRequest.moonpay(
+    amount: amount,
+    redirectUrl: redirectUrl,
+  );
+
+  final response = await sdk.sellBitcoin(request: request);
+  print("Open this URL in a browser to set up the sale:");
+  print(response.url);
+  // ANCHOR_END: sell-bitcoin
+}

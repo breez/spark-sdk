@@ -760,6 +760,14 @@ impl BreezSdk {
         Ok(self.sdk.buy_bitcoin(request.into()).await?.into())
     }
 
+    #[wasm_bindgen(js_name = "sellBitcoin")]
+    pub async fn sell_bitcoin(
+        &self,
+        request: SellBitcoinRequest,
+    ) -> WasmResult<SellBitcoinResponse> {
+        Ok(self.sdk.sell_bitcoin(request.into()).await?.into())
+    }
+
     /// @deprecated Use `bridgeFromCashApp` on the client from `getBridgingClient`.
     #[wasm_bindgen(js_name = "preparePaymentLink")]
     pub async fn prepare_payment_link(
