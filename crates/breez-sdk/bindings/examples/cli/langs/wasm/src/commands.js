@@ -676,7 +676,7 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
     .description('Claim an on-chain deposit')
     .argument('<txid>', 'The txid of the deposit')
     .argument('<vout>', 'The vout of the deposit')
-    .option('--fee-sat <amount>', 'The max fee to claim the deposit', parseInt)
+    .option('--fee-sat <amount>', 'The max fee in sats to claim the deposit. Combined with --sat-per-vbyte or --recommended-fee-leeway, it is a fixed amount added on top of that fee.', parseInt)
     .option('--sat-per-vbyte <rate>', 'The max fee per vbyte to claim the deposit', parseInt)
     .option('--recommended-fee-leeway <amount>', 'Use recommended fee with this leeway in sat/vbyte', parseInt)
     .option('--proportional-ppm <amount>', 'A share of the deposit amount, in parts per million, allowed on top of the max fee', parseInt)
@@ -685,23 +685,22 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
       const voutNum = parseInt(vout, 10)
 
       let onchain
-      if (options.recommendedFeeLeeway != null) {
-        if (options.feeSat != null || options.satPerVbyte != null) {
-          throw new Error('Cannot specify fee_sat or sat_per_vbyte when using recommended fee')
-        }
-        onchain = { type: 'networkRecommended', leewaySatPerVbyte: options.recommendedFeeLeeway }
-      } else if (options.feeSat != null && options.satPerVbyte != null) {
-        throw new Error('Cannot specify both fee_sat and sat_per_vbyte')
-      } else if (options.feeSat != null) {
-        onchain = { type: 'fixed', amount: options.feeSat }
+      let fixedSats
+      if (options.satPerVbyte != null && options.recommendedFeeLeeway != null) {
+        throw new Error('Cannot specify both sat_per_vbyte and recommended_fee_leeway')
       } else if (options.satPerVbyte != null) {
         onchain = { type: 'rate', satPerVbyte: options.satPerVbyte }
-      }
-
-      if (onchain == null && options.proportionalPpm != null) {
+        fixedSats = options.feeSat
+      } else if (options.recommendedFeeLeeway != null) {
+        onchain = { type: 'networkRecommended', leewaySatPerVbyte: options.recommendedFeeLeeway }
+        fixedSats = options.feeSat
+      } else if (options.feeSat != null) {
+        onchain = { type: 'fixed', amount: options.feeSat }
+      } else if (options.proportionalPpm != null) {
         throw new Error('proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway')
       }
-      const maxFee = onchain != null ? { onchain, proportionalPpm: options.proportionalPpm } : undefined
+
+      const maxFee = onchain != null ? { onchain, proportionalPpm: options.proportionalPpm, fixedSats } : undefined
 
       const value = await sdk.claimDeposit({
         txid,

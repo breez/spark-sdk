@@ -1106,7 +1106,7 @@ func handleFetchHtlcPayments(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance
 
 func handleClaimDeposit(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, args []string) error {
 	fs := flag.NewFlagSet("claim-deposit", flag.ContinueOnError)
-	feeSat := fs.Uint64("fee-sat", 0, "Max fee in sats (fixed)")
+	feeSat := fs.Uint64("fee-sat", 0, "Max fee in sats. Combined with --sat-per-vbyte or --recommended-fee-leeway, it is a fixed amount added on top of that fee.")
 	satPerVbyte := fs.Uint64("sat-per-vbyte", 0, "Max fee per vbyte (rate)")
 	recommendedFeeLeeway := fs.Uint64("recommended-fee-leeway", 0, "Use fastest recommended fee plus this leeway (sat/vbyte)")
 	proportionalPpmStr := fs.String("proportional-ppm", "", "A share of the deposit amount, in parts per million, allowed on top of the max fee")
@@ -1116,7 +1116,7 @@ func handleClaimDeposit(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, arg
 
 	positional := fs.Args()
 	if len(positional) < 2 {
-		fmt.Println("Usage: claim-deposit <txid> <vout> [--fee-sat N | --sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]")
+		fmt.Println("Usage: claim-deposit <txid> <vout> [--fee-sat N] [--sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]")
 		return nil
 	}
 
@@ -1136,31 +1136,9 @@ func handleClaimDeposit(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, arg
 		proportionalPpm = &val32
 	}
 
-	var onchain breez_sdk_spark.MaxOnchainFee
-	hasOnchain := false
-	if *recommendedFeeLeeway > 0 {
-		if *feeSat > 0 || *satPerVbyte > 0 {
-			return fmt.Errorf("cannot specify fee-sat or sat-per-vbyte when using recommended fee")
-		}
-		onchain = breez_sdk_spark.MaxOnchainFeeNetworkRecommended{LeewaySatPerVbyte: *recommendedFeeLeeway}
-		hasOnchain = true
-	} else if *feeSat > 0 && *satPerVbyte > 0 {
-		return fmt.Errorf("cannot specify both --fee-sat and --sat-per-vbyte")
-	} else if *feeSat > 0 {
-		onchain = breez_sdk_spark.MaxOnchainFeeFixed{Amount: *feeSat}
-		hasOnchain = true
-	} else if *satPerVbyte > 0 {
-		onchain = breez_sdk_spark.MaxOnchainFeeRate{SatPerVbyte: *satPerVbyte}
-		hasOnchain = true
-	}
-
-	if !hasOnchain && proportionalPpm != nil {
-		return fmt.Errorf("proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
-	}
-
-	var maxFee *breez_sdk_spark.MaxFee
-	if hasOnchain {
-		maxFee = &breez_sdk_spark.MaxFee{Onchain: onchain, ProportionalPpm: proportionalPpm}
+	maxFee, err := claimMaxFee(*feeSat, *satPerVbyte, *recommendedFeeLeeway, proportionalPpm)
+	if err != nil {
+		return err
 	}
 
 	req := breez_sdk_spark.ClaimDepositRequest{
@@ -1174,6 +1152,45 @@ func handleClaimDeposit(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, arg
 	}
 	printValue(result)
 	return nil
+}
+
+func claimMaxFee(feeSat, satPerVbyte, recommendedFeeLeeway uint64, proportionalPpm *uint32) (*breez_sdk_spark.MaxFee, error) {
+	hasSatPerVbyte := satPerVbyte > 0
+	hasLeeway := recommendedFeeLeeway > 0
+	hasFeeSat := feeSat > 0
+
+	if hasSatPerVbyte && hasLeeway {
+		return nil, fmt.Errorf("cannot specify both sat_per_vbyte and recommended_fee_leeway")
+	}
+
+	var onchain breez_sdk_spark.MaxOnchainFee
+	var fixedSats *uint64
+
+	switch {
+	case hasSatPerVbyte:
+		onchain = breez_sdk_spark.MaxOnchainFeeRate{SatPerVbyte: satPerVbyte}
+		if hasFeeSat {
+			fixedSats = &feeSat
+		}
+	case hasLeeway:
+		onchain = breez_sdk_spark.MaxOnchainFeeNetworkRecommended{LeewaySatPerVbyte: recommendedFeeLeeway}
+		if hasFeeSat {
+			fixedSats = &feeSat
+		}
+	case hasFeeSat:
+		onchain = breez_sdk_spark.MaxOnchainFeeFixed{Amount: feeSat}
+	default:
+		if proportionalPpm != nil {
+			return nil, fmt.Errorf("proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
+		}
+		return nil, nil
+	}
+
+	return &breez_sdk_spark.MaxFee{
+		Onchain:         onchain,
+		ProportionalPpm: proportionalPpm,
+		FixedSats:       fixedSats,
+	}, nil
 }
 
 // --- fetch-claim-deposit-quote ---

@@ -203,8 +203,8 @@ impl SdkBuilder {
 #[cfg(any(feature = "postgres", feature = "db-storage-api"))]
 #[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
 impl SdkBuilder {
-    /// **Deprecated.** Use [`with_storage`](SdkBuilder::with_storage) with
-    /// [`postgres_storage`](crate::postgres_storage).
+    /// **Deprecated.** Use [`with_storage_backend`](SdkBuilder::with_storage_backend)
+    /// with [`postgres_storage`](crate::postgres_storage).
     #[allow(deprecated)]
     pub async fn with_postgres_backend(
         &self,
@@ -219,8 +219,8 @@ impl SdkBuilder {
 #[cfg(any(feature = "mysql", feature = "db-storage-api"))]
 #[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
 impl SdkBuilder {
-    /// **Deprecated.** Use [`with_storage`](SdkBuilder::with_storage) with
-    /// [`mysql_storage`](crate::mysql_storage).
+    /// **Deprecated.** Use [`with_storage_backend`](SdkBuilder::with_storage_backend)
+    /// with [`mysql_storage`](crate::mysql_storage).
     #[allow(deprecated)]
     pub async fn with_mysql_backend(
         &self,

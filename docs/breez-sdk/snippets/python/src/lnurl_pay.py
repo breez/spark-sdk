@@ -44,9 +44,8 @@ async def prepare_pay(sdk: BreezSdk):
     except Exception as error:
         logging.error(error)
         raise
-
-
-# ANCHOR_END: prepare-lnurl-pay
+    # ANCHOR_END: prepare-lnurl-pay
+    return None
 
 
 async def pay(sdk: BreezSdk, prepare_response: PrepareLnurlPayResponse):
