@@ -206,6 +206,9 @@ enum Commands {
         shard: Option<ItestShard>,
     },
 
+    /// Run the suites that reach the deployed regtest rather than a local cluster.
+    DeployedItest {},
+
     /// Rebuild the state snapshot that local operator clusters restore from.
     CaptureItestState {},
 
@@ -288,6 +291,7 @@ fn main() -> Result<()> {
             skip_build,
         } => check_doc_snippets_cmd(package, skip_build),
         Commands::Itest { shard } => itest_cmd(shard),
+        Commands::DeployedItest {} => deployed_itest_cmd(),
         Commands::CaptureItestState {} => capture_itest_state_cmd(),
         Commands::ItestBootstrapSnapshotKey {} => itest_bootstrap_snapshot_key_cmd(),
         Commands::ItestImageTags { images } => itest_image_tags_cmd(&images),
@@ -1212,11 +1216,11 @@ fn wasm_clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// A part of `make itest` that CI runs on a runner of its own. Each breez-itest
-/// local suite names its shard in `local-suites.txt`.
+/// A part of `make itest` that CI runs on a runner of its own. Each local suite
+/// names its shard in its package's suite list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ItestShard {
-    /// The spark-itest tests.
+    /// The spark-itest suites that run on a local cluster.
     Spark,
     /// The suites `local-suites.txt` puts in this shard.
     Exit,
@@ -1228,89 +1232,150 @@ enum ItestShard {
     Breez2,
 }
 
+/// Where a listed suite runs: in a shard of `make itest`, or in `make
+/// deployed-itest`, for a spark-itest suite that reaches the deployed regtest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunsIn {
+    Shard(ItestShard),
+    Deployed,
+}
+
+/// A test binary `make itest` or `make deployed-itest` runs.
+struct Suite {
+    name: String,
+    runs_in: RunsIn,
+}
+
+const SPARK_ITEST: &str = "spark-itest";
+const BREEZ_ITEST: &str = "breez-sdk-itest";
+
+/// Each package's suite list, kept outside xtask so that adding a suite changes no
+/// build code. breez-itest's names only the suites that take a local stack: the
+/// rest of breez-itest runs in `make breez-itest`.
+const SUITE_LISTS: [(&str, &str); 2] = [
+    (SPARK_ITEST, "crates/spark-itest/suites.txt"),
+    (BREEZ_ITEST, "crates/breez-sdk/breez-itest/local-suites.txt"),
+];
+
 fn itest_cmd(shard: Option<ItestShard>) -> Result<()> {
-    // Read first, so that a mistake in the list fails before any build.
-    let suites = local_itest_suites()?;
+    // Read first, so that a mistake in a list fails before any build.
+    let listed = listed_suites()?;
+    let suites = shard_of(&listed, shard);
+    // One runner runs the itest packages' own unit tests: the spark shard's.
+    let runs_unit_tests = matches!(shard, None | Some(ItestShard::Spark));
+    // Without a suite to name, cargo would run every test of both packages.
+    if suites.is_empty() && !runs_unit_tests {
+        let lists = SUITE_LISTS.map(|(_, path)| path).join(" nor ");
+        bail!("neither {lists} names a suite for this shard");
+    }
     let sh = prepare_itest_images(ITEST_IMAGES)?;
     ensure_itest_state(&sh)?;
+    run_suites(&sh, &suites, runs_unit_tests)
+}
 
-    // Two threads, since each local-cluster test stands up a bitcoind and operator
-    // cluster of its own.
-    if matches!(shard, None | Some(ItestShard::Spark)) {
-        cmd!(
-            sh,
-            "cargo test -p spark-itest --no-fail-fast -- --test-threads=2"
-        )
-        .run()?;
-    }
-
-    let selected: Vec<String> = suites
-        .into_iter()
-        .filter(|(_, suite_shard)| shard.is_none_or(|s| s == *suite_shard))
-        .map(|(suite, _)| suite)
+fn deployed_itest_cmd() -> Result<()> {
+    let listed = listed_suites()?;
+    let deployed: Vec<&Suite> = listed
+        .iter()
+        .filter(|suite| suite.runs_in == RunsIn::Deployed)
         .collect();
-    if selected.is_empty() {
-        return Ok(());
+    if deployed.is_empty() {
+        bail!("spark-itest's suite list names no `deployed` suite");
     }
-    let mut args = vec![
-        "test".to_string(),
-        "-p".to_string(),
-        "breez-sdk-itest".to_string(),
-        "--features".to_string(),
-        "local-itest".to_string(),
-    ];
-    for suite in selected {
-        args.push("--test".to_string());
-        args.push(suite);
-    }
-    args.push("--no-fail-fast".to_string());
-    args.push("--".to_string());
-    args.push("--test-threads=2".to_string());
-    cmd!(sh, "cargo {args...}").run()?;
+    let sh = Shell::new()?;
+    run_suites(&sh, &deployed, false)
+}
 
+/// The local suites of one shard, or all of them when no shard is named.
+fn shard_of(suites: &[Suite], shard: Option<ItestShard>) -> Vec<&Suite> {
+    suites
+        .iter()
+        .filter(|suite| match suite.runs_in {
+            RunsIn::Shard(own) => shard.is_none_or(|shard| shard == own),
+            RunsIn::Deployed => false,
+        })
+        .collect()
+}
+
+/// The suite that checks and builds the state snapshot.
+const SNAPSHOT_SUITE: &str = "capture_state_snapshot";
+
+/// `cargo test` for the `tests` of both itest packages. One invocation, whichever
+/// suites a run selects, so cargo resolves one set of features and compiles the
+/// crates the two packages share once.
+fn itest_cargo<'a>(sh: &'a Shell, tests: &[&str]) -> xshell::Cmd<'a> {
+    let mut args = vec!["test"];
+    args.extend(["-p", SPARK_ITEST, "-p", BREEZ_ITEST]);
+    args.extend(["--features", "breez-sdk-itest/local-itest"]);
+    for test in tests {
+        args.extend(["--test", test]);
+    }
+    cmd!(sh, "cargo {args...}")
+}
+
+/// Runs the suites two tests at a time: every test stands up a bitcoind and
+/// operator cluster of its own. With `runs_unit_tests`, cargo runs the packages'
+/// own unit tests too.
+fn run_suites(sh: &Shell, suites: &[&Suite], runs_unit_tests: bool) -> Result<()> {
+    let tests: Vec<&str> = suites.iter().map(|suite| suite.name.as_str()).collect();
+    let mut cargo = itest_cargo(sh, &tests);
+    if runs_unit_tests {
+        cargo = cargo.arg("--lib");
+    }
+    cargo
+        .args(["--no-fail-fast", "--", "--test-threads=2"])
+        .run()?;
     Ok(())
 }
 
-/// The breez-itest suites `make itest` runs and the shard of each, from a list
-/// kept outside xtask so that adding one does not change build code. Each name
-/// must be a file in its tests folder.
-fn local_itest_suites() -> Result<Vec<(String, ItestShard)>> {
+/// Every suite the packages' lists name. A line holds a suite's name and where it
+/// runs: spark-itest's suites run in the spark shard, or in `make deployed-itest`
+/// when they say `deployed`, and breez-itest's in one of the other shards. The
+/// name must be a test in the package's tests folder, so a list can only choose
+/// tests and cannot pass other arguments to cargo.
+fn listed_suites() -> Result<Vec<Suite>> {
     let root = PathBuf::from(workspace_metadata()?.workspace_root.as_str());
-    let dir = root.join("crates/breez-sdk/breez-itest");
-    let list = dir.join("local-suites.txt");
-    let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
     let mut suites = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.split_whitespace();
-        let (Some(name), Some(shard), None) = (fields.next(), fields.next(), fields.next()) else {
-            bail!("{}: {line:?} is not `<suite> <shard>`", list.display());
-        };
-        let valid = name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if !valid || !dir.join("tests").join(format!("{name}.rs")).is_file() {
-            bail!(
-                "{}: {name:?} is not a test in {}/tests",
-                list.display(),
-                dir.display()
-            );
-        }
-        let shard = ItestShard::from_str(shard, false)
-            .ok()
-            .filter(|s| *s != ItestShard::Spark)
-            .with_context(|| {
-                format!(
-                    "{}: {name} names no breez-itest shard: {shard:?}",
+    for (package, path) in SUITE_LISTS {
+        let list = root.join(path);
+        let tests = list.with_file_name("tests");
+        let text =
+            fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut words = line.split_whitespace();
+            let (Some(name), Some(place), None) = (words.next(), words.next(), words.next()) else {
+                bail!(
+                    "{}: {line:?} is not `<suite> <where it runs>`",
                     list.display()
-                )
-            })?;
-        suites.push((name.to_string(), shard));
-    }
-    if suites.is_empty() {
-        bail!("{} lists no suites", list.display());
+                );
+            };
+            let plain = name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !plain || !tests.join(format!("{name}.rs")).is_file() {
+                bail!(
+                    "{}: {name:?} is not a test in {}",
+                    list.display(),
+                    tests.display()
+                );
+            }
+            let runs_in = match (package, ItestShard::from_str(place, false)) {
+                (SPARK_ITEST, _) if place == "deployed" => RunsIn::Deployed,
+                (SPARK_ITEST, Ok(ItestShard::Spark)) => RunsIn::Shard(ItestShard::Spark),
+                (BREEZ_ITEST, Ok(shard)) if shard != ItestShard::Spark => RunsIn::Shard(shard),
+                _ => bail!(
+                    "{}: {name} names no {package} shard: {place:?}",
+                    list.display()
+                ),
+            };
+            suites.push(Suite {
+                name: name.to_string(),
+                runs_in,
+            });
+        }
     }
     Ok(suites)
 }
@@ -1354,20 +1419,16 @@ fn ensure_itest_state(sh: &Shell) -> Result<()> {
 }
 
 fn state_snapshot_is_ready(sh: &Shell) -> Result<()> {
-    cmd!(
-        sh,
-        "cargo test -p spark-itest --test capture_state_snapshot state_snapshot_is_ready -- --ignored --nocapture"
-    )
-    .run()?;
+    itest_cargo(sh, &[SNAPSHOT_SUITE])
+        .args(["state_snapshot_is_ready", "--", "--ignored", "--nocapture"])
+        .run()?;
     Ok(())
 }
 
 fn capture_itest_state(sh: &Shell) -> Result<()> {
-    cmd!(
-        sh,
-        "cargo test -p spark-itest --test capture_state_snapshot capture_state_snapshot -- --ignored --nocapture"
-    )
-    .run()?;
+    itest_cargo(sh, &[SNAPSHOT_SUITE])
+        .args(["capture_state_snapshot", "--", "--ignored", "--nocapture"])
+        .run()?;
 
     println!("State snapshot written to crates/spark-itest/state-snapshot/.");
     Ok(())
@@ -1504,10 +1565,36 @@ fn flutter_check_cmd() -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+mod itest_suite_tests {
+    use super::listed_suites;
+
     #[test]
-    fn local_itest_suites_load() {
-        let suites = super::local_itest_suites().unwrap();
-        assert!(suites.iter().any(|(suite, _)| suite == "deposit_withdraw"));
+    fn no_suite_is_listed_twice() {
+        let listed = listed_suites().unwrap();
+        let mut names: Vec<&str> = listed.iter().map(|suite| suite.name.as_str()).collect();
+        names.sort_unstable();
+        let mut distinct = names.clone();
+        distinct.dedup();
+        assert_eq!(distinct, names, "a suite is listed twice");
+    }
+
+    /// A spark-itest suite runs only when it is listed, so a new one that is not
+    /// would never run. The snapshot capture is run on its own.
+    #[test]
+    fn every_spark_itest_suite_is_listed() {
+        let listed = listed_suites().unwrap();
+        let listed: Vec<&str> = listed.iter().map(|suite| suite.name.as_str()).collect();
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spark-itest/tests");
+        for entry in std::fs::read_dir(tests).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            assert!(
+                name == super::SNAPSHOT_SUITE || listed.contains(&name),
+                "{name} is in no suite list, so it never runs"
+            );
+        }
     }
 }
