@@ -17,8 +17,8 @@ platform-utils.workspace = true
 rstest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2.workspace = true
 spark.workspace = true
+spark-itest-images.workspace = true
 spark-mysql.workspace = true
 spark-postgres.workspace = true
 spark-wallet = { workspace = true, features = ["test-utils"] }

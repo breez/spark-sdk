@@ -41,9 +41,7 @@ const POSTGRES_USER: &str = "postgres";
 const POSTGRES_PASSWORD: &str = "postgres";
 const POSTGRES_DB: &str = "postgres";
 
-pub const LEAVES_PER_DENOMINATION: u32 = 8;
-
-pub const MAX_DENOMINATION_POWER: u32 = 16;
+pub use spark_itest_images::cluster::{LEAVES_PER_DENOMINATION, MAX_DENOMINATION_POWER};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 

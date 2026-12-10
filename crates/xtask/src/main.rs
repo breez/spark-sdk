@@ -11,6 +11,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
 use clap::{Parser, Subcommand, ValueEnum};
+use spark_itest_images::{images as itest_images, snapshot as itest_snapshot};
 use xshell::{Shell, cmd};
 
 use crate::docs::{DocSnippetsPackage, check_doc_snippets_cmd};
@@ -211,6 +212,10 @@ enum Commands {
     /// Print the cache key for the itest bootstrap snapshot.
     ItestBootstrapSnapshotKey {},
 
+    /// Print `<image>=<tag>` for each image a local cluster runs, or for the
+    /// images named.
+    ItestImageTags { images: Vec<String> },
+
     /// Build the images a local cluster runs, skipping those already present.
     ItestImages {
         /// The images to build; every image when none is named.
@@ -285,6 +290,7 @@ fn main() -> Result<()> {
         Commands::Itest { shard } => itest_cmd(shard),
         Commands::CaptureItestState {} => capture_itest_state_cmd(),
         Commands::ItestBootstrapSnapshotKey {} => itest_bootstrap_snapshot_key_cmd(),
+        Commands::ItestImageTags { images } => itest_image_tags_cmd(&images),
         Commands::ItestImages { images } => itest_images_cmd(&images),
         Commands::CompatItest {} => compat_itest_cmd(),
         Commands::FlutterCheck {} => flutter_check_cmd(),
@@ -1310,13 +1316,20 @@ fn local_itest_suites() -> Result<Vec<(String, ItestShard)>> {
 }
 
 fn itest_bootstrap_snapshot_key_cmd() -> Result<()> {
-    // Shelled out rather than linked, so xtask does not depend on the itest harness.
-    let sh = Shell::new()?;
-    cmd!(
-        sh,
-        "cargo run --quiet -p spark-itest --bin itest-bootstrap-snapshot-key"
-    )
-    .run()?;
+    println!("{}", itest_snapshot::bootstrap_key()?);
+    Ok(())
+}
+
+fn itest_image_tags_cmd(images: &[String]) -> Result<()> {
+    let named: Vec<&str> = images.iter().map(String::as_str).collect();
+    let images = if named.is_empty() {
+        &itest_images::ALL[..]
+    } else {
+        &named
+    };
+    for image in images {
+        println!("{image}={}", itest_images::tag(image)?);
+    }
     Ok(())
 }
 
@@ -1400,15 +1413,9 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
         );
     }
 
-    let workspace_root = std::env::current_dir()?;
-    let docker_dir = workspace_root.join("crates/spark-itest/docker");
-    let docker_dir_str = docker_dir
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("invalid workspace path"))?
-        .to_string();
-
-    for (image, tag) in itest_image_tags(&sh, images)? {
-        let reference = format!("{image}:{tag}");
+    let docker_dir = itest_images::docker_dir();
+    for image in images {
+        let reference = itest_images::reference(image)?;
         if cmd!(sh, "docker image inspect {reference}")
             .ignore_stdout()
             .ignore_stderr()
@@ -1420,20 +1427,16 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
         }
 
         // sspd builds from the working tree, with the repository root as context.
-        let (dockerfile, context) = match image.as_str() {
-            "spark-so" => ("spark-so-private.dockerfile", docker_dir_str.as_str()),
-            "spark-migrations" => ("migrations-private.dockerfile", docker_dir_str.as_str()),
-            "ldk-server" => ("ldk-server.dockerfile", docker_dir_str.as_str()),
-            "sspd" => ("sspd.dockerfile", "."),
+        let (dockerfile, context) = match *image {
+            itest_images::SPARK_SO => ("spark-so-private.dockerfile", docker_dir.clone()),
+            itest_images::MIGRATIONS => ("migrations-private.dockerfile", docker_dir.clone()),
+            itest_images::LDK_SERVER => ("ldk-server.dockerfile", docker_dir.clone()),
+            itest_images::SSPD => ("sspd.dockerfile", PathBuf::from(".")),
             other => bail!("no build for itest image {other}"),
         };
-        let dockerfile = docker_dir
-            .join(dockerfile)
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("invalid dockerfile path"))?
-            .to_string();
+        let dockerfile = docker_dir.join(dockerfile);
         let built = cmd!(sh, "docker build -t {reference} -f {dockerfile} {context}").run();
-        if matches!(image.as_str(), "spark-so" | "spark-migrations") {
+        if is_operator_image(image) {
             built.context(
                 "the operator images start from ghcr.io/breez/spark-operator, which is private. \
                  Build it locally with `breez/publish-image.sh --local` from \
@@ -1448,24 +1451,8 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
     Ok(sh)
 }
 
-/// The tags `images` are built under, from the itest harness so that what is
-/// built is what the fixtures then run.
-fn itest_image_tags(sh: &Shell, images: &[&str]) -> Result<Vec<(String, String)>> {
-    let printed = cmd!(
-        sh,
-        "cargo run --quiet -p spark-itest --bin itest-image-tags -- {images...}"
-    )
-    .read()?;
-    printed
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let (image, tag) = line
-                .split_once('=')
-                .with_context(|| format!("unexpected image tag line: {line}"))?;
-            Ok((image.to_string(), tag.to_string()))
-        })
-        .collect()
+fn is_operator_image(image: &str) -> bool {
+    image == itest_images::SPARK_SO || image == itest_images::MIGRATIONS
 }
 
 fn flutter_check_cmd() -> Result<()> {

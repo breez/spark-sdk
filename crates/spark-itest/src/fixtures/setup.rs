@@ -17,10 +17,7 @@ use crate::fixtures::{
     state_snapshot,
 };
 
-/// Fixed because the state snapshot's leaf pool is stored against the identity
-/// this seed derives.
-pub const SSPD_WALLET_SEED_HEX: &str =
-    "0505050505050505050505050505050505050505050505050505050505050505";
+pub use spark_itest_images::cluster::SSPD_WALLET_SEED_HEX;
 
 pub struct TestFixtures {
     pub fixture_id: FixtureId,
