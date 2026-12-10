@@ -9,22 +9,22 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 use testcontainers::GenericImage;
+use testcontainers::ImageExt;
 use testcontainers::core::wait::{ExitWaitStrategy, LogWaitStrategy};
 use testcontainers::core::{ContainerPort, Mount, WaitFor};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::NoTls;
 use tracing::{info, warn};
 
 use crate::fixtures::bitcoind::BitcoindFixture;
-use crate::fixtures::database;
 use crate::fixtures::database::{DatabaseFixture, operator_database};
 use crate::fixtures::keyshares::{MIN_AVAILABLE_KEYS, available_per_coordinator};
 use crate::fixtures::log::TracingConsumer;
 use crate::fixtures::setup::FixtureId;
 use crate::fixtures::wait_log::WaitForLogConsumer;
+use crate::fixtures::{Container, database};
 
 // Default ports for operators - starting from 8535
 const OPERATOR_PORT: u16 = 8535;
@@ -33,7 +33,7 @@ const OPERATOR_INTERNAL_PORT: u16 = 8537;
 pub use spark_itest_images::cluster::{MIN_SIGNERS, NUM_OPERATORS};
 
 pub struct OperatorFixture {
-    pub container: ContainerAsync<GenericImage>,
+    pub container: Container<GenericImage>,
     pub index: usize,
     pub identifier: Identifier,
     pub public_key: bitcoin::secp256k1::PublicKey,
@@ -258,7 +258,7 @@ impl SparkSoFixture {
                 let public_key = secret_key.public_key(&secp);
 
                 let operator = OperatorFixture {
-                    container,
+                    container: Container::new(container),
                     identifier,
                     host_port,
                     index: i,

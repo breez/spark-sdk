@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 use tonic::transport::Channel;
 use tracing::info;
 
+use crate::fixtures::Container;
 use crate::fixtures::bitcoind::BitcoindFixture;
 use crate::fixtures::database::{DatabaseFixture, SSPD_DATABASE};
 use crate::fixtures::log::{RecentLines, TracingConsumer};
@@ -59,7 +60,7 @@ pub struct LdkSettings {
 }
 
 pub struct SspdFixture {
-    pub container: ContainerAsync<GenericImage>,
+    pub container: Container<GenericImage>,
     database_url: String,
     pub base_url: String,
     /// [`Self::base_url`] as a container on the cluster's docker network reaches it.
@@ -213,7 +214,7 @@ impl SspdFixture {
         let identity_public_key = derive_identity_public_key(&signer).await?;
 
         Ok(Self {
-            container,
+            container: Container::new(container),
             database_url: database.host_url(SSPD_DATABASE),
             base_url,
             network_base_url: format!("http://{container_name}:{GRAPHQL_PORT}"),
