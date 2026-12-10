@@ -7,6 +7,7 @@ When changing the SDK's public interface, update these files:
 1. **crates/breez-sdk/core/src/models/mod.rs** - Add UniFFI macros to interface types
 2. **crates/breez-sdk/wasm/src/models/mod.rs** - Update exported structs/enums
 3. **crates/breez-sdk/wasm/src/sdk.rs** - Update WASM interface
+4. **crates/breez-sdk/bindings/examples/cli/langs/** - Port a change the Rust CLI uses to every language CLI ([generated-code-and-clis.md](generated-code-and-clis.md))
 
 `cargo xtask check-rules` holds the wasm package to core. Each method core exports
 through UniFFI on `BreezSdk`, `SdkBuilder` or `TokenIssuer` needs a wrapper in

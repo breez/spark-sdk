@@ -230,6 +230,7 @@ async def recover_from_already_exists():
         response = await passkey.sign_in(SignInRequest(label="personal"))
         return response.wallet
     # ANCHOR_END: recover-already-exists
+    return None
 
 
 async def handle_timeout():

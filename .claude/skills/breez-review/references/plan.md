@@ -19,9 +19,8 @@ the changed files, and `REVIEW.md`, then the files that carry the change. Produc
      an interface (Storage backends, tree stores, bindings, mirrored models). Every
      implementation needs the same semantics, and new shared tests need wiring into
      every harness. The language CLIs under
-     `crates/breez-sdk/bindings/examples/cli/langs/` are not one of them: the CLI
-     sync workflow (`sync-cli.yml`) ports Rust CLI changes there, so a language CLI
-     the change leaves behind is not a finding.
+     `crates/breez-sdk/bindings/examples/cli/langs/` are one of them: a language
+     CLI the change leaves behind, or one that no longer builds, is a finding.
    - **Two-phase flows:** something built in one call is used in a later call,
      possibly after a round trip through a client. Re-check time-sensitive facts
      at the second phase, define retry and replay, and treat returned data as
