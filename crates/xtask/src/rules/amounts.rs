@@ -43,7 +43,8 @@ pub fn amount_conversions(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<V
                      line or above it."
                 ),
                 Finding::ZeroDefault => format!(
-                    "{file}:{n}: reads a missing amount as zero with `unwrap_or(0)`.\n  Fix: \
+                    "{file}:{n}: reads a missing amount as zero with `unwrap_or(0)` or \
+                     `unwrap_or_default()`.\n  Fix: \
                      decide what a missing amount means and handle it: return an error, or \
                      match the `None`. Where zero is right, say why in a `{MARKER} <why>` \
                      comment on the line or above it."
@@ -65,14 +66,18 @@ fn findings(text: &str, added: &BTreeSet<usize>) -> Vec<(usize, Finding)> {
     )
     .unwrap();
     let zero_default =
-        Regex::new(r"\.unwrap_or(?:\(\s*0(?:_?[ui](?:8|16|32|64|128|size))?\s*\)|_default\(\))")
-            .unwrap();
+        Regex::new(r"\.unwrap_or\(\s*0(?:_?[ui](?:8|16|32|64|128|size))?\s*\)").unwrap();
+    let default = Regex::new(r"\.unwrap_or_default\(\)").unwrap();
     let amount = Regex::new(r"(?i)sat|amount|fee|sendable|withdrawable").unwrap();
+    // `unwrap_or_default` also fits lists and policies, so it needs a unit in the name.
+    let amount_unit =
+        Regex::new(r"(?i)sats?\b|satoshis|msat|amount|sendable|withdrawable").unwrap();
     // `saturating_mul` and the like name no amount, though they contain "sat".
     let saturating = Regex::new(r"saturating_\w+").unwrap();
     let comment = Regex::new(r"//.*").unwrap();
-    let names_amount =
-        |line: &str| amount.is_match(&saturating.replace_all(&comment.replace(line, ""), ""));
+    let names = |pattern: &Regex, line: &str| {
+        pattern.is_match(&saturating.replace_all(&comment.replace(line, ""), ""))
+    };
 
     let lines: Vec<&str> = text.lines().collect();
     let test_lines = test_module_lines(&lines);
@@ -89,25 +94,40 @@ fn findings(text: &str, added: &BTreeSet<usize>) -> Vec<(usize, Finding)> {
         }
         let code = comment.replace(raw, "");
         let continuation = code.trim_start().starts_with(['/', '*', '.']);
-        if !(names_amount(raw) || (continuation && names_amount(previous))) {
+        let named =
+            |pattern: &Regex| names(pattern, raw) || (continuation && names(pattern, previous));
+        if !named(&amount) {
             continue;
         }
         if conversion.is_match(&code) {
             out.push((n, Finding::Conversion));
-        } else if zero_default.is_match(&code) {
+        } else if zero_default.is_match(&code) || (default.is_match(&code) && named(&amount_unit)) {
             out.push((n, Finding::ZeroDefault));
         }
     }
     out
 }
 
-/// The line numbers inside each `#[cfg(test)] mod` block. A `#[cfg(test)]` on any
-/// other item covers that item only, so the lines after it are still checked.
+/// Whether `line` is a `cfg` that compiles only under test: `test`, or `all(..)` naming it.
+fn is_test_cfg(line: &str) -> bool {
+    let negated = Regex::new(r"not\([^()]*\)").unwrap();
+    let Some(args) = line.trim_start().strip_prefix("#[cfg(") else {
+        return false;
+    };
+    args.starts_with("test)")
+        || (args.starts_with("all(")
+            && Regex::new(r"\btest\b")
+                .unwrap()
+                .is_match(&negated.replace_all(args, "")))
+}
+
+/// The line numbers inside each test-only `mod` block. A test `cfg` on any other
+/// item covers that item only, so the lines after it are still checked.
 fn test_module_lines(lines: &[&str]) -> BTreeSet<usize> {
     let mut inside = BTreeSet::new();
     let mut i = 0;
     while i < lines.len() {
-        if lines[i].trim_start().starts_with("#[cfg(test)]") {
+        if is_test_cfg(lines[i]) {
             let mut j = i + 1;
             while j < lines.len() && lines[j].trim_start().starts_with("#[") {
                 j += 1;
@@ -193,6 +213,9 @@ mod tests {
             "let per_kvb = fee_sats.saturating_mul(1000); // amount: sat per kvB",
             "// amount: sat per kvB\nlet per_kvb = fee_sats.saturating_mul(1000);",
             "#[cfg(test)]\nmod tests {\n    let sats = amount_msat / 1000;\n}",
+            "#[cfg(all(test, feature = \"x\"))]\nmod tests {\n    let s = amount_msat / 1000;\n}",
+            "let fee_policy = request.fee_policy.unwrap_or_default();",
+            "let leaves = fee_leaves.unwrap_or_default();",
         ] {
             assert_eq!(all(text), vec![], "{text}");
         }
@@ -206,6 +229,17 @@ mod tests {
             all(text),
             vec![(3, Finding::Conversion), (8, Finding::ZeroDefault)]
         );
+    }
+
+    #[test]
+    fn a_module_built_outside_tests_is_checked() {
+        for cfg in [
+            "#[cfg(any(test, feature = \"x\"))]",
+            "#[cfg(all(not(test), feature = \"x\"))]",
+        ] {
+            let text = format!("{cfg}\nmod m {{\n    let s = amount_msat / 1000;\n}}");
+            assert_eq!(all(&text), vec![(3, Finding::Conversion)], "{cfg}");
+        }
     }
 
     #[test]

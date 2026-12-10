@@ -54,7 +54,7 @@ which way they round. Where two amounts cross a function boundary together, they
 travel in a struct with named fields, such as `LightningSendAmounts`, so a swap
 does not compile. `cargo xtask check-rules` fails an added line in a shipped crate
 that divides or multiplies an amount by 1000, or reads a missing amount as zero
-with `unwrap_or(0)`.
+with `unwrap_or(0)` or `unwrap_or_default()`.
 
 ## Data Flow
 
