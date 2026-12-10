@@ -14,7 +14,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cluster::{
     BITCOIND_IMAGE, BITCOIND_VERSION, LEAVES_PER_DENOMINATION, MAX_DENOMINATION_POWER, MIN_SIGNERS,
-    NUM_OPERATORS, POSTGRES_IMAGE, POSTGRES_VERSION, SSPD_WALLET_SEED_HEX,
+    NUM_OPERATORS, POSTGRES_IMAGE, POSTGRES_VERSION, SSPD_DATABASE, SSPD_WALLET_SEED_HEX,
+    operator_database,
 };
 use crate::{images, spark_itest_dir, workspace_root};
 
@@ -22,9 +23,9 @@ use crate::{images, spark_itest_dir, workspace_root};
 pub const MOUNT_PATH: &str = "/snapshot";
 
 /// Bumped by hand when a change the rest of the manifest does not show makes
-/// earlier snapshots wrong: to what the daemon stores, or to how a snapshot is
-/// captured.
-const BOOTSTRAP_EPOCH: u32 = 3;
+/// earlier snapshots wrong: to what the daemon stores, to what the snapshot
+/// holds, or to how it is captured.
+const BOOTSTRAP_EPOCH: u32 = 4;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotManifest {
@@ -179,10 +180,6 @@ pub fn discard() -> Result<()> {
     Ok(())
 }
 
-pub fn is_current() -> bool {
-    check().is_ok()
-}
-
 /// Removes the images built from the snapshot with `digest`, whichever recipe
 /// Docker built them from. Docker keeps an image that a container still uses.
 fn remove_images(digest: &str) {
@@ -260,6 +257,67 @@ fn digest() -> Result<String> {
         .with_context(|| format!("failed to read {}", digest_path().display()))
 }
 
+/// The Postgres image that holds the snapshot's databases. Restoring the dumps
+/// into every test's server takes seconds; a container from this image starts
+/// with them in place.
+pub const DATABASE_IMAGE: &str = "spark-itest-state";
+
+fn database_dumps() -> Vec<(String, PathBuf)> {
+    let operators =
+        (0..NUM_OPERATORS).map(|index| (operator_database(index), operator_dump(index)));
+    operators
+        .chain([(SSPD_DATABASE.to_string(), sspd_dump())])
+        .collect()
+}
+
+/// Restores into a data directory outside the base image's volume, so the data
+/// stays in the image's layers.
+fn database_dockerfile() -> String {
+    let mut script = String::from(
+        "set -eu; \\\n\
+         mkdir -p \"$PGDATA\"; chown postgres:postgres \"$PGDATA\"; chmod 700 \"$PGDATA\"; \\\n\
+         su-exec postgres initdb --username=postgres --auth=trust > /dev/null; \\\n\
+         echo 'host all all all trust' >> \"$PGDATA/pg_hba.conf\"; \\\n\
+         su-exec postgres pg_ctl -w -o '-c fsync=off' start > /dev/null; \\\n",
+    );
+    for (database, dump) in database_dumps() {
+        let file = dump
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        script.push_str(&format!(
+            "su-exec postgres createdb -U postgres {database}; \\\n\
+             su-exec postgres pg_restore -U postgres -j 4 -d {database} {MOUNT_PATH}/{file}; \\\n"
+        ));
+    }
+    script.push_str("su-exec postgres pg_ctl -w -m fast stop > /dev/null\n");
+    format!(
+        "FROM {POSTGRES_IMAGE}:{POSTGRES_VERSION}\n\
+         ENV PGDATA=/var/lib/postgresql/snapshot\n\
+         RUN --mount=type=bind,target={MOUNT_PATH} {script}"
+    )
+}
+
+/// Changes with the manifest, the dumps and the recipe, so a worktree never picks
+/// up another snapshot's image.
+fn database_image_tag(dockerfile: &str) -> Result<String> {
+    let mut hasher = Sha256::new();
+    hasher.update(std::fs::read(manifest_path())?);
+    hasher.update(dockerfile.as_bytes());
+    hasher.update(digest()?.as_bytes());
+    Ok(hex::encode(&hasher.finalize()[..8]))
+}
+
+/// Builds [`DATABASE_IMAGE`] from the snapshot unless it is already there, and
+/// returns its tag.
+pub fn build_database_image() -> Result<String> {
+    let dockerfile = database_dockerfile();
+    let tag = database_image_tag(&dockerfile)?;
+    build_snapshot_image(DATABASE_IMAGE, &tag, &dockerfile)?;
+    Ok(tag)
+}
+
 /// The bitcoind image that holds the snapshot's chain. Copying the data into
 /// every test's container costs more than starting one that has it.
 pub const CHAIN_IMAGE: &str = "spark-itest-chain";
@@ -320,6 +378,10 @@ fn build_snapshot_image(image: &str, tag: &str, dockerfile: &str) -> Result<()> 
     }
 
     let mut build = Command::new("docker")
+        // The database recipe's `RUN --mount` needs BuildKit, which an engine can
+        // have turned off. With it, Docker bind-mounts the context into that step
+        // rather than copying it into a layer.
+        .env("DOCKER_BUILDKIT", "1")
         .args(["build", "--quiet", "-t", &image, "-f", "-", "--label"])
         .arg(format!("{SNAPSHOT_LABEL}={}", digest()?))
         .arg(snapshot_dir())
