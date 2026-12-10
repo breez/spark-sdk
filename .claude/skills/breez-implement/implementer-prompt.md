@@ -47,7 +47,8 @@ Subagent (general-purpose):
     While iterating, run the focused test for what you're changing; run the
     test commands your task names once before committing, not after every edit.
     Run no `make` target and no unfiltered `cargo xtask wasm-test`, whatever
-    CLAUDE.md says about `make check`: CI runs the whole suites.
+    CLAUDE.md says about `make check`: CI runs the whole suites. The one
+    exception is the language CLI check that `breez/start.md` rule 7 names.
 
     ## You Do Not Dispatch Subagents
 

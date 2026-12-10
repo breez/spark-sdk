@@ -809,7 +809,9 @@ def _build_claim_deposit_parser():
     p = _parser("claim-deposit", "Claim an on-chain deposit")
     p.add_argument("txid", help="The txid of the deposit")
     p.add_argument("vout", type=int, help="The vout of the deposit")
-    p.add_argument("--fee-sat", type=int, default=None, help="Max fee in sats")
+    p.add_argument("--fee-sat", type=int, default=None,
+                   help="Max fee in sats. Combined with --sat-per-vbyte or "
+                   "--recommended-fee-leeway, it is a fixed amount added on top of that fee")
     p.add_argument("--sat-per-vbyte", type=int, default=None, help="Max fee per vbyte")
     p.add_argument("--recommended-fee-leeway", type=int, default=None,
                    help="Use recommended fee + leeway")
@@ -818,28 +820,35 @@ def _build_claim_deposit_parser():
                    "allowed on top of the max fee")
     return p
 
-async def _handle_claim_deposit(sdk, _token_issuer, _session, args):
-    if args.recommended_fee_leeway is not None:
-        if args.fee_sat is not None or args.sat_per_vbyte is not None:
-            print("Cannot specify fee_sat or sat_per_vbyte when using recommended fee")
-            return
+def _claim_max_fee(fee_sat, sat_per_vbyte, recommended_fee_leeway, proportional_ppm):
+    """Build a MaxFee from the claim-deposit flags, or return False on error."""
+    if sat_per_vbyte is not None and recommended_fee_leeway is not None:
+        print("Cannot specify both sat_per_vbyte and recommended_fee_leeway")
+        return False
+    if sat_per_vbyte is not None:
+        onchain = MaxOnchainFee.RATE(sat_per_vbyte=sat_per_vbyte)
+        fixed_sats = fee_sat
+    elif recommended_fee_leeway is not None:
         onchain = MaxOnchainFee.NETWORK_RECOMMENDED(
-            leeway_sat_per_vbyte=args.recommended_fee_leeway,
+            leeway_sat_per_vbyte=recommended_fee_leeway,
         )
-    elif args.fee_sat is not None and args.sat_per_vbyte is not None:
-        print("Cannot specify both fee_sat and sat_per_vbyte")
-        return
-    elif args.fee_sat is not None:
-        onchain = MaxOnchainFee.FIXED(amount=args.fee_sat)
-    elif args.sat_per_vbyte is not None:
-        onchain = MaxOnchainFee.RATE(sat_per_vbyte=args.sat_per_vbyte)
+        fixed_sats = fee_sat
+    elif fee_sat is not None:
+        onchain = MaxOnchainFee.FIXED(amount=fee_sat)
+        fixed_sats = None
     else:
-        onchain = None
-    if onchain is None and args.proportional_ppm is not None:
-        print("proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
+        if proportional_ppm is not None:
+            print("proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
+            return False
+        return None
+    return MaxFee(onchain=onchain, proportional_ppm=proportional_ppm, fixed_sats=fixed_sats)
+
+
+async def _handle_claim_deposit(sdk, _token_issuer, _session, args):
+    max_fee = _claim_max_fee(args.fee_sat, args.sat_per_vbyte,
+                             args.recommended_fee_leeway, args.proportional_ppm)
+    if max_fee is False:
         return
-    max_fee = (MaxFee(onchain=onchain, proportional_ppm=args.proportional_ppm)
-               if onchain is not None else None)
 
     result = await sdk.claim_deposit(request=ClaimDepositRequest(
         txid=args.txid,

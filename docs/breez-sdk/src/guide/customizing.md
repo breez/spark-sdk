@@ -94,7 +94,7 @@ The LNURL Client is used to make REST requests specifically when interacting wit
 
 ## With Account Number
 
-The SDK derives all wallet keys from the seed at the derivation path `m/8797555'/<account number>'`. By default the account number is 0 on Regtest and 1 on all other networks. Set a different account number to derive an independent wallet from the same seed:
+The SDK derives all wallet keys from the seed at the derivation path `m/8797555'/<account number>'`. By default the account number is 0 on Regtest and Signet, and 1 on Mainnet. Set a different account number to derive an independent wallet from the same seed:
 
 {{#tabs sdk_building:with-account-number}}
 

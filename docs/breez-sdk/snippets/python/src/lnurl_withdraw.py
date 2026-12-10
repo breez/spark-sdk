@@ -39,3 +39,4 @@ async def withdraw(sdk: BreezSdk):
         logging.error(error)
         raise
     # ANCHOR_END: lnurl-withdraw
+    return None

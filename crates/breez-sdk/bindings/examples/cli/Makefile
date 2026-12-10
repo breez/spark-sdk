@@ -12,6 +12,11 @@ RN_SRC       := langs/react-native
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-30s %s\n", $$1, $$2}'
 
+# A check only needs a library to build against, so it skips the release profile's
+# LTO, as the CLI CI jobs do.
+check-golang check-csharp check-swift check-kotlin-multiplatform: export CARGO_PROFILE_RELEASE_LTO := false
+check-golang check-csharp check-swift check-kotlin-multiplatform: export CARGO_PROFILE_RELEASE_CODEGEN_UNITS := 16
+
 check-python: ## Syntax-check Python CLI source files
 	python3 -m py_compile $(PYTHON_SRC)/*.py
 

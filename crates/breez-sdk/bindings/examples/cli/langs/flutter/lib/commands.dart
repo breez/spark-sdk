@@ -960,19 +960,18 @@ Future<void> _handleClaimDeposit(BreezSdk sdk, TokenIssuer tokenIssuer, List<Str
   final proportionalPpm = proportionalPpmStr != null ? int.parse(proportionalPpmStr) : null;
 
   MaxOnchainFee? onchain;
-  if (leewayStr != null) {
-    if (feeSatStr != null || satPerVbyteStr != null) {
-      print('Cannot specify fee_sat or sat_per_vbyte when using recommended fee');
-      return;
-    }
-    onchain = NetworkRecommendedMaxOnchainFee(BigInt.parse(leewayStr));
-  } else if (feeSatStr != null && satPerVbyteStr != null) {
-    print('Cannot specify both fee_sat and sat_per_vbyte');
+  BigInt? fixedSats;
+  if (satPerVbyteStr != null && leewayStr != null) {
+    print('Cannot specify both sat_per_vbyte and recommended_fee_leeway');
     return;
-  } else if (feeSatStr != null) {
-    onchain = FixedMaxOnchainFee(BigInt.parse(feeSatStr));
   } else if (satPerVbyteStr != null) {
     onchain = RateMaxOnchainFee(BigInt.parse(satPerVbyteStr));
+    fixedSats = feeSatStr != null ? BigInt.parse(feeSatStr) : null;
+  } else if (leewayStr != null) {
+    onchain = NetworkRecommendedMaxOnchainFee(BigInt.parse(leewayStr));
+    fixedSats = feeSatStr != null ? BigInt.parse(feeSatStr) : null;
+  } else if (feeSatStr != null) {
+    onchain = FixedMaxOnchainFee(BigInt.parse(feeSatStr));
   }
 
   if (onchain == null && proportionalPpm != null) {
@@ -982,7 +981,7 @@ Future<void> _handleClaimDeposit(BreezSdk sdk, TokenIssuer tokenIssuer, List<Str
 
   MaxFee? maxFee;
   if (onchain != null) {
-    maxFee = MaxFee(onchain: onchain, proportionalPpm: proportionalPpm);
+    maxFee = MaxFee(onchain: onchain, proportionalPpm: proportionalPpm, fixedSats: fixedSats);
   }
 
   final result = await sdk.claimDeposit(
