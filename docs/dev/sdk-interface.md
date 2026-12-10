@@ -16,16 +16,16 @@ calls, with the same parameters, and `bigint` for a 64 or 128 bit integer.
 
 Flutter's Dart bindings are generated from the UniFFI annotations by uniffi-dart (`just codegen` in `packages/flutter`), so they need no hand-written changes. The exception is a new `Config` field: add it to `copyWith` in `packages/flutter/lib/src/config_extensions.dart`.
 
-## Mirrored types and secrets
+## Converted types and secrets
 
 `#[macros::derive_from(Source)]` converts every field of `Source`, so a field added to
-`Source` fails the build until the mirror has it. A mirror that leaves a field out on
-purpose names it: `#[macros::derive_from(Source, ignore(field))]`.
+`Source` fails the build until the annotated type has it too.
 
-A derived `Debug` prints every field, so a type in a shipped crate that holds a password,
-key, token or mnemonic implements `Debug` by hand and redacts it. In core,
-`debug_redacted!` (`crates/breez-sdk/core/src/utils/redact.rs`) does it. `cargo xtask
-check-rules` fails on a derived `Debug` over a field with a secret's name.
+A derived `Debug` prints every field. A type in a shipped crate with a secret field
+derives `macros::RedactedDebug` in its place and marks the field `#[redact]`, which
+prints `<redacted>`. An enum writes its `Debug` by hand, as `Seed` does. `cargo xtask
+check-rules` fails on a `Debug` that prints a field named in `SECRET_FIELDS`
+(`crates/xtask/src/rules/secret_debug.rs`).
 
 ## Adding SdkError Variants
 

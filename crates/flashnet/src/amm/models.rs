@@ -1037,19 +1037,11 @@ pub(crate) struct VerifyRequest {
     pub signature: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, macros::RedactedDebug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VerifyResponse {
+    #[redact]
     pub access_token: String,
-}
-
-impl std::fmt::Debug for VerifyResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { access_token: _ } = self;
-        f.debug_struct("VerifyResponse")
-            .field("access_token", &"<redacted>")
-            .finish()
-    }
 }
 
 fn deserialize_string_or_u128<'de, D, T>(deserializer: D) -> Result<T, D::Error>

@@ -2,6 +2,7 @@ mod async_trait;
 mod derive_from;
 mod derive_into;
 mod instance_span;
+mod redacted_debug;
 mod testing;
 mod wasm_bindgen;
 
@@ -34,19 +35,7 @@ pub fn extern_wasm_bindgen(args: TokenStream, input: TokenStream) -> TokenStream
 
 /// Implements `From<Source>` for the annotated type, converting each field with `Into`.
 /// Every source field needs a target field of the same name, so a field added to the
-/// source fails the build instead of being dropped. A target that leaves source fields
-/// out on purpose names them in `ignore`:
-///
-/// ```
-/// mod source {
-///     pub struct Invoice { pub id: String, pub internal: u64 }
-/// }
-///
-/// #[macros::derive_from(source::Invoice, ignore(internal))]
-/// struct Invoice { id: String }
-/// ```
-///
-/// Without `ignore`, the unmapped field is a compile error:
+/// source fails the build instead of being dropped:
 ///
 /// ```compile_fail,E0027
 /// mod source {
@@ -64,6 +53,30 @@ pub fn derive_from(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn derive_into(attr: TokenStream, item: TokenStream) -> TokenStream {
     derive_into::derive_into(attr, item)
+}
+
+/// Implements `Debug` like `#[derive(Debug)]`, but prints `<redacted>` for each field
+/// marked `#[redact]`. An optional field shows only whether it is set.
+///
+/// ```
+/// #[derive(macros::RedactedDebug)]
+/// struct Login {
+///     user: String,
+///     #[redact]
+///     password: String,
+///     #[redact]
+///     token: Option<String>,
+/// }
+///
+/// let login = Login { user: "alice".into(), password: "hunter2".into(), token: Some("t0k3n".into()) };
+/// assert_eq!(
+///     format!("{login:?}"),
+///     r#"Login { user: "alice", password: "<redacted>", token: Some("<redacted>") }"#,
+/// );
+/// ```
+#[proc_macro_derive(RedactedDebug, attributes(redact))]
+pub fn redacted_debug(input: TokenStream) -> TokenStream {
+    redacted_debug::redacted_debug(input)
 }
 
 /// Runs each public method of a `BreezSdk` impl block in a span carrying the

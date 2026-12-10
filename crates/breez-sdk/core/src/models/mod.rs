@@ -22,7 +22,6 @@ use std::{
     str::FromStr,
 };
 
-use crate::utils::redact::debug_redacted;
 use crate::{
     BitcoinAddressDetails, BitcoinNetwork, Bolt11InvoiceDetails, ExternalInputParser, FiatCurrency,
     LnurlPayRequestDetails, LnurlWithdrawRequestDetails, Rate, SdkError, SparkInvoiceDetails,
@@ -641,7 +640,7 @@ impl FromStr for Network {
 /// Not supported on WASM, where the browser owns connection setup and exposes
 /// no proxy control. In Node, route the SDK by installing a proxy dispatcher
 /// on the global `fetch` instead.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(macros::RedactedDebug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ProxyConfig {
     /// Proxy host. An IP address, or a name resolvable locally: reaching the
@@ -653,10 +652,9 @@ pub struct ProxyConfig {
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub username: Option<String>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[redact]
     pub password: Option<String>,
 }
-
-debug_redacted!(ProxyConfig { host, port, username } secret { password });
 
 impl From<&ProxyConfig> for platform_utils::ProxyConfig {
     fn from(config: &ProxyConfig) -> Self {
@@ -738,10 +736,11 @@ impl ProxyConfig {
     }
 }
 
-#[derive(Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Config {
+    #[redact]
     pub api_key: Option<String>,
     pub network: Network,
     pub sync_interval_secs: u32,
@@ -889,30 +888,6 @@ pub struct Config {
     /// sockets. Only supported on mainnet.
     pub cross_chain_config: Option<CrossChainConfig>,
 }
-
-debug_redacted!(Config {
-    network,
-    sync_interval_secs,
-    max_deposit_claim_fee,
-    lnurl_domain,
-    prefer_spark_over_lightning,
-    exit_chain_auto_fetch_enabled,
-    watchtower_fee_ladder_enabled,
-    external_input_parsers,
-    use_default_external_input_parsers,
-    real_time_sync_server_url,
-    private_enabled_default,
-    leaf_optimization_config,
-    token_optimization_config,
-    stable_balance_config,
-    max_concurrent_claims,
-    spark_config,
-    background_tasks_enabled,
-    proxy,
-    cross_chain_config,
-} secret {
-    api_key
-});
 
 /// Configuration for cross-chain payments. Setting it on the config turns the
 /// feature on.
@@ -2031,14 +2006,13 @@ impl std::fmt::Display for MaxFee {
     }
 }
 
-#[derive(Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Credentials {
     pub username: String,
+    #[redact]
     pub password: String,
 }
-
-debug_redacted!(Credentials { username } secret { password });
 
 /// Request to get the balance of the wallet
 #[derive(Debug, Clone)]
@@ -3526,18 +3500,17 @@ pub struct Webhook {
 }
 
 /// Request to register a new webhook.
-#[derive(Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RegisterWebhookRequest {
     /// The URL that will receive webhook notifications.
     pub url: String,
     /// A secret used for HMAC-SHA256 signature verification of webhook payloads.
+    #[redact]
     pub secret: String,
     /// The event types to subscribe to.
     pub event_types: Vec<WebhookEventType>,
 }
-
-debug_redacted!(RegisterWebhookRequest { url, event_types } secret { secret });
 
 /// Response from registering a webhook.
 #[derive(Debug, Clone, Serialize)]

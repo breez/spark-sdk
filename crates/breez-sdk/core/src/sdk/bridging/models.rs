@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::utils::redact::debug_redacted;
 use crate::{
     CrossChainConfig, CrossChainProvider, CrossChainReceiveInfo, CrossChainRouteLimits, FeePolicy,
     ProxyConfig,
@@ -8,10 +7,11 @@ use crate::{
 
 /// Settings for a [`BridgingClient`](super::BridgingClient) built with
 /// [`new_bridging_client`](super::new_bridging_client).
-#[derive(Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BridgingConfig {
     /// Breez API key.
+    #[redact]
     pub api_key: String,
     /// Routes the client's connections through a SOCKS5 proxy.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
@@ -20,8 +20,6 @@ pub struct BridgingConfig {
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub cross_chain_config: Option<CrossChainConfig>,
 }
-
-debug_redacted!(BridgingConfig { proxy, cross_chain_config } secret { api_key });
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

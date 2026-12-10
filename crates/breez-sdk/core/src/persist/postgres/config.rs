@@ -43,7 +43,7 @@ impl From<spark_postgres::PoolQueueMode> for PoolQueueMode {
 }
 
 /// Configuration for `PostgreSQL` storage connection pool.
-#[derive(Clone, Debug)]
+#[derive(Clone, macros::RedactedDebug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PostgresStorageConfig {
     /// `PostgreSQL` connection string (key-value or URI format).
@@ -51,6 +51,7 @@ pub struct PostgresStorageConfig {
     /// Supported formats:
     /// - Key-value: `host=localhost user=postgres dbname=spark sslmode=require`
     /// - URI: `postgres://user:password@host:port/dbname?sslmode=require`
+    #[redact]
     pub connection_string: String,
 
     /// Maximum number of connections in the pool.

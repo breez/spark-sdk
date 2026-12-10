@@ -348,8 +348,9 @@ pub struct GetChallengeOutput {
 }
 
 /// `VerifyChallengeOutput` response
-#[derive(Debug, Clone, Deserialize)]
+#[derive(macros::RedactedDebug, Clone, Deserialize)]
 pub struct VerifyChallengeOutput {
+    #[redact]
     pub session_token: String,
     pub valid_until: DateTime<Utc>,
 }
@@ -595,18 +596,9 @@ impl From<TransfersClaimStaticDepositStatus> for ClaimStaticDepositStatus {
 
 /// `LightningReceiveRequest` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[macros::derive_from(
-    RequestLightningReceiveLightningReceiveRequestFragment,
-    ignore(receiver_identity_public_key)
-)]
-#[macros::derive_from(
-    UserRequestLightningReceiveRequestFragment,
-    ignore(receiver_identity_public_key)
-)]
-#[macros::derive_from(
-    TransfersLightningReceiveRequestFragment,
-    ignore(receiver_identity_public_key)
-)]
+#[macros::derive_from(RequestLightningReceiveLightningReceiveRequestFragment)]
+#[macros::derive_from(UserRequestLightningReceiveRequestFragment)]
+#[macros::derive_from(TransfersLightningReceiveRequestFragment)]
 pub struct LightningReceiveRequest {
     pub id: String,
     pub created_at: DateTime<Utc>,
@@ -638,33 +630,9 @@ pub struct LightningSendRequest {
 
 /// `SwapLeaf` structure
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[macros::derive_from(
-    RequestSwapSwapLeafFragment,
-    ignore(
-        direct_raw_unsigned_refund_transaction,
-        direct_adaptor_signed_signature,
-        direct_from_cpfp_raw_unsigned_refund_transaction,
-        direct_from_cpfp_adaptor_signed_signature
-    )
-)]
-#[macros::derive_from(
-    UserRequestSwapLeafFragment,
-    ignore(
-        direct_raw_unsigned_refund_transaction,
-        direct_adaptor_signed_signature,
-        direct_from_cpfp_raw_unsigned_refund_transaction,
-        direct_from_cpfp_adaptor_signed_signature
-    )
-)]
-#[macros::derive_from(
-    TransfersSwapLeafFragment,
-    ignore(
-        direct_raw_unsigned_refund_transaction,
-        direct_adaptor_signed_signature,
-        direct_from_cpfp_raw_unsigned_refund_transaction,
-        direct_from_cpfp_adaptor_signed_signature
-    )
-)]
+#[macros::derive_from(RequestSwapSwapLeafFragment)]
+#[macros::derive_from(UserRequestSwapLeafFragment)]
+#[macros::derive_from(TransfersSwapLeafFragment)]
 pub struct SwapLeaf {
     pub leaf_id: String,
     pub raw_unsigned_refund_transaction: String,
