@@ -71,7 +71,7 @@ jobs:
         run: cargo xtask sync-passkey-core --check
 
       # Read when the job runs rather than from the event, so a re-run after
-      # editing the PR's title, body or labels sees the edit.
+      # editing the PR's title or body sees the edit.
       - name: Read the PR
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
@@ -88,15 +88,6 @@ jobs:
           if [ "$IS_PR" = true ]; then
             jq -r '.title + "\n\n" + (.body // "")' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr.txt"
             args+=(--pr-text "$RUNNER_TEMP/pr.txt")
-            # The CLI sync workflow's own PR, and a labelled fix for the CLI matrix
-            # or Flutter jobs, are the changes allowed in the language CLIs.
-            if jq -e '(.head.ref == "claude/sync-cli" and .head.repo.full_name == .base.repo.full_name)
-                      or any(.labels[]; .name == "cli-langs")' "$RUNNER_TEMP/pr.json" > /dev/null; then
-              args+=(--allow-language-clis)
-            fi
-          else
-            # A push to main was checked as a PR already.
-            args+=(--allow-language-clis)
           fi
           cargo xtask check-rules "${args[@]}"
 
@@ -647,11 +638,6 @@ jobs:
         if: runner.os == 'Linux' && !matrix.minimum
         working-directory: crates/breez-sdk/bindings/examples/cli
         run: make check-flutter
-
-  cli:
-    name: CLI
-    uses: ./.github/workflows/cli-ci.yml
-    secrets: inherit
 
   docs:
     name: Docs

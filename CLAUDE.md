@@ -52,7 +52,7 @@ command: [docs/dev/build-and-test.md](docs/dev/build-and-test.md).
 | The `Storage` trait or any storage implementation, Postgres/MySQL migrations | [docs/dev/storage.md](docs/dev/storage.md) |
 | A public SDK type or method, an `SdkError` variant | [docs/dev/sdk-interface.md](docs/dev/sdk-interface.md) |
 | Guide markdown under `docs/breez-sdk/src/`, snippets | [docs/dev/guide-docs.md](docs/dev/guide-docs.md) |
-| Anything under `packages/react-native/` or `packages/flutter/`, the language CLIs | [docs/dev/generated-code-and-clis.md](docs/dev/generated-code-and-clis.md) |
+| Anything under `packages/react-native/` or `packages/flutter/`, the Rust CLI or the language CLIs | [docs/dev/generated-code-and-clis.md](docs/dev/generated-code-and-clis.md) |
 | `regtest/local/`, itest dockerfiles, `so.config.yaml`, a git dependency in `Cargo.lock` | [docs/dev/regtest.md](docs/dev/regtest.md) |
 | Crate manifests, MSRV, workspace settings | [docs/dev/architecture.md](docs/dev/architecture.md) |
 | Code review expectations beyond correctness | [REVIEW.md](REVIEW.md) |

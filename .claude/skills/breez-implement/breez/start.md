@@ -21,12 +21,17 @@ Run these steps before `SKILL.md`. Stop at the first one that fails.
    other branch. Its baseline test run covers only the crates in the plan's
    file map, with `-- --skip postgres --skip mysql`.
 6. Commit messages carry no `Co-Authored-By` or other attribution line.
-7. Never change files under `crates/breez-sdk/bindings/examples/cli/langs/`,
-   the language CLIs, even when a task or the plan's Global Constraints ask
-   for it. The CLI sync workflow (`sync-cli.yml`) ports Rust CLI changes there
-   and opens its own PR. Skip that part of the task and add it to "Rulings I
-   made" as left to the CLI sync workflow. Put this rule in every implementer,
-   reviewer and fixer dispatch as a global constraint. Reviewers do not ask for
-   language CLI updates or count a skipped one as missing work. The Rust CLI
-   under `crates/breez-sdk/cli/` may change as the plan says.
+7. A task that changes the Rust CLI (`crates/breez-sdk/cli/`) or the public API
+   ports the change to every language CLI under
+   `crates/breez-sdk/bindings/examples/cli/langs/` in the same task.
+   `python3 crates/breez-sdk/bindings/examples/cli/sync-prompts/generate.py <lang> --prompt-only`
+   prints the sync job's prompt for a language: port only this change with its
+   Steps 1 to 4b, and skip the rest (the findings file, the no-commit rule, other
+   drift).
+   Run `make -C crates/breez-sdk/bindings/examples/cli check-<lang>` for each
+   language whose toolchain is installed and leave the others to CI. Swift needs
+   macOS. For Flutter run only `dart format` as its guide's Step 8 says: the
+   analyzer needs bindings that only `just codegen` in `packages/flutter`
+   generates. Put this rule in every implementer, reviewer and fixer dispatch
+   as a global constraint.
 8. Then continue with `SKILL.md`.

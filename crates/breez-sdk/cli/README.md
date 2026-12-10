@@ -71,7 +71,7 @@ Each command supports `--help` for detailed usage, e.g. `receive --help`.
 
 ## Language Ports
 
-This Rust CLI is the source of truth. Automated ports are maintained in [`bindings/examples/cli/`](../bindings/examples/cli/):
+This Rust CLI is the source of truth. Ports are maintained in [`bindings/examples/cli/`](../bindings/examples/cli/):
 
 | Language | Path |
 |----------|------|
@@ -84,7 +84,7 @@ This Rust CLI is the source of truth. Automated ports are maintained in [`bindin
 | [Swift](../bindings/examples/cli/langs/swift/) | `bindings/examples/cli/langs/swift/` |
 | [WASM/TypeScript](../bindings/examples/cli/langs/wasm/) | `bindings/examples/cli/langs/wasm/` |
 
-Changes to this CLI trigger a [sync workflow](../../../.github/workflows/sync-cli-langs.yml) that automatically opens PRs to update each language port.
+A PR that changes this CLI ports the change to every language CLI listed above in the same PR (see [docs/dev/generated-code-and-clis.md](../../../docs/dev/generated-code-and-clis.md)). After the merge, the [sync workflow](../../../.github/workflows/sync-cli.yml) opens a PR only for drift the PR missed.
 
 ## Passkey
 
