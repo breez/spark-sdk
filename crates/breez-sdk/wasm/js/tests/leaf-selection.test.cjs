@@ -2,7 +2,7 @@
 // crates/spark/src/tree/select_helper.rs. This runs every copy on the cases that
 // file's tests record, and on random cases against each other.
 
-const { describe, test, before } = require("node:test");
+const { describe, test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const Module = require("node:module");
@@ -20,6 +20,9 @@ const originalRequire = Module.prototype.require;
 Module.prototype.require = function (id) {
   return DRIVERS.has(id) ? {} : originalRequire.apply(this, arguments);
 };
+after(() => {
+  Module.prototype.require = originalRequire;
+});
 
 const STORES = {
   "node-tree-store": () =>
@@ -40,6 +43,11 @@ const indexesOf = (selected) =>
 function select(store, values, target) {
   const leaves = leavesOf(values);
   const minimumTarget = target === null ? 0 : store._totalSats(target);
+  // The stores read candidates up to this bound, as `slim_max_target` in Rust.
+  assert.equal(
+    store._maxTargetForPrefilter(target),
+    target === null ? Number.MAX_SAFE_INTEGER : minimumTarget
+  );
   return {
     exact: indexesOf(store._selectLeavesByTargetAmounts(leaves, target)),
     minimum: indexesOf(store._selectLeavesByMinimumAmount(leaves, minimumTarget)),
@@ -70,6 +78,20 @@ describe("leaf selection matches the Rust selection", () => {
   }
 });
 
+test("every store judges powers of two exactly", () => {
+  const values = [0, 1, 2, 3];
+  for (let e = 2; e <= 52; e++) {
+    values.push(2 ** e - 1, 2 ** e, 2 ** e + 1, 3 * 2 ** (e - 1));
+  }
+  for (const [name, store] of Object.entries(stores)) {
+    for (const v of values) {
+      const big = BigInt(v);
+      const expected = big > 0n && (big & (big - 1n)) === 0n;
+      assert.equal(store._isPowerOfTwo(v), expected, `${name} on ${v}`);
+    }
+  }
+});
+
 /** Deterministic PRNG (mulberry32), so a failure reproduces. */
 function random(seed) {
   let a = seed;
@@ -87,7 +109,9 @@ test("every store selects the same leaves as the others", () => {
   const names = Object.keys(STORES);
   for (let i = 0; i < 5000; i++) {
     const values = Array.from({ length: int(20) }, () =>
-      rand() < 0.75
+      rand() < 0.03
+        ? 0
+        : rand() < 0.75
         ? 2 ** int(40)
         : rand() < 0.5
           ? 1 + int(2 ** 40)

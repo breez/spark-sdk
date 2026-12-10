@@ -702,14 +702,25 @@ impl SynchronousTreeService {
         Ok(())
     }
 
-    /// Performs a swap and updates the reservation with the new leaves.
-    /// Settles a reservation whose leaves a swap consumed, keeping the swap's output.
-    async fn finalize_swapped(&self, id: &LeavesReservationId, new_leaves: &[TreeNode]) {
-        if let Err(e) = self.state.finalize_reservation(id, Some(new_leaves)).await {
-            error!("Failed to finalize reservation: {e:?}");
+    /// Settles a reservation whose leaves a swap consumed, keeping the swap's output
+    /// and the chains a renewal rebuilt for it.
+    async fn finalize_swapped(
+        &self,
+        id: &LeavesReservationId,
+        new_leaves: &[LeafPedigree],
+        any_renewal_landed: bool,
+    ) {
+        let nodes: Vec<TreeNode> = new_leaves.iter().map(|p| p.leaf.clone()).collect();
+        match self.state.finalize_reservation(id, Some(&nodes)).await {
+            Ok(()) => {
+                self.store_renewed_chains(new_leaves, any_renewal_landed)
+                    .await;
+            }
+            Err(e) => error!("Failed to finalize reservation {id} after a swap: {e:?}"),
         }
     }
 
+    /// Performs a swap and updates the reservation with the new leaves.
     async fn perform_swap_and_update_reservation(
         &self,
         reservation: LeavesReservation,
@@ -755,7 +766,7 @@ impl SynchronousTreeService {
                 Ok(target_leaves) => target_leaves,
                 Err(e) => {
                     error!("No selection from the swapped leaves: {e:?}, finalizing");
-                    self.finalize_swapped(&reservation.id, &new_leaf_nodes)
+                    self.finalize_swapped(&reservation.id, &new_leaves, any_renewal_landed)
                         .await;
                     return Err(e);
                 }
@@ -808,22 +819,12 @@ impl SynchronousTreeService {
                 // consumed by the swap and no longer exist.
                 // Preserve the new swap output in the pool.
                 error!("Failed to update reservation after swap: {e:?}, finalizing");
-                let leaves: Vec<TreeNode> =
-                    reserved_nodes.into_iter().chain(change_nodes).collect();
-                if let Err(finalize_err) = self
-                    .state
-                    .finalize_reservation(&reservation.id, Some(&leaves))
-                    .await
-                {
-                    error!("Failed to finalize reservation after update error: {finalize_err:?}");
-                } else {
-                    let renewed: Vec<LeafPedigree> = reserved_pedigrees
-                        .into_iter()
-                        .chain(change_pedigrees)
-                        .collect();
-                    self.store_renewed_chains(&renewed, any_renewal_landed)
-                        .await;
-                }
+                let new_leaves: Vec<LeafPedigree> = reserved_pedigrees
+                    .into_iter()
+                    .chain(change_pedigrees)
+                    .collect();
+                self.finalize_swapped(&reservation.id, &new_leaves, any_renewal_landed)
+                    .await;
                 Err(e)
             }
         }
