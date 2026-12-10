@@ -6,8 +6,8 @@ use std::{
 
 use crate::{
     buy::moonpay::{
-        CURRENCY_BTC, CURRENCY_USDC_SOLANA, create_moonpay_url, format_decimal_amount, lookup_ip,
-        moonpay_config,
+        CURRENCY_BTC, CURRENCY_USDC_SOLANA, create_moonpay_sell_url, create_moonpay_url,
+        format_decimal_amount, lookup_ip, moonpay_config,
     },
     test_utils::mock_rest_client::{MockResponse, MockRestClient},
 };
@@ -90,6 +90,52 @@ async fn test_sign_moonpay_url_usdc_solana() -> Result<(), Box<dyn std::error::E
     );
     assert_eq!(query_pairs.get("walletAddress"), Some(&wallet_address));
     assert_eq!(query_pairs.get("quoteCurrencyAmount"), Some(&quote_amount));
+    Ok(())
+}
+
+#[async_test_all]
+async fn test_moonpay_sell_url() -> Result<(), Box<dyn std::error::Error>> {
+    let refund_address = "a solana address".to_string();
+    let redirect_url = "https://example.com/sold".to_string();
+    let config = moonpay_config();
+
+    let url = create_moonpay_sell_url(
+        CURRENCY_USDC_SOLANA,
+        "12.34",
+        &refund_address,
+        &redirect_url,
+    )?;
+
+    let query_pairs = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+    assert_eq!(url.host_str(), Some("sell.moonpay.com"));
+    assert_eq!(query_pairs.get("apiKey"), Some(&config.api_key));
+    assert_eq!(
+        query_pairs.get("baseCurrencyCode").map(String::as_str),
+        Some(CURRENCY_USDC_SOLANA)
+    );
+    assert_eq!(
+        query_pairs.get("baseCurrencyAmount").map(String::as_str),
+        Some("12.34")
+    );
+    assert_eq!(
+        query_pairs.get("refundWalletAddress"),
+        Some(&refund_address)
+    );
+    assert_eq!(query_pairs.get("redirectURL"), Some(&redirect_url));
+    assert!(!query_pairs.contains_key("walletAddress"));
+    Ok(())
+}
+
+/// The server signs only for the exact widget origins it allows.
+#[async_test_all]
+async fn test_moonpay_signed_origins() -> Result<(), Box<dyn std::error::Error>> {
+    let buy = create_moonpay_url(CURRENCY_BTC, "address", None, None)?;
+    let sell = create_moonpay_sell_url(CURRENCY_USDC_SOLANA, "1.00", "address", "https://x")?;
+    assert_eq!(buy.origin().ascii_serialization(), "https://buy.moonpay.io");
+    assert_eq!(
+        sell.origin().ascii_serialization(),
+        "https://sell.moonpay.com"
+    );
     Ok(())
 }
 
