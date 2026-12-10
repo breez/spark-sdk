@@ -193,14 +193,13 @@ jobs:
           rust-cache-shared-key: itest
           rust-cache-save: 'false'
 
-      # The key comes from the fixtures themselves rather than a list of paths
-      # kept in step with them here. A cluster refuses a snapshot whose manifest
-      # disagrees with it, and this is that same manifest, so the cache cannot
-      # hold something the suites will then reject.
+      # The key is the manifest a cluster checks its snapshot against, which xtask
+      # works out with the cluster's own code rather than from a list of paths kept
+      # in step with it here.
       - name: Work out which snapshot this tree needs
         id: snapshot
         run: |
-          key=$(cargo run --quiet -p spark-itest --bin itest-bootstrap-snapshot-key)
+          key=$(cargo --quiet xtask itest-bootstrap-snapshot-key)
           echo "key=itest-bootstrap-snapshot-encrypted-${{ runner.os }}-$key" >> "$GITHUB_OUTPUT"
 
       # The operators' dumps hold the private operator's migrations, and a pull

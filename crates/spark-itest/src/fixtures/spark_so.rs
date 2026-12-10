@@ -35,8 +35,7 @@ const POSTGRES_PORT: u16 = 5432;
 const OPERATOR_PORT: u16 = 8535;
 /// Where the operators serve each other, as the operator image's entrypoint sets.
 const OPERATOR_INTERNAL_PORT: u16 = 8537;
-pub const NUM_OPERATORS: usize = 3; // Using 3 operators by default
-pub const MIN_SIGNERS: usize = 2; // Threshold for signing
+pub use spark_itest_images::cluster::{MIN_SIGNERS, NUM_OPERATORS};
 
 pub struct OperatorFixture {
     pub postgres: ContainerAsync<Postgres>,
@@ -185,7 +184,7 @@ impl SparkSoFixture {
                 // Each operator gets their own postgres container for simplicity.
                 let postgres_container_name = format!("postgres-{i}-{fixture_id}");
                 let postgres = Postgres::default()
-                    .with_tag(state_snapshot::POSTGRES_TAG)
+                    .with_tag(spark_itest_images::cluster::POSTGRES_VERSION)
                     .with_network(fixture_id.to_network())
                     .with_container_name(&postgres_container_name)
                     .with_mount(state_snapshot::mount())

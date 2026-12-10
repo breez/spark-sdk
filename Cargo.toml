@@ -135,6 +135,7 @@ members = [
   "crates/utils",
   "crates/spark",
   "crates/spark-itest",
+  "crates/spark-itest-images",
   "crates/spark-mysql",
   "crates/spark-postgres",
   "crates/spark-sqlite",
@@ -276,6 +277,7 @@ serde_with = "3.13.0"
 shlex = "1.3.0"
 spark = { path = "crates/spark", default-features = false }
 spark-itest = { path = "crates/spark-itest" }
+spark-itest-images = { path = "crates/spark-itest-images" }
 spark-mysql = { path = "crates/spark-mysql" }
 spark-postgres = { path = "crates/spark-postgres" }
 spark-sqlite = { path = "crates/spark-sqlite" }

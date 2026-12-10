@@ -23,14 +23,8 @@ use tokio::time::sleep;
 use tracing::{info, warn};
 
 use crate::fixtures::{log::TracingConsumer, setup::FixtureId};
+use spark_itest_images::cluster::{BITCOIND_IMAGE, BITCOIND_VERSION};
 
-// Official Bitcoin Core image from Docker Hub (pulled by testcontainers, warmed
-// by `cargo xtask itest`). Pinned to 31.0, which supports the `submitpackage`
-// 1p1c relay and TRUC/v3 policy the unilateral exit packages rely on. Its
-// entrypoint prepends `bitcoind` to the `-`-prefixed args below, appends
-// `-datadir=$BITCOIN_DATA`, and runs it as the `bitcoin` user.
-const BITCOIND_DOCKER_IMAGE: &str = "bitcoin/bitcoin";
-const BITCOIND_VERSION: &str = "31.0";
 const REGTEST_RPC_USER: &str = "rpcuser";
 const REGTEST_RPC_PASSWORD: &str = "rpcpassword";
 const REGTEST_RPC_PORT: u16 = 8332;
@@ -86,7 +80,7 @@ impl BitcoindFixture {
 
         // Define bitcoind container with command line arguments
         let container_name = format!("bitcoind-{fixture_id}");
-        let container = GenericImage::new(BITCOIND_DOCKER_IMAGE, BITCOIND_VERSION)
+        let container = GenericImage::new(BITCOIND_IMAGE, BITCOIND_VERSION)
             .with_exposed_port(ContainerPort::Tcp(REGTEST_RPC_PORT))
             .with_exposed_port(ContainerPort::Tcp(ZMQPUBRAWBLOCK_RPC_PORT))
             .with_wait_for(WaitFor::Log(LogWaitStrategy::stdout(

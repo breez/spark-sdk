@@ -3,7 +3,7 @@ description: >
   Restores the state snapshot local clusters start from, from the encrypted copy
   the state-snapshot job caches. When the cache does not hold it yet, the itest
   xtask targets build it on the runner instead, so no job has to wait for it.
-  Needs a Rust toolchain: the key comes from the itest harness.
+  Needs a Rust toolchain: xtask works out the key with the harness's own code.
 inputs:
   snapshot-key:
     description: 'The ITEST_SNAPSHOT_KEY secret the cached snapshot is encrypted with'
@@ -15,7 +15,7 @@ runs:
       id: snapshot
       shell: bash
       run: |
-        key=$(cargo run --quiet -p spark-itest --bin itest-bootstrap-snapshot-key)
+        key=$(cargo --quiet xtask itest-bootstrap-snapshot-key)
         echo "key=itest-bootstrap-snapshot-encrypted-${{ runner.os }}-$key" >> "$GITHUB_OUTPUT"
 
     - name: Restore the snapshot
