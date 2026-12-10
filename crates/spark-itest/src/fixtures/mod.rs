@@ -141,6 +141,20 @@ impl Remover {
     }
 }
 
+/// The host port to publish a container's port on. Docker Desktop picks ports
+/// without seeing the ones macOS gave its own sockets, and fails to publish on one
+/// of those, so on macOS the harness takes a free port from macOS, which hands
+/// ports out in sequence by default and so gives this one out again only after its
+/// whole range. Elsewhere this returns 0, and Docker picks the port as it binds it.
+pub fn host_port() -> Result<u16> {
+    if !cfg!(target_os = "macos") {
+        return Ok(0);
+    }
+    let listener =
+        std::net::TcpListener::bind(("0.0.0.0", 0)).context("taking a free host port")?;
+    Ok(listener.local_addr()?.port())
+}
+
 /// Retries for up to 30 seconds: a running container can briefly inspect as having
 /// no host port binding, and an exited one never gets one.
 pub async fn published_port<I: Image>(container: &ContainerAsync<I>, port: u16) -> Result<u16> {

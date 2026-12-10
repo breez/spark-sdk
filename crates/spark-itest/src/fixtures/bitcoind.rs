@@ -137,11 +137,12 @@ impl BitcoindFixture {
                 "init message: Done loading",
             )))
             // Only the RPC port is published: the operators reach ZMQ over the
-            // cluster's network, and every published port is one Docker Desktop
-            // can fail to bind on the host. testcontainers publishes every port
-            // the image declares unless a port is mapped, so the fixture maps RPC
-            // to host port 0, which tells Docker to pick one.
-            .with_mapped_port(0, ContainerPort::Tcp(REGTEST_RPC_PORT))
+            // cluster's network. testcontainers publishes every port the image
+            // declares unless a port is mapped.
+            .with_mapped_port(
+                crate::fixtures::host_port()?,
+                ContainerPort::Tcp(REGTEST_RPC_PORT),
+            )
             .with_network(fixture_id.to_network())
             .with_container_name(&container_name)
             .with_log_consumer(TracingConsumer::new("bitcoind"));

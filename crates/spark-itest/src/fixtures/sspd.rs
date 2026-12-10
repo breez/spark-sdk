@@ -142,8 +142,14 @@ impl SspdFixture {
 
         let recent_log = RecentLines::default();
         let mut image = crate::images::image(crate::images::SSPD)?
-            .with_exposed_port(ContainerPort::Tcp(GRAPHQL_PORT))
-            .with_exposed_port(ContainerPort::Tcp(INTERNAL_PORT))
+            .with_mapped_port(
+                crate::fixtures::host_port()?,
+                ContainerPort::Tcp(GRAPHQL_PORT),
+            )
+            .with_mapped_port(
+                crate::fixtures::host_port()?,
+                ContainerPort::Tcp(INTERNAL_PORT),
+            )
             .with_network(fixture_id.to_network())
             .with_container_name(&container_name)
             .with_log_consumer(TracingConsumer::new("sspd".to_string()).keeping(recent_log.clone()))

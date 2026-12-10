@@ -8,7 +8,7 @@ use anyhow::Result;
 use breez_sdk_spark::*;
 use rand::RngCore;
 use tempfile::TempDir;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
+use testcontainers::{ContainerAsync, ImageExt, core::ContainerPort, runners::AsyncRunner};
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
 use tokio::sync::{OnceCell, mpsc};
@@ -49,6 +49,10 @@ async fn get_postgres_tree_store_base_url() -> Option<&'static str> {
         .get_or_init(|| async {
             info!("Starting shared PostgreSQL container for tree store testing...");
             let container = Postgres::default()
+                .with_mapped_port(
+                    spark_itest::fixtures::host_port().expect("a free host port"),
+                    ContainerPort::Tcp(5432),
+                )
                 .start()
                 .await
                 .expect("Failed to start PostgreSQL container for tree store");
@@ -78,6 +82,10 @@ async fn get_mysql_tree_store_base_url() -> Option<&'static str> {
         .get_or_init(|| async {
             info!("Starting shared MySQL container for tree store testing...");
             let container = Mysql::default()
+                .with_mapped_port(
+                    spark_itest::fixtures::host_port().expect("a free host port"),
+                    ContainerPort::Tcp(3306),
+                )
                 .start()
                 .await
                 .expect("Failed to start MySQL container for tree store");

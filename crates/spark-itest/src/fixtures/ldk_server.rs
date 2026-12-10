@@ -77,11 +77,13 @@ rpc_password = "{}"
         fs::write(&tls_key_path, &tls_key_pem)?;
 
         let container = crate::images::image(crate::images::LDK_SERVER)?
-            .with_exposed_port(ContainerPort::Tcp(GRPC_PORT))
-            .with_exposed_port(ContainerPort::Tcp(LIGHTNING_PORT))
             .with_wait_for(WaitFor::Log(LogWaitStrategy::stdout(
                 "gRPC service listening on",
             )))
+            // Only the gRPC port is published: peers reach the lightning port by
+            // container name on the cluster's network. testcontainers publishes
+            // every port the image declares unless a port is mapped.
+            .with_mapped_port(crate::fixtures::host_port()?, ContainerPort::Tcp(GRPC_PORT))
             .with_network(fixture_id.to_network())
             .with_container_name(&container_name)
             .with_log_consumer(TracingConsumer::new(format!("ldk-{name}")))
