@@ -25,7 +25,7 @@ pub const MOUNT_PATH: &str = "/snapshot";
 /// Bumped by hand when a change the rest of the manifest does not show makes
 /// earlier snapshots wrong: to what the daemon stores, to what the snapshot
 /// holds, or to how it is captured.
-const BOOTSTRAP_EPOCH: u32 = 4;
+const BOOTSTRAP_EPOCH: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotManifest {

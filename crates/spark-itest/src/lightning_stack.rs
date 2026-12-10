@@ -16,9 +16,6 @@ use crate::fixtures::sspd::{LdkSettings, SspdFixture, internal_api};
 
 const POOL_TIMEOUT: Duration = Duration::from_secs(600);
 
-const ONCHAIN_UTXO_SATS: u64 = 1_000_000;
-const ONCHAIN_UTXO_COUNT: usize = 4;
-
 pub struct LightningStack {
     pub fixtures: TestFixtures,
     pub sspd: SspdFixture,
@@ -69,8 +66,6 @@ impl LightningStack {
             }),
         )
         .await?;
-        sspd.fund_onchain(&fixtures.bitcoind, ONCHAIN_UTXO_SATS, ONCHAIN_UTXO_COUNT)
-            .await?;
         sspd.wait_for_pool(&fixtures.bitcoind, 1, POOL_TIMEOUT)
             .await
             .context("waiting for the daemon to stock its pool")?;

@@ -238,6 +238,7 @@ impl SspdFixture {
         count: usize,
     ) -> Result<()> {
         let mut client = self.onchain_client().await?;
+        let mut addresses = Vec::with_capacity(count);
         for _ in 0..count {
             let address = client
                 .new_address(internal_api::NewAddressRequest {})
@@ -245,13 +246,17 @@ impl SspdFixture {
                 .context("asking sspd for an onchain address")?
                 .into_inner()
                 .address;
-            let address = address
-                .parse::<bitcoin::Address<NetworkUnchecked>>()?
-                .assume_checked();
-            bitcoind
-                .fund_address(&address, Amount::from_sat(sats))
-                .await?;
+            addresses.push(
+                address
+                    .parse::<bitcoin::Address<NetworkUnchecked>>()?
+                    .assume_checked(),
+            );
         }
+        // One transaction: a chain of one per UTXO outgrows bitcoind's limit on
+        // unconfirmed ancestors.
+        bitcoind
+            .fund_addresses(&addresses, Amount::from_sat(sats))
+            .await?;
         // The daemon learns of a UTXO only from a block its chain monitor has seen.
         bitcoind.generate_blocks(1).await?;
         Ok(())

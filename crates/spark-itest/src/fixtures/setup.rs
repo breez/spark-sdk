@@ -65,12 +65,6 @@ impl std::fmt::Display for FixtureId {
     }
 }
 
-/// Together two full pools' worth: the daemon spends its on-chain funds on its
-/// leaf pool and on fronting coop-exit withdrawals.
-const SSPD_ONCHAIN_UTXO_SATS: u64 = 1_000_000;
-const SSPD_ONCHAIN_UTXO_COUNT: usize =
-    2 * (crate::fixtures::sspd::FULL_POOL_ONCHAIN_SATS / 1_000_000) as usize;
-
 impl TestFixtures {
     pub async fn new() -> Result<Self> {
         state_snapshot::check()?;
@@ -104,7 +98,8 @@ impl TestFixtures {
         })
     }
 
-    /// Started and funded on first use, without a lightning node.
+    /// Started on first use, without a lightning node. The snapshot carries its
+    /// on-chain funds.
     pub async fn sspd(&self) -> Result<&SspdFixture> {
         self.sspd_with_ldk(None).await
     }
@@ -113,7 +108,7 @@ impl TestFixtures {
     pub async fn sspd_with_ldk(&self, ldk: Option<&LdkSettings>) -> Result<&SspdFixture> {
         self.sspd
             .get_or_try_init(|| async {
-                let sspd = SspdFixture::start(
+                SspdFixture::start(
                     &self.fixture_id,
                     &self.bitcoind,
                     &self.spark_so.operators,
@@ -121,14 +116,7 @@ impl TestFixtures {
                     SSPD_WALLET_SEED_HEX,
                     ldk,
                 )
-                .await?;
-                sspd.fund_onchain(
-                    &self.bitcoind,
-                    SSPD_ONCHAIN_UTXO_SATS,
-                    SSPD_ONCHAIN_UTXO_COUNT,
-                )
-                .await?;
-                Ok(sspd)
+                .await
             })
             .await
     }

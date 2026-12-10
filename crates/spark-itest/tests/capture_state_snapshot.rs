@@ -87,10 +87,12 @@ async fn capture() -> Result<()> {
         None,
     )
     .await?;
+    // One pool's worth builds the pool; tests spend the rest refilling it and
+    // fronting coop exits.
     sspd.fund_onchain(
         &bitcoind,
         1_000_000,
-        (FULL_POOL_ONCHAIN_SATS / 1_000_000) as usize * 2,
+        (FULL_POOL_ONCHAIN_SATS / 1_000_000) as usize * 4,
     )
     .await?;
     sspd.wait_for_pool(&bitcoind, LEAVES_PER_DENOMINATION, Duration::from_secs(900))
