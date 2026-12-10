@@ -19,13 +19,12 @@ use crate::{
 
 pub struct TokenConversionMiddleware;
 
-/// Whether this is a completed self-transfer's received leg that already
-/// carries its conversion details, which is what lets a listener tell it apart
-/// from a payment someone sent. A refund, or a leg whose sent side is not
-/// stored yet, stays suppressed like any other conversion leg.
+/// Whether this is a completed self-transfer's received leg. Its conversion
+/// info names the purpose, which is what lets a listener tell it apart from a
+/// payment someone sent. A refund stays suppressed like any other conversion
+/// leg.
 fn is_reported_self_transfer(payment: &Payment) -> bool {
     payment.payment_type == PaymentType::Receive
-        && payment.conversion_details.is_some()
         && matches!(
             extract_conversion_info(payment.details.clone()),
             Some(ConversionInfo::Amm {
@@ -175,13 +174,15 @@ mod tests {
         assert!(TokenConversionMiddleware.process(event).await.is_none());
     }
 
+    /// The details come from the nested sent leg, which may not be stored yet.
+    /// Storage reports each status once, so a dropped event would not come back.
     #[async_test_all]
-    async fn a_self_transfer_receive_without_conversion_details_is_suppressed() {
+    async fn a_self_transfer_receive_without_conversion_details_passes_through() {
         let mut payment = self_transfer_receive();
         payment.conversion_details = None;
         let event = SdkEvent::PaymentSucceeded { payment };
 
-        assert!(TokenConversionMiddleware.process(event).await.is_none());
+        assert!(TokenConversionMiddleware.process(event).await.is_some());
     }
 
     #[async_test_all]

@@ -429,9 +429,24 @@ async fn complete_conversion_and_send(
     // its conversion details
     if *conversion_purpose == ConversionPurpose::SelfTransfer {
         *suppress_payment_event = true;
-        return get_payment_with_conversion_details(payment.id, sdk.storage.clone())
-            .await
-            .map(|payment| SendPaymentResponse { payment });
+        // The conversion has run, so failing to derive its details degrades the
+        // response rather than failing the send, which a caller could retry.
+        let payment = match get_payment_with_conversion_details(
+            payment.id.clone(),
+            sdk.storage.clone(),
+        )
+        .await
+        {
+            Ok(payment) => payment,
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to derive conversion details for payment {}: {e:?}",
+                    payment.id
+                );
+                payment
+            }
+        };
+        return Ok(SendPaymentResponse { payment });
     }
 
     // Determine the amount to use for the actual send (see compute_amount_override
