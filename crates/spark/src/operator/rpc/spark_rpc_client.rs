@@ -1074,12 +1074,12 @@ mod tests {
     }
 
     #[async_test_all]
-    async fn full_page_with_terminal_offset_is_not_requeried() {
+    async fn full_page_with_terminal_offset_is_not_queried_again() {
         assert_eq!(run_pager(node_ids_source(), -1).await, (2, vec![0]));
     }
 
     #[async_test_all]
-    async fn full_page_with_zero_offset_is_not_requeried() {
+    async fn full_page_with_zero_offset_is_not_queried_again() {
         assert_eq!(run_pager(node_ids_source(), 0).await, (2, vec![0]));
     }
 
