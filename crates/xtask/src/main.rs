@@ -1443,9 +1443,11 @@ fn itest_image_tags_cmd(images: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Captures the snapshot and checks it, so CI caches only one that passes.
 fn capture_itest_state_cmd() -> Result<()> {
     let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
-    capture_itest_state(&sh)
+    capture_itest_state(&sh)?;
+    state_snapshot_is_ready(&sh)
 }
 
 /// Captures a new snapshot only when the one on disk is stale or missing. The

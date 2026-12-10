@@ -223,6 +223,7 @@ jobs:
           build: 'true'
           registry-token: ${{ secrets.ITEST_REGISTRY_TOKEN }}
 
+      # Checks the capture too, so the cache holds only a snapshot that passed.
       - name: Build the snapshot
         if: steps.cache.outputs.cache-hit != 'true'
         run: make capture-itest-state
