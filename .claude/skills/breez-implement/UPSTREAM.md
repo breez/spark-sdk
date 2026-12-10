@@ -52,7 +52,10 @@ Edits for the Breez workflow:
 - `implementer-prompt.md`: `run the full suite once before committing`
   becomes `run the test commands your task names once before committing`,
   followed by a sentence that rules out `make` targets and unfiltered
-  `cargo xtask wasm-test` runs.
+  `cargo xtask wasm-test` runs, except the language CLI check that
+  `breez/start.md` rule 7 names.
+- `references/final-review.md`: the same exception for the `make` target
+  ban in the fix brief.
 
 Replaced punctuation and formats:
 

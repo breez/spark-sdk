@@ -1,4 +1,4 @@
-import json, os, subprocess, tempfile, unittest
+import json, os, re, shutil, subprocess, tempfile, unittest
 from support import ROOT, SCRIPTS, load, step, run_step
 
 try:
@@ -482,8 +482,9 @@ class LoopSteps(unittest.TestCase):
         code, _ = run_step(script(LOOP, "ci", "Start CI on the branch"),
                            {**self.env, "BRANCH": branch}, calls=calls)
         self.assertEqual(code, 0)
-        self.assertEqual(calls, [["api", "-X", "POST", "repos/o/r/actions/workflows/ci.yaml/dispatches",
-                                  "-f", f"ref={branch}", "-f", "inputs[triggered_by]=claude-loop on PR 7"]])
+        self.assertEqual(calls, [["api", "-X", "POST", f"repos/o/r/actions/workflows/{wf}/dispatches",
+                                  "-f", f"ref={branch}", "-f", "inputs[triggered_by]=claude-loop on PR 7"]
+                                 for wf in ("ci.yaml", "cli-ci.yml")])
 
     def test_summary_posts_what_the_script_writes(self):
         page = {"data": {"repository": {"pullRequest": {"reviewThreads": {
@@ -503,3 +504,75 @@ class LoopSteps(unittest.TestCase):
         text = read(summary)
         self.assertEqual(text.splitlines()[0], "**breez-loop:** done. Nothing is left for a person.")
         self.assertEqual(read(self.env["GITHUB_STEP_SUMMARY"]).strip(), text.strip())
+
+
+class CliRunsOnItsOwn(unittest.TestCase):
+    PATHS = [
+        "crates/breez-sdk/**", "packages/**", "crates/spark/**", "crates/spark-wallet/**",
+        "crates/spark-sqlite/**", "crates/spark-postgres/**", "crates/spark-mysql/**",
+        "crates/flashnet/**", "crates/macros/**", "crates/platform-utils/**", "crates/utils/**",
+        "crates/xtask/**", "Cargo.toml", "Cargo.lock",
+        "rust-toolchain.toml", ".cargo/config.toml", "Makefile", ".github/workflows/cli-ci.yml",
+        ".github/actions/setup-build/**", ".github/actions/lnurl-image-cache/**",
+    ]
+
+    def setUp(self):
+        import yaml
+        workflows = os.path.join(ROOT, ".github/workflows")
+        with open(os.path.join(workflows, "cli-ci.yml")) as f:
+            self.cli = yaml.safe_load(f)
+        with open(os.path.join(workflows, "ci.yaml")) as f:
+            self.ci = yaml.safe_load(f)
+        self.on = self.cli.get("on") or self.cli[True]
+
+    def test_pull_requests_run_it_only_when_a_cli_input_changes(self):
+        self.assertEqual(self.on["pull_request"], {"paths": self.PATHS})
+        self.assertNotIn("workflow_call", self.on)
+
+    def test_the_paths_cover_every_crate_the_cli_jobs_build(self):
+        # The jobs build the bindings, the wasm package and the Rust CLI, and the
+        # scenarios run through xtask.
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is not installed")
+        meta = json.loads(subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+            cwd=ROOT, capture_output=True, check=True, text=True).stdout)
+        by_name = {p["name"]: p for p in meta["packages"]}
+        roots = ["breez-sdk-spark-bindings", "breez-sdk-spark-wasm", "cli", "xtask"]
+        seen, todo = set(roots), list(roots)
+        while todo:
+            name = todo.pop()
+            for dep in by_name[name]["dependencies"]:
+                if dep.get("path") and dep["name"] not in seen and (dep["kind"] != "dev" or name in roots):
+                    seen.add(dep["name"])
+                    todo.append(dep["name"])
+        dirs = {os.path.relpath(os.path.dirname(by_name[n]["manifest_path"]), ROOT) + "/" for n in seen}
+        prefixes = [p[:-2] for p in self.on["pull_request"]["paths"] if p.endswith("/**")]
+        self.assertEqual(sorted(d for d in dirs if not any(d.startswith(p) for p in prefixes)), [])
+
+    def test_every_push_to_main_runs_it(self):
+        self.assertEqual(self.on["push"], {"branches": ["main"]})
+
+    def test_it_runs_by_hand(self):
+        self.assertIn("workflow_dispatch", self.on)
+
+    def test_a_dispatch_takes_the_same_input_and_run_name_as_ci(self):
+        self.assertEqual(self.on["workflow_dispatch"], (self.ci.get("on") or self.ci[True])["workflow_dispatch"])
+        self.assertEqual(self.cli["run-name"], self.ci["run-name"])
+
+    def test_ci_no_longer_calls_it(self):
+        self.assertNotIn("cli", self.ci["jobs"])
+        self.assertFalse([j for j in self.ci["jobs"].values() if "cli-ci.yml" in j.get("uses", "")])
+
+    def test_the_sync_gate_still_waits_for_it(self):
+        ignored = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")["env"]["IGNORED_CHECKS"]
+        for lang in (e["lang"] for e in self.cli["jobs"]["check"]["strategy"]["matrix"]["include"]):
+            self.assertIsNone(re.match(ignored, lang))
+
+    def test_the_sync_gate_does_not_take_a_sync_job_for_a_cli_check(self):
+        # The gate compares a PR's checks with the base commit's by name, and the sync
+        # jobs run on that commit.
+        import yaml
+        with open(os.path.join(ROOT, ".github/workflows/sync-cli.yml")) as f:
+            sync = yaml.safe_load(f)["jobs"]["sync"]["name"]
+        self.assertNotEqual(sync, self.cli["jobs"]["check"]["name"])

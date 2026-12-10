@@ -861,7 +861,7 @@ func handleClaimDeposit(_ sdk: BreezSdk, _ args: [String]) async throws {
     let fp = FlagParser(args)
     guard fp.positional.count >= 2,
           let vout = UInt32(fp.positional[1]) else {
-        print("Usage: claim-deposit <txid> <vout> [--fee-sat N | --sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]")
+        print("Usage: claim-deposit <txid> <vout> [--fee-sat N] [--sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]")
         return
     }
 
@@ -871,30 +871,23 @@ func handleClaimDeposit(_ sdk: BreezSdk, _ args: [String]) async throws {
     let recommendedFeeLeeway = fp.get("recommended-fee-leeway").flatMap { UInt64($0) }
     let proportionalPpm = fp.get("proportional-ppm").flatMap { UInt32($0) }
 
-    let onchain: MaxOnchainFee?
-    if let leeway = recommendedFeeLeeway {
-        if feeSat != nil || satPerVbyte != nil {
-            print("Cannot specify fee-sat or sat-per-vbyte when using recommended fee")
+    let maxFee: MaxFee?
+    if satPerVbyte != nil && recommendedFeeLeeway != nil {
+        print("Error: Cannot specify both sat_per_vbyte and recommended_fee_leeway")
+        return
+    } else if let spv = satPerVbyte {
+        maxFee = MaxFee(onchain: .rate(satPerVbyte: spv), proportionalPpm: proportionalPpm, fixedSats: feeSat)
+    } else if let leeway = recommendedFeeLeeway {
+        maxFee = MaxFee(onchain: .networkRecommended(leewaySatPerVbyte: leeway), proportionalPpm: proportionalPpm, fixedSats: feeSat)
+    } else if let amount = feeSat {
+        maxFee = MaxFee(onchain: .fixed(amount: amount), proportionalPpm: proportionalPpm)
+    } else {
+        if proportionalPpm != nil {
+            print("Error: proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
             return
         }
-        onchain = .networkRecommended(leewaySatPerVbyte: leeway)
-    } else if let feeSat, satPerVbyte != nil {
-        print("Cannot specify both fee-sat and sat-per-vbyte")
-        return
-    } else if let feeSat {
-        onchain = .fixed(amount: feeSat)
-    } else if let satPerVbyte {
-        onchain = .rate(satPerVbyte: satPerVbyte)
-    } else {
-        onchain = nil
+        maxFee = nil
     }
-
-    if onchain == nil && proportionalPpm != nil {
-        print("Error: proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
-        return
-    }
-
-    let maxFee: MaxFee? = onchain.map { MaxFee(onchain: $0, proportionalPpm: proportionalPpm) }
 
     let result = try await sdk.claimDeposit(request: ClaimDepositRequest(
         txid: txid,

@@ -17,7 +17,8 @@ fixed before merge.
 If the final whole-branch review returns findings, dispatch ONE fix subagent
 with the complete findings list: not one fixer per finding.
 Its brief names the plan's test commands for the code it touches, and no
-`make` target or unfiltered `cargo xtask wasm-test`.
+`make` target (except the language CLI checks that `breez/start.md` rule 7
+names) or unfiltered `cargo xtask wasm-test`.
 Per-finding fixers each rebuild context and re-run suites; a real
 session's final-review fix wave cost more than all its tasks combined.
 Then run exactly one scoped re-review of the fix wave

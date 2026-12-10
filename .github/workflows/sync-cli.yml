@@ -80,7 +80,7 @@ jobs:
           fi
 
   sync:
-    name: ${{ matrix.lang }}
+    name: Sync ${{ matrix.lang }}
     needs: setup
 
     strategy:

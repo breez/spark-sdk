@@ -928,7 +928,7 @@ suspend fun handleClaimDeposit(sdk: BreezSdk, reader: LineReader, args: List<Str
     val proportionalPpm = fp.getUInt("proportional-ppm")
 
     if (fp.positional.size < 2) {
-        println("Usage: claim-deposit <txid> <vout> [--fee-sat N | --sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]")
+        println("Usage: claim-deposit <txid> <vout> [--fee-sat N] [--sat-per-vbyte N | --recommended-fee-leeway N] [--proportional-ppm N]")
         return
     }
 
@@ -939,29 +939,7 @@ suspend fun handleClaimDeposit(sdk: BreezSdk, reader: LineReader, args: List<Str
         return
     }
 
-    val onchain: MaxOnchainFee? = when {
-        recommendedFeeLeeway != null -> {
-            if (feeSat != null || satPerVbyte != null) {
-                println("Cannot specify fee_sat or sat_per_vbyte when using recommended fee")
-                return
-            }
-            MaxOnchainFee.NetworkRecommended(leewaySatPerVbyte = recommendedFeeLeeway)
-        }
-        feeSat != null && satPerVbyte != null -> {
-            println("Cannot specify both --fee-sat and --sat-per-vbyte")
-            return
-        }
-        feeSat != null -> MaxOnchainFee.Fixed(amount = feeSat)
-        satPerVbyte != null -> MaxOnchainFee.Rate(satPerVbyte = satPerVbyte)
-        else -> null
-    }
-
-    if (onchain == null && proportionalPpm != null) {
-        println("Error: proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
-        return
-    }
-
-    val maxFee = onchain?.let { MaxFee(onchain = it, proportionalPpm = proportionalPpm) }
+    val maxFee = claimMaxFee(feeSat, satPerVbyte, recommendedFeeLeeway, proportionalPpm)
 
     val result = sdk.claimDeposit(
         ClaimDepositRequest(
@@ -1492,6 +1470,31 @@ suspend fun readPaymentOptions(
 
         else -> null
     }
+}
+
+fun claimMaxFee(
+    feeSat: ULong?,
+    satPerVbyte: ULong?,
+    recommendedFeeLeeway: ULong?,
+    proportionalPpm: UInt?,
+): MaxFee? {
+    if (satPerVbyte != null && recommendedFeeLeeway != null) {
+        throw IllegalArgumentException("Cannot specify both sat_per_vbyte and recommended_fee_leeway")
+    }
+
+    val (onchain, fixedSats) = when {
+        satPerVbyte != null -> MaxOnchainFee.Rate(satPerVbyte = satPerVbyte) to feeSat
+        recommendedFeeLeeway != null -> MaxOnchainFee.NetworkRecommended(leewaySatPerVbyte = recommendedFeeLeeway) to feeSat
+        feeSat != null -> MaxOnchainFee.Fixed(amount = feeSat) to null
+        else -> {
+            if (proportionalPpm != null) {
+                throw IllegalArgumentException("proportional_ppm requires fee_sat, sat_per_vbyte or recommended_fee_leeway")
+            }
+            return null
+        }
+    }
+
+    return MaxFee(onchain = onchain, proportionalPpm = proportionalPpm, fixedSats = fixedSats)
 }
 
 fun serviceFeeDenomination(asset: String?, decimals: UInt?): String {

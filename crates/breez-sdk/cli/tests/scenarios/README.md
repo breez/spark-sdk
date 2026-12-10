@@ -24,14 +24,14 @@ smoke suite.
 ## The sync contract
 
 - **Scenarios are data, never ported.** Adding or changing behavior means
-  changing the Rust CLI and the scenario in the same PR; the rust runner
+  changing the Rust CLI, every language CLI and the scenario in the same PR; the rust runner
   (`make cli-itest`, a step in the `Rust CLI binding tests` CI job) proves
   the new behavior.
 - **Runners are per-language and thin.** They only know how to spawn their
   CLI, feed stdin, and evaluate the assertions below. Adding a language means
   adding one runner, not porting tests.
-- **A wasm runner failure on a Sync CLI PR means the port regressed** (or
-  relies on behavior that was not ported): fix the port, not the scenario.
+- **A port runner failure means the port regressed** (or relies on behavior
+  that was not ported): fix the port, not the scenario.
 - A plain `cargo test` reports the Rust scenarios as ignored; the make targets
   above run them with `--include-ignored`. Even there, both suites soft-skip
   unless `FAUCET_USERNAME` is set. Scenarios that require docker also skip

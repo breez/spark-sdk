@@ -4,9 +4,9 @@ Example CLI clients for the [Breez SDK](../../../../../README.md) in multiple la
 
 ## Source of Truth
 
-The **[Rust CLI](../../../cli/)** (`crates/breez-sdk/cli/`) is the canonical implementation. All other language CLIs are automated ports that mirror its commands, arguments, and behavior.
+The **[Rust CLI](../../../cli/)** (`crates/breez-sdk/cli/`) is the canonical implementation. All other language CLIs are ports that mirror its commands, arguments, and behavior.
 
-When a change is made to the Rust CLI and merged to `main`, the [sync-cli](../../../../../.github/workflows/sync-cli.yml) GitHub Actions workflow automatically detects changes and runs all language syncs in parallel using a matrix strategy. All language changes are consolidated into a single PR. Individual languages can be targeted via `workflow_dispatch` with the `languages` input.
+A PR that changes the Rust CLI or the public SDK API ports the change to every language CLI in the same PR, and CI builds them there. After a merge to `main` that changes the Rust CLI, the [sync-cli](../../../../../.github/workflows/sync-cli.yml) workflow runs all language syncs in parallel and opens a single PR for any drift the PR missed. Individual languages can be targeted via `workflow_dispatch` with the `languages` input.
 
 ## Available Languages
 
@@ -27,10 +27,10 @@ Shared end-to-end scenarios live in [`crates/breez-sdk/cli/tests/scenarios/`](..
 
 ## Sync Prompts
 
-The `sync-prompts/` directory contains per-language prompt configs (TOML) and a shared prompt template. The [sync-cli](../../../../../.github/workflows/sync-cli.yml) workflow assembles the final prompt at runtime by rendering the template with language-specific values.
+The `sync-prompts/` directory contains per-language prompt configs (TOML) and a shared prompt template. Rendered for a language, Steps 1 to 4b are its porting guide: the conventions and file map to follow when porting a change in a PR. The steps after them are for the sync job. The [sync-cli](../../../../../.github/workflows/sync-cli.yml) workflow renders the same prompt after a merge.
 
 ```bash
-python3 sync-prompts/generate.py --prompt-only flutter   # Preview rendered prompt
+python3 sync-prompts/generate.py --prompt-only flutter   # Print the porting guide
 python3 sync-prompts/generate.py --list                   # List available languages
 ```
 
