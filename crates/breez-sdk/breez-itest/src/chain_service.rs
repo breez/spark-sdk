@@ -5,8 +5,9 @@
 //! `TestFixtures` here would keep a finished test's operator containers running
 //! — leaking clusters across the run and starving the runner.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
 use bitcoin::consensus::encode::deserialize_hex;
@@ -18,6 +19,7 @@ use platform_utils::DefaultHttpClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spark_itest::fixtures::bitcoind::{BitcoindFixture, post_rpc};
+use tokio::sync::Mutex;
 
 /// A detached bitcoind JSON-RPC client: the endpoint and credentials plus its
 /// own HTTP client, holding no fixture, so the SDK never pins the cluster.
@@ -74,12 +76,88 @@ impl BitcoindRpc {
             _ => Err(anyhow::anyhow!("Invalid RPC response")),
         }
     }
+
+    /// Calls `method` once per entry of `params` in a single request, and
+    /// returns the results in the order of `params`.
+    async fn rpc_batch(&self, method: &str, params: Vec<Vec<Value>>) -> Result<Vec<Value>> {
+        if params.is_empty() {
+            return Ok(Vec::new());
+        }
+        let calls: Vec<Value> = params
+            .into_iter()
+            .enumerate()
+            .map(|(id, params)| {
+                json!({ "jsonrpc": "1.0", "id": id, "method": method, "params": params })
+            })
+            .collect();
+        let response = post_rpc(
+            &self.http,
+            &self.rpc_url,
+            &self.rpcuser,
+            &self.rpcpassword,
+            serde_json::to_string(&calls)?,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("HTTP request failed: {e:?}"))?;
+        if !response.is_success() {
+            anyhow::bail!(
+                "bitcoind {method} batch failed with status {}: {}",
+                response.status,
+                response.body
+            );
+        }
+        let replies: Vec<BatchReply> = response.json()?;
+        let mut results = vec![Value::Null; calls.len()];
+        for reply in replies {
+            if let Some(error) = reply.error {
+                anyhow::bail!("bitcoind {method} failed: {error:?}");
+            }
+            let slot = results
+                .get_mut(reply.id)
+                .ok_or_else(|| anyhow::anyhow!("bitcoind answered unknown call {}", reply.id))?;
+            *slot = reply.result.unwrap_or(Value::Null);
+        }
+        Ok(results)
+    }
+}
+
+#[derive(Deserialize)]
+struct BatchReply {
+    id: usize,
+    result: Option<Value>,
+    error: Option<Value>,
 }
 
 pub struct LocalBitcoindChainService {
     bitcoind: BitcoindRpc,
     sees_mempool: bool,
+    scanned: Mutex<ScannedBlocks>,
 }
+
+/// The outputs in the blocks read so far, by scriptPubKey. bitcoind has no address
+/// index, so the chain service answers from this and reads each block once. No
+/// test reorganizes its chain, so a scanned block never changes.
+#[derive(Default)]
+struct ScannedBlocks {
+    /// The last height read, or `None` before the first scan.
+    height: Option<u64>,
+    txos: HashMap<String, Vec<Utxo>>,
+}
+
+/// One block's outputs, parsed once per process. Blocks with the same hash have
+/// the same content, and every cluster's chain starts with the state snapshot's
+/// blocks, so the chain services of all clusters share these.
+struct ParsedBlock {
+    outputs: Vec<(String, Utxo)>,
+}
+
+static PARSED_BLOCKS: LazyLock<std::sync::Mutex<HashMap<String, Arc<ParsedBlock>>>> =
+    LazyLock::new(Default::default);
+
+/// Block hashes and blocks fetched per request. Blocks are small here: the
+/// tests' chains contain few transactions.
+const HASHES_PER_REQUEST: usize = 500;
+const BLOCKS_PER_REQUEST: usize = 100;
 
 impl LocalBitcoindChainService {
     #[must_use]
@@ -87,6 +165,7 @@ impl LocalBitcoindChainService {
         Self {
             bitcoind: BitcoindRpc::new(bitcoind),
             sees_mempool: false,
+            scanned: Mutex::default(),
         }
     }
 
@@ -115,6 +194,26 @@ impl LocalBitcoindChainService {
                 .and_then(|h| u32::try_from(h).ok()),
             block_time: header.get("time").and_then(Value::as_u64),
         })
+    }
+
+    /// Brings the scan up to bitcoind's tip.
+    async fn scan_to_tip(&self) -> Result<tokio::sync::MutexGuard<'_, ScannedBlocks>> {
+        let mut scanned = self.scanned.lock().await;
+        let tip: u64 = self.bitcoind.rpc("getblockcount", &[]).await?;
+        let from = scanned.height.map_or(0, |height| height + 1);
+        if from <= tip {
+            for block in read_blocks(&self.bitcoind, from, tip).await? {
+                for (script, txo) in &block.outputs {
+                    scanned
+                        .txos
+                        .entry(script.clone())
+                        .or_default()
+                        .push(txo.clone());
+                }
+            }
+            scanned.height = Some(tip);
+        }
+        Ok(scanned)
     }
 }
 
@@ -224,9 +323,10 @@ impl BitcoinChainService for LocalBitcoindChainService {
             .require_network(bitcoin::Network::Regtest)
             .map_err(to_chain_err)?;
         let script_hex = checked.script_pubkey().to_hex_string();
-        confirmed_txos_for_script(&self.bitcoind, &script_hex)
-            .await
-            .map_err(to_chain_err)
+        let scanned = self.scan_to_tip().await.map_err(to_chain_err)?;
+        let mut txos = scanned.txos.get(&script_hex).cloned().unwrap_or_default();
+        txos.sort_by_key(|txo| txo.status.block_height);
+        Ok(txos)
     }
 
     async fn get_transaction_hex(&self, txid: String) -> Result<String, ChainServiceError> {
@@ -309,58 +409,114 @@ impl BitcoinChainService for LocalBitcoindChainService {
     }
 }
 
-/// Every confirmed output ever paid to `script_hex`, spent or not. bitcoind has
-/// no address index, so scan every block (as `find_spender_in_blocks` does),
-/// matching each output's scriptPubKey against the target.
-async fn confirmed_txos_for_script(bitcoind: &BitcoindRpc, script_hex: &str) -> Result<Vec<Utxo>> {
-    let tip_info: Value = bitcoind.rpc("getblockchaininfo", &[]).await?;
-    let tip_height = tip_info
-        .get("blocks")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| anyhow::anyhow!("missing blocks in getblockchaininfo"))?;
+/// The blocks from `from` to `to`, fetched from bitcoind only where this process
+/// has not parsed them yet.
+async fn read_blocks(bitcoind: &BitcoindRpc, from: u64, to: u64) -> Result<Vec<Arc<ParsedBlock>>> {
+    let heights: Vec<u64> = (from..=to).collect();
+    let mut blocks = Vec::with_capacity(heights.len());
+    for heights in heights.chunks(HASHES_PER_REQUEST) {
+        let hashes = bitcoind
+            .rpc_batch(
+                "getblockhash",
+                heights.iter().map(|height| vec![json!(height)]).collect(),
+            )
+            .await?
+            .into_iter()
+            .map(|hash| {
+                hash.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow::anyhow!("bitcoind answered no block hash"))
+            })
+            .collect::<Result<Vec<String>>>()?;
+        let unparsed: Vec<String> = {
+            let parsed = PARSED_BLOCKS.lock().expect("block cache lock");
+            hashes
+                .iter()
+                .filter(|hash| !parsed.contains_key(*hash))
+                .cloned()
+                .collect()
+        };
+        for fetch in unparsed.chunks(BLOCKS_PER_REQUEST) {
+            let raw = bitcoind
+                .rpc_batch(
+                    "getblock",
+                    fetch
+                        .iter()
+                        .map(|hash| vec![json!(hash), json!(2)])
+                        .collect(),
+                )
+                .await?;
+            let parsed = raw
+                .iter()
+                .map(|block| parse_block(block).map(Arc::new))
+                .collect::<Result<Vec<_>>>()?;
+            PARSED_BLOCKS
+                .lock()
+                .expect("block cache lock")
+                .extend(fetch.iter().cloned().zip(parsed));
+        }
+        let parsed = PARSED_BLOCKS.lock().expect("block cache lock");
+        for hash in &hashes {
+            let block = parsed
+                .get(hash)
+                .ok_or_else(|| anyhow::anyhow!("block {hash} was not parsed"))?;
+            blocks.push(Arc::clone(block));
+        }
+    }
+    Ok(blocks)
+}
 
-    let mut txos = Vec::new();
-    for height in 0..=tip_height {
-        let block_hash: String = bitcoind.rpc("getblockhash", &[json!(height)]).await?;
-        let block: Value = bitcoind
-            .rpc("getblock", &[json!(block_hash), json!(2)])
-            .await?;
-        let block_time = block.get("time").and_then(|v| v.as_u64());
-        let Some(txs) = block.get("tx").and_then(|v| v.as_array()) else {
+/// The outputs in a block, as bitcoind's `getblock` returns it at verbosity 2.
+fn parse_block(block: &Value) -> Result<ParsedBlock> {
+    let height = block
+        .get("height")
+        .and_then(Value::as_u64)
+        .and_then(|height| u32::try_from(height).ok())
+        .ok_or_else(|| anyhow::anyhow!("block without a height"))?;
+    let time = block.get("time").and_then(Value::as_u64);
+    let mut parsed = ParsedBlock {
+        outputs: Vec::new(),
+    };
+    for tx in block
+        .get("tx")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(txid) = tx.get("txid").and_then(Value::as_str) else {
             continue;
         };
-        for tx in txs {
-            let Some(txid) = tx.get("txid").and_then(|v| v.as_str()) else {
+        for out in tx
+            .get("vout")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(script) = out
+                .get("scriptPubKey")
+                .and_then(|s| s.get("hex"))
+                .and_then(|h| h.as_str())
+            else {
                 continue;
             };
-            let Some(vouts) = tx.get("vout").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            for out in vouts {
-                let matches = out
-                    .get("scriptPubKey")
-                    .and_then(|s| s.get("hex"))
-                    .and_then(|h| h.as_str())
-                    .is_some_and(|h| h == script_hex);
-                if !matches {
-                    continue;
-                }
-                let n = out.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
-                let value_btc = out.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                txos.push(Utxo {
+            let n = out.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
+            let value_btc = out.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            parsed.outputs.push((
+                script.to_string(),
+                Utxo {
                     txid: txid.to_string(),
                     vout: u32::try_from(n).unwrap_or(0),
                     value: (value_btc * 100_000_000.0).round() as u64,
                     status: TxStatus {
                         confirmed: true,
-                        block_height: u32::try_from(height).ok(),
-                        block_time,
+                        block_height: Some(height),
+                        block_time: time,
                     },
-                });
-            }
+                },
+            ));
         }
     }
-    Ok(txos)
+    Ok(parsed)
 }
 
 /// The mempool's outputs paying `script_hex`, and every outpoint it spends.
