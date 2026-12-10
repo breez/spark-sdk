@@ -1,10 +1,5 @@
-// Exports keep the signature JavaScript sees: an owned argument, a method on its class,
-// a Promise even when nothing is awaited. So these pedantic lints do not fit here.
-#![allow(
-    clippy::needless_pass_by_value,
-    clippy::unused_async,
-    clippy::unused_self
-)]
+// The JS error adapters take the `JsValue` that `map_err` hands them by value.
+#![allow(clippy::needless_pass_by_value)]
 
 mod bridging;
 mod chain_service;

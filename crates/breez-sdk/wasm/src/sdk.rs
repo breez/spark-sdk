@@ -9,49 +9,14 @@ use tracing_subscriber::{
 };
 use wasm_bindgen::prelude::*;
 
+// Every request and response type the wrappers name.
+#[allow(clippy::wildcard_imports)]
+use crate::models::{chain_service::RecommendedFees, *};
 use crate::{
     error::WasmResult,
     event::{EventListener, WasmEventListener},
     issuer::TokenIssuer,
     logger::{Logger, WasmTracingLayer},
-    models::{
-        AddContactRequest, AuthorizeTransferRequest, BridgeFromCashAppRequest,
-        BridgeFromCashAppResponse, BridgeToCashAppRequest, BridgeToCashAppResponse,
-        BuildUnsignedBatchPackageRequest, BuildUnsignedLnurlPayPackageRequest,
-        BuildUnsignedPullPackageRequest, BuildUnsignedTransferPackageRequest, BuyBitcoinRequest,
-        BuyBitcoinResponse, CheckLightningAddressRequest, CheckMessageRequest,
-        CheckMessageResponse, CheckRecoverFundsRequest, CheckRecoverFundsResponse,
-        ClaimDepositRequest, ClaimDepositResponse, ClaimHtlcPaymentRequest,
-        ClaimHtlcPaymentResponse, ClaimTransferRequest, Config, ConnectRequest, Contact,
-        CreateTokenAllowanceRequest, CreateTokenAllowanceResponse, CrossChainRouteFilter,
-        CrossChainRoutePair, ExportUnilateralExitStateResponse, FetchClaimDepositQuoteRequest,
-        FetchClaimDepositQuoteResponse, FetchConversionLimitsRequest,
-        FetchConversionLimitsResponse, FetchHtlcPaymentsRequest, FetchHtlcPaymentsResponse,
-        FetchLightningSendStatusRequest, FetchLightningSendStatusResponse, GetInfoRequest,
-        GetInfoResponse, GetPaymentRequest, GetPaymentResponse, GetTokensMetadataRequest,
-        GetTokensMetadataResponse, ImportUnilateralExitStateRequest,
-        ImportUnilateralExitStateResponse, InputType, LightningAddressInfo, ListContactsRequest,
-        ListFiatCurrenciesResponse, ListFiatRatesResponse, ListPaymentsRequest,
-        ListPaymentsResponse, ListTokenAllowancesRequest, ListTokenAllowancesResponse,
-        ListUnclaimedDepositsRequest, ListUnclaimedDepositsResponse, LnurlAuthRequestDetails,
-        LnurlCallbackStatus, LnurlPayRequest, LnurlPayResponse, LnurlWithdrawRequest,
-        LnurlWithdrawResponse, Network, OptimizeLeavesRequest, OptimizeLeavesResponse,
-        PrepareLnurlPayRequest, PrepareLnurlPayResponse, PreparePaymentLinkRequest,
-        PreparePaymentLinkResponse, PreparePullPaymentRequest, PreparePullPaymentResponse,
-        PrepareRecoverFundsRequest, PrepareRecoverFundsResponse, PrepareSendBatchRequest,
-        PrepareSendBatchResponse, PrepareSendPaymentRequest, PrepareSendPaymentResponse,
-        PublishSignedLnurlPayPackageRequest, PublishSignedLnurlPayResponse,
-        PublishSignedPullPackageRequest, PublishSignedTransferPackageRequest,
-        PublishSignedTransferPackageResponse, PullPaymentRequest, PullPaymentResponse,
-        ReceivePaymentRequest, ReceivePaymentResponse, RecoverFundsRequest, RecoverFundsResponse,
-        RefundDepositRequest, RefundDepositResponse, RefundPendingConversionsResponse,
-        RegisterLightningAddressRequest, RegisterWebhookRequest, RegisterWebhookResponse,
-        RevokeTokenAllowanceRequest, SendBatchRequest, SendBatchResponse, SendPaymentRequest,
-        SendPaymentResponse, SignMessageRequest, SignMessageResponse, SparkConfig, SparkStatus,
-        SyncWalletRequest, SyncWalletResponse, TransferAuthorization, UnregisterWebhookRequest,
-        UnsignedTransferPackage, UpdateContactRequest, UpdateUserSettingsRequest, UserSettings,
-        Webhook, chain_service::RecommendedFees,
-    },
     sdk_builder::SdkBuilder,
 };
 
@@ -70,6 +35,8 @@ thread_local! {
 /// Sets the logger that receives the SDK's log entries, and their filter in
 /// `RUST_LOG` syntax. Calling it again replaces both.
 #[wasm_bindgen(js_name = "initLogging")]
+// Async so that JavaScript keeps receiving a Promise.
+#[allow(clippy::unused_async)]
 pub async fn init_logging(logger: Logger, filter: Option<String>) -> WasmResult<()> {
     let filter = breez_sdk_spark::sdk_log_filter(filter.as_deref());
     let mut log_bridge_error = None;

@@ -15,7 +15,6 @@ use regex_lite::Regex;
 
 mod layers;
 mod parity;
-mod wasm_clock;
 
 /// A shared test suite, and the test module of every implementation that runs it.
 struct SharedSuite {
@@ -143,7 +142,6 @@ pub fn check_rules_cmd(
     failures.extend(snippet_anchors()?);
     failures.extend(shipped_crates_msrv()?);
     failures.extend(shipped_crates_lints()?);
-    failures.extend(wasm_clock::wasm_clock()?);
     failures.extend(layers::crate_layers()?);
     failures.extend(parity::ts_interfaces()?);
     failures.extend(parity::sdk_methods()?);

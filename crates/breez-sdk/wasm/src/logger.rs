@@ -75,6 +75,8 @@ impl ConsoleLogger {
         Self
     }
 
+    // A method of the JavaScript class.
+    #[allow(clippy::unused_self)]
     pub fn log(&self, entry: LogEntry) {
         let LogEntry { line, level, .. } = entry;
         let text = JsValue::from(format!("[{level}] {line}"));

@@ -10,16 +10,24 @@
 # trait-impl paths. It survives only in test and tooling crates, which are not
 # a leak vector for integrators.
 #
-# Tasks spawned with `tokio::spawn` lose the span they were spawned in, and with
-# it the SDK instance their logs are attributed to. Spawn them through
-# `platform_utils::spawn` instead. WASM builds have no tokio runtime, so the
-# path is allowed not to resolve there.
+# A task spawned straight on tokio loses the span it was spawned in, and with it
+# the SDK instance its logs are attributed to: spawn through
+# `platform_utils::spawn`. WASM has no threads, so blocking work and blocking
+# waits have nowhere to run, and natively they stall the async runtime. WASM
+# builds have neither tokio nor the futures executor, so those paths are allowed
+# not to resolve there.
 disallowed-methods = [
   { path = "tokio::task::spawn", reason = "spawn via platform_utils::spawn so the task keeps the current span", allow-invalid = true },
-  { path = "tokio::runtime::Handle::spawn", reason = "spawn via platform_utils::spawn so the task keeps the current span", allow-invalid = true },
-  { path = "tokio::task::JoinSet::spawn", reason = "spawn via platform_utils::spawn so the task keeps the current span", allow-invalid = true },
+  { path = "tokio::runtime::Handle::spawn", reason = "the task loses the current span: spawn via platform_utils::spawn, or wrap the future in in_current_span() to keep a runtime held on purpose", allow-invalid = true },
+  { path = "tokio::runtime::Runtime::spawn", reason = "the task loses the current span: spawn via platform_utils::spawn, or wrap the future in in_current_span() to keep a runtime held on purpose", allow-invalid = true },
+  { path = "tokio::task::JoinSet::spawn", reason = "the task loses the current span, and WASM has no tokio: await the futures together with futures::future::join_all", allow-invalid = true },
   { path = "tokio::task::spawn_blocking", reason = "blocking work has no thread to run on in WASM, and the task loses the current span", allow-invalid = true },
-  { path = "std::thread::spawn", reason = "WASM has no threads: spawn via platform_utils::spawn" },
+  { path = "tokio::runtime::Handle::spawn_blocking", reason = "blocking work has no thread to run on in WASM, and the task loses the current span", allow-invalid = true },
+  { path = "tokio::task::JoinSet::spawn_blocking", reason = "blocking work has no thread to run on in WASM, and the task loses the current span", allow-invalid = true },
+  { path = "tokio::task::block_in_place", reason = "blocks the async runtime, panics on a current-thread one, and WASM has no threads", allow-invalid = true },
+  { path = "tokio::runtime::Handle::block_on", reason = "blocks the async runtime, and panics inside it: await the future", allow-invalid = true },
+  { path = "std::thread::spawn", reason = "WASM has no threads: run async work through platform_utils::spawn" },
+  { path = "std::thread::Builder::spawn", reason = "WASM has no threads: run async work through platform_utils::spawn" },
   { path = "std::thread::sleep", reason = "blocks the async runtime, and panics in WASM: await platform_utils::tokio::time::sleep" },
   { path = "futures::executor::block_on", reason = "blocks the async runtime, and can deadlock it: await the future", allow-invalid = true },
   { path = "reqwest::Client::new", reason = "build clients via platform_utils::create_http_client_with_proxy so they honour Config.proxy" },
@@ -28,7 +36,8 @@ disallowed-methods = [
 ]
 
 # `crates/spark` and `crates/spark-wallet` warn on code that can panic, so wire
-# data cannot abort the wallet. Tests may panic: that is a failed assertion.
+# data cannot abort the wallet. Tests may panic, which is a failed assertion,
+# and may print.
 allow-indexing-slicing-in-tests = true
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

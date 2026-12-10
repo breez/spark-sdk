@@ -80,7 +80,7 @@ impl PrfProvider for YubiKeyPrfProvider {
         for salt in request.salts {
             eprintln!("Touch your YubiKey (if configured)...");
             // A blocking USB exchange, in a native-only tool.
-            #[allow(clippy::disallowed_methods)]
+            #[expect(clippy::disallowed_methods)]
             let seed = tokio::task::spawn_blocking(move || Self::derive_one_blocking(&salt))
                 .await
                 .map_err(|e| PrfProviderError::Generic(format!("Task join error: {e}")))??;

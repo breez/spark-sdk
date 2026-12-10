@@ -327,6 +327,8 @@ impl SdkBuilder {
     }
 
     #[wasm_bindgen(js_name = "withDefaultStorage")]
+    // Async so that JavaScript keeps receiving a Promise.
+    #[allow(clippy::unused_async)]
     pub async fn with_default_storage(mut self, storage_dir: String) -> WasmResult<Self> {
         self.storage_config = Some(default_storage_config(storage_dir));
         Ok(self)

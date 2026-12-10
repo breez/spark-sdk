@@ -6,7 +6,9 @@
 
 // Not SDK code: the spawn and reqwest rules in the root clippy.toml guard what
 // integrators ship.
-#![allow(clippy::disallowed_methods, clippy::print_stderr)]
+#![allow(clippy::disallowed_methods)]
+// The harness reports skips and retries on stderr.
+#![allow(clippy::print_stderr)]
 
 mod harness;
 

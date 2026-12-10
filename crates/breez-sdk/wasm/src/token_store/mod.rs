@@ -329,7 +329,6 @@ enum WasmReservationTarget {
 
 #[async_trait]
 impl TokenOutputStore for WasmTokenStore {
-    #[allow(clippy::cast_possible_truncation)]
     async fn set_tokens_outputs(
         &self,
         token_outputs: &TokenOutputs,
@@ -471,7 +470,6 @@ impl TokenOutputStore for WasmTokenStore {
         Ok(())
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     async fn reserve_token_outputs(
         &self,
         targets: &[(String, ReservationTarget)],
