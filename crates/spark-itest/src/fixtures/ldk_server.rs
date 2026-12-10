@@ -21,7 +21,7 @@ pub const GRPC_PORT: u16 = 3536;
 const LIGHTNING_PORT: u16 = 9735;
 
 pub struct LdkServerFixture {
-    pub container: ContainerAsync<GenericImage>,
+    pub container: crate::fixtures::Container<GenericImage>,
     pub container_name: String,
     /// Host address of the gRPC service: `127.0.0.1:<mapped port>`.
     pub base_url: String,
@@ -113,7 +113,7 @@ rpc_password = "{}"
 
         info!("ldk-server '{name}' ready at {base_url} (peer {container_name}:{LIGHTNING_PORT})");
         Ok(Self {
-            container,
+            container: crate::fixtures::Container::new(container),
             container_name,
             base_url,
             api_key,
