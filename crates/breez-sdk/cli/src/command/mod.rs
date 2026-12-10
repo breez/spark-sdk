@@ -21,8 +21,8 @@ use breez_sdk_spark::{
     OnchainConfirmationSpeed, PaymentDetailsFilter, PaymentRequest, PaymentStatus, PaymentType,
     PrepareLnurlPayRequest, PreparePullPaymentRequest, PrepareSendBatchRequest,
     PrepareSendPaymentRequest, PullReceiver, ReceivePaymentMethod, ReceivePaymentRequest,
-    RefundDepositRequest, RegisterLightningAddressRequest, SendBatchRequest, SendPaymentMethod,
-    SendPaymentOptions, SendPaymentRequest, SparkHtlcOptions, SparkHtlcStatus,
+    RefundDepositRequest, RegisterLightningAddressRequest, SellBitcoinRequest, SendBatchRequest,
+    SendPaymentMethod, SendPaymentOptions, SendPaymentRequest, SparkHtlcOptions, SparkHtlcStatus,
     SparkMasterIdentityPublicKey, SyncWalletRequest, TokenIssuer, TokenTransactionType,
     TransferAuthorization, UpdateUserSettingsRequest,
 };
@@ -510,6 +510,17 @@ pub enum Command {
         #[arg(long)]
         redirect_url: Option<String>,
     },
+    /// Sell Bitcoin for fiat using `MoonPay`
+    SellBitcoin {
+        /// USD amount to sell in 6-decimal base units, so `1000000` = $1
+        #[arg(long)]
+        amount: u128,
+
+        /// HTTPS URL `MoonPay` opens with the deposit details once the sale
+        /// is created
+        #[arg(long)]
+        redirect_url: String,
+    },
     CheckLightningAddressAvailable {
         /// The username to check
         username: String,
@@ -863,6 +874,24 @@ pub(crate) async fn execute_command(
                 println!("Conversion quote:");
                 print_value(info)?;
             }
+            Ok(true)
+        }
+        Command::SellBitcoin {
+            amount,
+            redirect_url,
+        } => {
+            let value = sdk
+                .sell_bitcoin(SellBitcoinRequest::Moonpay {
+                    amount,
+                    redirect_url,
+                })
+                .await?;
+            println!("Open this URL in a browser to set up the sale:");
+            println!("{}", value.url);
+            println!(
+                "Then send the redirect's baseCurrencyAmount of USDC on Solana \
+                 to its depositWalletAddress."
+            );
             Ok(true)
         }
         Command::Receive {
