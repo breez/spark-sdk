@@ -31,7 +31,7 @@ Pass the {{#name bridge_id}} and {{#name status_token}} from the response to {{#
 
 - {{#enum BridgeStatus::Created}} until the provider sees the deposit. It stays {{#enum BridgeStatus::Created}} after its {{#name expires_at}}, because a late deposit may still be accepted at a new price. Stop polling when you no longer expect one.
 - {{#enum BridgeStatus::Pending}} from the deposit to the Lightning payment. {{#name deposit_tx_hash}} is the payer's transaction.
-- {{#enum BridgeStatus::Completed}} once the Lightning payment reached the recipient. {{#name amount_out}} is in sats. {{#name delivery_tx_hash}} is the provider's reference for the payment, not a Lightning payment hash.
+- {{#enum BridgeStatus::Completed}} once the Lightning payment reached the recipient. {{#name amount_out}} is in sats. {{#name delivery_payment_hash}} is the payment hash of the invoice the provider paid. If it's unset, look the bridge up again later. If it's still unset, the hash isn't available for that bridge. {{#name delivery_tx_hash}} is the provider's Spark transfer for the payment, not a Lightning payment hash.
 - {{#enum BridgeStatus::Refunding}}, then {{#enum BridgeStatus::Refunded}}, if the recipient couldn't be paid (see [Limitations](#limitations)) and the deposit is returned to the {{#name refund_address}}.
 
 {{#tabs bridging:get-bridge-status}}

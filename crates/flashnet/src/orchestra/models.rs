@@ -539,6 +539,10 @@ pub struct Order {
     /// Spark transfer id the receiver sees, on Spark-destination orders.
     #[serde(default)]
     pub spark_tx_hash: Option<String>,
+    /// Payment hash of the invoice a Lightning-destination order paid.
+    /// Orchestra's published API schema leaves it out.
+    #[serde(default)]
+    pub lightning_payment_hash: Option<String>,
     #[serde(default)]
     pub refund_asset: Option<String>,
     #[serde(default)]
@@ -657,6 +661,31 @@ mod limits_response_tests {
         assert_eq!(order.quote_id.as_deref(), Some("q_1"));
         assert_eq!(order.amount_out.as_deref(), Some("3950396"));
         assert_eq!(order.destination_tx_hash.as_deref(), Some("0xdelivery"));
+    }
+
+    #[test]
+    fn deserializes_the_payment_hash_of_a_lightning_delivery() {
+        let response: StatusResponse = serde_json::from_value(serde_json::json!({
+            "order": {
+                "id": "ord_1",
+                "type": "order",
+                "status": "completed",
+                "sourceChain": "solana",
+                "destinationChain": "lightning",
+                "destinationTxHash": "01a26028-17f0-7a42-aaa9-09a462310c4e",
+                "sparkTxHash": "01a26028-17f0-7a42-aaa9-09a462310c4e",
+                "lightningPaymentHash":
+                    "50785b7896996d3266f179af22edd0feba84b7941f383ebb55f0a6f4c9f473f8",
+                "createdAt": "2026-12-10T13:32:37.664Z",
+                "updatedAt": "2026-12-10T13:32:54.816Z",
+            },
+            "stages": [],
+        }))
+        .unwrap();
+        assert_eq!(
+            response.order.lightning_payment_hash.as_deref(),
+            Some("50785b7896996d3266f179af22edd0feba84b7941f383ebb55f0a6f4c9f473f8")
+        );
     }
 
     #[test]

@@ -143,12 +143,14 @@ Read a bridge's status with {{#name get_bridge_status}}, passing the {{#name bri
 | {{#enum BridgeStatus::Created}} | The bridge was created, and the provider hasn't registered a payment yet. A payment over Lightning can take several minutes to register. A bridge from Cash App becomes {{#enum BridgeStatus::Expired}} once it can no longer be paid. Other unpaid bridges stay {{#enum BridgeStatus::Created}} after their {{#name expires_at}}, and a late deposit on another chain may still be accepted at a new price. Stop polling when you no longer expect a payment. |
 | {{#enum BridgeStatus::Pending}} | The provider is processing the payment, from confirming the deposit to paying the recipient. {{#name provider_status}} gives the stage. |
 | {{#enum BridgeStatus::Refunding}} | The recipient can't be paid, and the payment is being refunded. |
-| {{#enum BridgeStatus::Completed}} | The recipient was paid. {{#name amount_out}} and {{#name delivery_tx_hash}} record the delivery. |
+| {{#enum BridgeStatus::Completed}} | The recipient was paid. {{#name amount_out}} and {{#name delivery_tx_hash}} record the delivery. When the recipient was paid over Lightning, {{#name delivery_payment_hash}} is the payment hash of the invoice the provider paid, which the recipient's node records. |
 | {{#enum BridgeStatus::Refunded}} | The payment was refunded to the {{#name refund_address}}, or without one to the address it came from. |
 | {{#enum BridgeStatus::Failed}} | The bridge failed. {{#name error_code}} gives the reason. |
 | {{#enum BridgeStatus::Expired}} | The bridge can no longer be paid, and nobody paid it. |
 
 Once the payment arrives, the response also carries {{#name order_id}}, the provider's id for the order. If a paid bridge stays {{#enum BridgeStatus::Pending}} or fails without a refund, see [USDC/USDT orders](./reporting_an_issue.md#usdc-usdt-orders).
+
+Store the response once the bridge reaches a final status: {{#enum BridgeStatus::Completed}}, {{#enum BridgeStatus::Refunded}}, {{#enum BridgeStatus::Failed}} or {{#enum BridgeStatus::Expired}}. If a completed bridge paid over Lightning has {{#name delivery_payment_hash}} unset, look it up again later. If it's still unset, the hash isn't available for that bridge.
 
 ## Limitations
 

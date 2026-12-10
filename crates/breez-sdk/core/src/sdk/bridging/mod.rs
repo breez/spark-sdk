@@ -215,7 +215,14 @@ impl BridgingClient {
                 .await?
                 .filter(|order| !is_unpaid_onramp_order(order))
         } else {
-            self.quoter.find_order(bridge_id, status_token).await?
+            match self.quoter.find_order(bridge_id, status_token).await? {
+                Some(order) => Some(
+                    self.quoter
+                        .reread_lightning_delivery(bridge_id, order)
+                        .await,
+                ),
+                None => None,
+            }
         };
         Ok(bridge_status_response(order.as_ref()))
     }
@@ -1854,19 +1861,19 @@ mod tests {
             }
         }
 
-        struct FixedConfig;
-
-        #[macros::async_trait]
-        impl flashnet::OrchestraConfigResolver for FixedConfig {
-            async fn resolve(&self) -> Result<flashnet::OrchestraConfig, flashnet::FlashnetError> {
-                Ok(flashnet::OrchestraConfig {
-                    base_url: "https://orchestra.test".to_string(),
-                    api_key: "key".to_string(),
-                })
-            }
-        }
-
         client_with(Arc::new(Explorer(status)), Arc::new(FixedConfig))
+    }
+
+    struct FixedConfig;
+
+    #[macros::async_trait]
+    impl flashnet::OrchestraConfigResolver for FixedConfig {
+        async fn resolve(&self) -> Result<flashnet::OrchestraConfig, flashnet::FlashnetError> {
+            Ok(flashnet::OrchestraConfig {
+                base_url: "https://orchestra.test".to_string(),
+                api_key: "key".to_string(),
+            })
+        }
     }
 
     #[async_test_all]
@@ -1887,6 +1894,84 @@ mod tests {
                 assert_eq!(response.status, expected, "{order_status} {status_token:?}");
             }
         }
+    }
+
+    #[async_test_all]
+    async fn a_completed_lightning_bridge_reports_its_payment_hash_without_a_token() {
+        /// Orchestra with one completed Lightning delivery, `ord_1` under
+        /// `q_1`. Only `/status` with the token `/submit` issues gives its hash.
+        struct Delivered;
+
+        #[macros::async_trait]
+        impl platform_utils::HttpClient for Delivered {
+            async fn get(
+                &self,
+                url: String,
+                headers: Option<std::collections::HashMap<String, String>>,
+            ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+                let mut order = serde_json::json!({
+                    "id": "ord_1",
+                    "status": "completed",
+                    "quoteId": "q_1",
+                    "destinationChain": "lightning",
+                    "createdAt": "2026-11-10T10:00:00Z",
+                    "updatedAt": "2026-11-10T10:00:00Z",
+                });
+                let body = if url.ends_with("/v1/explorer/operations?q=q_1") {
+                    serde_json::json!({
+                        "operations": [{ "operation": order, "partner": null, "refs": [] }],
+                        "nextOffset": null,
+                    })
+                } else {
+                    assert!(url.ends_with("/v1/orchestration/status?id=ord_1"), "{url}");
+                    let token = headers.unwrap_or_default().remove("X-Read-Token");
+                    assert_eq!(token.as_deref(), Some("rt_renewed"));
+                    order["lightningPaymentHash"] = "hash".into();
+                    serde_json::json!({ "order": order, "stages": [] })
+                };
+                Ok(platform_utils::HttpResponse {
+                    status: 200,
+                    body: body.to_string(),
+                    headers: std::collections::HashMap::new(),
+                })
+            }
+            async fn post(
+                &self,
+                url: String,
+                _: Option<std::collections::HashMap<String, String>>,
+                _: Option<String>,
+            ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+                assert!(url.ends_with("/v1/orchestration/submit"), "{url}");
+                let body = serde_json::json!({
+                    "orderId": "ord_1",
+                    "status": "completed",
+                    "readToken": "rt_renewed",
+                });
+                Ok(platform_utils::HttpResponse {
+                    status: 200,
+                    body: body.to_string(),
+                    headers: std::collections::HashMap::new(),
+                })
+            }
+            async fn delete(
+                &self,
+                url: String,
+                _: Option<std::collections::HashMap<String, String>>,
+                _: Option<String>,
+            ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+                panic!("unexpected DELETE {url}")
+            }
+        }
+
+        let response = client_with(Arc::new(Delivered), Arc::new(FixedConfig))
+            .get_bridge_status(GetBridgeStatusRequest {
+                bridge_id: "q_1".to_string(),
+                status_token: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.status, BridgeStatus::Completed);
+        assert_eq!(response.delivery_payment_hash.as_deref(), Some("hash"));
     }
 
     fn create_request(recipient: &str, route: BridgeRoutePair) -> CreateBridgeRequest {

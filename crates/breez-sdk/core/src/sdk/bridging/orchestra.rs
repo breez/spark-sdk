@@ -80,6 +80,7 @@ pub(super) fn bridge_status_response(order: Option<&Order>) -> GetBridgeStatusRe
             amount_out: None,
             deposit_tx_hash: None,
             delivery_tx_hash: None,
+            delivery_payment_hash: None,
             refund_tx_hash: None,
             error_code: None,
         };
@@ -89,12 +90,13 @@ pub(super) fn bridge_status_response(order: Option<&Order>) -> GetBridgeStatusRe
     let amount = |value: &Option<String>| value.as_deref().and_then(|v| v.parse::<u128>().ok());
     // Before completion the delivery fields can describe an internal leg of
     // the order, e.g. the Spark transfer of a Lightning-funded deposit. The
-    // Spark transfer is the delivery only to a Spark recipient.
-    let to_spark = order
+    // Spark transfer is the delivery only to a Spark recipient, and the
+    // Lightning payment hash only to a Lightning recipient.
+    let delivery_method = order
         .destination_chain
         .as_deref()
-        .and_then(delivery_method_from_wire)
-        == Some(DeliveryMethod::Spark);
+        .and_then(delivery_method_from_wire);
+    let to_spark = delivery_method == Some(DeliveryMethod::Spark);
     let delivery_tx_hash = completed
         .then(|| {
             order
@@ -103,6 +105,10 @@ pub(super) fn bridge_status_response(order: Option<&Order>) -> GetBridgeStatusRe
                 .or_else(|| order.spark_tx_hash.clone().filter(|_| to_spark))
         })
         .flatten();
+    let delivery_payment_hash = order
+        .lightning_payment_hash
+        .clone()
+        .filter(|_| completed && delivery_method == Some(DeliveryMethod::Lightning));
     GetBridgeStatusResponse {
         status,
         provider_status: provider_status(order.status),
@@ -111,6 +117,7 @@ pub(super) fn bridge_status_response(order: Option<&Order>) -> GetBridgeStatusRe
         amount_out: completed.then(|| amount(&order.amount_out)).flatten(),
         deposit_tx_hash: order.source_tx_hash.clone(),
         delivery_tx_hash,
+        delivery_payment_hash,
         refund_tx_hash: order.refund_tx_hash.clone(),
         error_code: order.error_code.clone(),
     }
@@ -236,6 +243,30 @@ mod tests {
         to_spark.destination_chain = Some("base".to_string());
         let response = bridge_status_response(Some(&to_spark));
         assert_eq!(response.delivery_tx_hash, None);
+    }
+
+    #[test_all]
+    fn a_lightning_delivery_carries_its_payment_hash_once_completed() {
+        let mut to_lightning = order("completed");
+        to_lightning.destination_chain = Some("lightning".to_string());
+        to_lightning.destination_tx_hash = Some("spark-transfer".to_string());
+        to_lightning.lightning_payment_hash = Some("payment-hash".to_string());
+        let response = bridge_status_response(Some(&to_lightning));
+        assert_eq!(response.delivery_tx_hash.as_deref(), Some("spark-transfer"));
+        assert_eq!(
+            response.delivery_payment_hash.as_deref(),
+            Some("payment-hash")
+        );
+
+        let mut delivering = to_lightning.clone();
+        delivering.status = OrderStatus::Delivering;
+        let response = bridge_status_response(Some(&delivering));
+        assert_eq!(response.delivery_payment_hash, None);
+
+        // To another chain the payment hash isn't the delivery's.
+        to_lightning.destination_chain = Some("base".to_string());
+        let response = bridge_status_response(Some(&to_lightning));
+        assert_eq!(response.delivery_payment_hash, None);
     }
 
     #[test_all]

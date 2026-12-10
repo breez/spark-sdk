@@ -70,47 +70,18 @@ async fn build_receive_conversion_info_pulls_quote_time_and_live_fields() {
         expires_at: 1_700_000_120,
         failure: None,
     };
-    let order = Order {
-        id: "ord_xyz".to_string(),
-        status: OrderStatus::Completed,
-        kind: Some("order".to_string()),
-        quote_id: Some("q_xyz".to_string()),
-        source_chain: None,
-        source_asset: None,
-        source_address: None,
-        source_tx_hash: Some("0xeth-tx".to_string()),
-        source_tx_vout: None,
-        sweep_tx_hash: None,
-        destination_chain: None,
-        destination_asset: None,
-        destination_address: None,
-        destination_tx_hash: None,
-        deposit_address: None,
-        recipient_address: None,
-        amount_in: None,
-        amount_out: Some("49500".to_string()), // live
-        amount_fiat_usd: None,
-        amount_fiat_currency: None,
-        spot_usd_per_btc: None,
-        fee_bps: None,
-        fee_amount: None,
-        fee_asset: None,
-        rounding_fee_amount: None,
-        slippage_bps: None,
-        flashnet_request_id: None,
-        spark_tx_hash: Some("spark-tx-hash".to_string()),
-        refund_asset: None,
-        refund_amount: None,
-        refund_tx_hash: None,
-        error_code: None,
-        error_message: None,
-        total_fee_bps: None,
-        total_fee_amount: None,
-        created_at: "now".to_string(),
-        updated_at: "now".to_string(),
-        completed_at: None,
-        superseded_by_operation_id: None,
-    };
+    let order: Order = serde_json::from_value(serde_json::json!({
+        "id": "ord_xyz",
+        "status": "completed",
+        "type": "order",
+        "quoteId": "q_xyz",
+        "sourceTxHash": "0xeth-tx",
+        "amountOut": "49500", // live
+        "sparkTxHash": "spark-tx-hash",
+        "createdAt": "now",
+        "updatedAt": "now",
+    }))
+    .unwrap();
     let ConversionInfo::Orchestra {
         order_id,
         quote_id,
@@ -210,6 +181,7 @@ async fn build_receive_conversion_info_token_destination_realizes_fee_via_rescal
         slippage_bps: None,
         flashnet_request_id: None,
         spark_tx_hash: Some("spark-tx-hash".to_string()),
+        lightning_payment_hash: None,
         refund_asset: None,
         refund_amount: None,
         refund_tx_hash: None,
@@ -1631,6 +1603,7 @@ fn status_response_with_destination(
             slippage_bps: Some(100),
             flashnet_request_id: None,
             spark_tx_hash: None,
+            lightning_payment_hash: None,
             refund_asset: None,
             refund_amount: None,
             refund_tx_hash: None,
@@ -2944,12 +2917,14 @@ fn order(status: &str) -> Order {
     .unwrap()
 }
 
-/// Answers Orchestra's `/status` and its public explorer the way an order
-/// lookup sees them, recording each request.
+/// Answers Orchestra's `/status`, `/submit` and its public explorer the way an
+/// order lookup sees them, recording each request.
 struct FakeOrchestra {
     quote_status: (u16, serde_json::Value),
     /// Explorer answers by the looked-up id. Any other id is not found.
     explorer: HashMap<String, (u16, serde_json::Value)>,
+    /// The `/submit` answer. Without one, a submit fails the test.
+    submit: Option<(u16, serde_json::Value)>,
     requests: std::sync::Mutex<Vec<String>>,
 }
 
@@ -2958,12 +2933,21 @@ impl FakeOrchestra {
         quote_status: (u16, serde_json::Value),
         explorer: &[(&str, (u16, serde_json::Value))],
     ) -> Arc<Self> {
+        Self::with_submit(quote_status, explorer, None)
+    }
+
+    fn with_submit(
+        quote_status: (u16, serde_json::Value),
+        explorer: &[(&str, (u16, serde_json::Value))],
+        submit: Option<(u16, serde_json::Value)>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             quote_status,
             explorer: explorer
                 .iter()
                 .map(|(id, response)| ((*id).to_string(), response.clone()))
                 .collect(),
+            submit,
             requests: std::sync::Mutex::new(Vec::new()),
         })
     }
@@ -3055,7 +3039,15 @@ impl platform_utils::HttpClient for FakeOrchestra {
         _: Option<HashMap<String, String>>,
         _: Option<String>,
     ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-        unreachable!("unexpected POST {url}")
+        let submit = self
+            .submit
+            .as_ref()
+            .filter(|_| url.ends_with("/orchestration/submit"));
+        let Some(submit) = submit else {
+            unreachable!("unexpected POST {url}")
+        };
+        self.requests.lock().unwrap().push(format!("POST {url}"));
+        Ok(Self::respond(submit))
     }
 
     async fn delete(
@@ -3224,6 +3216,76 @@ async fn find_order_surfaces_a_provider_outage() {
         &[("q_1", (503, error_body("internal", "Down for maintenance")))],
     );
     assert!(quoter(http).find_order("q_1", None).await.is_err());
+}
+
+const SUBMIT: &str = "POST https://orchestra.test/v1/orchestration/submit";
+
+/// Order `ord_1` under quote `q_1`, paying out on `chain`.
+fn delivery(status: &str, chain: &str, payment_hash: Option<&str>) -> Order {
+    Order {
+        destination_chain: Some(chain.to_string()),
+        lightning_payment_hash: payment_hash.map(str::to_string),
+        ..order(status)
+    }
+}
+
+fn submitted(order_id: &str) -> (u16, serde_json::Value) {
+    (
+        200,
+        serde_json::json!({ "orderId": order_id, "status": "completed", "readToken": "rt_renewed" }),
+    )
+}
+
+#[async_test_all]
+async fn a_lightning_delivery_is_reread_for_its_payment_hash() {
+    let mut status = status_body("completed");
+    status["order"]["destinationChain"] = "lightning".into();
+    status["order"]["lightningPaymentHash"] = "hash".into();
+    let http = FakeOrchestra::with_submit((200, status), &[], Some(submitted("ord_1")));
+    let order = quoter(Arc::clone(&http))
+        .reread_lightning_delivery("q_1", delivery("completed", "lightning", None))
+        .await;
+    assert_eq!(order.lightning_payment_hash.as_deref(), Some("hash"));
+    assert_eq!(
+        http.requests(),
+        vec![
+            SUBMIT,
+            "GET https://orchestra.test/v1/orchestration/status?id=ord_1 rt_renewed",
+        ]
+    );
+}
+
+#[async_test_all]
+async fn a_failed_reread_keeps_the_delivery_read() {
+    // A submit naming another order is a deposit another order recovered.
+    for submit in [
+        (429, error_body("rate_limited", "Too many requests")),
+        submitted("ord_0"),
+    ] {
+        let http = FakeOrchestra::with_submit(unused(), &[], Some(submit));
+        let order = quoter(Arc::clone(&http))
+            .reread_lightning_delivery("q_1", delivery("completed", "lightning", None))
+            .await;
+        assert_eq!(order.status, OrderStatus::Completed);
+        assert_eq!(order.lightning_payment_hash, None);
+        assert_eq!(http.requests(), vec![SUBMIT]);
+    }
+}
+
+#[async_test_all]
+async fn only_a_completed_lightning_delivery_without_its_hash_is_reread() {
+    for (status, chain, payment_hash) in [
+        ("processing", "lightning", None),
+        ("completed", "spark", None),
+        ("completed", "lightning", Some("hash")),
+    ] {
+        let http = FakeOrchestra::new(unused(), &[]);
+        let order = quoter(Arc::clone(&http))
+            .reread_lightning_delivery("q_1", delivery(status, chain, payment_hash))
+            .await;
+        assert_eq!(order.lightning_payment_hash.as_deref(), payment_hash);
+        assert!(http.requests().is_empty());
+    }
 }
 
 const ORDER_STATUS: &str = "GET https://orchestra.test/v1/orchestration/status?id=ord_1 rt_order";
