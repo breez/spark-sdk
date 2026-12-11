@@ -1290,6 +1290,12 @@ pub struct SyncWalletResponse {
     pub last_synced_at: Option<u64>,
 }
 
+#[macros::extern_wasm_bindgen(breez_sdk_spark::Bolt11InvoiceDescription)]
+pub enum Bolt11InvoiceDescription {
+    Memo { memo: String },
+    Hash { hash: String },
+}
+
 #[macros::extern_wasm_bindgen(breez_sdk_spark::ReceivePaymentMethod)]
 pub enum ReceivePaymentMethod {
     SparkAddress,
@@ -1304,7 +1310,7 @@ pub enum ReceivePaymentMethod {
         new_address: Option<bool>,
     },
     Bolt11Invoice {
-        description: String,
+        description: Bolt11InvoiceDescription,
         amount_sats: Option<u64>,
         expiry_secs: Option<u32>,
         payment_hash: Option<String>,

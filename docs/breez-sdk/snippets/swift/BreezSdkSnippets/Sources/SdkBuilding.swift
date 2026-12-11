@@ -246,7 +246,7 @@ func serverModeRequestHandler(sdk: BreezSdk) async throws -> String {
     let response = try await sdk.receivePayment(
         request: ReceivePaymentRequest(
             paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-                description: "<invoice description>",
+                description: Bolt11InvoiceDescription.memo(memo: "<invoice description>"),
                 amountSats: 5_000,
                 expirySecs: 3600,
                 paymentHash: nil,

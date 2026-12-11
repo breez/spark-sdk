@@ -282,7 +282,9 @@ pub(crate) async fn server_mode_request_handler(sdk: &BreezSdk) -> Result<String
     let response = sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "<invoice description>".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "<invoice description>".to_string(),
+                },
                 amount_sats: Some(5_000),
                 expiry_secs: Some(3600),
                 payment_hash: None,

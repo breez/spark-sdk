@@ -79,6 +79,9 @@ declare module '@breeztech/breez-sdk-spark-react-native' {
   export const defaultServerConfig: any;
   export const SdkEvent_Tags: any;
   export const InputType_Tags: any;
+  export const Bolt11InvoiceDescription: any;
+  export type Bolt11InvoiceDescription = any;
+
   export const ReceivePaymentMethod: any;
   export const SendPaymentMethod_Tags: any;
   export const SendPaymentOptions: any;

@@ -10,8 +10,8 @@ mod webhooks;
 
 use bitcoin::hashes::{Hash, sha256};
 use breez_sdk_spark::{
-    AssetFilter, AuthorizeTransferRequest, BatchRecipient, BreezSdk, BuyBitcoinRequest,
-    CheckLightningAddressRequest, ClaimDepositRequest, ClaimHtlcPaymentRequest,
+    AssetFilter, AuthorizeTransferRequest, BatchRecipient, Bolt11InvoiceDescription, BreezSdk,
+    BuyBitcoinRequest, CheckLightningAddressRequest, ClaimDepositRequest, ClaimHtlcPaymentRequest,
     ClaimTransferRequest, ConversionOptions, ConversionType, CrossChainRouteFilter,
     CrossChainRoutePair, Fee, FeePolicy, FetchClaimDepositQuoteRequest,
     FetchConversionLimitsRequest, FetchHtlcPaymentsRequest, FetchLightningSendStatusRequest,
@@ -250,6 +250,10 @@ pub enum Command {
         /// Preimage (hex) to create the bolt11 invoice for, instead of one the SDK generates.
         #[arg(long, conflicts_with = "hodl")]
         preimage: Option<String>,
+
+        /// Description hash (hex SHA-256) for the bolt11 invoice, instead of a description.
+        #[arg(long, conflicts_with = "description")]
+        description_hash: Option<String>,
 
         /// Request a new bitcoin deposit address instead of reusing the current one.
         #[arg(long)]
@@ -844,6 +848,7 @@ pub(crate) async fn execute_command(
             sender_public_key,
             hodl,
             preimage,
+            description_hash,
             new_address,
             cross_chain_max_slippage_bps,
             cross_chain_fees_included,
@@ -887,8 +892,14 @@ pub(crate) async fn execute_command(
                         None
                     };
 
+                    let description = match description_hash {
+                        Some(hash) => Bolt11InvoiceDescription::Hash { hash },
+                        None => Bolt11InvoiceDescription::Memo {
+                            memo: description.unwrap_or_default(),
+                        },
+                    };
                     ReceivePaymentMethod::Bolt11Invoice {
-                        description: description.unwrap_or_default(),
+                        description,
                         amount_sats: amount.map(TryInto::try_into).transpose()?,
                         expiry_secs,
                         payment_hash,

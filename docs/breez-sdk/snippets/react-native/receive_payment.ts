@@ -1,4 +1,5 @@
 import {
+  Bolt11InvoiceDescription,
   ReceivePaymentMethod,
   type BreezSdk
 } from '@breeztech/breez-sdk-spark-react-native'
@@ -15,7 +16,7 @@ const exampleReceiveLightningPayment = async (sdk: BreezSdk) => {
 
   const response = await sdk.receivePayment({
     paymentMethod: new ReceivePaymentMethod.Bolt11Invoice({
-      description,
+      description: new Bolt11InvoiceDescription.Memo({ memo: description }),
       amountSats: optionalAmountSats,
       expirySecs: optionalExpirySecs,
       paymentHash: undefined,
@@ -29,6 +30,27 @@ const exampleReceiveLightningPayment = async (sdk: BreezSdk) => {
   const receiveFeeSats = response.fee
   console.log(`Fees: ${receiveFeeSats} sats`)
   // ANCHOR_END: receive-payment-lightning-bolt11
+}
+
+const exampleReceiveLightningPaymentDescriptionHash = async (sdk: BreezSdk) => {
+  // ANCHOR: receive-payment-lightning-bolt11-description-hash
+  // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+  const descriptionHash = '<hex sha256 of the lnurl-pay metadata>'
+
+  const response = await sdk.receivePayment({
+    paymentMethod: new ReceivePaymentMethod.Bolt11Invoice({
+      description: new Bolt11InvoiceDescription.Hash({ hash: descriptionHash }),
+      amountSats: BigInt(5_000),
+      expirySecs: undefined,
+      paymentHash: undefined,
+      receiverIdentityPublicKey: undefined,
+      preimage: undefined
+    })
+  })
+
+  const paymentRequest = response.paymentRequest
+  console.log(`Payment Request: ${paymentRequest}`)
+  // ANCHOR_END: receive-payment-lightning-bolt11-description-hash
 }
 
 const exampleReceiveOnchainPayment = async (sdk: BreezSdk) => {

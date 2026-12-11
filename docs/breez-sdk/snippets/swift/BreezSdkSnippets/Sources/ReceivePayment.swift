@@ -14,7 +14,7 @@ func receiveLightning(sdk: BreezSdk) async throws -> ReceivePaymentResponse {
         .receivePayment(
             request: ReceivePaymentRequest(
                 paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-                    description: description,
+                    description: Bolt11InvoiceDescription.memo(memo: description),
                     amountSats: optionalAmountSats,
                     expirySecs: optionalExpirySecs,
                     paymentHash: nil,
@@ -28,6 +28,31 @@ func receiveLightning(sdk: BreezSdk) async throws -> ReceivePaymentResponse {
     let receiveFeeSats = response.fee
     print("Fees: {} sats", receiveFeeSats)
     // ANCHOR_END: receive-payment-lightning-bolt11
+
+    return response
+}
+
+func receiveLightningDescriptionHash(sdk: BreezSdk) async throws -> ReceivePaymentResponse {
+    // ANCHOR: receive-payment-lightning-bolt11-description-hash
+    // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+    let descriptionHash = "<hex sha256 of the lnurl-pay metadata>"
+    let response =
+        try await sdk
+        .receivePayment(
+            request: ReceivePaymentRequest(
+                paymentMethod: ReceivePaymentMethod.bolt11Invoice(
+                    description: Bolt11InvoiceDescription.hash(hash: descriptionHash),
+                    amountSats: 5_000,
+                    expirySecs: nil,
+                    paymentHash: nil,
+                    receiverIdentityPublicKey: nil,
+                    preimage: nil
+                )
+            ))
+
+    let paymentRequest = response.paymentRequest
+    print("Payment Request: {}", paymentRequest)
+    // ANCHOR_END: receive-payment-lightning-bolt11-description-hash
 
     return response
 }

@@ -287,7 +287,9 @@ async fn test_stable_balance_auto_conversion() -> Result<()> {
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Stable balance spend test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Stable balance spend test".to_string(),
+                },
                 amount_sats: Some(invoice_sats),
                 expiry_secs: None,
                 payment_hash: None,

@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use bitcoin::hashes::sha256;
+use bitcoin::hashes::{Hash, sha256};
 use bitcoin::secp256k1::PublicKey;
 use platform_utils::time::{Duration, SystemTime};
 use spark_wallet::{InvoiceDescription, InvoicePreimage, LightningReceivePayment, Preimage};
@@ -15,7 +15,10 @@ use crate::{
         DeliveryMethod, SparkAsset,
     },
     error::SdkError,
-    models::{ReceivePaymentMethod, ReceivePaymentRequest, ReceivePaymentResponse},
+    models::{
+        Bolt11InvoiceDescription, ReceivePaymentMethod, ReceivePaymentRequest,
+        ReceivePaymentResponse,
+    },
 };
 
 use super::super::{BreezSdk, helpers::get_deposit_address};
@@ -373,7 +376,7 @@ pub(in crate::sdk) fn validate_receive_destination(
 
 pub(super) async fn receive_bolt11_invoice(
     sdk: &BreezSdk,
-    description: String,
+    description: Bolt11InvoiceDescription,
     amount_sats: Option<u64>,
     expiry_secs: Option<u32>,
     payment_hash: Option<String>,
@@ -403,7 +406,7 @@ pub(super) async fn receive_bolt11_invoice(
 /// `WaitForPaymentIdentifier::LightningReceive`.
 pub(super) async fn receive_bolt11_invoice_inner(
     sdk: &BreezSdk,
-    description: String,
+    description: Bolt11InvoiceDescription,
     amount_sats: Option<u64>,
     expiry_secs: Option<u32>,
     payment_hash: Option<String>,
@@ -436,15 +439,103 @@ pub(super) async fn receive_bolt11_invoice_inner(
             sdk.config.prefer_spark_over_lightning,
         )
     };
+    let invoice_description = resolve_invoice_description(description)?;
     Ok(sdk
         .spark_wallet
         .create_lightning_invoice(
             amount_sats.unwrap_or_default(),
-            Some(InvoiceDescription::Memo(description)),
+            Some(invoice_description),
             invoice_preimage,
             receiver_identity_public_key,
             expiry_secs,
             include_spark_address,
         )
         .await?)
+}
+
+fn resolve_invoice_description(
+    description: Bolt11InvoiceDescription,
+) -> Result<InvoiceDescription, SdkError> {
+    match description {
+        Bolt11InvoiceDescription::Memo { memo } => Ok(InvoiceDescription::Memo(memo)),
+        Bolt11InvoiceDescription::Hash { hash } => {
+            let hash = sha256::Hash::from_str(&hash).map_err(|_| {
+                SdkError::InvalidInput(
+                    "Invalid description hash: expected 32 hex-encoded bytes".to_string(),
+                )
+            })?;
+            Ok(InvoiceDescription::DescriptionHash(hash.to_byte_array()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use macros::test_all;
+
+    #[cfg(feature = "browser-tests")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    const HASH_ERROR: &str = "Invalid description hash: expected 32 hex-encoded bytes";
+
+    fn hash(hash: String) -> Bolt11InvoiceDescription {
+        Bolt11InvoiceDescription::Hash { hash }
+    }
+
+    fn assert_invalid_hash(hex: String) {
+        let result = resolve_invoice_description(hash(hex));
+        assert!(matches!(result, Err(SdkError::InvalidInput(msg)) if msg == HASH_ERROR));
+    }
+
+    #[test_all]
+    fn resolve_description_uses_memo() {
+        let memo = Bolt11InvoiceDescription::Memo {
+            memo: "coffee".to_string(),
+        };
+        let d = resolve_invoice_description(memo).unwrap();
+        assert!(matches!(d, InvoiceDescription::Memo(m) if m == "coffee"));
+    }
+
+    #[test_all]
+    fn resolve_description_uses_hash() {
+        let d = resolve_invoice_description(hash("ab".repeat(32))).unwrap();
+        assert!(matches!(d, InvoiceDescription::DescriptionHash(b) if b == [0xab; 32]));
+    }
+
+    #[test_all]
+    fn resolve_description_accepts_uppercase_hash() {
+        let d = resolve_invoice_description(hash("AB".repeat(32))).unwrap();
+        assert!(matches!(d, InvoiceDescription::DescriptionHash(b) if b == [0xab; 32]));
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_short_hash() {
+        assert_invalid_hash("ab".repeat(31));
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_long_hash() {
+        assert_invalid_hash("ab".repeat(33));
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_odd_length_hash() {
+        assert_invalid_hash(format!("{}a", "ab".repeat(32)));
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_non_hex_hash() {
+        assert_invalid_hash("zz".repeat(32));
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_prefixed_hash() {
+        assert_invalid_hash(format!("0x{}", "ab".repeat(32)));
+    }
+
+    #[test_all]
+    fn resolve_description_rejects_hash_with_whitespace() {
+        assert_invalid_hash(format!("{}\n", "ab".repeat(32)));
+    }
 }

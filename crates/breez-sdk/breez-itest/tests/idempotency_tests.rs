@@ -207,7 +207,9 @@ async fn test_02_lightning_idempotency_key(#[future] env: Result<Environment>) -
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "idempotency test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "idempotency test".to_string(),
+                },
                 amount_sats: Some(5),
                 expiry_secs: None,
                 payment_hash: None,

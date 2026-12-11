@@ -2135,6 +2135,18 @@ pub struct SyncWalletResponse {
     pub last_synced_at: Option<u64>,
 }
 
+/// What a BOLT11 invoice carries as its description.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Bolt11InvoiceDescription {
+    /// A text description, shown to the payer.
+    Memo { memo: String },
+    /// The hex-encoded SHA-256 (32 bytes) of a description the payer gets
+    /// elsewhere. For an LNURL-pay (LUD-06) invoice, the SHA-256 of the
+    /// metadata sent to the payer.
+    Hash { hash: String },
+}
+
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReceivePaymentMethod {
@@ -2159,7 +2171,7 @@ pub enum ReceivePaymentMethod {
         new_address: Option<bool>,
     },
     Bolt11Invoice {
-        description: String,
+        description: Bolt11InvoiceDescription,
         amount_sats: Option<u64>,
         /// The expiry of the invoice as a duration in seconds
         expiry_secs: Option<u32>,
@@ -4071,7 +4083,9 @@ mod tests {
     fn debug_fmt_redacts_the_preimage_of_a_bolt11_receive() {
         let preimage = "ab".repeat(32);
         let method = ReceivePaymentMethod::Bolt11Invoice {
-            description: "test".to_string(),
+            description: Bolt11InvoiceDescription::Memo {
+                memo: "test".to_string(),
+            },
             amount_sats: Some(1_000),
             expiry_secs: None,
             payment_hash: None,

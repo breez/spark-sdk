@@ -11,6 +11,7 @@ deposit_withdraw            breez-2
 exit_state_events           breez-2
 external_signer             breez-2
 idempotency_tests           breez-2
+lightning_description_hash  breez-2
 lightning_hodl              breez-2
 lightning_send_server_mode  breez-2
 lightning_send_status       breez-2

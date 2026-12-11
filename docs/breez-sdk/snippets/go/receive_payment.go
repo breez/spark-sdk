@@ -20,7 +20,7 @@ func ReceiveLightningBolt11(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.Rec
 
 	request := breez_sdk_spark.ReceivePaymentRequest{
 		PaymentMethod: breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
-			Description: description,
+			Description: breez_sdk_spark.Bolt11InvoiceDescriptionMemo{Memo: description},
 			AmountSats:  &optionalAmountSats,
 			ExpirySecs:  &optionalExpirySecs,
 			PaymentHash: nil,
@@ -45,6 +45,32 @@ func ReceiveLightningBolt11(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.Rec
 	receiveFeesSat := response.Fee
 	log.Printf("Fees: %v sats", receiveFeesSat)
 	// ANCHOR_END: receive-payment-lightning-bolt11
+	return &response, nil
+}
+
+func ReceiveLightningBolt11DescriptionHash(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.ReceivePaymentResponse, error) {
+	// ANCHOR: receive-payment-lightning-bolt11-description-hash
+	// The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+	descriptionHash := "<hex sha256 of the lnurl-pay metadata>"
+	amountSats := uint64(5_000)
+
+	request := breez_sdk_spark.ReceivePaymentRequest{
+		PaymentMethod: breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
+			Description: breez_sdk_spark.Bolt11InvoiceDescriptionHash{Hash: descriptionHash},
+			AmountSats:  &amountSats,
+			ExpirySecs:  nil,
+			PaymentHash: nil,
+			Preimage:    nil,
+		},
+	}
+
+	response, err := sdk.ReceivePayment(request)
+	if err != nil {
+		return nil, err
+	}
+
+	log.Printf("Payment request: %v", response.PaymentRequest)
+	// ANCHOR_END: receive-payment-lightning-bolt11-description-hash
 	return &response, nil
 }
 

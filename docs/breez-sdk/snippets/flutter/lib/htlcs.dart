@@ -50,7 +50,7 @@ Future<void> receiveHodlInvoicePayment(BreezSdk sdk) async {
   final response = await sdk.receivePayment(
       request: ReceivePaymentRequest(
           paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-              description: "HODL invoice",
+              description: Bolt11InvoiceDescription.memo("HODL invoice"),
               amountSats: BigInt.from(50000),
               expirySecs: null,
               paymentHash: paymentHash,

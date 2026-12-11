@@ -54,7 +54,7 @@ const exampleReceiveHodlInvoicePayment = async (sdk: BreezSdk) => {
   const response = await sdk.receivePayment({
     paymentMethod: {
       type: 'bolt11Invoice',
-      description: 'HODL invoice',
+      description: { type: 'memo', memo: 'HODL invoice' },
       amountSats: 50_000,
       expirySecs: undefined,
       paymentHash,
