@@ -2645,6 +2645,7 @@ pub struct GetBridgeStatusResponse {
     pub amount_out: Option<u128>,
     pub deposit_tx_hash: Option<String>,
     pub delivery_tx_hash: Option<String>,
+    pub delivery_payment_hash: Option<String>,
     pub refund_tx_hash: Option<String>,
     pub error_code: Option<String>,
 }
