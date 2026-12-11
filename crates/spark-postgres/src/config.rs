@@ -40,13 +40,14 @@ fn default_pool_config() -> deadpool_postgres::PoolConfig {
 }
 
 /// Configuration for `PostgreSQL` storage connection pool.
-#[derive(Clone, Debug)]
+#[derive(Clone, macros::RedactedDebug)]
 pub struct PostgresStorageConfig {
     /// `PostgreSQL` connection string (key-value or URI format).
     ///
     /// Supported formats:
     /// - Key-value: `host=localhost user=postgres dbname=spark sslmode=require`
     /// - URI: `postgres://user:password@host:port/dbname?sslmode=require`
+    #[redact]
     pub connection_string: String,
 
     /// Maximum number of connections in the pool.

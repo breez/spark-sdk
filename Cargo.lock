@@ -9690,6 +9690,7 @@ dependencies = [
  "clap",
  "regex-lite",
  "serde_json",
+ "syn 2.0.117",
  "xshell",
 ]
 

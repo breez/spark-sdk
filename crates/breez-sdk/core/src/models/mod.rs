@@ -640,7 +640,7 @@ impl FromStr for Network {
 /// Not supported on WASM, where the browser owns connection setup and exposes
 /// no proxy control. In Node, route the SDK by installing a proxy dispatcher
 /// on the global `fetch` instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(macros::RedactedDebug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ProxyConfig {
     /// Proxy host. An IP address, or a name resolvable locally: reaching the
@@ -652,6 +652,7 @@ pub struct ProxyConfig {
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub username: Option<String>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[redact]
     pub password: Option<String>,
 }
 
@@ -735,10 +736,11 @@ impl ProxyConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Config {
+    #[redact]
     pub api_key: Option<String>,
     pub network: Network,
     pub sync_interval_secs: u32,
@@ -2004,10 +2006,11 @@ impl std::fmt::Display for MaxFee {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Credentials {
     pub username: String,
+    #[redact]
     pub password: String,
 }
 
@@ -3497,12 +3500,13 @@ pub struct Webhook {
 }
 
 /// Request to register a new webhook.
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RegisterWebhookRequest {
     /// The URL that will receive webhook notifications.
     pub url: String,
     /// A secret used for HMAC-SHA256 signature verification of webhook payloads.
+    #[redact]
     pub secret: String,
     /// The event types to subscribe to.
     pub event_types: Vec<WebhookEventType>,
