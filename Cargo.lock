@@ -1646,6 +1646,7 @@ dependencies = [
  "frost-secp256k1-tr",
  "futures",
  "hex",
+ "lightning-invoice",
  "lnurl-models",
  "log",
  "macros",

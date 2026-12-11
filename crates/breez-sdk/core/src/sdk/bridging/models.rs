@@ -155,10 +155,11 @@ pub struct GetBridgeStatusRequest {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BridgeStatus {
     /// The bridge was created, and the provider hasn't registered a payment
-    /// yet. A payment over Lightning can take several minutes to register. A
-    /// bridge from Cash App becomes `Expired` once it can no longer be paid.
-    /// Other unpaid bridges stay `Created` after their `expires_at`, and a
-    /// late deposit on another chain may still be accepted at a new price.
+    /// yet. It stays `Created` after its `expires_at`, because a late payment
+    /// may still be accepted at a new price. An unpaid Lightning bridge
+    /// usually reads `Expired` about six and a half hours after its invoice
+    /// expires, but it can stay `Created`: stop polling by then, taking the
+    /// invoice's expiry from the BOLT11 in `info.deposit_address`.
     Created,
     /// The provider is processing the payment, from confirming the deposit to
     /// paying the recipient. `provider_status` gives the stage.
@@ -172,7 +173,11 @@ pub enum BridgeStatus {
     Refunded,
     /// The bridge failed. `error_code` gives the reason.
     Failed,
-    /// The bridge can no longer be paid, and nobody paid it.
+    /// The bridge can no longer be paid, and nobody paid it. An unpaid
+    /// Lightning bridge usually reads `Expired` about six and a half hours
+    /// after its invoice expires, but it can stay `Created`: stop polling by
+    /// then, taking the invoice's expiry from the BOLT11 in
+    /// `info.deposit_address`. Other unpaid bridges can stay `Created`.
     Expired,
 }
 
