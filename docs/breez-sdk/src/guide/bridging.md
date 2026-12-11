@@ -83,7 +83,7 @@ A refund address is required when the payer sends from an exchange. Exchanges se
 | {{#name info.service_fee_amount}} | Provider fee, including your [partner fee](./cross_chain_partner_fees.md) if you set one, in {{#name info.service_fee_asset}} units. |
 | {{#name info.service_fee_asset}} | Denomination of the fee. Absent means the fee is in sats. |
 | {{#name info.service_fee_asset_decimals}} | Decimals of {{#name info.service_fee_asset}}, for formatting the fee. Absent when the fee is in sats or the provider did not report them. |
-| {{#name info.expires_at}} | Quote expiry, in seconds since the Unix epoch. Create the bridge again for a fresh quote if it lapses before the payer pays. |
+| {{#name info.expires_at}} | Quote expiry, in seconds since the Unix epoch. Create the bridge again for a fresh quote if it lapses before the payer pays. From Cash App, it is the invoice's own expiry. Over Lightning otherwise, it ends the quoted price, but the invoice stays payable until its own expiry. If you create such a bridge again, keep tracking the old one until it reads {{#enum BridgeStatus::Expired}}, or until about six hours after its invoice expires, whichever comes first, taking the invoice's expiry from the BOLT11 in {{#name info.deposit_address}}. If the provider couldn't open the bridge's order when it was created, the bridge has no order until it is paid, so it can stay {{#enum BridgeStatus::Created}}. |
 
 A Solana transfer built in code must also create the deposit address's token account, which wallet apps do on their own. See [Paying from Solana](./cross_chain.md#paying-from-solana).
 
