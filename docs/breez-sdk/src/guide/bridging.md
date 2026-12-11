@@ -139,13 +139,13 @@ Read a bridge's status with {{#name get_bridge_status}}, passing the {{#name bri
 
 | Status | Meaning |
 | ------ | ------- |
-| {{#enum BridgeStatus::Created}} | The bridge was created, and the provider hasn't registered a payment yet. It stays {{#enum BridgeStatus::Created}} after its {{#name expires_at}}, because a late payment may still be accepted at a new price. A Lightning invoice can be paid until its own expiry, which can be well after {{#name expires_at}}, and a payment sent just before can still complete for about six hours after the invoice expires. Past that, a bridge whose {{#name bridge_id}} is an order id (`ord_...`) reads {{#enum BridgeStatus::Expired}}. Stop polling when you no longer expect a payment. |
+| {{#enum BridgeStatus::Created}} | The bridge was created, and the provider hasn't registered a payment yet. It stays {{#enum BridgeStatus::Created}} after its {{#name expires_at}}, because a late payment may still be accepted at a new price. A Lightning invoice can be paid until its own expiry, which can be well after {{#name expires_at}}. An unpaid Lightning bridge usually reads {{#enum BridgeStatus::Expired}} about six hours after its invoice expires, but it can stay {{#enum BridgeStatus::Created}}. Stop polling by then, taking the invoice's expiry from the BOLT11 in {{#name info.deposit_address}}. |
 | {{#enum BridgeStatus::Pending}} | The provider is processing the payment, from confirming the deposit to paying the recipient. {{#name provider_status}} gives the stage. |
 | {{#enum BridgeStatus::Refunding}} | The recipient can't be paid, and the payment is being refunded. |
 | {{#enum BridgeStatus::Completed}} | The recipient was paid. {{#name amount_out}} and {{#name delivery_tx_hash}} record the delivery. |
 | {{#enum BridgeStatus::Refunded}} | The payment was refunded to the {{#name refund_address}}, or without one to the address it came from. |
 | {{#enum BridgeStatus::Failed}} | The bridge failed. {{#name error_code}} gives the reason. |
-| {{#enum BridgeStatus::Expired}} | The bridge can no longer be paid, and nobody paid it. Over Lightning, an unpaid bridge whose {{#name bridge_id}} is an order id (`ord_...`) reads {{#enum BridgeStatus::Expired}} about six hours after its invoice expires. Other unpaid bridges can stay {{#enum BridgeStatus::Created}}. |
+| {{#enum BridgeStatus::Expired}} | The bridge can no longer be paid, and nobody paid it. An unpaid Lightning bridge usually reads {{#enum BridgeStatus::Expired}} about six hours after its invoice expires, but it can stay {{#enum BridgeStatus::Created}}. Stop polling by then, taking the invoice's expiry from the BOLT11 in {{#name info.deposit_address}}. Other unpaid bridges can stay {{#enum BridgeStatus::Created}}. |
 
 Once the payment arrives, the response also carries {{#name order_id}}, the provider's id for the order. If a paid bridge stays {{#enum BridgeStatus::Pending}} or fails without a refund, see [USDC/USDT orders](./reporting_an_issue.md#usdc-usdt-orders).
 
