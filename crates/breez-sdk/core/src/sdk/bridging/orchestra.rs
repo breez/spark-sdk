@@ -67,16 +67,22 @@ fn to_bridge_route_pair_side(side: &RouteAsset) -> BridgeRoutePairSide {
 }
 
 /// The status at `now_secs` of a bridge funded over Lightning whose order is
-/// `order`. The order can exist before payment, and is `processing` until
-/// paid, then `unfulfilled` or `expired` once its invoice expires. A late
-/// payment can still complete it, so it reads as `Created` until
-/// `LIGHTNING_RECHECK_SECS` after it timed out, then as `Expired`.
+/// `order`. The order can exist before payment, and is `processing` with no
+/// error code or Spark transfer until paid, then `unfulfilled` or `expired`
+/// once its invoice expires. A paid order the provider holds can stay
+/// `processing` with either set. A late payment can still complete it, so it
+/// reads as `Created` until `LIGHTNING_RECHECK_SECS` after it timed out, then
+/// as `Expired`.
 pub(super) fn lightning_order_status_response(
     order: Option<&Order>,
     now_secs: u64,
 ) -> GetBridgeStatusResponse {
     match order {
-        Some(order) if order.status == OrderStatus::Processing => {
+        Some(order)
+            if order.status == OrderStatus::Processing
+                && order.error_code.is_none()
+                && order.spark_tx_hash.is_none() =>
+        {
             unpaid_response(BridgeStatus::Created)
         }
         Some(order) if timed_out_unpaid(order) => {
@@ -258,6 +264,24 @@ mod tests {
             lightning_order_status_response(None, ORDER_UPDATED_SECS).status,
             BridgeStatus::Created
         );
+    }
+
+    #[test_all]
+    fn a_processing_lightning_order_with_a_hold_or_its_spark_transfer_is_pending() {
+        let mut held = order("processing");
+        held.error_code = Some("xchain_source_requote_timeout".to_string());
+        let response = lightning_order_status_response(Some(&held), ORDER_UPDATED_SECS);
+        assert_eq!(response.status, BridgeStatus::Pending);
+        assert_eq!(response.order_id.as_deref(), Some("ord_1"));
+        assert_eq!(
+            response.error_code.as_deref(),
+            Some("xchain_source_requote_timeout")
+        );
+        let mut paid = order("processing");
+        paid.spark_tx_hash = Some("spark_tx".to_string());
+        let response = lightning_order_status_response(Some(&paid), ORDER_UPDATED_SECS);
+        assert_eq!(response.status, BridgeStatus::Pending);
+        assert_eq!(response.order_id.as_deref(), Some("ord_1"));
     }
 
     #[test_all]
