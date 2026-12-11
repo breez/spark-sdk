@@ -1922,8 +1922,9 @@ impl TokenConverter for FlashnetTokenConverter {
                             (Some(sent_payment_id), received_payment_id)
                         })
                         .unwrap_or_default();
-                    // The send fails, so a self-transfer is reported only by
-                    // its received leg's events, and those need the sent leg.
+                    // A self-transfer's send settles once its received leg
+                    // arrives, and that leg takes its conversion details from
+                    // the sent leg, so the sent leg is stored first.
                     if *purpose == ConversionPurpose::SelfTransfer
                         && let (Some(sent_payment_id), Some(received_payment_id)) =
                             (&sent_payment_id, &received_payment_id)
