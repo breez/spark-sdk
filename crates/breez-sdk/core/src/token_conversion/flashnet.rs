@@ -156,6 +156,25 @@ async fn link_legs(
     }
 }
 
+/// Nests a self-transfer's sent leg under its received leg, the payment the
+/// user sees.
+async fn link_self_transfer(
+    storage: &Arc<dyn Storage>,
+    sent_payment_id: &str,
+    received_payment_id: &str,
+) {
+    let metadata = PaymentMetadata {
+        parent_payment_id: Some(received_payment_id.to_string()),
+        ..Default::default()
+    };
+    if let Err(e) = storage
+        .insert_payment_metadata(sent_payment_id.to_string(), metadata)
+        .await
+    {
+        warn!("Could not link {sent_payment_id} to {received_payment_id}: {e}");
+    }
+}
+
 /// Builds the resolved metadata for a conversion. Carries the prior AMM fields
 /// (`conversion_id`, `fee`, `purpose`, `amount_adjustment`) forward when
 /// present; otherwise emits a placeholder keyed on `fallback_pool_id` with a
@@ -1376,32 +1395,28 @@ impl FlashnetTokenConverter {
 
         // Only a completed conversion has a received leg. `RefundNeeded` on an
         // inbound row would have the refunder claw back the inbound identifier.
+        let delivered = status == ConversionStatus::Completed;
         let received_fut = async {
-            if let (Some(identifier), ConversionStatus::Completed) = (&inbound_identifier, &status)
-            {
-                let payment_id = crate::utils::payments::resolve_and_insert_payment_metadata(
-                    identifier,
-                    PaymentMetadata {
-                        conversion_info: Some(ConversionInfo::Amm {
-                            pool_id: pool_id_str.clone(),
-                            conversion_id: conversion_id.clone(),
-                            status: ConversionStatus::Completed,
-                            fee: received_fee,
-                            purpose: Some(purpose.clone()),
-                            amount_adjustment: None,
-                            degradation: None,
-                        }),
-                        ..Default::default()
-                    },
-                    &self.spark_wallet,
-                    &self.storage,
-                    false,
-                )
-                .await
-                .map_err(ConversionError::Sdk)?;
-                Ok::<_, ConversionError>(Some(payment_id))
-            } else {
-                Ok(None)
+            match &inbound_identifier {
+                Some(identifier) if delivered => {
+                    self.stamp_inbound_leg(
+                        identifier,
+                        PaymentMetadata {
+                            conversion_info: Some(ConversionInfo::Amm {
+                                pool_id: pool_id_str.clone(),
+                                conversion_id: conversion_id.clone(),
+                                status: ConversionStatus::Completed,
+                                fee: received_fee,
+                                purpose: Some(purpose.clone()),
+                                amount_adjustment: None,
+                                degradation: None,
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                }
+                _ => Ok(None),
             }
         };
 
@@ -1412,8 +1427,20 @@ impl FlashnetTokenConverter {
             &status,
         );
 
-        let (sent_payment_id, received_payment_id, refund_payment_id) =
+        let (sent_payment_id, resolved_received_id, refund_payment_id) =
             tokio::try_join!(sent_fut, received_fut, refund_fut)?;
+
+        // Only a resolved delivery names a payment to nest under: linking to a
+        // bare identifier would hide the sent leg. After a successful swap this
+        // runs before `process_conversion_payments` records either leg, so the
+        // received leg's payment events already carry the conversion details.
+        if *purpose == ConversionPurpose::SelfTransfer
+            && let Some(received_payment_id) = &resolved_received_id
+        {
+            link_self_transfer(&self.storage, &sent_payment_id, received_payment_id).await;
+        }
+        let received_payment_id =
+            resolved_received_id.or_else(|| inbound_identifier.filter(|_| delivered));
 
         if let Some(refund_payment_id) = refund_payment_id
             && received_payment_id.is_none()
@@ -1595,24 +1622,16 @@ impl FlashnetTokenConverter {
         outbound_asset_transfer: AssetTransfer,
         sent_payment_id: &str,
         received_payment_id: &str,
+        purpose: &ConversionPurpose,
     ) {
-        // Sent leg: we just produced this transfer ourselves, so the local
-        // spark/token wallet state is already current — no claim needed.
-        // Build the Payment directly and insert it even if the operator-side
-        // status hasn't reached terminal yet; the next sync will promote it
-        // to Completed.
-        let sent_payment = self
-            .build_sent_conversion_payment(outbound_asset_transfer, sent_payment_id)
-            .await;
-        if let Some(payment) = sent_payment {
-            insert_payment_with_metadata(
-                self.spark_wallet.clone(),
-                self.storage.clone(),
-                event_emitter.clone(),
-                payment,
-            )
-            .await;
-        }
+        self.record_sent_leg(
+            &event_emitter,
+            outbound_asset_transfer,
+            sent_payment_id,
+            received_payment_id,
+            purpose,
+        )
+        .await;
 
         // Received leg: look up by id (the pool created it server-side).
         let received_payment = self
@@ -1626,6 +1645,40 @@ impl FlashnetTokenConverter {
                 payment,
             )
             .await;
+        }
+    }
+
+    /// Stores the sent leg of a swap that ran. A self-transfer's received leg
+    /// takes its conversion details from this leg, so if sync stored the
+    /// received leg first, its status event went out without them and it is
+    /// announced again. Nothing is announced while it is not stored.
+    async fn record_sent_leg(
+        &self,
+        event_emitter: &Arc<EventEmitter>,
+        outbound_asset_transfer: AssetTransfer,
+        sent_payment_id: &str,
+        received_payment_id: &str,
+        purpose: &ConversionPurpose,
+    ) {
+        // Sent leg: we just produced this transfer ourselves, so the local
+        // spark/token wallet state is already current and no claim is needed.
+        // Build the Payment directly and insert it even if the operator-side
+        // status hasn't reached terminal yet; the next sync will promote it
+        // to Completed.
+        let sent_payment = self
+            .build_sent_conversion_payment(outbound_asset_transfer, sent_payment_id)
+            .await;
+        if let Some(payment) = sent_payment {
+            insert_payment_with_metadata(
+                self.spark_wallet.clone(),
+                self.storage.clone(),
+                Arc::clone(event_emitter),
+                payment,
+            )
+            .await;
+        }
+        if *purpose == ConversionPurpose::SelfTransfer {
+            emit_payment_metadata_updated(&self.storage, event_emitter, received_payment_id).await;
         }
     }
 
@@ -1799,6 +1852,7 @@ impl TokenConverter for FlashnetTokenConverter {
                         outbound_asset_transfer,
                         &sent_payment_id,
                         &received_payment_id,
+                        purpose,
                     )
                     .await;
                     Ok(TokenConversionResponse {
@@ -1868,6 +1922,22 @@ impl TokenConverter for FlashnetTokenConverter {
                             (Some(sent_payment_id), received_payment_id)
                         })
                         .unwrap_or_default();
+                    // A self-transfer's send settles once its received leg
+                    // arrives, and that leg takes its conversion details from
+                    // the sent leg, so the sent leg is stored first.
+                    if *purpose == ConversionPurpose::SelfTransfer
+                        && let (Some(sent_payment_id), Some(received_payment_id)) =
+                            (&sent_payment_id, &received_payment_id)
+                    {
+                        self.record_sent_leg(
+                            &event_emitter,
+                            AssetTransfer::clone(transfer),
+                            sent_payment_id,
+                            received_payment_id,
+                            purpose,
+                        )
+                        .await;
+                    }
                     return Err(ConversionError::FailedAfterSwap {
                         message: format!(
                             "Convert token failed after the swap ran, delivering {} via {}: {}",
@@ -2407,16 +2477,20 @@ mod tests {
     #[cfg(feature = "sqlite")]
     const DELIVERY: &str = "01a0d391-a3fe-7a52-8e3b-265aa9f46e49";
 
-    /// Records the payment ids announced with `PaymentMetadataUpdated`.
+    /// A self-transfer's sent leg, stored only when the test stores it.
     #[cfg(feature = "sqlite")]
-    struct AnnouncedPayments(Arc<std::sync::Mutex<Vec<String>>>);
+    const SELF_TRANSFER_INPUT: &str = "01a0d391-b6c2-7d14-9f05-7a8b9c0d1e2f";
+
+    /// Records the payments announced with `PaymentMetadataUpdated`.
+    #[cfg(feature = "sqlite")]
+    struct AnnouncedPayments(Arc<std::sync::Mutex<Vec<Payment>>>);
 
     #[cfg(feature = "sqlite")]
     #[macros::async_trait]
     impl crate::EventListener for AnnouncedPayments {
         async fn on_event(&self, event: crate::SdkEvent) {
             if let crate::SdkEvent::PaymentMetadataUpdated { payment } = event {
-                self.0.lock().unwrap().push(payment.id);
+                self.0.lock().unwrap().push(payment);
             }
         }
     }
@@ -2427,14 +2501,36 @@ mod tests {
         storage: Arc<dyn Storage>,
         requests: Arc<std::sync::Mutex<Vec<String>>>,
         info: ConversionInfo,
-        announced: Arc<std::sync::Mutex<Vec<String>>>,
+        announced: Arc<std::sync::Mutex<Vec<Payment>>>,
         event_emitter: EventEmitter,
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn announced_ids(announced: &std::sync::Mutex<Vec<Payment>>) -> Vec<String> {
+        announced
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.id.clone())
+            .collect()
     }
 
     /// A converter over the fake, with the stranded input stored as a
     /// `RefundNeeded` send so its status can be read back.
     #[cfg(feature = "sqlite")]
     async fn stranded_input_converter(executed_swap: Option<Swap>) -> StrandedFixture {
+        stranded_input_converter_over(
+            executed_swap,
+            spark_wallet::SparkWalletConfig::default_config(spark_wallet::Network::Regtest),
+        )
+        .await
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn stranded_input_converter_over(
+        executed_swap: Option<Swap>,
+        wallet_config: spark_wallet::SparkWalletConfig,
+    ) -> StrandedFixture {
         let mut dir = std::env::temp_dir();
         dir.push(format!("breez-test-stranded-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2443,14 +2539,7 @@ mod tests {
         let signer = Arc::new(spark_wallet::SparkSignerAdapter::new(Arc::new(
             spark_wallet::DefaultSigner::new(&[7u8; 32], spark_wallet::Network::Regtest).unwrap(),
         )));
-        let spark_wallet = Arc::new(
-            SparkWallet::connect(
-                spark_wallet::SparkWalletConfig::default_config(spark_wallet::Network::Regtest),
-                signer,
-            )
-            .await
-            .unwrap(),
-        );
+        let spark_wallet = Arc::new(SparkWallet::connect(wallet_config, signer).await.unwrap());
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let event_emitter = EventEmitter::new(false);
         let announced = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2593,7 +2682,7 @@ mod tests {
             stored_status(&storage, STRANDED_INPUT).await,
             Some(ConversionStatus::Completed)
         );
-        assert_eq!(*announced.lock().unwrap(), vec![STRANDED_INPUT.to_string()]);
+        assert_eq!(announced_ids(&announced), vec![STRANDED_INPUT.to_string()]);
 
         let listed: Vec<String> = storage
             .list_payments(StorageListPaymentsRequest::default())
@@ -2721,6 +2810,259 @@ mod tests {
         assert_eq!(conversion_id, "conversion");
     }
 
+    /// A transfer as the wallet hands it over after sending it.
+    #[cfg(feature = "sqlite")]
+    fn sent_transfer(id: &str) -> AssetTransfer {
+        AssetTransfer::Spark(spark_wallet::WalletTransfer::from_transfer(
+            spark_wallet::Transfer {
+                id: TransferId::from_str(id).unwrap(),
+                sender_identity_public_key: sample_pool_key(),
+                receiver_identity_public_key: sample_pool_key(),
+                status: spark_wallet::TransferStatus::Completed,
+                total_value: 2000,
+                expiry_time: None,
+                leaves: Vec::new(),
+                created_time: Some(1),
+                updated_time: Some(1),
+                transfer_type: spark_wallet::TransferType::Transfer,
+                spark_invoice: None,
+            },
+            None,
+            None,
+            sample_pool_key(),
+            // Any key but the sender's: a transfer touching the SSP is not
+            // recorded as a Spark payment.
+            PublicKey::from_str(
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// A wallet config whose operators are unreachable, so a lookup that needs
+    /// them fails without leaving the machine.
+    #[cfg(feature = "sqlite")]
+    fn offline_wallet_config() -> spark_wallet::SparkWalletConfig {
+        let mut wallet_config =
+            spark_wallet::SparkWalletConfig::default_config(spark_wallet::Network::Regtest);
+        let coordinator = wallet_config.operator_pool.get_coordinator().id;
+        let operators = wallet_config
+            .operator_pool
+            .get_all_operators()
+            .cloned()
+            .map(|mut operator| {
+                operator.address = "http://127.0.0.1:1".to_string();
+                operator
+            })
+            .collect();
+        wallet_config.operator_pool =
+            spark_wallet::OperatorPoolConfig::new(coordinator, operators).unwrap();
+        wallet_config
+    }
+
+    /// Recording a self-transfer nests its sent leg under the received leg,
+    /// so the received leg's payment events already carry the conversion.
+    /// Other purposes leave the link to the caller.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn recording_a_self_transfer_nests_the_sent_leg_under_the_received_leg() {
+        for (purpose, nests) in [
+            (ConversionPurpose::SelfTransfer, true),
+            (ConversionPurpose::AutoConversion, false),
+        ] {
+            let StrandedFixture {
+                converter, storage, ..
+            } = stranded_input_converter(None).await;
+            storage
+                .apply_payment_update(Payment {
+                    id: DELIVERY.to_string(),
+                    payment_type: crate::PaymentType::Receive,
+                    status: crate::PaymentStatus::Completed,
+                    amount: 1_000_000,
+                    fees: 0,
+                    timestamp: 2,
+                    method: crate::PaymentMethod::Spark,
+                    details: Some(PaymentDetails::Spark {
+                        invoice_details: None,
+                        htlc_details: None,
+                        conversion_info: None,
+                    }),
+                    conversion_details: None,
+                })
+                .await
+                .unwrap();
+            let (sent_payment_id, received_payment_id, _) =
+                Box::pin(converter.update_payment_conversion_info(
+                    &sample_pool_key(),
+                    &sent_transfer(STRANDED_INPUT),
+                    Some(DELIVERY.to_string()),
+                    None,
+                    true,
+                    None,
+                    &purpose,
+                    None,
+                    None,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(sent_payment_id, STRANDED_INPUT);
+            assert_eq!(received_payment_id.as_deref(), Some(DELIVERY));
+
+            let listed: Vec<String> = storage
+                .list_payments(StorageListPaymentsRequest::default())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            let delivery = crate::utils::payments::get_payment_with_conversion_details(
+                DELIVERY.to_string(),
+                Arc::clone(&storage),
+            )
+            .await
+            .unwrap();
+            if nests {
+                assert_eq!(listed, vec![DELIVERY.to_string()], "{purpose:?}");
+                let details = delivery.conversion_details.expect("the nested sent leg");
+                assert_eq!(details.status, ConversionStatus::Completed);
+                assert_eq!(details.conversions.len(), 1);
+                assert_eq!(details.conversions[0].from.amount, 2000);
+            } else {
+                assert_eq!(listed.len(), 2, "{purpose:?} leaves both legs listed");
+                assert!(delivery.conversion_details.is_none());
+            }
+        }
+    }
+
+    /// A token delivery the operators cannot find names no payment, so the
+    /// sent leg is not nested under it and stays listed. The operators here
+    /// are unreachable, which fails the lookup without leaving the machine.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_unresolved_self_transfer_delivery_leaves_the_sent_leg_listed() {
+        let StrandedFixture {
+            converter, storage, ..
+        } = stranded_input_converter_over(None, offline_wallet_config()).await;
+        let delivery = "ab".repeat(32);
+
+        let (_, received_payment_id, _) = Box::pin(converter.update_payment_conversion_info(
+            &sample_pool_key(),
+            &sent_transfer(STRANDED_INPUT),
+            Some(delivery.clone()),
+            None,
+            true,
+            None,
+            &ConversionPurpose::SelfTransfer,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(received_payment_id, Some(delivery));
+        let listed: Vec<String> = storage
+            .list_payments(StorageListPaymentsRequest::default())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(listed, vec![STRANDED_INPUT.to_string()]);
+    }
+
+    /// A self-transfer's received leg takes its conversion details from the
+    /// sent leg. If sync stores the received leg first, storing the sent leg
+    /// announces the received leg again with them. A received leg not stored
+    /// yet, or one of another purpose, is not announced.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn storing_the_sent_leg_announces_a_self_transfer_received_first() {
+        for (purpose, received_first, announces) in [
+            (ConversionPurpose::SelfTransfer, true, true),
+            (ConversionPurpose::SelfTransfer, false, false),
+            (ConversionPurpose::AutoConversion, true, false),
+        ] {
+            let case = format!("{purpose:?}, received first: {received_first}");
+            let StrandedFixture {
+                converter,
+                storage,
+                announced,
+                event_emitter,
+                ..
+            } = stranded_input_converter_over(None, offline_wallet_config()).await;
+            if received_first {
+                storage
+                    .apply_payment_update(Payment {
+                        id: DELIVERY.to_string(),
+                        payment_type: crate::PaymentType::Receive,
+                        status: crate::PaymentStatus::Completed,
+                        amount: 1_000_000,
+                        fees: 0,
+                        timestamp: 2,
+                        method: crate::PaymentMethod::Spark,
+                        details: Some(PaymentDetails::Spark {
+                            invoice_details: None,
+                            htlc_details: None,
+                            conversion_info: None,
+                        }),
+                        conversion_details: None,
+                    })
+                    .await
+                    .unwrap();
+            }
+            let sent = sent_transfer(SELF_TRANSFER_INPUT);
+            let (sent_payment_id, received_payment_id, _) =
+                Box::pin(converter.update_payment_conversion_info(
+                    &sample_pool_key(),
+                    &sent,
+                    Some(DELIVERY.to_string()),
+                    None,
+                    true,
+                    None,
+                    &purpose,
+                    None,
+                    None,
+                ))
+                .await
+                .unwrap();
+            if received_first {
+                let before = crate::utils::payments::get_payment_with_conversion_details(
+                    DELIVERY.to_string(),
+                    Arc::clone(&storage),
+                )
+                .await
+                .unwrap();
+                assert!(before.conversion_details.is_none(), "{case}");
+            }
+
+            converter
+                .record_sent_leg(
+                    &Arc::new(event_emitter),
+                    sent,
+                    &sent_payment_id,
+                    &received_payment_id.unwrap(),
+                    &purpose,
+                )
+                .await;
+
+            let announced = announced.lock().unwrap().clone();
+            if announces {
+                let [delivery] = announced.as_slice() else {
+                    panic!("{case}: expected one announcement, got {announced:?}");
+                };
+                assert_eq!(delivery.id, DELIVERY);
+                let details = delivery
+                    .conversion_details
+                    .as_ref()
+                    .expect("the sent leg's conversion details");
+                assert_eq!(details.status, ConversionStatus::Completed);
+                assert_eq!(details.conversions[0].from.amount, 2000);
+            } else {
+                assert!(announced.is_empty(), "{case}: {announced:?}");
+            }
+        }
+    }
+
     /// With no swap listed for the input, it is clawed back and recorded as
     /// refunded.
     #[cfg(feature = "sqlite")]
@@ -2757,7 +3099,7 @@ mod tests {
             stored_status(&storage, STRANDED_INPUT).await,
             Some(ConversionStatus::Refunded)
         );
-        assert_eq!(*announced.lock().unwrap(), vec![STRANDED_INPUT.to_string()]);
+        assert_eq!(announced_ids(&announced), vec![STRANDED_INPUT.to_string()]);
     }
 
     fn sample_pool_key() -> PublicKey {

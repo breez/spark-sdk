@@ -298,11 +298,10 @@ async fn deferred_transfer_send(
 //   3. acquire stable-balance payment guard (suppresses auto-convert)
 //   4. execute_pre_send_conversion: decide AmountIn vs MinAmountOut, dispatch to
 //      send::<type>::convert_token (per-type fee shape)
-//   5. pre_link_conversion_children (self-transfer only — parent known up front)
-//   6. complete_conversion_and_send: wait for the conversion receive payment,
+//   5. complete_conversion_and_send: wait for the conversion receive payment,
 //      compute amount_override, send_internal, link children, persist Completed,
 //      fetch payment with conversion details
-//   7. emit payment event (unless suppressed)
+//   6. emit payment event (unless suppressed)
 pub(in crate::sdk) async fn orchestrate_send(
     sdk: &BreezSdk,
     request: SendPaymentRequest,
