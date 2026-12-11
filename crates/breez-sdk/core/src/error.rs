@@ -410,6 +410,9 @@ impl From<flashnet::FlashnetError> for SdkError {
             | flashnet::FlashnetError::AffiliateRejected { reason, code, .. } => {
                 SdkError::NetworkError(format!("{reason} (code: {code})"))
             }
+            flashnet::FlashnetError::RequestInProgress { reason } => {
+                SdkError::NetworkError(format!("{reason} (code: 409)"))
+            }
             _ => SdkError::Generic(e.to_string()),
         }
     }
@@ -879,6 +882,21 @@ mod invalid_request_tests {
         .into();
         assert!(matches!(rejected, SdkError::NetworkError(_)));
         assert_eq!(rejected.to_string(), plain.to_string());
+    }
+
+    #[test]
+    fn a_request_in_progress_reads_the_same_as_a_plain_conflict() {
+        let in_progress: SdkError = flashnet::FlashnetError::RequestInProgress {
+            reason: "Request in progress".to_string(),
+        }
+        .into();
+        let plain: SdkError = flashnet::FlashnetError::Network {
+            reason: "Request in progress".to_string(),
+            code: Some(409),
+        }
+        .into();
+        assert!(matches!(in_progress, SdkError::NetworkError(_)));
+        assert_eq!(in_progress.to_string(), plain.to_string());
     }
 }
 

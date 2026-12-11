@@ -3182,6 +3182,25 @@ async fn submit_quote_retries_a_server_error_under_one_key() {
 }
 
 #[async_test_all]
+async fn submit_quote_retries_a_submit_still_in_progress_under_one_key() {
+    let http = FakeOrchestra::submitting(vec![
+        (
+            409,
+            error_body("idempotency_in_progress", "Request in progress"),
+        ),
+        submitted(),
+    ]);
+    let response = quoter(Arc::clone(&http))
+        .submit_quote("q_1", SUBMIT_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(response.order_id, "ord_1");
+    let keys = http.submit_keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[async_test_all]
 async fn submit_quote_gives_up_after_its_retries() {
     let http = FakeOrchestra::submitting(vec![(500, error_body("internal", "down"))]);
     assert!(
@@ -3232,6 +3251,11 @@ fn a_submit_is_retried_after_a_transport_or_server_failure() {
     assert!(is_retryable_submit_error(&network(None)));
     assert!(is_retryable_submit_error(&network(Some(408))));
     assert!(is_retryable_submit_error(&network(Some(503))));
+    assert!(is_retryable_submit_error(
+        &FlashnetError::RequestInProgress {
+            reason: String::new(),
+        }
+    ));
     assert!(is_retryable_submit_error(
         &FlashnetError::RouteUnavailable {
             reason: String::new(),

@@ -2152,11 +2152,11 @@ async fn fetch_receive_status(
 }
 
 /// Whether a failed quote submit is transient: a transport failure, an
-/// aborted request (408), a server error, or a route the provider expects
-/// back shortly.
+/// aborted request (408), a server error, a submit Orchestra is still running
+/// under the same key, or a route the provider expects back shortly.
 fn is_retryable_submit_error(err: &FlashnetError) -> bool {
     match err {
-        FlashnetError::Network { code: None, .. } => true,
+        FlashnetError::Network { code: None, .. } | FlashnetError::RequestInProgress { .. } => true,
         FlashnetError::Network {
             code: Some(code), ..
         } => *code == 408 || *code >= 500,
