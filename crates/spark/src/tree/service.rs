@@ -702,6 +702,24 @@ impl SynchronousTreeService {
         Ok(())
     }
 
+    /// Settles a reservation whose leaves a swap consumed, keeping the swap's output
+    /// and the chains a renewal rebuilt for it.
+    async fn finalize_swapped(
+        &self,
+        id: &LeavesReservationId,
+        new_leaves: &[LeafPedigree],
+        any_renewal_landed: bool,
+    ) {
+        let nodes: Vec<TreeNode> = new_leaves.iter().map(|p| p.leaf.clone()).collect();
+        match self.state.finalize_reservation(id, Some(&nodes)).await {
+            Ok(()) => {
+                self.store_renewed_chains(new_leaves, any_renewal_landed)
+                    .await;
+            }
+            Err(e) => error!("Failed to finalize reservation {id} after a swap: {e:?}"),
+        }
+    }
+
     /// Performs a swap and updates the reservation with the new leaves.
     async fn perform_swap_and_update_reservation(
         &self,
@@ -744,7 +762,15 @@ impl SynchronousTreeService {
         // Select the exact leaves that match the target amounts
         let new_leaf_nodes: Vec<TreeNode> = new_leaves.iter().map(|p| p.leaf.clone()).collect();
         let target_leaves =
-            select_helper::select_leaves_by_target_amounts(&new_leaf_nodes, target_amounts)?;
+            match select_helper::select_leaves_by_target_amounts(&new_leaf_nodes, target_amounts) {
+                Ok(target_leaves) => target_leaves,
+                Err(e) => {
+                    error!("No selection from the swapped leaves: {e:?}, finalizing");
+                    self.finalize_swapped(&reservation.id, &new_leaves, any_renewal_landed)
+                        .await;
+                    return Err(e);
+                }
+            };
         let reserved_leaves = [
             target_leaves.amount_leaves,
             target_leaves.fee_leaves.unwrap_or_default(),
@@ -793,22 +819,12 @@ impl SynchronousTreeService {
                 // consumed by the swap and no longer exist.
                 // Preserve the new swap output in the pool.
                 error!("Failed to update reservation after swap: {e:?}, finalizing");
-                let leaves: Vec<TreeNode> =
-                    reserved_nodes.into_iter().chain(change_nodes).collect();
-                if let Err(finalize_err) = self
-                    .state
-                    .finalize_reservation(&reservation.id, Some(&leaves))
-                    .await
-                {
-                    error!("Failed to finalize reservation after update error: {finalize_err:?}");
-                } else {
-                    let renewed: Vec<LeafPedigree> = reserved_pedigrees
-                        .into_iter()
-                        .chain(change_pedigrees)
-                        .collect();
-                    self.store_renewed_chains(&renewed, any_renewal_landed)
-                        .await;
-                }
+                let new_leaves: Vec<LeafPedigree> = reserved_pedigrees
+                    .into_iter()
+                    .chain(change_pedigrees)
+                    .collect();
+                self.finalize_swapped(&reservation.id, &new_leaves, any_renewal_landed)
+                    .await;
                 Err(e)
             }
         }
@@ -1153,19 +1169,7 @@ impl SynchronousTreeService {
             return Err(TreeServiceError::Generic("no leaves to swap".to_string()));
         }
 
-        let target_amounts = target_amounts.map(|ta| match ta {
-            TargetAmounts::AmountAndFee {
-                amount_sats,
-                fee_sats,
-            } => {
-                let mut amounts = vec![*amount_sats];
-                if let Some(fee_sats) = fee_sats {
-                    amounts.push(*fee_sats);
-                }
-                amounts
-            }
-            TargetAmounts::ExactDenominations { denominations } => denominations.clone(),
-        });
+        let target_amounts = target_amounts.map(TargetAmounts::swap_amounts);
         let claimed_nodes = self
             .swap_service
             .as_ref()

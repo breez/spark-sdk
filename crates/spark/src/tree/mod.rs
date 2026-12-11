@@ -693,6 +693,19 @@ impl TargetAmounts {
             Self::ExactDenominations { denominations } => denominations.iter().sum(),
         }
     }
+
+    /// The leaf values a swap has to produce. A zero fee needs no fee leaf.
+    pub fn swap_amounts(&self) -> Vec<u64> {
+        match self {
+            Self::AmountAndFee {
+                amount_sats,
+                fee_sats,
+            } => std::iter::once(*amount_sats)
+                .chain(fee_sats.filter(|f| *f > 0))
+                .collect(),
+            Self::ExactDenominations { denominations } => denominations.clone(),
+        }
+    }
 }
 
 pub struct TargetLeaves<L = TreeNode> {
