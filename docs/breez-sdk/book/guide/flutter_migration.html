@@ -1,0 +1,393 @@
+<!DOCTYPE HTML>
+<html lang="en" class="navy sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Migrating to uniffi-dart - Breez SDK</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../styles.css">
+        <link rel="stylesheet" href="../theme/pagetoc.css">
+        <link rel="stylesheet" href="../ask-ai.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "navy";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('navy')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <!--
+                  Breez SDK · Spark docs — brand header partial.
+                
+                  mdBook renders the `header` partial at the top of every page's content. The default
+                  theme ships an EMPTY header.hbs, which is why the reskin's styles.css and
+                  brand-header.js both reference `.brand-header` / #brand-controls but the file
+                  itself was never committed to the reskin branch. THIS is that missing file,
+                  reconstructed from the design mockup (design/Breez SDK Docs.dc.html) and the
+                  class names in styles.css.
+                
+                  Drop this at: docs/breez-sdk/theme/header.hbs
+                  It pairs with styles.css (.brand-header rules) and brand-header.js (which moves
+                  mdBook's theme/search/sidebar controls into #brand-controls at load time).
+                -->
+                <div id="brand-header" class="brand-header">
+                  <a class="brand-logo" href="../index.html" aria-label="Docs home">
+                    <img src="../assets/icons/logo-breez-header.svg" alt="Breez">
+                  </a>
+                  <span class="brand-sep"></span>
+                  <span class="brand-product">SDK Documentation</span>
+                
+                  <span class="brand-spacer"></span>
+                
+                  <nav class="brand-nav">
+                    <a href="https://breez.technology" target="_blank" rel="noopener">Home</a>
+                    <a href="https://github.com/breez/spark-sdk" target="_blank" rel="noopener">GitHub</a>
+                    <a href="https://t.me/breezsdk" target="_blank" rel="noopener" aria-label="Telegram">
+                      <img src="../assets/icons/telegram-icon.svg" alt="">
+                    </a>
+                  </nav>
+                
+                  <!-- brand-header.js relocates #sidebar-toggle, #theme-toggle, #theme-list and
+                       #search-toggle into this container so they read as one bar. -->
+                  <div id="brand-controls" class="brand-controls"></div>
+                
+                  <a class="brand-cta" href="https://breez.technology/request-api-key/#contact-us-form-sdk" target="_blank" rel="noopener">
+                    Request API Key
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                  </a>
+                </div>
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Breez SDK</h1>
+
+                    <div class="right-buttons">
+                        <a href="https://github.com/breez/spark-sdk" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/breez/spark-sdk/edit/main/crates/breez-sdk/docs/src/guide/flutter_migration.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="migrating-to-the-uniffi-dart-flutter-package"><a class="header" href="#migrating-to-the-uniffi-dart-flutter-package">Migrating to the uniffi-dart Flutter package</a></h1>
+<p>The Flutter package's Dart API is now generated by <a href="https://github.com/Uniffi-Dart/uniffi-dart">uniffi-dart</a> from the same definitions as the Kotlin, Swift and other bindings, instead of by flutter_rust_bridge. The package no longer depends on the <code>flutter_rust_bridge</code> runtime, so it can sit next to any other package in your app regardless of the flutter_rust_bridge version those use.</p>
+<p>Method names and request types are unchanged. Most of the migration is renaming classes, and the compiler points to every place that needs a change.</p>
+<h2 id="requirements"><a class="header" href="#requirements">Requirements</a></h2>
+<ul>
+<li>Flutter 3.38 or later. A build hook bundles the native library.</li>
+<li>iOS 15.0 or later. If your app targets an earlier version, raise <code>platform :ios</code> in <code>ios/Podfile</code> and the iOS deployment target of the Runner target.</li>
+<li><code>BreezSdkSparkLib.init()</code> is gone. Delete the call: the library loads on first use.</li>
+</ul>
+<h2 id="renamed-classes"><a class="header" href="#renamed-classes">Renamed classes</a></h2>
+<div class="table-wrapper"><table><thead><tr><th>Before</th><th>After</th></tr></thead><tbody>
+<tr><td>Enum variants: <code>SdkEvent_PaymentSucceeded</code>, <code>InputType_Bolt11Invoice</code></td><td><code>PaymentSucceededSdkEvent</code>, <code>Bolt11InvoiceInputType</code></td></tr>
+<tr><td>Errors: <code>SdkError</code>, <code>SdkError_InsufficientFunds</code></td><td><code>SdkException</code>, <code>InsufficientFundsSdkException</code></td></tr>
+<tr><td>Error variants with <code>Error</code> in their name: <code>SdkError_NetworkError</code></td><td><code>NetworkExceptionSdkException</code></td></tr>
+<tr><td>Other error enums: <code>DepositClaimError_MissingUtxo</code></td><td><code>MissingUtxoDepositClaimException</code></td></tr>
+<tr><td>Unnamed variant fields: <code>inputType.field0</code></td><td><code>inputType.v0</code></td></tr>
+<tr><td>Single-field variants: <code>PaymentRequest.input(input: s)</code></td><td><code>PaymentRequest.input(s)</code></td></tr>
+</tbody></table>
+</div>
+<p>The rules: a variant class is the variant name followed by the enum name. In error types, <code>Error</code> becomes <code>Exception</code>, both in the type's name and in its variants' names. Variant constructors such as <code>Seed.mnemonic(...)</code> are unchanged, except that a variant with one field, named or not, takes it as a positional argument.</p>
+<pre><code class="language-dart">// Before
+if (event is SdkEvent_PaymentSucceeded) { ... }
+try { ... } on SdkError_InsufficientFunds { ... }
+
+// After
+if (event is PaymentSucceededSdkEvent) { ... }
+try { ... } on InsufficientFundsSdkException { ... }
+</code></pre>
+<h2 id="matching-variants"><a class="header" href="#matching-variants">Matching variants</a></h2>
+<p>Enums with fields are sealed classes. Their <code>when</code>, <code>maybeWhen</code> and <code>map</code> methods are gone, and so are the getters for a field that every variant has. Use a <code>switch</code> instead: the compiler checks that it covers every variant.</p>
+<pre><code class="language-dart">// Before
+final message = event.maybeWhen(
+  paymentSucceeded: (payment) =&gt; 'Paid: ${payment.id}',
+  paymentFailed: (payment) =&gt; 'Failed: ${payment.id}',
+  orElse: () =&gt; null,
+);
+final status = conversionInfo.status;
+
+// After
+final message = switch (event) {
+  PaymentSucceededSdkEvent(:final payment) =&gt; 'Paid: ${payment.id}',
+  PaymentFailedSdkEvent(:final payment) =&gt; 'Failed: ${payment.id}',
+  _ =&gt; null,
+};
+final status = switch (conversionInfo) {
+  AmmConversionInfo(:final status) ||
+  BoltzConversionInfo(:final status) ||
+  OrchestraConversionInfo(:final status) =&gt; status,
+};
+</code></pre>
+<h2 id="other-changes"><a class="header" href="#other-changes">Other changes</a></h2>
+<ul>
+<li><strong>Imports.</strong> Files under <code>package:breez_sdk_spark_flutter/src/rust/</code>, such as <code>src/rust/errors.dart</code>, are gone. Import <code>package:breez_sdk_spark_flutter/breez_sdk_spark.dart</code> instead. If one of its names clashes with another package's, such as <code>BitcoinNetwork</code> in <code>bitcoin_base</code>, narrow the import with <code>show</code> or add a prefix.</li>
+<li><strong>Constructors are not <code>const</code>.</strong> Remove <code>const</code> in front of SDK types, such as <code>const GetInfoRequest(...)</code>.</li>
+<li><strong>Optional arguments.</strong> Fields of request types that can be null stay optional. Function and method arguments that can be null are required: pass <code>null</code> explicitly, for example <code>initLogging(logDir: null, appLogger: logger, logFilter: null)</code>. Variants with several fields also take their nullable fields as required arguments.</li>
+<li><strong><code>Config.copyWith</code> and <code>null</code>.</strong> Passing <code>null</code> for a field that can be null now clears it instead of keeping its current value: leave the argument out to keep it. For example, <code>copyWith(apiKey: key, lnurlDomain: maybeDomain)</code> with a null <code>maybeDomain</code> drops the default lnurl domain. These arguments are typed <code>Object?</code>, so a value of the wrong type fails at run time instead of at compile time.</li>
+<li><strong><code>SdkBuilder</code>.</strong> Its <code>with...</code> methods are asynchronous and change the builder in place: <code>await builder.withDefaultStorage(storageDir: dir)</code>, then <code>await builder.build()</code>. They return nothing, so <code>builder = builder.withX(...)</code> no longer compiles. <code>withChainService</code> takes <code>chainService:</code> instead of <code>handle:</code>.</li>
+</ul>
+<h2 id="events-and-logs"><a class="header" href="#events-and-logs">Events and logs</a></h2>
+<p><code>addEventListener</code> and <code>initLogging</code> take listener objects instead of returning streams. <code>addEventListener</code> returns an id that <code>removeEventListener</code> accepts. To keep using streams, forward the callbacks to a <code>StreamController</code>:</p>
+<pre><code class="language-dart">class SdkEventStream implements EventListener {
+  final _controller = StreamController&lt;SdkEvent&gt;.broadcast();
+
+  Stream&lt;SdkEvent&gt; get stream =&gt; _controller.stream;
+
+  @override
+  Future&lt;void&gt; onEvent(SdkEvent event) async =&gt; _controller.add(event);
+}
+
+class SdkLogStream implements Logger {
+  final _controller = StreamController&lt;LogEntry&gt;.broadcast();
+
+  Stream&lt;LogEntry&gt; get stream =&gt; _controller.stream;
+
+  @override
+  void log(LogEntry l) =&gt; _controller.add(l);
+}
+
+final events = SdkEventStream();
+final listenerId = await sdk.addEventListener(listener: events);
+events.stream.listen((event) { ... });
+
+final logs = SdkLogStream();
+initLogging(logDir: null, appLogger: logs, logFilter: null);
+logs.stream.listen((entry) { ... });
+</code></pre>
+<p>Don't let an exception escape <code>onEvent</code> or <code>log</code>. The SDK can't recover from it, and it can stop the app. Forwarding to a <code>StreamController</code>, as above, keeps your handlers' errors on the Dart side.</p>
+<p>Other packages, such as <code>logger</code>, also export a <code>Logger</code> class. In a file that imports both, import one of them with a prefix, for example <code>import 'package:logger/logger.dart' as logging;</code>.</p>
+<h2 id="passkeys"><a class="header" href="#passkeys">Passkeys</a></h2>
+<p><code>PasskeyClient(breezApiKey: ..., config: ...)</code> and <code>PasskeyClientBuilder</code> work as before, with the built-in <code>PasskeyProvider</code> on the config's <code>providerOptions</code>. For a custom PRF backend, pass it to <code>withPrfProvider</code> or as <code>prfProvider</code>:</p>
+<pre><code class="language-dart">final passkey = PasskeyClient(prfProvider: MyPrfProvider(), breezApiKey: '&lt;breez api key&gt;');
+</code></pre>
+<p><code>PasskeyClient.fromCallbacks</code> is gone: implement <code>PrfProvider</code> instead, with all four of its methods, including the new <code>checkDomainAssociation</code>. Passkey failures are typed: catch <code>PrfPasskeyException</code> and check its <code>v0</code>, for example <code>e.v0 is UserCancelledPrfProviderException</code>.</p>
+<p><code>PasskeyPrfException</code> and the <code>DomainAssociation...</code> classes are replaced by generated variants. A custom <code>PrfProvider</code> throws the <code>...PrfProviderException</code> variants and returns the new <code>DomainAssociation</code> variants:</p>
+<div class="table-wrapper"><table><thead><tr><th>Before</th><th>After</th></tr></thead><tbody>
+<tr><td><code>PasskeyPrfException</code> with <code>code: 'userCancelled'</code></td><td><code>UserCancelledPrfProviderException</code></td></tr>
+<tr><td><code>code: 'userTimedOut'</code></td><td><code>UserTimedOutPrfProviderException</code></td></tr>
+<tr><td><code>code: 'prfNotSupported'</code></td><td><code>PrfNotSupportedPrfProviderException</code></td></tr>
+<tr><td><code>code: 'noCredential'</code></td><td><code>CredentialNotFoundPrfProviderException</code></td></tr>
+<tr><td><code>code: 'configuration'</code></td><td><code>ConfigurationPrfProviderException</code></td></tr>
+<tr><td><code>code: 'credentialAlreadyExists'</code></td><td><code>CredentialAlreadyExistsPrfProviderException</code></td></tr>
+<tr><td><code>code: 'unknown'</code></td><td><code>GenericPrfProviderException</code></td></tr>
+<tr><td><code>DomainAssociationAssociated</code></td><td><code>AssociatedDomainAssociation</code></td></tr>
+<tr><td><code>DomainAssociationNotAssociated</code></td><td><code>NotAssociatedDomainAssociation</code></td></tr>
+<tr><td><code>DomainAssociationSkipped</code></td><td><code>SkippedDomainAssociation</code></td></tr>
+</tbody></table>
+</div>
+<h2 id="interfaces-you-can-implement"><a class="header" href="#interfaces-you-can-implement">Interfaces you can implement</a></h2>
+<p>Flutter apps can now implement the SDK's interfaces in Dart, as the other bindings do: <code>EventListener</code>, <code>Logger</code>, <code>PrfProvider</code>, <code>CpfpSigner</code>, <code>BitcoinChainService</code>, <code>Storage</code>, <code>SessionStore</code>, <code>RestClient</code>, <code>FiatService</code>, <code>PaymentObserver</code> and the external signer interfaces. This replaces these Flutter-only calls:</p>
+<div class="table-wrapper"><table><thead><tr><th>Before</th><th>After</th></tr></thead><tbody>
+<tr><td><code>recoverFundsWithSigner(signPsbt: ...)</code></td><td><code>recoverFunds(request: ..., signer: MyCpfpSigner())</code></td></tr>
+<tr><td><code>recoverFunds(signerSecretKey: key)</code></td><td><code>recoverFunds(request: ..., signer: singleKeyCpfpSigner(secretKeyBytes: key))</code></td></tr>
+<tr><td><code>BitcoinChainServiceHandle</code> from <code>newRestChainService</code></td><td>the <code>BitcoinChainService</code> that <code>newRestChainService</code> returns</td></tr>
+</tbody></table>
+</div>
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../guide/install_flutter.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../guide/install_go.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../guide/install_flutter.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../guide/install_go.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../tabs.js"></script>
+        <script src="../theme/pagetoc.js"></script>
+        <script src="../brand-header.js"></script>
+        <script src="../doc-cards.js"></script>
+        <script src="../ask-ai.js"></script>
+
+
+
+    </div>
+    </body>
+</html>
