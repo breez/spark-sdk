@@ -793,15 +793,16 @@ impl BridgingClient {
                 .find_order(quote_id, prepared.quote_read_token.as_deref()),
         )
         .await;
+        // The quote's read token may not read the order, and its status read
+        // can leave out the order's source chain, so the status of a bridge
+        // whose submit failed comes from the explorer.
+        prepared.quote_read_token = None;
         match lookup {
             Ok(Ok(Some(order))) => {
                 tracing::warn!(
                     "Bridging: submitting quote {quote_id} failed, but it has order {}: {error}",
                     order.id
                 );
-                // The quote's read token may not read the order, so its status
-                // comes from the explorer.
-                prepared.quote_read_token = None;
                 Some(order.id)
             }
             Ok(Ok(None)) => {
@@ -2227,7 +2228,7 @@ mod tests {
         ))
         .await;
         assert_eq!(response.bridge_id, "q_ln");
-        assert_eq!(response.status_token.as_deref(), Some("rt_quote"));
+        assert_eq!(response.status_token, None);
         assert_eq!(posts.len(), 2, "{posts:?}");
         assert_eq!(posts[1], r#"submit {"quoteId":"q_ln"}"#);
     }
