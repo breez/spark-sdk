@@ -150,7 +150,7 @@ Read a bridge's status with {{#name get_bridge_status}}, passing the {{#name bri
 
 Once the payment arrives, the response also carries {{#name order_id}}, the provider's id for the order. If a paid bridge stays {{#enum BridgeStatus::Pending}} or fails without a refund, see [USDC/USDT orders](./reporting_an_issue.md#usdc-usdt-orders).
 
-Store the response once the bridge reaches a final status: {{#enum BridgeStatus::Completed}}, {{#enum BridgeStatus::Refunded}}, {{#enum BridgeStatus::Failed}} or {{#enum BridgeStatus::Expired}}. If a completed bridge paid over Lightning has {{#name delivery_payment_hash}} unset, look it up again later. If it's still unset, the hash isn't available for that bridge.
+Store the response once the bridge reaches a final status: {{#enum BridgeStatus::Completed}}, {{#enum BridgeStatus::Refunded}}, {{#enum BridgeStatus::Failed}} or {{#enum BridgeStatus::Expired}}. If a completed bridge paid over Lightning has {{#name delivery_payment_hash}} unset, look it up again later. If it's still unset after a few tries, the hash isn't available for that bridge.
 
 ## Limitations
 
