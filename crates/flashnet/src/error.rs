@@ -44,6 +44,11 @@ pub enum FlashnetError {
     #[error("{reason}")]
     RouteUnavailable { reason: String, temporary: bool },
 
+    /// The provider is still running an earlier request with the same
+    /// idempotency key. Retrying with that key returns its result once done.
+    #[error("{reason}")]
+    RequestInProgress { reason: String },
+
     #[error("Session: {0}")]
     Session(#[from] SessionStoreError),
 
