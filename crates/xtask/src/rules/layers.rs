@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use cargo_metadata::{DependencyKind, Package};
 
 const ARCHITECTURE: &str = "docs/dev/architecture.md";
@@ -99,24 +99,55 @@ fn edges(
     failures
 }
 
+/// The directories of the crates the SDK ships, from the crate layer table.
+pub fn shipped_directories() -> Result<Vec<String>> {
+    let text =
+        fs::read_to_string(ARCHITECTURE).with_context(|| format!("cannot read {ARCHITECTURE}"))?;
+    let directories = shipped_directories_in(&text);
+    if directories.is_empty() {
+        bail!("{ARCHITECTURE}: the crate layer table lists no shipped crate with a directory");
+    }
+    Ok(directories)
+}
+
+fn shipped_directories_in(text: &str) -> Vec<String> {
+    let (table, _) = parse_table(text);
+    table_rows(text)
+        .into_iter()
+        .flatten()
+        .filter_map(|cells| {
+            let name = cells.first()?.trim_matches('`');
+            let dir = cells.get(2)?.trim_matches('`');
+            matches!(table.get(name), Some(Layer::Shipped(_))).then(|| format!("{dir}/"))
+        })
+        .collect()
+}
+
+/// The cells of each body row of the crate layer table, or `None` without its heading.
+fn table_rows(text: &str) -> Option<impl Iterator<Item = Vec<&str>>> {
+    let (_, section) = text.split_once(TABLE_HEADING)?;
+    Some(
+        section
+            .lines()
+            .skip_while(|l| !l.starts_with('|'))
+            .take_while(|l| l.starts_with('|'))
+            .skip(2)
+            .map(|row| row.trim_matches('|').split('|').map(str::trim).collect()),
+    )
+}
+
 /// The crate layer table: one row per crate, `| `name` | layer | role |`.
 fn parse_table(text: &str) -> (BTreeMap<String, Layer>, Vec<String>) {
     let mut table = BTreeMap::new();
     let mut failures = Vec::new();
-    let Some(section) = text.split_once(TABLE_HEADING).map(|(_, s)| s) else {
+    let Some(rows) = table_rows(text) else {
         failures.push(format!(
             "{ARCHITECTURE}: no `{TABLE_HEADING}` section.\n  Fix: restore it: check-rules reads \
              the crate layers from it."
         ));
         return (table, failures);
     };
-    let rows = section
-        .lines()
-        .skip_while(|l| !l.starts_with('|'))
-        .take_while(|l| l.starts_with('|'))
-        .skip(2);
-    for row in rows {
-        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+    for cells in rows {
         let name = cells[0].trim_matches('`');
         let layer = match cells.get(1) {
             Some(&"tool") => Some(Layer::Tool),
@@ -131,7 +162,7 @@ fn parse_table(text: &str) -> (BTreeMap<String, Layer>, Vec<String>) {
                 table.insert(name.to_string(), layer);
             }
             None => failures.push(format!(
-                "{ARCHITECTURE}: the crate layer row `{row}` has no layer.\n  Fix: give it a \
+                "{ARCHITECTURE}: the crate layer row for `{name}` has no layer.\n  Fix: give it a \
                  number, or `tool` for a crate that does not ship."
             )),
         }
@@ -160,6 +191,17 @@ Some prose.
 
 ## Next
 ";
+
+    #[test]
+    fn shipped_directories_skip_tools() {
+        let doc = "## Crate layers\n\n| Crate | Layer | Directory | Role |\n|---|---|---|---|\n\
+                   | `spark` | 2 | `crates/spark` | Protocol |\n\
+                   | `xtask` | tool | `crates/xtask` | Build |\n";
+        assert_eq!(
+            shipped_directories_in(doc),
+            vec!["crates/spark/".to_string()]
+        );
+    }
 
     #[test]
     fn the_table_gives_each_crate_a_layer() {

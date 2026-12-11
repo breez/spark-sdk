@@ -1,4 +1,5 @@
 use spark_wallet::SparkAddress;
+use utils::amount::msat_to_sat_ceil;
 
 use crate::{
     Bolt11InvoiceDetails, ConversionOptions, ConversionType, FeePolicy, SendPaymentMethod,
@@ -63,7 +64,7 @@ fn validate_request(
     if let Some(amount_msat) = invoice_details.amount_msat
         && let Some(amount) = request.amount
     {
-        let invoice_amount_sats = u128::from(amount_msat.div_ceil(1000));
+        let invoice_amount_sats = u128::from(msat_to_sat_ceil(amount_msat));
         if amount != invoice_amount_sats {
             return Err(SdkError::InvalidInput(format!(
                 "Requested amount ({amount} sats) does not match invoice amount ({invoice_amount_sats} sats)"
@@ -134,7 +135,7 @@ pub(super) async fn prepare(
 }
 
 fn invoice_amount_sats(amount_msat: u64) -> u64 {
-    amount_msat.div_ceil(1000)
+    msat_to_sat_ceil(amount_msat)
 }
 
 /// Sats-denominated Bolt11 prepare: `request.amount` (or the invoice's `amount_msat`)

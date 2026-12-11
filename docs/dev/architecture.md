@@ -15,7 +15,7 @@ so a new crate needs a row.
 |---|---|---|---|
 | `lnurl-models` | 0 | `crates/breez-sdk/lnurl-models` | Types the LNURL server and the SDK share |
 | `macros` | 0 | `crates/macros` | Proc macros: test attributes, model derives, tracing spans, async trait and wasm helpers |
-| `utils` | 0 | `crates/utils` | ECIES encryption |
+| `utils` | 0 | `crates/utils` | ECIES encryption, sat and msat conversion |
 | `platform-utils` | 1 | `crates/platform-utils` | HTTP client, spawning and time, for native and wasm |
 | `spark` | 2 | `crates/spark` | The Spark protocol: addresses, signing, operators, tokens, the store traits |
 | `spark-wallet` | 3 | `crates/spark-wallet` | Wallet operations on top of the protocol |
@@ -46,6 +46,15 @@ so a new crate needs a row.
 - `Signer` trait - Cryptographic operations (FROST threshold signing)
 - `BitcoinChainService` trait - Blockchain provider interface
 - `EventEmitter` - Broadcasts `SdkEvent` (Synced, PaymentSucceeded, PaymentFailed, etc.)
+
+## Amounts
+
+Sats and millisats convert through `utils::amount`, whose function names say
+which way they round. Where two amounts cross a function boundary together, they
+travel in a struct with named fields, such as `LightningSendAmounts`, so a swap
+does not compile. `cargo xtask check-rules` fails an added line in a shipped crate
+that divides or multiplies an amount by 1000, or reads a missing amount as zero
+with `unwrap_or(0)` or `unwrap_or_default()`.
 
 ## Data Flow
 

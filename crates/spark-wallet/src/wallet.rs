@@ -78,12 +78,12 @@ use spark::{
     services::{
         CoopExitFeeQuote, CoopExitParams, CoopExitService, CpfpFundingStrategy, CpfpInput,
         DepositService, ExitChainState, ExitSpeed, Fee, HtlcService, InvoiceDescription,
-        InvoicePreimage, LightningReceivePayment, LightningSendPayment, LightningService,
-        PayLightningResult, Preimage, PreimageRequestStatus, PreimageRequestWithTransfer,
-        QueryHtlcFilter, QueryTokenTransactionsFilter, ServiceError, StaticDepositQuote, Swap,
-        TimelockManager, TokenTransaction, Transfer, TransferId, TransferObserver, TransferService,
-        TransferStatus, TransferType, UnilateralExitLeafFilter, Utxo, WatchtowerRecoveryService,
-        WithdrawalAddress, WithdrawalAddressError,
+        InvoicePreimage, LightningReceivePayment, LightningSendAmounts, LightningSendPayment,
+        LightningService, PayLightningResult, Preimage, PreimageRequestStatus,
+        PreimageRequestWithTransfer, QueryHtlcFilter, QueryTokenTransactionsFilter, ServiceError,
+        StaticDepositQuote, Swap, TimelockManager, TokenTransaction, Transfer, TransferId,
+        TransferObserver, TransferService, TransferStatus, TransferType, UnilateralExitLeafFilter,
+        Utxo, WatchtowerRecoveryService, WithdrawalAddress, WithdrawalAddressError,
     },
     session_store::{InMemorySessionStore, SessionStore},
     signer::{PrepareTransferRequest, PreparedTransfer, SparkSigner},
@@ -689,14 +689,13 @@ impl SparkWallet {
     pub async fn pay_lightning_invoice(
         &self,
         invoice: &str,
-        amount_to_send: Option<u64>,
-        max_fee_sat: Option<u64>,
+        amounts: LightningSendAmounts,
         prefer_spark: bool,
         transfer_id: Option<TransferId>,
     ) -> Result<PayLightningInvoiceResult, SparkWalletError> {
         let (total_amount_sat, receiver_spark_address) = self
             .lightning_service
-            .validate_payment(invoice, max_fee_sat, amount_to_send, prefer_spark)
+            .validate_payment(invoice, amounts, prefer_spark)
             .await?;
 
         // In case the invoice is for a spark address, we can just transfer the amount to the receiver.
@@ -724,7 +723,7 @@ impl SparkWallet {
             "Lightning payment",
             |leaves_reservation| self.lightning_service.pay_lightning_invoice(
                 invoice,
-                amount_to_send,
+                amounts.amount_sat,
                 &with_node_id_keys(leaves_reservation.leaves.clone()),
                 transfer_id.clone(),
             )

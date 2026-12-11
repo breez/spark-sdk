@@ -18,6 +18,7 @@ pub use graphql::models::*;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 pub use service_provider::ServiceProvider;
+use utils::amount::msat_to_sat_ceil;
 
 /// Config for creating a `ServiceProvider`
 #[serde_as]
@@ -74,7 +75,7 @@ impl From<ServiceProviderConfig> for GraphQLClientConfig {
 impl CurrencyAmount {
     pub fn as_sats(&self) -> Result<u64, ServiceProviderError> {
         match self.original_unit {
-            CurrencyUnit::Millisatoshi => Ok(self.original_value.div_ceil(1000)),
+            CurrencyUnit::Millisatoshi => Ok(msat_to_sat_ceil(self.original_value)),
             CurrencyUnit::Satoshi => Ok(self.original_value),
             _ => Err(ServiceProviderError::ParseError(
                 "Unsupported currency unit".to_string(),

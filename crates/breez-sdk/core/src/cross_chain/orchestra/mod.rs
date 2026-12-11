@@ -4082,13 +4082,23 @@ fn apply_terminal_status(
     };
 
     let order_status = status_response.order.status;
-    if !order_status.is_terminal() {
-        return None;
-    }
+    // `FallbackDelivered` is final too, but only follows a quote into an
+    // address-named token, which the SDK doesn't request.
     let new_status = match order_status {
         OrderStatus::Completed => ConversionStatus::Completed,
         OrderStatus::Refunded => ConversionStatus::Refunded,
-        _ => ConversionStatus::Failed,
+        OrderStatus::Failed => ConversionStatus::Failed,
+        OrderStatus::Processing
+        | OrderStatus::Confirming
+        | OrderStatus::Bridging
+        | OrderStatus::Swapping
+        | OrderStatus::AwaitingApproval
+        | OrderStatus::Refunding
+        | OrderStatus::Delivering
+        | OrderStatus::FallbackDelivered
+        | OrderStatus::Expired
+        | OrderStatus::Unfulfilled
+        | OrderStatus::Unknown => return None,
     };
 
     let delivered_amount = status_response

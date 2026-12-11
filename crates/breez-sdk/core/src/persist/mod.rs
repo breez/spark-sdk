@@ -423,6 +423,28 @@ pub struct PaymentMetadata {
     pub conversion_status: Option<ConversionStatus>,
 }
 
+/// What to do with an incoming payment, given the status already stored.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaymentUpdate {
+    /// Leave the stored row: a final status is never replaced by another.
+    Skip,
+    /// Write the payment. `emit` is whether it is new or its status changed.
+    Write { emit: bool },
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+pub(crate) fn payment_update(
+    stored: Option<PaymentStatus>,
+    incoming: PaymentStatus,
+) -> PaymentUpdate {
+    match stored {
+        Some(stored) if stored == incoming => PaymentUpdate::Write { emit: false },
+        Some(stored) if stored.is_final() => PaymentUpdate::Skip,
+        None | Some(_) => PaymentUpdate::Write { emit: true },
+    }
+}
+
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub(crate) fn parse_payment_status(value: &str) -> Result<PaymentStatus, StorageError> {
     value
