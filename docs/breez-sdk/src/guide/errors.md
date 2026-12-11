@@ -8,7 +8,7 @@ When a `BreezSdk` method fails, it returns an `SdkError` (`SdkException` in Kotl
 
 How errors appear differs by language:
 
-- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. The message describes the error, and errors that link to the guide also have a `docsUrl` property. There are no per-variant error types to match on.
+- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. The message describes the error, and errors that link to the guide also have a `docsUrl` property. There are no per-variant error types: to tell errors apart, match the section id at the end of `docsUrl`, which never changes once released. An error without `docsUrl` has only its message.
 - **React Native**: each variant is a class under `SdkError`. Match it with `instanceOf` and read its fields from `inner`.
 - **Other languages**: each variant is its own error type or case, with its fields available directly.
 
@@ -135,6 +135,12 @@ The SDK stopped the optimization to free funds for a higher-priority operation, 
 </h3>
 
 The funding provided for a unilateral exit can't cover its on-chain fees. {{#name required_sats}} is the minimum needed. See [Troubleshooting](./recover_funds.md#troubleshooting).
+
+<h3 id="stale-recovery-quote">
+    <a class="header" href="#stale-recovery-quote">StaleRecoveryQuote</a>
+</h3>
+
+The chain shows a step of the exit done that the quote from {{#name prepare_recover_funds}} does not, so a build from it would fund a step that is already in a block. Prepare the recovery again and build from the new quote. See [Starting over](./recover_funds.md#starting-over).
 
 <h3 id="token-allowance">
     <a class="header" href="#token-allowance">TokenAllowance</a>

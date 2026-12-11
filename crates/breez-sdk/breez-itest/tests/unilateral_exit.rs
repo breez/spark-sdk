@@ -1000,8 +1000,9 @@ async fn test_completed_exit_rerun_builds_nothing(#[case] backend: SignerBackend
     Ok(())
 }
 
-/// Confirming the first package then re-preparing brings it back `Confirmed`
-/// with no CPFP child, while later entries stay unconfirmed with their children.
+/// Confirming the first package makes the build refuse the first quote, and
+/// re-preparing brings the package back `Confirmed` with no CPFP child, while
+/// later entries stay unconfirmed with their children.
 #[apply(each_backend)]
 #[test_log::test(tokio::test)]
 async fn test_first_package_confirmed_resumes(#[case] backend: SignerBackend) -> Result<()> {
@@ -1023,7 +1024,7 @@ async fn test_first_package_confirmed_resumes(#[case] backend: SignerBackend) ->
         .sdk
         .recover_funds(
             RecoverFundsRequest {
-                prepared: first_quote,
+                prepared: first_quote.clone(),
                 funding_inputs: vec![cpfp_input(&cpfp)],
             },
             Some(signer_for(&cpfp.secret_key.secret_bytes())?),
@@ -1039,6 +1040,22 @@ async fn test_first_package_confirmed_resumes(#[case] backend: SignerBackend) ->
 
     // The first pass spent our CPFP UTXO chain, so fund a fresh one.
     let cpfp = fund_p2tr_utxo(&sdk.fixtures.bitcoind, Amount::from_sat(CPFP_SATS)).await?;
+    let err = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: first_quote,
+                funding_inputs: vec![cpfp_input(&cpfp)],
+            },
+            Some(signer_for(&cpfp.secret_key.secret_bytes())?),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SdkError::StaleRecoveryQuote { .. }),
+        "got {err:?}"
+    );
+
     let second_quote = sdk
         .sdk
         .prepare_recover_funds(PrepareRecoverFundsRequest {
@@ -1080,6 +1097,65 @@ async fn test_first_package_confirmed_resumes(#[case] backend: SignerBackend) ->
             .any(|t| is_package(t) && unconfirmed(t)),
         "later packages remain unconfirmed"
     );
+    Ok(())
+}
+
+/// A confirmed fan-out is not part of the quote's chain state, so a quote
+/// prepared before it confirmed still builds, funded from the fan-out's outputs.
+#[apply(each_backend)]
+#[test_log::test(tokio::test)]
+async fn test_build_after_only_the_fan_out_confirmed(#[case] backend: SignerBackend) -> Result<()> {
+    let sdk = new_local_sdk(backend).await?;
+    deposit_and_claim(&sdk, Amount::from_sat(LEAF_SATS)).await?;
+    deposit_and_claim(&sdk, Amount::from_sat(LEAF_SATS)).await?;
+    let cpfp = fund_p2tr_utxo(&sdk.fixtures.bitcoind, Amount::from_sat(CPFP_SATS * 4)).await?;
+    let funding = vec![cpfp_input(&cpfp)];
+    let key = cpfp.secret_key.secret_bytes();
+
+    let quote = sdk
+        .sdk
+        .prepare_recover_funds(PrepareRecoverFundsRequest {
+            fee_rate_sat_per_vbyte: FEE_RATE,
+            funding_kind: Some(CpfpFundingKind::P2tr),
+            funding_strategy: None,
+            destination: cpfp.address.to_string(),
+            selection: ExitLeafSelection::All,
+        })
+        .await?;
+    let first = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: quote.clone(),
+                funding_inputs: funding.clone(),
+            },
+            Some(signer_for(&key)?),
+        )
+        .await?;
+    let fan_out_txid = confirm_fan_out(&sdk, &first).await?;
+
+    let second = sdk
+        .sdk
+        .recover_funds(
+            RecoverFundsRequest {
+                prepared: quote,
+                funding_inputs: funding,
+            },
+            Some(signer_for(&key)?),
+        )
+        .await?;
+    assert!(
+        !second
+            .transactions
+            .iter()
+            .any(|t| matches!(t.kind, RecoveryTxKind::FanOut)),
+        "the confirmed fan-out is not built again"
+    );
+    assert!(
+        funded_from(&second, &fan_out_txid)?,
+        "the build is paid out of the confirmed fan-out's outputs"
+    );
+    assert_eq!(second.leaves.len(), 2);
     Ok(())
 }
 

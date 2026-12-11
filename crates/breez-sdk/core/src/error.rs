@@ -220,6 +220,13 @@ pub enum SdkError {
         docs_url: String,
     },
 
+    /// The chain shows a step of the exit done that the recovery quote does not.
+    #[error("This recovery quote is out of date: prepare the recovery again")]
+    StaleRecoveryQuote {
+        /// Guide section explaining how to prepare the recovery again.
+        docs_url: String,
+    },
+
     /// A token allowance operation failed for the given reason, explained in the details.
     #[error("Token allowance error ({reason:?}): {details}")]
     TokenAllowance {
@@ -256,6 +263,7 @@ mod docs_url {
     pub(super) const REFUND_REPLACEMENT_FEE_TOO_LOW: &str =
         errors_page!("refund-replacement-fee-too-low");
     pub(super) const INSUFFICIENT_CPFP_FUNDS: &str = errors_page!("insufficient-cpfp-funds");
+    pub(super) const STALE_RECOVERY_QUOTE: &str = errors_page!("stale-recovery-quote");
     pub(super) const TOKEN_ALLOWANCE: &str = errors_page!("token-allowance");
 
     #[cfg(all(test, not(target_family = "wasm")))]
@@ -341,6 +349,12 @@ impl SdkError {
         }
     }
 
+    pub(crate) fn stale_recovery_quote() -> Self {
+        Self::StaleRecoveryQuote {
+            docs_url: docs_url::STALE_RECOVERY_QUOTE.to_string(),
+        }
+    }
+
     pub(crate) fn token_allowance(reason: TokenAllowanceErrorReason, details: String) -> Self {
         Self::TokenAllowance {
             reason,
@@ -360,6 +374,7 @@ impl SdkError {
             | Self::DepositClaimInProgress { docs_url, .. }
             | Self::RefundReplacementFeeTooLow { docs_url, .. }
             | Self::InsufficientCpfpFunds { docs_url, .. }
+            | Self::StaleRecoveryQuote { docs_url }
             | Self::TokenAllowance { docs_url, .. } => Some(docs_url),
             _ => None,
         }
@@ -976,6 +991,7 @@ mod docs_url_tests {
             SdkError::deposit_claim_in_progress(String::new(), 0),
             SdkError::refund_replacement_fee_too_low(0, 0),
             SdkError::insufficient_cpfp_funds(0),
+            SdkError::stale_recovery_quote(),
             SdkError::token_allowance(TokenAllowanceErrorReason::NotFound, String::new()),
         ]
     }
