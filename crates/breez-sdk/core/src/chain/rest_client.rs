@@ -180,6 +180,9 @@ impl RestClientChainService {
         use tracing::Instrument;
 
         let inner = self.inner.clone();
+        // The captured runtime may not be the caller's, which `platform_utils::spawn`
+        // would use. `in_current_span` keeps the span as it does.
+        #[expect(clippy::disallowed_methods)]
         self.runtime_handle
             .spawn(async move { work(inner).await }.in_current_span())
             .await

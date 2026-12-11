@@ -135,6 +135,7 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     failures.extend(storage_test_parity()?);
     failures.extend(snippet_anchors()?);
     failures.extend(shipped_crates_msrv()?);
+    failures.extend(shipped_crates_lints()?);
     failures.extend(layers::crate_layers()?);
     failures.extend(parity::ts_interfaces()?);
     failures.extend(parity::sdk_methods()?);
@@ -474,28 +475,20 @@ fn defines_anchor(path: &str, anchor: &str) -> bool {
     start.is_match(&text) && end.is_match(&text)
 }
 
-/// Shipped crates, and the workspace crates they depend on, that do not build with
-/// the workspace MSRV.
-fn shipped_crates_msrv() -> Result<Vec<String>> {
-    let meta = cargo_metadata::MetadataCommand::new().no_deps().exec()?;
-    let root = fs::read_to_string(meta.workspace_root.join("Cargo.toml"))?;
-    let msrv = Regex::new(r#"(?m)^rust-version\s*=\s*"([^"]+)""#)
-        .unwrap()
-        .captures(&root)
-        .map(|c| c[1].to_string())
-        .context("no rust-version in the workspace Cargo.toml")?;
+/// The shipped crates and the workspace crates they depend on, by name.
+fn shipped_packages(meta: &cargo_metadata::Metadata) -> BTreeMap<&str, &cargo_metadata::Package> {
     let members: BTreeMap<&str, &cargo_metadata::Package> = meta
         .workspace_packages()
         .into_iter()
         .map(|p| (p.name.as_str(), p))
         .collect();
-    let mut shipped = BTreeSet::new();
+    let mut shipped = BTreeMap::new();
     let mut stack: Vec<&str> = SHIPPED_CRATES.to_vec();
     while let Some(name) = stack.pop() {
         let Some(package) = members.get(name) else {
             continue;
         };
-        if !shipped.insert(name) {
+        if shipped.insert(name, *package).is_some() {
             continue;
         }
         stack.extend(
@@ -507,10 +500,22 @@ fn shipped_crates_msrv() -> Result<Vec<String>> {
                 .map(|d| d.name.as_str()),
         );
     }
-    Ok(shipped
+    shipped
+}
+
+/// Shipped crates, and the workspace crates they depend on, that do not build with
+/// the workspace MSRV.
+fn shipped_crates_msrv() -> Result<Vec<String>> {
+    let meta = cargo_metadata::MetadataCommand::new().no_deps().exec()?;
+    let root = fs::read_to_string(meta.workspace_root.join("Cargo.toml"))?;
+    let msrv = Regex::new(r#"(?m)^rust-version\s*=\s*"([^"]+)""#)
+        .unwrap()
+        .captures(&root)
+        .map(|c| c[1].to_string())
+        .context("no rust-version in the workspace Cargo.toml")?;
+    Ok(shipped_packages(&meta)
         .into_iter()
-        .filter_map(|name| {
-            let package = members[name];
+        .filter_map(|(name, package)| {
             let declared = package.rust_version.as_ref().map(ToString::to_string);
             let matches = declared
                 .as_deref()
@@ -528,6 +533,28 @@ fn shipped_crates_msrv() -> Result<Vec<String>> {
             })
         })
         .collect())
+}
+
+/// Shipped crates, and the workspace crates they depend on, that leave out the
+/// workspace lints.
+fn shipped_crates_lints() -> Result<Vec<String>> {
+    let meta = cargo_metadata::MetadataCommand::new().no_deps().exec()?;
+    let inherits = Regex::new(r"(?m)^\[lints\]\s*\n\s*workspace\s*=\s*true\s*$").unwrap();
+    let mut failures = Vec::new();
+    for (name, package) in shipped_packages(&meta) {
+        let manifest = fs::read_to_string(&package.manifest_path)?;
+        if !inherits.is_match(&manifest) {
+            failures.push(format!(
+                "{}: `{name}` ships with the SDK but does not inherit the workspace lints.\n  \
+                 Fix: add `[lints]` with `workspace = true` (docs/dev/architecture.md).",
+                package
+                    .manifest_path
+                    .strip_prefix(&meta.workspace_root)
+                    .unwrap_or(&package.manifest_path)
+            ));
+        }
+    }
+    Ok(failures)
 }
 
 fn shared_db_prefix(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<Vec<String>> {

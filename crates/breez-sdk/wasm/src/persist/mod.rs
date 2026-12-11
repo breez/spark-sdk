@@ -23,7 +23,7 @@ pub struct WasmStorage {
     pub storage: Storage,
 }
 
-/// Helper function to convert JS exceptions to StorageError with detailed error logging
+/// Helper function to convert JS exceptions to `StorageError` with detailed error logging
 fn js_error_to_storage_error(js_error: JsValue) -> StorageError {
     let error_message = get_detailed_js_error(&js_error);
     StorageError::Implementation(error_message)
@@ -38,7 +38,7 @@ fn get_detailed_js_error(js_error: &JsValue) -> String {
         let message = dom_exception.message();
         let code = dom_exception.code();
 
-        return format!("IndexedDB error: {} - {} (code: {})", name, message, code);
+        return format!("IndexedDB error: {name} - {message} (code: {code})");
     }
 
     // Try to extract error as a JavaScript Error object
@@ -54,22 +54,19 @@ fn get_detailed_js_error(js_error: &JsValue) -> String {
             .map(|obj| obj.to_string().as_string().unwrap_or_default())
             .unwrap_or_default();
 
-        return format!(
-            "JavaScript error: {} - {} (Details: {})",
-            name, message, error_str
-        );
+        return format!("JavaScript error: {name} - {message} (Details: {error_str})");
     }
 
     // If it's a string, use that directly
     if let Some(error_str) = js_error.as_string() {
-        return format!("JavaScript error: {}", error_str);
+        return format!("JavaScript error: {error_str}");
     }
 
     // For any other type of error value, try to stringify it
     if let Ok(json_str) = js_sys::JSON::stringify(js_error)
         && let Some(json) = json_str.as_string()
     {
-        return format!("JavaScript error object: {}", json);
+        return format!("JavaScript error object: {json}");
     }
 
     // Fallback for when nothing else works
@@ -139,7 +136,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
 
         let payments: Vec<Payment> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| StorageError::Serialization(e.to_string()))?;
-        Ok(payments.into_iter().map(|p| p.into()).collect())
+        Ok(payments.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn apply_payment_update(
@@ -199,7 +196,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
 
         let payment: Option<Payment> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| StorageError::Serialization(e.to_string()))?;
-        Ok(payment.map(|p| p.into()))
+        Ok(payment.map(std::convert::Into::into))
     }
 
     async fn add_deposit(
@@ -238,7 +235,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
 
         let deposits: Vec<DepositInfo> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| StorageError::Serialization(e.to_string()))?;
-        Ok(deposits.into_iter().map(|d| d.into()).collect())
+        Ok(deposits.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn update_deposit(
@@ -317,7 +314,8 @@ impl breez_sdk_spark::Storage for WasmStorage {
         &self,
         metadata: Vec<breez_sdk_spark::SetLnurlMetadataItem>,
     ) -> Result<(), StorageError> {
-        let metadata: Vec<SetLnurlMetadataItem> = metadata.into_iter().map(|m| m.into()).collect();
+        let metadata: Vec<SetLnurlMetadataItem> =
+            metadata.into_iter().map(std::convert::Into::into).collect();
         let promise = self
             .storage
             .set_lnurl_metadata(metadata)
@@ -346,7 +344,10 @@ impl breez_sdk_spark::Storage for WasmStorage {
         let result_map: HashMap<String, Vec<breez_sdk_spark::Payment>> = js_map
             .into_iter()
             .map(|(parent_id, children)| {
-                (parent_id, children.into_iter().map(|c| c.into()).collect())
+                (
+                    parent_id,
+                    children.into_iter().map(std::convert::Into::into).collect(),
+                )
             })
             .collect();
 
@@ -367,7 +368,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
 
         let contacts: Vec<Contact> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| StorageError::Serialization(e.to_string()))?;
-        Ok(contacts.into_iter().map(|c| c.into()).collect())
+        Ok(contacts.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn get_contact(&self, id: String) -> Result<breez_sdk_spark::Contact, StorageError> {
@@ -456,7 +457,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
             .map_err(js_error_to_storage_error)?;
         let swaps: Vec<StoredCrossChainSwap> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| StorageError::Serialization(e.to_string()))?;
-        Ok(swaps.into_iter().map(|s| s.into()).collect())
+        Ok(swaps.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn add_outgoing_change(
@@ -502,7 +503,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
 
         let changes: Vec<OutgoingChange> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| StorageError::Serialization(e.to_string()))?;
-        Ok(changes.into_iter().map(|c| c.into()).collect())
+        Ok(changes.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn get_last_revision(&self) -> Result<u64, StorageError> {
@@ -522,7 +523,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
         &self,
         records: Vec<breez_sdk_spark::sync_storage::Record>,
     ) -> Result<(), StorageError> {
-        let records: Vec<Record> = records.into_iter().map(|r| r.into()).collect();
+        let records: Vec<Record> = records.into_iter().map(std::convert::Into::into).collect();
         let promise = self
             .storage
             .sync_insert_incoming_records(records)
@@ -558,7 +559,7 @@ impl breez_sdk_spark::Storage for WasmStorage {
 
         let records: Vec<IncomingChange> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| StorageError::Serialization(e.to_string()))?;
-        Ok(records.into_iter().map(|r| r.into()).collect())
+        Ok(records.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn get_latest_outgoing_change(

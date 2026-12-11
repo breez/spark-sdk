@@ -42,7 +42,7 @@ where
     })
 }
 
-/// Reads a u128 passed as a BigInt, a decimal string or a safe integer.
+/// Reads a u128 passed as a `BigInt`, a decimal string or a safe integer.
 pub(crate) fn deserialize_u128<'de, D>(deserializer: D) -> Result<u128, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -68,6 +68,8 @@ fn u128_from_js<E: serde::de::Error>(value: wasm_bindgen::JsValue) -> Result<u12
     } else if let Some(s) = value.as_string() {
         s.parse().ok()
     } else if js_sys::Number::is_safe_integer(&value) {
+        // A safe integer is within 2^53, so the cast keeps every bit.
+        #[allow(clippy::cast_possible_truncation)]
         value
             .as_f64()
             .and_then(|n| u64::try_from(n as i64).ok())
@@ -776,6 +778,7 @@ impl std::fmt::Display for Network {
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::Config)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Config {
     pub api_key: Option<String>,
     pub network: Network,

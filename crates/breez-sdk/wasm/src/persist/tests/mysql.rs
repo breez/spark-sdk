@@ -61,7 +61,10 @@ async fn create_test_storage(test_name: &str) -> WasmStorage {
 #[wasm_bindgen_test]
 async fn test_storage() {
     let storage = create_test_storage("my_storage").await;
-    breez_sdk_spark::storage_tests::test_storage(Box::new(storage)).await;
+    Box::pin(breez_sdk_spark::storage_tests::test_storage(Box::new(
+        storage,
+    )))
+    .await;
 }
 
 #[wasm_bindgen_test]

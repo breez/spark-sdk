@@ -41,7 +41,7 @@ const TEST_IDENTITY: [u8; 33] = [
     0x20,
 ];
 
-/// Helper to create a WasmStorage instance for testing using postgres-storage
+/// Helper to create a `WasmStorage` instance for testing using postgres-storage
 async fn create_test_storage(test_name: &str) -> WasmStorage {
     let conn_string_js = create_test_connection_string(test_name)
         .await
@@ -61,7 +61,10 @@ async fn create_test_storage(test_name: &str) -> WasmStorage {
 #[wasm_bindgen_test]
 async fn test_storage() {
     let storage = create_test_storage("pg_storage").await;
-    breez_sdk_spark::storage_tests::test_storage(Box::new(storage)).await;
+    Box::pin(breez_sdk_spark::storage_tests::test_storage(Box::new(
+        storage,
+    )))
+    .await;
 }
 
 #[wasm_bindgen_test]

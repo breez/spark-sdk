@@ -184,7 +184,7 @@ impl PasskeyClient {
         Ok(self.inner.check_availability().await?.into())
     }
 
-    /// Whether this browser advertises WebAuthn immediate mediation: the
+    /// Whether this browser advertises `WebAuthn` immediate mediation: the
     /// silent single-CTA probe (a no-credential sign-in fast-fails with no
     /// UI) works here, so a web host can pick single- vs two-button
     /// onboarding. Web-only and WASM-only: native does the silent probe

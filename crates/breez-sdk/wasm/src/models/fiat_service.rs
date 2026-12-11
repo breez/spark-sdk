@@ -27,7 +27,10 @@ impl breez_sdk_spark::FiatService for WasmFiatService {
             .map_err(js_error_to_service_connectivity_error)?;
         let fiat_currencies: Vec<FiatCurrency> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| ServiceConnectivityError::Other(e.to_string()))?;
-        Ok(fiat_currencies.into_iter().map(|p| p.into()).collect())
+        Ok(fiat_currencies
+            .into_iter()
+            .map(std::convert::Into::into)
+            .collect())
     }
 
     async fn fetch_fiat_rates(
@@ -43,7 +46,7 @@ impl breez_sdk_spark::FiatService for WasmFiatService {
             .map_err(js_error_to_service_connectivity_error)?;
         let rates: Vec<Rate> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| ServiceConnectivityError::Other(e.to_string()))?;
-        Ok(rates.into_iter().map(|p| p.into()).collect())
+        Ok(rates.into_iter().map(std::convert::Into::into).collect())
     }
 }
 
