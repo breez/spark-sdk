@@ -86,3 +86,25 @@ func BuyBitcoinViaCashapp(sdk *breez_sdk_spark.BreezSdk) error {
 	// ANCHOR_END: buy-bitcoin-cashapp
 	return nil
 }
+
+func BuyBitcoinViaMtpelerin(sdk *breez_sdk_spark.BreezSdk) error {
+	// ANCHOR: buy-bitcoin-mtpelerin
+	// Prefill the sats to buy, or the fiat to spend with a source amount
+	var amount breez_sdk_spark.MtPelerinAmount = breez_sdk_spark.MtPelerinAmountDestination{
+		AmountSats: 100_000,
+	}
+
+	request := breez_sdk_spark.BuyBitcoinRequestMtPelerin{
+		Amount: amount,
+	}
+
+	response, err := sdk.BuyBitcoin(request)
+	if err != nil {
+		return err
+	}
+
+	log.Printf("Open this URL in a browser to complete the purchase:")
+	log.Printf("%v", response.Url)
+	// ANCHOR_END: buy-bitcoin-mtpelerin
+	return nil
+}

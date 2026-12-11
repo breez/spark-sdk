@@ -1,6 +1,6 @@
 # Buying Bitcoin
 
-The Breez SDK allows users to purchase Bitcoin through external providers. Two providers are currently supported: **MoonPay** and **CashApp**. The user is directed to a provider URL in their browser (or the CashApp app) to complete the purchase, and the funds are deposited directly into their wallet. Buying Bitcoin is only available on mainnet.
+The Breez SDK allows users to purchase Bitcoin through external providers. Three providers are currently supported: **MoonPay**, **CashApp** and **Mt Pelerin**. The user is directed to a provider URL in their browser (or the CashApp app) to complete the purchase, and the funds are deposited directly into their wallet. Buying Bitcoin is only available on mainnet.
 
 ## MoonPay
 
@@ -104,3 +104,18 @@ if (newTab) {
 | **Android (native)** | Universal link triggers CashApp if installed | Open via `Intent` or <a href="https://developer.chrome.com/docs/android/custom-tabs" target="_blank">Chrome Custom Tabs</a> |
 
 **CashApp availability:** US and UK only (excluding New York State for Bitcoin/Lightning features). CashApp handles region restrictions on their end, so no client-side gating is needed.
+
+## Mt Pelerin
+
+Mt Pelerin sells Bitcoin for fiat and delivers it over Lightning to the wallet's [Lightning address](./receive_lnurl_pay.md), so the wallet needs a registered address: without one, {{#name buy_bitcoin}} returns an error. The SDK returns a URL to open in a browser, where the user completes the purchase. The purchase arrives as an incoming Lightning payment.
+
+The amount is required, and the app sets it on one side of the trade. With {{#enum MtPelerinAmount::Destination}}, the app sets the sats Mt Pelerin sends to the wallet. With {{#enum MtPelerinAmount::Source}}, the app sets the fiat the user pays, in whole units of one of the currencies Mt Pelerin sells bitcoin for: AUD, CAD, CHF, CZK, DKK, EUR, GBP, HKD, HUF, JPY, MXN, NOK, NZD, PLN, SEK, SGD, USD or ZAR. For a zero amount or any other currency, {{#name buy_bitcoin}} returns an error. Mt Pelerin works out the other side of the trade, and the user can still change the amount in Mt Pelerin's widget. Card, Apple Pay and Google Pay payments only take CHF, EUR, GBP and USD.
+
+{{#tabs buying_bitcoin:buy-bitcoin-mtpelerin}}
+
+Mt Pelerin only delivers to an address whose owner has proven they control it. The URL carries that proof: a signature by the wallet's identity key, which the Lightning address server confirms to Mt Pelerin. The user therefore doesn't have to prove ownership inside Mt Pelerin. Mt Pelerin learns the wallet's identity public key from the proof.
+
+<div class="warning">
+<h4>Domain approval required</h4>
+Mt Pelerin accepts the proof only for Lightning addresses on domains it has approved. To request approval for your domain, email <a href="mailto:contact@breez.technology">contact@breez.technology</a>.
+</div>

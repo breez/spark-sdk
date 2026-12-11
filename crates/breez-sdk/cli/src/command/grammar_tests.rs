@@ -615,6 +615,8 @@ fn buy_bitcoin() {
         amount_sat,
         amount,
         fees_included,
+        source_amount,
+        source_currency,
         redirect_url,
     } = parse_ok("buy-bitcoin")
     else {
@@ -624,6 +626,8 @@ fn buy_bitcoin() {
     assert!(amount_sat.is_none());
     assert!(amount.is_none());
     assert!(!fees_included);
+    assert!(source_amount.is_none());
+    assert!(source_currency.is_none());
     assert!(redirect_url.is_none());
 
     let Command::BuyBitcoin {
@@ -654,6 +658,23 @@ fn buy_bitcoin() {
 
     parse_err("buy-bitcoin --amount 25000000 --amount-sat 10000");
     parse_err("buy-bitcoin --fees-included");
+
+    let Command::BuyBitcoin {
+        provider,
+        source_amount,
+        source_currency,
+        ..
+    } = parse_ok("buy-bitcoin --provider mtpelerin --source-amount 100 --source-currency EUR")
+    else {
+        panic!("expected BuyBitcoin");
+    };
+    assert_eq!(provider, "mtpelerin");
+    assert_eq!(source_amount, Some(100));
+    assert_eq!(source_currency.as_deref(), Some("EUR"));
+
+    parse_err("buy-bitcoin --source-amount 100");
+    parse_err("buy-bitcoin --source-currency EUR");
+    parse_err("buy-bitcoin --source-amount 100 --source-currency EUR --amount-sat 10000");
 }
 
 #[test]

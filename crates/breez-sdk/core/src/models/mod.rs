@@ -1712,6 +1712,16 @@ pub enum BuyBitcoinRequest {
         /// Amount in satoshis the wallet receives. Must be non-zero.
         amount_sats: u64,
     },
+    /// Mt Pelerin: Fiat purchase delivered over Lightning to the wallet's
+    /// Lightning address, which must be registered. Only available on
+    /// mainnet. The URL carries a signature by the wallet's identity key
+    /// that proves the wallet owns the address, so Mt Pelerin learns the
+    /// wallet's identity public key.
+    MtPelerin {
+        /// The amount to prefill the purchase with, on one side of the
+        /// trade. The user can change it in Mt Pelerin's widget.
+        amount: MtPelerinAmount,
+    },
 }
 
 impl Default for BuyBitcoinRequest {
@@ -1748,6 +1758,25 @@ impl Default for MoonpayDelivery {
     fn default() -> Self {
         Self::Bitcoin { amount_sat: None }
     }
+}
+
+/// One side of a Mt Pelerin purchase, to prefill. Mt Pelerin works out the
+/// other side from its exchange rate and fees.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum MtPelerinAmount {
+    /// The sats Mt Pelerin sends to the wallet's Lightning address. Must be
+    /// non-zero.
+    Destination { amount_sats: u64 },
+    /// The fiat the user pays.
+    Source {
+        /// Amount in whole units of `currency`, so `100` with `EUR` is
+        /// 100 EUR. Must be non-zero.
+        amount: u64,
+        /// Code of a currency Mt Pelerin sells bitcoin for, such as `EUR`, in
+        /// any letter case. For any other code, `buy_bitcoin` returns an error.
+        currency: String,
+    },
 }
 
 /// Response containing a URL to complete the Bitcoin purchase

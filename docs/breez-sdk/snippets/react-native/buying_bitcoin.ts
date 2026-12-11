@@ -1,7 +1,8 @@
 import {
   type BreezSdk,
   BuyBitcoinRequest,
-  MoonpayDelivery
+  MoonpayDelivery,
+  MtPelerinAmount
 } from '@breeztech/breez-sdk-spark-react-native'
 
 const buyBitcoin = async (sdk: BreezSdk) => {
@@ -60,4 +61,17 @@ const buyBitcoinViaCashapp = async (sdk: BreezSdk) => {
   console.log('Open this URL in Cash App to complete the purchase:')
   console.log(response.url)
   // ANCHOR_END: buy-bitcoin-cashapp
+}
+
+const buyBitcoinViaMtpelerin = async (sdk: BreezSdk) => {
+  // ANCHOR: buy-bitcoin-mtpelerin
+  // Prefill the sats to buy, or the fiat to spend with a source amount
+  const amount = new MtPelerinAmount.Destination({ amountSats: BigInt(100_000) })
+
+  const request = new BuyBitcoinRequest.MtPelerin({ amount })
+
+  const response = await sdk.buyBitcoin(request)
+  console.log('Open this URL in a browser to complete the purchase:')
+  console.log(response.url)
+  // ANCHOR_END: buy-bitcoin-mtpelerin
 }

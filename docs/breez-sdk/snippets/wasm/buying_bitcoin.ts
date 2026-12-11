@@ -63,3 +63,15 @@ const buyBitcoinViaCashapp = async (sdk: BreezSdk) => {
   console.log(response.url)
   // ANCHOR_END: buy-bitcoin-cashapp
 }
+
+const buyBitcoinViaMtpelerin = async (sdk: BreezSdk) => {
+  // ANCHOR: buy-bitcoin-mtpelerin
+  const response = await sdk.buyBitcoin({
+    type: 'mtPelerin',
+    // Prefill the sats to buy, or the fiat to spend with a source amount
+    amount: { type: 'destination', amountSats: 100_000 }
+  })
+  console.log('Open this URL in a browser to complete the purchase:')
+  console.log(response.url)
+  // ANCHOR_END: buy-bitcoin-mtpelerin
+}

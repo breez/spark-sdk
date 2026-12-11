@@ -4,6 +4,7 @@ from breez_sdk_spark import (
     BreezSdk,
     BuyBitcoinRequest,
     MoonpayDelivery,
+    MtPelerinAmount,
 )
 
 
@@ -80,3 +81,22 @@ async def buy_bitcoin_via_cashapp(sdk: BreezSdk):
         logging.error(error)
         raise
     # ANCHOR_END: buy-bitcoin-cashapp
+
+
+async def buy_bitcoin_via_mtpelerin(sdk: BreezSdk):
+    # ANCHOR: buy-bitcoin-mtpelerin
+    # Prefill the sats to buy, or the fiat to spend with a source amount
+    amount = MtPelerinAmount.DESTINATION(amount_sats=100_000)
+
+    try:
+        request = BuyBitcoinRequest.MT_PELERIN(
+            amount=amount,
+        )
+
+        response = await sdk.buy_bitcoin(request=request)
+        logging.debug("Open this URL in a browser to complete the purchase:")
+        logging.debug(response.url)
+    except Exception as error:
+        logging.error(error)
+        raise
+    # ANCHOR_END: buy-bitcoin-mtpelerin
