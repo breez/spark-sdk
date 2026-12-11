@@ -1226,4 +1226,16 @@ pub(crate) struct CachedTx {
 }
 
 #[cfg(feature = "test-utils")]
+#[allow(
+    clippy::expect_used,
+    clippy::get_unwrap,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::unwrap_used,
+    reason = "the shared storage test suite: a panic is a failed test"
+)]
 pub mod tests;

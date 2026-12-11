@@ -94,12 +94,12 @@ pub fn derive_nip42_keypair(api_key: &str) -> Result<Keypair, PasskeyError> {
 /// * `Ok(String)` - The 12-word BIP39 mnemonic
 /// * `Err(PasskeyError)` - If conversion fails
 pub fn prf_to_mnemonic(prf_output: &[u8]) -> Result<String, PasskeyError> {
-    if prf_output.len() != 32 {
-        return Err(PasskeyError::InvalidPrfOutput(format!(
+    let prf_output: &[u8; 32] = prf_output.try_into().map_err(|_| {
+        PasskeyError::InvalidPrfOutput(format!(
             "PRF output must be 32 bytes, got {}",
             prf_output.len()
-        )));
-    }
+        ))
+    })?;
 
     // Use first 16 bytes (128 bits) for a 12-word BIP39 mnemonic
     let mnemonic = bip39::Mnemonic::from_entropy(&prf_output[..16])?;

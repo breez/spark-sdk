@@ -1,14 +1,16 @@
 #![cfg_attr(
-    not(test),
-    warn(
+    test,
+    allow(
         clippy::expect_used,
+        clippy::get_unwrap,
         clippy::indexing_slicing,
         clippy::panic,
         clippy::string_slice,
         clippy::todo,
         clippy::unimplemented,
         clippy::unreachable,
-        clippy::unwrap_used
+        clippy::unwrap_used,
+        reason = "a panic in a test is a failed assertion"
     )
 )]
 

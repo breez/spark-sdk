@@ -62,5 +62,6 @@ Storage → SyncedStorage → Breez Sync Service (multi-device)
 - Binaries and test crates declare no `rust-version`, so clippy lints them against the pinned toolchain (`rust-toolchain.toml`).
 - Resolver 3: when cargo resolves new versions (`cargo update`, `cargo add`), it prefers releases that support the lowest `rust-version` in the workspace, for every crate. When a binary needs a newer release, its version requirement names it (see `async-graphql`).
 - Clippy: pedantic + suspicious + complexity + perf warnings enabled
+- Code that can panic (`unwrap`, `expect`, indexing, string slicing, `panic!`, `todo!` and the like) warns in every crate on workspace lints: the reasons are next to the list in the root `Cargo.toml`. Each crate root allows these lints under `cfg(test)`, and build scripts, dev binaries and `tests/*.rs` allow them at file level, each with a reason. A new crate copies that allow block, and a lint added to the list goes into every copy.
 - Release builds use LTO and `opt-level = "z"` for size optimization
 - Uses `cargo xtask` for build automation (aliased in `.cargo/config.toml`)

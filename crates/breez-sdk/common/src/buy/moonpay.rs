@@ -191,7 +191,7 @@ impl MoonpayProvider {
         let signed_url = signer
             .sign_url(SignUrlRequest {
                 base_url: config.base_url.clone(),
-                query_string: format!("?{}", url.query().unwrap()),
+                query_string: format!("?{}", url.query().unwrap_or_default()),
                 ipv4: ipv4.map(|ip| ip.to_string()).unwrap_or_default(),
                 ipv6: ipv6.map(|ip| ip.to_string()).unwrap_or_default(),
                 pubkey: self.identity_pubkey.clone(),

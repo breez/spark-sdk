@@ -2,6 +2,18 @@
 // honour `Config.proxy`. This is the LNURL server, not the SDK: it has no such
 // config, and its clients are server-side.
 #![allow(clippy::disallowed_methods)]
+#![allow(
+    clippy::expect_used,
+    clippy::get_unwrap,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::unwrap_used,
+    reason = "a server whose release profile unwinds: a panic ends the request that raised it, not the process"
+)]
 
 use crate::{
     partner_jwt::{JwtCache, JwtStore, RepoJwtStore},

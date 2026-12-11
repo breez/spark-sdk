@@ -49,21 +49,21 @@ impl std::str::FromStr for SchemaVersion {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let parts: Vec<&str> = s.split('.').collect();
-        if parts.len() != 3 {
+        let [major, minor, patch] = parts.as_slice() else {
             return Err(format!(
                 "Invalid version format '{s}': expected major.minor.patch"
             ));
-        }
+        };
 
-        let major = parts[0]
+        let major = major
             .parse()
-            .map_err(|_| format!("Invalid major version: {}", parts[0]))?;
-        let minor = parts[1]
+            .map_err(|_| format!("Invalid major version: {major}"))?;
+        let minor = minor
             .parse()
-            .map_err(|_| format!("Invalid minor version: {}", parts[1]))?;
-        let patch = parts[2]
+            .map_err(|_| format!("Invalid minor version: {minor}"))?;
+        let patch = patch
             .parse()
-            .map_err(|_| format!("Invalid patch version: {}", parts[2]))?;
+            .map_err(|_| format!("Invalid patch version: {patch}"))?;
 
         Ok(SchemaVersion {
             major,

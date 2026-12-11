@@ -67,21 +67,25 @@ pub fn encrypt(receiver_pub_bytes: &[u8], msg: &[u8]) -> Result<Vec<u8>, Error> 
 
 /// Decrypt `msg` using the 32-byte raw secret key `receiver_sec_bytes`.
 pub fn decrypt(receiver_sec_bytes: &[u8], msg: &[u8]) -> Result<Vec<u8>, Error> {
-    if msg.len() < OVERHEAD {
-        return Err(Error::InvalidMessage);
-    }
+    let (ephemeral_pk, rest) = msg
+        .split_at_checked(UNCOMPRESSED_PK_SIZE)
+        .ok_or(Error::InvalidMessage)?;
+    let (nonce, rest) = rest
+        .split_at_checked(NONCE_SIZE)
+        .ok_or(Error::InvalidMessage)?;
+    let (tag, ciphertext) = rest
+        .split_at_checked(TAG_SIZE)
+        .ok_or(Error::InvalidMessage)?;
 
     let receiver_sk =
         SecretKey::from_slice(receiver_sec_bytes).map_err(|_| Error::InvalidMessage)?;
-    let ephemeral_pk =
-        PublicKey::from_slice(&msg[..UNCOMPRESSED_PK_SIZE]).map_err(|_| Error::InvalidPublicKey)?;
+    let ephemeral_pk = PublicKey::from_slice(ephemeral_pk).map_err(|_| Error::InvalidPublicKey)?;
 
     let sym_key = derive_sym_key(&ephemeral_pk, &receiver_sk, &ephemeral_pk)?;
 
-    let nonce = Nonce::from_slice(&msg[UNCOMPRESSED_PK_SIZE..UNCOMPRESSED_PK_SIZE + NONCE_SIZE]);
-    let tag =
-        GenericArray::<u8, U16>::from_slice(&msg[UNCOMPRESSED_PK_SIZE + NONCE_SIZE..OVERHEAD]);
-    let mut plaintext = msg[OVERHEAD..].to_vec();
+    let nonce = Nonce::from_slice(nonce);
+    let tag = GenericArray::<u8, U16>::from_slice(tag);
+    let mut plaintext = ciphertext.to_vec();
 
     let cipher = Cipher::new(Key::<Cipher>::from_slice(&sym_key));
     cipher

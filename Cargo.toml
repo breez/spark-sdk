@@ -168,6 +168,18 @@ missing_panics_doc = "allow"
 must_use_candidate = "allow"
 struct_field_names = "allow"
 arithmetic_side_effects = "warn"
+# A panic in a shipped crate aborts the app that embeds it: release builds set
+# `panic = "abort"`, and data from operators, the SSP and the integrator reaches
+# most of this code. Each crate root allows them under `cfg(test)`.
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
 
 [workspace.dependencies]
 aes = "0.8.4"

@@ -114,7 +114,12 @@ impl BreezJwtHeaderProvider {
     /// in-memory only. Storage is bound before the task spawns, so its one-shot
     /// `load_cached_token` observes it.
     pub fn start(&self, storage: Option<Arc<dyn Storage>>) {
-        let Some(shutdown_rx) = self.pending_rx.lock().unwrap().take() else {
+        let Some(shutdown_rx) = self
+            .pending_rx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
             return;
         };
         if let Some(storage) = storage {

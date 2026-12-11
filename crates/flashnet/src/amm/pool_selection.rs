@@ -91,8 +91,8 @@ pub fn select_best_pool(
     };
 
     // Handle single pool case early - no scoring needed
-    if viable_pools.len() == 1 {
-        let pool = viable_pools[0].0.clone();
+    if let [(only, _)] = viable_pools.as_slice() {
+        let pool = only.clone();
         debug!(
             "Selected pool {}: only viable pool from {} pool(s)",
             pool.lp_public_key,

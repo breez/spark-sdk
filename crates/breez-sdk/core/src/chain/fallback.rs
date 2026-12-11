@@ -42,6 +42,10 @@ impl FallbackChainService {
     }
 
     /// Backend indexes in priority order, demoted ones last.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`new` gives `demotions` one entry per backend, and indexes run over the backends"
+    )]
     fn attempt_order(&self) -> Vec<usize> {
         let now = Instant::now();
         let demotions = self
@@ -53,6 +57,10 @@ impl FallbackChainService {
         healthy.into_iter().chain(demoted).collect()
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`new` gives `demotions` one entry per backend, and indexes run over the backends"
+    )]
     fn record_success(&self, succeeded: usize, failed: &[usize]) {
         let mut demotions = self
             .demotions
@@ -71,6 +79,10 @@ impl FallbackChainService {
         }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`new` gives `demotions` one entry per backend, and indexes run over the backends"
+    )]
     async fn call<T, F, Fut>(&self, op: F) -> Result<T, ChainServiceError>
     where
         F: Fn(Arc<dyn BitcoinChainService>) -> Fut,

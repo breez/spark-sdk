@@ -1,5 +1,20 @@
 // The spawn and reqwest rules in the root clippy.toml guard shipped code, not tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::expect_used,
+        clippy::get_unwrap,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
+        reason = "a panic in a test is a failed assertion"
+    )
+)]
 
 #[cfg(feature = "uniffi")]
 pub mod bindings;

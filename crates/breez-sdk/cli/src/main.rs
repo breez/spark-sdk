@@ -1,3 +1,16 @@
+#![allow(
+    clippy::expect_used,
+    clippy::get_unwrap,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::unwrap_used,
+    reason = "a developer tool: a panic ends the command with its message"
+)]
+
 mod command;
 mod passkey;
 mod persist;

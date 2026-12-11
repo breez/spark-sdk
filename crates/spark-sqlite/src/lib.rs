@@ -19,6 +19,22 @@
 //! names are what keep it clear of the main storage's; the `brz_` prefix on top
 //! of those is for consistency with the Postgres and `MySQL` backends.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::expect_used,
+        clippy::get_unwrap,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
+        reason = "a panic in a test is a failed assertion"
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
