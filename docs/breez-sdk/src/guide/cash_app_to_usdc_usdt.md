@@ -43,7 +43,7 @@ On devices with Cash App installed the URL opens the app directly. Otherwise it 
 Pass the {{#name bridge_id}} and {{#name status_token}} from the response to {{#name get_bridge_status}}. The bridge reads:
 
 - {{#enum BridgeStatus::Created}} until the user pays in Cash App. The link can't be paid after its {{#name expires_at}}, but the bridge still reads {{#enum BridgeStatus::Created}}, because a payment sent just before can complete up to six hours after {{#name expires_at}}.
-- {{#enum BridgeStatus::Expired}} about six hours after {{#name expires_at}}, if the user never paid. Stop polling then.
+- {{#enum BridgeStatus::Expired}} about six and a half hours after {{#name expires_at}}, if the user never paid. Stop polling then.
 - {{#enum BridgeStatus::Pending}} once the payment arrives, while the provider swaps and delivers.
 - {{#enum BridgeStatus::Completed}} once the recipient has the stablecoin. {{#name delivery_tx_hash}} is the delivery transaction on the recipient's chain.
 - {{#enum BridgeStatus::Refunding}}, then {{#enum BridgeStatus::Refunded}}, if the payment failed before the swap and is returned to the [refund address](#slippage-and-refunds).
