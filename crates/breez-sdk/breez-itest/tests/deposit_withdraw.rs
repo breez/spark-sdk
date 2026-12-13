@@ -1340,13 +1340,15 @@ async fn test_manual_instant_deposit_claim(#[future] env: Result<Environment>) -
             .await
         {
             Ok(resp) => break resp,
-            // Two transient stages: the SSP has not indexed the tx yet
-            // ("Transaction not found"), and it has but the UTXO is not deep
-            // enough on every operator yet ("...confirmations..."). Retry only
-            // those. A submission rejection phrased with "not found"
-            // (unknown/consumed quote) falls through and fails fast.
+            // Three transient stages: the SSP has not indexed the tx yet
+            // ("Transaction not found"), it has but the UTXO is not deep enough
+            // on every operator yet ("...confirmations..."), and a background
+            // sync pass holds the deposit's claim guard. This wallet refuses
+            // claim fees, so that pass never claims it. Retry only those. A
+            // submission rejection phrased with "not found" (unknown/consumed
+            // quote) falls through and fails fast.
             Err(e)
-                if {
+                if matches!(e, SdkError::DepositClaimInProgress { .. }) || {
                     let msg = e.to_string().to_lowercase();
                     msg.contains("transaction not found") || msg.contains("confirmation")
                 } =>
