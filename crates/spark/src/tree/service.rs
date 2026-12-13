@@ -715,6 +715,7 @@ impl SynchronousTreeService {
             Ok(()) => {
                 self.store_renewed_chains(new_leaves, any_renewal_landed)
                     .await;
+                self.notify_leaves_added(&nodes);
             }
             Err(e) => error!("Failed to finalize reservation {id} after a swap: {e:?}"),
         }
@@ -732,11 +733,8 @@ impl SynchronousTreeService {
             .swap_leaves_internal(&reservation.leaves, target_amounts)
             .await;
 
-        let RenewalOutcome {
-            pedigrees: new_leaves,
-            any_renewal_landed,
-        } = match swap_result {
-            Ok(checked) => checked,
+        let claimed_nodes = match swap_result {
+            Ok(claimed_nodes) => claimed_nodes,
             Err(e) => {
                 let reserved_leaf_ids: Vec<String> = reservation
                     .leaves
@@ -756,8 +754,42 @@ impl SynchronousTreeService {
 
         trace!(
             "Swapped leaves to match target amount, got {} new leaves",
-            new_leaves.len()
+            claimed_nodes.len()
         );
+
+        // The swap outputs go on without their chains: resolving them here would
+        // spend a round trip on leaves this operation is about to send back out.
+        // Renewal fetches the one parent it needs for an expiring timelock.
+        let outcome = match self
+            .check_renew_nodes(bare_pedigrees(claimed_nodes.clone()))
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                error!("Failed to renew the swapped leaves: {e:?}, finalizing");
+                self.finalize_swapped(&reservation.id, &bare_pedigrees(claimed_nodes), false)
+                    .await;
+                return Err(e);
+            }
+        };
+        self.reserve_swap_output(&reservation.id, target_amounts, outcome)
+            .await
+    }
+
+    /// Moves a reservation whose leaves a swap consumed onto the swap's output:
+    /// the leaves matching `target_amounts` are reserved and the rest become
+    /// available. When no selection fits, the reservation is settled instead and
+    /// every output becomes available.
+    async fn reserve_swap_output(
+        &self,
+        reservation_id: &LeavesReservationId,
+        target_amounts: Option<&TargetAmounts>,
+        outcome: RenewalOutcome,
+    ) -> Result<LeavesReservation, TreeServiceError> {
+        let RenewalOutcome {
+            pedigrees: new_leaves,
+            any_renewal_landed,
+        } = outcome;
 
         // Select the exact leaves that match the target amounts
         let new_leaf_nodes: Vec<TreeNode> = new_leaves.iter().map(|p| p.leaf.clone()).collect();
@@ -766,7 +798,7 @@ impl SynchronousTreeService {
                 Ok(target_leaves) => target_leaves,
                 Err(e) => {
                     error!("No selection from the swapped leaves: {e:?}, finalizing");
-                    self.finalize_swapped(&reservation.id, &new_leaves, any_renewal_landed)
+                    self.finalize_swapped(reservation_id, &new_leaves, any_renewal_landed)
                         .await;
                     return Err(e);
                 }
@@ -792,7 +824,7 @@ impl SynchronousTreeService {
         // race conditions where another request could grab them.
         let update_result = self
             .state
-            .update_reservation(&reservation.id, &reserved_nodes, &change_nodes)
+            .update_reservation(reservation_id, &reserved_nodes, &change_nodes)
             .await;
 
         match update_result {
@@ -823,7 +855,7 @@ impl SynchronousTreeService {
                     .into_iter()
                     .chain(change_pedigrees)
                     .collect();
-                self.finalize_swapped(&reservation.id, &new_leaves, any_renewal_landed)
+                self.finalize_swapped(reservation_id, &new_leaves, any_renewal_landed)
                     .await;
                 Err(e)
             }
@@ -1164,7 +1196,7 @@ impl SynchronousTreeService {
         &self,
         leaves: &[TreeNode],
         target_amounts: Option<&TargetAmounts>,
-    ) -> Result<RenewalOutcome, TreeServiceError> {
+    ) -> Result<Vec<TreeNode>, TreeServiceError> {
         if leaves.is_empty() {
             return Err(TreeServiceError::Generic("no leaves to swap".to_string()));
         }
@@ -1182,8 +1214,7 @@ impl SynchronousTreeService {
             }
             TargetAmounts::ExactDenominations { denominations } => denominations.clone(),
         });
-        let claimed_nodes = self
-            .swap_service
+        self.swap_service
             .as_ref()
             .ok_or_else(|| {
                 TreeServiceError::Generic(
@@ -1191,12 +1222,8 @@ impl SynchronousTreeService {
                 )
             })?
             .swap_leaves(&self.leaves_to_send(leaves.to_vec()).await?, target_amounts)
-            .await?;
-
-        // The swap outputs go on without their chains: resolving them here would
-        // spend a round trip on leaves this operation is about to send back out.
-        // Renewal fetches the one parent it needs for an expiring timelock.
-        self.check_renew_nodes(bare_pedigrees(claimed_nodes)).await
+            .await
+            .map_err(Into::into)
     }
 }
 
@@ -2076,6 +2103,76 @@ mod tests {
 
         assert_eq!(inserted, vec![good.clone()]);
         assert_eq!(service.list_leaves().await.unwrap().available, vec![good]);
+    }
+
+    /// A reservation whose leaves a swap spent, with `outputs` as what the swap
+    /// returned.
+    async fn reservation_spent_by_a_swap(
+        service: &SynchronousTreeService,
+        outputs: &[u64],
+    ) -> (LeavesReservation, RenewalOutcome) {
+        let mut spent = leaf_with_refund_sequence("spent", 2_000);
+        spent.value = outputs.iter().sum();
+        service
+            .state
+            .add_leaves(std::slice::from_ref(&spent))
+            .await
+            .unwrap();
+        let reservation = service
+            .reserve_leaves_by_ids(&[spent.id], ReservationPurpose::Payment)
+            .await
+            .unwrap();
+        let outputs = outputs
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let mut leaf = leaf_with_refund_sequence(&format!("output-{i}"), 2_000);
+                leaf.value = *value;
+                leaf
+            })
+            .collect();
+        let outcome = RenewalOutcome {
+            pedigrees: bare_pedigrees(outputs),
+            any_renewal_landed: false,
+        };
+        (reservation, outcome)
+    }
+
+    #[async_test_all]
+    async fn swap_output_matching_the_target_is_reserved() {
+        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
+        let (reservation, outcome) = reservation_spent_by_a_swap(&service, &[512, 256]).await;
+        let target = TargetAmounts::new_amount_and_fee(512, None);
+
+        let reserved = service
+            .reserve_swap_output(&reservation.id, Some(&target), outcome)
+            .await
+            .unwrap();
+
+        assert_eq!(reserved.sum(), 512);
+        let leaves = service.list_leaves().await.unwrap();
+        assert_eq!(leaves.available.iter().map(|l| l.value).sum::<u64>(), 256);
+    }
+
+    #[async_test_all]
+    async fn swap_output_no_selection_fits_is_released() {
+        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
+        let mut added = service.subscribe_leaves_added();
+        let (reservation, outcome) = reservation_spent_by_a_swap(&service, &[1_024, 1_024]).await;
+        let target = TargetAmounts::new_amount_and_fee(600, None);
+
+        let result = service
+            .reserve_swap_output(&reservation.id, Some(&target), outcome)
+            .await;
+
+        assert!(matches!(result, Err(TreeServiceError::UnselectableAmount)));
+        let leaves = service.list_leaves().await.unwrap();
+        assert!(leaves.reserved_for_payment.is_empty());
+        assert_eq!(
+            leaves.available.iter().map(|l| l.value).collect::<Vec<_>>(),
+            vec![1_024, 1_024]
+        );
+        assert!(added.try_recv().is_ok(), "the outputs are announced");
     }
 
     #[async_test_all]
