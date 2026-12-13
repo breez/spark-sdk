@@ -6,6 +6,7 @@ use crate::{
     models::{PrepareSendPaymentRequest, PrepareSendPaymentResponse},
     sdk::BreezSdk,
     token_conversion::ConversionAmount,
+    utils::fees,
 };
 
 use super::super::{conversion, validation};
@@ -158,20 +159,18 @@ async fn prepare_sats_denominated(
         .ok_or(SdkError::InvalidInput("Amount is required".to_string()))?;
 
     // For FeesIncluded, estimate fee for user's full amount
+    let amount_sats: u64 = amount.try_into()?;
     let lightning_fee_sats = sdk
         .spark_wallet
-        .fetch_lightning_send_fee_estimate(input, Some(amount.try_into()?))
+        .fetch_lightning_send_fee_estimate(input, Some(amount_sats))
         .await?;
 
-    // Validate receiver amount is positive for FeesIncluded
-    if fee_policy == FeePolicy::FeesIncluded && invoice.amount_msat.is_none() {
-        let amount_u64: u64 = amount.try_into()?;
-        if amount_u64 <= lightning_fee_sats {
-            return Err(SdkError::InvalidInput(
-                "Amount too small to cover fees".to_string(),
-            ));
-        }
-    }
+    fees::check_bolt11_amount_covers_fee(
+        fee_policy,
+        invoice.amount_msat,
+        amount_sats,
+        lightning_fee_sats,
+    )?;
 
     let conversion_estimate = conversion::estimate_conversion(
         sdk,
@@ -239,20 +238,11 @@ async fn prepare_token_denominated(
         .fetch_lightning_send_fee_estimate(input, Some(estimated_sats.try_into()?))
         .await?;
 
-    let total_u64: u64 = estimated_sats.try_into()?;
-    // For fixed-amount invoices, the converted sats must cover invoice amount + fees.
-    // For amountless invoices (send-all), just check fees are covered.
-    let insufficient = match invoice.amount_msat {
-        Some(amount_msat) => {
-            total_u64 < invoice_amount_sats(amount_msat).saturating_add(lightning_fee_sats)
-        }
-        None => total_u64 <= lightning_fee_sats,
-    };
-    if insufficient {
-        return Err(SdkError::InvalidInput(
-            "Token conversion amount too small to cover invoice amount and fees".to_string(),
-        ));
-    }
+    fees::check_conversion_covers_bolt11(
+        estimated_sats.try_into()?,
+        invoice.amount_msat.map(invoice_amount_sats),
+        lightning_fee_sats,
+    )?;
 
     Ok(PrepareSendPaymentResponse {
         payment_method: SendPaymentMethod::Bolt11Invoice {

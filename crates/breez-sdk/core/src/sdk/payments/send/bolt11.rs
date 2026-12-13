@@ -10,7 +10,9 @@ use crate::{
     sdk::{BreezSdk, PendingLightningSend},
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
-    utils::fees::fee_overpayment,
+    utils::fees::{
+        bolt11_deducts_fees, bolt11_route_fee, fee_overpayment, fees_included_receiver_amount,
+    },
 };
 
 pub(super) async fn send(
@@ -31,20 +33,18 @@ pub(super) async fn send(
         }) => (prefer_spark, completion_timeout_secs),
         _ => (sdk.config.prefer_spark_over_lightning, None),
     };
-    let is_spark_route = prefer_spark && spark_transfer_fee_sats.is_some();
-    let fee_sats = if is_spark_route {
-        spark_transfer_fee_sats.unwrap_or(0)
-    } else {
-        lightning_fee_sats
-    };
+    let (is_spark_route, fee_sats) =
+        bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
 
     // Handle FeesIncluded: deduct fees from the total balance.
     // Applies to both amountless invoices and fixed-amount invoices with amount_override
     // (send-all-with-conversion via LNURL — overpays the invoice to drain the wallet).
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
-    let amount_to_send = if is_fees_included
-        && (invoice_details.amount_msat.is_none() || amount_override.is_some())
-    {
+    let amount_to_send = if bolt11_deducts_fees(
+        request.prepare_response.fee_policy,
+        invoice_details.amount_msat,
+        amount_override.is_some(),
+    ) {
         let total_sats: u64 = match amount_override {
             Some(sat_balance) => sat_balance,
             None => amount.try_into()?,
@@ -170,12 +170,7 @@ async fn calculate_fees_included_amount(
     user_amount: u64,
     stored_fee: u64,
 ) -> Result<u64, SdkError> {
-    let receiver_amount = user_amount.saturating_sub(stored_fee);
-    if receiver_amount == 0 {
-        return Err(SdkError::InvalidInput(
-            "Amount too small to cover fees".to_string(),
-        ));
-    }
+    let receiver_amount = fees_included_receiver_amount(user_amount, stored_fee)?;
     receiver_amount_with_overpayment(sdk, invoice, receiver_amount, stored_fee).await
 }
 
@@ -226,15 +221,15 @@ pub(in crate::sdk::payments) async fn convert_token(
         ConversionAmount::AmountIn(_) => conversion_amount,
         ConversionAmount::MinAmountOut(amount) => {
             // Determine the fee to be used based on preference
-            let fee_sats = match request.options {
-                Some(SendPaymentOptions::Bolt11Invoice { prefer_spark, .. }) => {
-                    match (prefer_spark, spark_transfer_fee_sats) {
-                        (true, Some(fee)) => fee,
-                        _ => lightning_fee_sats,
-                    }
-                }
-                _ => lightning_fee_sats,
-            };
+            let prefer_spark = matches!(
+                request.options,
+                Some(SendPaymentOptions::Bolt11Invoice {
+                    prefer_spark: true,
+                    ..
+                })
+            );
+            let (_, fee_sats) =
+                bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
             // The absolute minimum amount out is the lightning invoice amount plus fee
             ConversionAmount::MinAmountOut(amount.saturating_add(u128::from(fee_sats)))
         }
