@@ -52,13 +52,11 @@ async fn test_coop_exit_withdraw_local(#[future] env: Result<Environment>) -> Re
     let env = env.await?;
     let local = env.local().create_wallet_with_side_channel().await?;
 
-    // Private mode hides the user's leaves from non-owners; the SSP reads their
-    // values over the operators' internal query, which ignores privacy, so the exit
-    // needs no read access from the wallet.
-    local
-        .spark_wallet
-        .update_wallet_settings(Some(true), None)
-        .await?;
+    // Private mode, on by default, hides the user's leaves from non-owners; the SSP
+    // reads their values over the operators' internal query, which ignores privacy,
+    // so the exit needs no read access from the wallet. The SDK turns it on at
+    // connect, and `send_payment` waits for that: setting it here as well races
+    // that first write, which the operators can reject as a duplicate.
 
     let faucet = env.faucet()?;
     let deposit_addr = local
