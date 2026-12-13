@@ -1081,7 +1081,8 @@ class PostgresTreeStore {
       const amountLeaves = this._selectLeavesByExactAmount(leaves, targetAmounts.amountSats);
       if (amountLeaves === null) return null;
 
-      if (targetAmounts.feeSats != null && targetAmounts.feeSats > 0) {
+      // A zero fee fails selection, as in Rust: there is no exact match for 0.
+      if (targetAmounts.feeSats != null) {
         const amountIds = new Set(amountLeaves.map((l) => l.id));
         const remaining = leaves.filter((l) => !amountIds.has(l.id));
         const feeLeaves = this._selectLeavesByExactAmount(remaining, targetAmounts.feeSats);
@@ -1128,7 +1129,10 @@ class PostgresTreeStore {
       const idx = remaining.findIndex((l) => l.value === denomination);
       if (idx === -1) return null; // Can't match this denomination
       selected.push(remaining[idx]);
-      remaining.splice(idx, 1);
+      // Rust's `swap_remove`: the last leaf takes the place of the one taken, which
+      // decides which of several equal leaves later denominations take.
+      const last = remaining.pop();
+      if (idx < remaining.length) remaining[idx] = last;
     }
 
     return selected;
@@ -1194,7 +1198,8 @@ class PostgresTreeStore {
    * Check if value is a power of two.
    */
   _isPowerOfTwo(value) {
-    return value > 0 && (value & (value - 1)) === 0;
+    // Not `value & (value - 1)`: bitwise operators keep only the low 32 bits.
+    return value > 0 && 2 ** Math.round(Math.log2(value)) === value;
   }
 
   /**

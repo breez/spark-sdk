@@ -1074,7 +1074,8 @@ class MysqlTreeStore {
       );
       if (amountLeaves === null) return null;
 
-      if (targetAmounts.feeSats != null && targetAmounts.feeSats > 0) {
+      // A zero fee fails selection, as in Rust: there is no exact match for 0.
+      if (targetAmounts.feeSats != null) {
         const amountIds = new Set(amountLeaves.map((l) => l.id));
         const remaining = leaves.filter((l) => !amountIds.has(l.id));
         const feeLeaves = this._selectLeavesByExactAmount(
@@ -1118,7 +1119,10 @@ class MysqlTreeStore {
       const idx = remaining.findIndex((l) => l.value === denomination);
       if (idx === -1) return null;
       selected.push(remaining[idx]);
-      remaining.splice(idx, 1);
+      // Rust's `swap_remove`: the last leaf takes the place of the one taken, which
+      // decides which of several equal leaves later denominations take.
+      const last = remaining.pop();
+      if (idx < remaining.length) remaining[idx] = last;
     }
 
     return selected;
@@ -1170,7 +1174,8 @@ class MysqlTreeStore {
   }
 
   _isPowerOfTwo(value) {
-    return value > 0 && (value & (value - 1)) === 0;
+    // Not `value & (value - 1)`: bitwise operators keep only the low 32 bits.
+    return value > 0 && 2 ** Math.round(Math.log2(value)) === value;
   }
 
   async _calculatePendingBalance(conn) {

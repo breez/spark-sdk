@@ -136,6 +136,7 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     failures.extend(storage_test_parity()?);
     failures.extend(snippet_anchors()?);
     failures.extend(shipped_crates_msrv()?);
+    failures.extend(shipped_crates_lints()?);
     failures.extend(layers::crate_layers()?);
     failures.extend(parity::ts_interfaces()?);
     failures.extend(parity::sdk_methods()?);
@@ -534,6 +535,28 @@ fn shipped_crates_msrv() -> Result<Vec<String>> {
             })
         })
         .collect())
+}
+
+/// Shipped crates, and the workspace crates they depend on, that leave out the
+/// workspace lints.
+fn shipped_crates_lints() -> Result<Vec<String>> {
+    let meta = cargo_metadata::MetadataCommand::new().no_deps().exec()?;
+    let inherits = Regex::new(r"(?m)^\[lints\]\s*\n\s*workspace\s*=\s*true\s*$").unwrap();
+    let mut failures = Vec::new();
+    for (name, package) in shipped_packages(&meta) {
+        let manifest = fs::read_to_string(&package.manifest_path)?;
+        if !inherits.is_match(&manifest) {
+            failures.push(format!(
+                "{}: `{name}` ships with the SDK but does not inherit the workspace lints.\n  \
+                 Fix: add `[lints]` with `workspace = true` (docs/dev/architecture.md).",
+                package
+                    .manifest_path
+                    .strip_prefix(&meta.workspace_root)
+                    .unwrap_or(&package.manifest_path)
+            ));
+        }
+    }
+    Ok(failures)
 }
 
 fn shared_db_prefix(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<Vec<String>> {

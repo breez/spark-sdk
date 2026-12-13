@@ -36,6 +36,13 @@ store (`crates/spark/src/token/tests.rs`) and the session store
 harnesses of all four suites in `SHARED_SUITES` and fails when one of them skips a
 shared test.
 
+Each JS tree store also carries its own copy of the leaf selection in
+`crates/spark/src/tree/select_helper.rs`. A change to one copy goes to all five:
+`crates/spark/src/tree/select_helper/vectors.json` records what the Rust copy
+selects, and `make wasm-js-test` checks that every JS copy selects the same. After
+an intended change, rewrite the file with
+`UPDATE_LEAF_SELECTION_VECTORS=1 cargo test -p spark --lib select_helper`.
+
 ## Postgres/MySQL `brz_` Naming Convention
 
 All SDK-owned Postgres and MySQL schema identifiers (tables, indexes, and named constraints such as PKs and FKs) are prefixed with `brz_` (e.g. `brz_payments`, `brz_idx_payments_user_timestamp`, `brz_fk_token_outputs_metadata_user`). This isolates the SDK's schema from customer-managed tables sharing the same database.

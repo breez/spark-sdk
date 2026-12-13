@@ -20,7 +20,7 @@ extern "C" {
     ) -> Result<TreeStoreJs, JsValue>;
 }
 
-/// Each test gets a fresh in-memory SQLite database, so no path or cleanup is
+/// Each test gets a fresh in-memory `SQLite` database, so no path or cleanup is
 /// needed and tests are fully isolated.
 async fn create_test_tree_store() -> WasmTreeStore {
     let tree_store_js = create_node_tree_store(":memory:", None, true)
@@ -31,7 +31,7 @@ async fn create_test_tree_store() -> WasmTreeStore {
 
 /// The WASM bridge hands both stores the wallet's data *directory*, so this
 /// factory has to resolve the file itself. Passing the directory straight to
-/// SQLite fails with "unable to open database file".
+/// `SQLite` fails with "unable to open database file".
 #[wasm_bindgen_test]
 async fn test_default_tree_store_takes_a_directory() {
     let data_dir = "/tmp/breez-sdk-node-tree-store-default-dir-test";

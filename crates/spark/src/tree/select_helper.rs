@@ -223,3 +223,6 @@ where
         }
     }
 }
+
+#[cfg(all(test, not(all(target_family = "wasm", target_os = "unknown"))))]
+mod tests;

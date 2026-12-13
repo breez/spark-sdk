@@ -54,17 +54,17 @@ fn get_detailed_js_error(js_error: &JsValue) -> String {
         let error = js_sys::Error::from(js_error.clone());
         let message = error.message();
         let name = error.name();
-        return format!("JavaScript error: {} - {}", name, message);
+        return format!("JavaScript error: {name} - {message}");
     }
 
     if let Some(error_str) = js_error.as_string() {
-        return format!("JavaScript error: {}", error_str);
+        return format!("JavaScript error: {error_str}");
     }
 
     if let Ok(json_str) = js_sys::JSON::stringify(js_error)
         && let Some(json) = json_str.as_string()
     {
-        return format!("JavaScript error object: {}", json);
+        return format!("JavaScript error object: {json}");
     }
 
     "JavaScript tree store operation failed (Unknown error type)".to_string()
@@ -331,11 +331,15 @@ impl TreeStore for WasmTreeStore {
         let deser_dt = t.elapsed();
 
         let leaves: Leaves = wasm_leaves.into();
-        let count = leaves.available.len()
-            + leaves.not_available.len()
-            + leaves.available_missing_from_operators.len()
-            + leaves.reserved_for_payment.len()
-            + leaves.reserved_for_swap.len();
+        let count: usize = [
+            leaves.available.len(),
+            leaves.not_available.len(),
+            leaves.available_missing_from_operators.len(),
+            leaves.reserved_for_payment.len(),
+            leaves.reserved_for_swap.len(),
+        ]
+        .iter()
+        .sum();
         info!(
             "WasmTreeStore::get_leaves: {} leaves, js_promise: {:?}, deserialize: {:?}",
             count, js_dt, deser_dt
@@ -370,6 +374,7 @@ impl TreeStore for WasmTreeStore {
         let missing_js = serde_wasm_bindgen::to_value(missing_operators_leaves)
             .map_err(|e| TreeServiceError::Generic(e.to_string()))?;
 
+        #[allow(clippy::cast_precision_loss)]
         let refresh_ms = refresh_started_at
             .duration_since(platform_utils::time::SystemTime::UNIX_EPOCH)
             .map_err(|e| TreeServiceError::Generic(e.to_string()))?
@@ -478,7 +483,9 @@ impl TreeStore for WasmTreeStore {
             .ok_or_else(|| TreeServiceError::Generic("now() did not return a number".into()))?;
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let duration = std::time::Duration::from_millis(ms as u64);
-        Ok(platform_utils::time::SystemTime::UNIX_EPOCH + duration)
+        platform_utils::time::SystemTime::UNIX_EPOCH
+            .checked_add(duration)
+            .ok_or_else(|| TreeServiceError::Generic("now() is out of range".into()))
     }
 
     fn subscribe_balance_changes(&self) -> watch::Receiver<()> {
