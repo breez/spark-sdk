@@ -168,6 +168,16 @@ missing_panics_doc = "allow"
 must_use_candidate = "allow"
 struct_field_names = "allow"
 arithmetic_side_effects = "warn"
+# Debugging leftovers, what a library must not do to the app that embeds it, and
+# code that hides a panic, a leak or a lossy value.
+dbg_macro = "warn"
+exit = "warn"
+fallible_impl_from = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+rc_mutex = "warn"
 
 [workspace.dependencies]
 aes = "0.8.4"

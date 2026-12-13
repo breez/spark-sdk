@@ -83,8 +83,10 @@ fn route_filter_accepts_address_details_with_an_amount() {
         };
         assert!(matches!(
             address_details.amount,
-            Some(CrossChainAmount::BaseUnits { amount: 5_000_000 })
-                | Some(CrossChainAmount::Decimal { .. })
+            Some(
+                CrossChainAmount::BaseUnits { amount: 5_000_000 }
+                    | CrossChainAmount::Decimal { .. }
+            )
         ));
         if let Some(CrossChainAmount::Decimal { amount }) = address_details.amount {
             assert_eq!(amount, "5.50");

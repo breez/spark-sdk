@@ -9,12 +9,14 @@ use tracing_subscriber::{
 };
 use wasm_bindgen::prelude::*;
 
+// Every request and response type the wrappers name.
+#[allow(clippy::wildcard_imports)]
+use crate::models::{chain_service::RecommendedFees, *};
 use crate::{
     error::WasmResult,
     event::{EventListener, WasmEventListener},
     issuer::TokenIssuer,
     logger::{Logger, WasmTracingLayer},
-    models::{chain_service::RecommendedFees, *},
     sdk_builder::SdkBuilder,
 };
 
@@ -33,6 +35,8 @@ thread_local! {
 /// Sets the logger that receives the SDK's log entries, and their filter in
 /// `RUST_LOG` syntax. Calling it again replaces both.
 #[wasm_bindgen(js_name = "initLogging")]
+// Async so that JavaScript keeps receiving a Promise.
+#[allow(clippy::unused_async)]
 pub async fn init_logging(logger: Logger, filter: Option<String>) -> WasmResult<()> {
     let filter = breez_sdk_spark::sdk_log_filter(filter.as_deref());
     let mut log_bridge_error = None;
@@ -629,7 +633,7 @@ impl BreezSdk {
             .sdk
             .get_lightning_address()
             .await?
-            .map(|resp| resp.into()))
+            .map(std::convert::Into::into))
     }
 
     #[wasm_bindgen(js_name = "registerLightningAddress")]

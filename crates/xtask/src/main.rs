@@ -1118,14 +1118,45 @@ fn build_cmd(release: bool, target: Option<String>, package: Option<String>) -> 
     Ok(())
 }
 
+/// Bans that hold only on wasm32-unknown-unknown, where the `std::time` clocks panic.
+/// Natively `platform_utils::time` is the std type, so they cannot go in `clippy.toml`.
+const WASM_CLOCK_TYPES: &str = r#"
+disallowed-types = [
+  { path = "std::time::Instant", reason = "panics on wasm32: use platform_utils::time" },
+  { path = "std::time::SystemTime", reason = "panics on wasm32: use platform_utils::time" },
+]
+"#;
+const WASM_CLOCK_METHODS: &str = r#"  { path = "std::time::SystemTime::elapsed", reason = "panics on wasm32: use platform_utils::time" },
+"#;
+
+/// Writes the clippy config of the wasm pass, `clippy.toml` plus the wasm clock bans,
+/// and returns its directory.
+fn wasm_clippy_conf_dir(meta: &Metadata) -> Result<PathBuf> {
+    let root = fs::read_to_string(meta.workspace_root.join("clippy.toml"))?;
+    let methods = "disallowed-methods = [\n";
+    if !root.contains(methods) {
+        bail!("clippy.toml has no `disallowed-methods = [` line for the wasm clock bans");
+    }
+    let conf = root.replacen(methods, &format!("{methods}{WASM_CLOCK_METHODS}"), 1);
+    let dir = meta
+        .target_directory
+        .join("wasm-clippy")
+        .into_std_path_buf();
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("clippy.toml"), format!("{conf}{WASM_CLOCK_TYPES}"))?;
+    Ok(dir)
+}
+
 fn run_wasm_clippy_for_package(
     sh: &Shell,
     pkg_name: &str,
     target: &str,
+    conf_dir: &Path,
     fix: bool,
     rest: &[String],
 ) -> Result<()> {
     let mut c = Command::new("cargo");
+    c.env("CLIPPY_CONF_DIR", conf_dir);
     c.arg("clippy");
     c.args(["-p", pkg_name]);
     c.arg("--all-targets");
@@ -1168,8 +1199,9 @@ fn wasm_clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
     if wasm_packages.is_empty() {
         bail!("No wasm-capable packages detected in workspace");
     }
+    let conf_dir = wasm_clippy_conf_dir(&meta)?;
     for pkg in wasm_packages.iter() {
-        run_wasm_clippy_for_package(&sh, &pkg.name, &target, fix, &rest)?;
+        run_wasm_clippy_for_package(&sh, &pkg.name, &target, &conf_dir, fix, &rest)?;
     }
     Ok(())
 }

@@ -192,6 +192,8 @@ impl Fido2PrfProvider {
         let cache = Arc::clone(&self.cache);
         let transformed_salt = Self::transform_salt(salt.as_bytes());
 
+        // A blocking USB exchange, in a native-only tool.
+        #[expect(clippy::disallowed_methods)]
         tokio::task::spawn_blocking(move || {
             let pin = Self::get_pin(&cache)?;
             match Self::get_assertion_with_prf(&rp_id, transformed_salt, &pin) {

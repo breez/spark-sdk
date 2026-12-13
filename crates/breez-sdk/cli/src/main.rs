@@ -1,3 +1,6 @@
+// A command line tool prints by design.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 mod command;
 mod passkey;
 mod persist;

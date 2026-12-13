@@ -65,7 +65,7 @@ impl breez_sdk_spark::BitcoinChainService for WasmBitcoinChainService {
         let result = future.await.map_err(js_error_to_chain_service_error)?;
         let utxos: Vec<Utxo> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| breez_sdk_spark::ChainServiceError::Generic(e.to_string()))?;
-        Ok(utxos.into_iter().map(|p| p.into()).collect())
+        Ok(utxos.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn get_address_txos(
@@ -80,7 +80,7 @@ impl breez_sdk_spark::BitcoinChainService for WasmBitcoinChainService {
         let result = future.await.map_err(js_error_to_chain_service_error)?;
         let txos: Vec<Utxo> = serde_wasm_bindgen::from_value(result)
             .map_err(|e| breez_sdk_spark::ChainServiceError::Generic(e.to_string()))?;
-        Ok(txos.into_iter().map(|p| p.into()).collect())
+        Ok(txos.into_iter().map(std::convert::Into::into).collect())
     }
 
     async fn get_transaction_status(
