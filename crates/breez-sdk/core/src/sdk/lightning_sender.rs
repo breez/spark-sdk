@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use platform_utils::time::Duration;
 use platform_utils::tokio;
-use spark_wallet::{PayLightningInvoiceResult, SparkWallet, TransferId};
+use spark_wallet::{LightningSendAmounts, PayLightningInvoiceResult, SparkWallet, TransferId};
 use tokio::select;
 use tokio::sync::{oneshot, watch};
 use tracing::{error, info, warn};
@@ -149,8 +149,10 @@ impl LightningSender {
 
         let payment_response = Box::pin(self.spark_wallet.pay_lightning_invoice(
             invoice,
-            amount_sats,
-            Some(fee_sats),
+            LightningSendAmounts {
+                amount_sat: amount_sats,
+                max_fee_sat: Some(fee_sats),
+            },
             prefer_spark,
             Some(transfer_id.clone()),
         ))

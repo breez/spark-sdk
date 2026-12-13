@@ -7,6 +7,7 @@ use crate::lnurl::{
 };
 
 use platform_utils::HttpClient;
+use utils::amount::sat_to_msat;
 
 /// Performs the second and last step of LNURL-withdraw,
 /// as per <https://github.com/lnurl/luds/blob/luds/03.md>
@@ -65,7 +66,7 @@ pub struct LnurlWithdrawRequestDetails {
 
 impl LnurlWithdrawRequestDetails {
     pub fn is_amount_valid(&self, amount_sats: u64) -> bool {
-        let amount_msat = amount_sats.saturating_mul(1000);
+        let amount_msat = sat_to_msat(amount_sats);
         amount_msat >= self.min_withdrawable && amount_msat <= self.max_withdrawable
     }
 }

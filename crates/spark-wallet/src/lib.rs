@@ -32,7 +32,7 @@ pub use spark::{
         ConfirmedExitNode, CoopExitFeeQuote, CoopExitSpeedFeeQuote, CpfpChild, CpfpFundingStrategy,
         CpfpInput, ExitChainState, ExitNodeConfirmation, ExitRefund, ExitRefundState, ExitSpeed,
         Fee, FreezeIssuerTokenResponse, InvoiceDescription, InvoicePreimage,
-        LightningReceivePayment, LightningSendPayment, LightningSendStatus,
+        LightningReceivePayment, LightningSendAmounts, LightningSendPayment, LightningSendStatus,
         MIN_RELAY_FEE_SAT_PER_VBYTE, Preimage, PreimageRequestStatus, ReceiverTokenOutput,
         ServiceError, SingleUseDepositAddress, StaticDepositAddress, TokenInputs, TokenMintInput,
         TokenOutputToSpend, TokenTransaction, TokenTransactionStatus, TokenTransferInput,

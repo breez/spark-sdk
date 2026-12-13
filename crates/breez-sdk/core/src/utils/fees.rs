@@ -1,4 +1,5 @@
 use crate::{FeePolicy, error::SdkError};
+use utils::amount::{msat_to_sat_ceil, msat_to_sat_floor};
 
 /// Pure kernel for the `FeesIncluded` fee reconciliation shared by the Bolt11
 /// and LNURL-pay send paths.
@@ -112,8 +113,8 @@ pub(crate) fn check_lnurl_sendable_range(
         ));
     }
 
-    let min_sendable_sats = min_sendable_msat.div_ceil(1000);
-    let max_sendable_sats = max_sendable_msat / 1000;
+    let min_sendable_sats = msat_to_sat_ceil(min_sendable_msat);
+    let max_sendable_sats = msat_to_sat_floor(max_sendable_msat);
 
     if amount_sats < min_sendable_sats {
         return Err(SdkError::InvalidInput(format!(
@@ -172,7 +173,7 @@ pub(crate) fn lnurl_receiver_amount_sats(
         return Ok(prepared_amount_sats);
     }
     invoice_amount_msat
-        .map(|msat| msat / 1000)
+        .map(msat_to_sat_floor)
         .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))
 }
 

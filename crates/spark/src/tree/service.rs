@@ -1237,18 +1237,38 @@ fn bare_pedigrees(leaves: Vec<TreeNode>) -> Vec<LeafPedigree> {
         .collect()
 }
 
-/// The statuses a leaf we still hold can be reported in.
+/// Whether a leaf we still hold can be reported in `status`. A leaf of ours in
+/// `TransferLocked` is one we are sending, so re-reading it would undo the send.
+fn is_held_leaf_status(status: ProtoTreeNodeStatus) -> bool {
+    match status {
+        ProtoTreeNodeStatus::Available
+        | ProtoTreeNodeStatus::OnChain
+        | ProtoTreeNodeStatus::Exited
+        | ProtoTreeNodeStatus::ParentExited
+        | ProtoTreeNodeStatus::RenewLocked
+        | ProtoTreeNodeStatus::WatchtowerExited
+        | ProtoTreeNodeStatus::WatchtowerExitRecovered
+        | ProtoTreeNodeStatus::Returned => true,
+        ProtoTreeNodeStatus::Creating
+        | ProtoTreeNodeStatus::FrozenByIssuer
+        | ProtoTreeNodeStatus::TransferLocked
+        | ProtoTreeNodeStatus::SplitLocked
+        | ProtoTreeNodeStatus::Splitted
+        | ProtoTreeNodeStatus::Aggregated
+        | ProtoTreeNodeStatus::AggregateLock
+        | ProtoTreeNodeStatus::Unavailable
+        | ProtoTreeNodeStatus::Consolidated => false,
+    }
+}
+
+/// The statuses a leaf we still hold can be reported in. Scans every proto value
+/// up to `u8::MAX`, well past the highest, so a status added with a gap is still seen.
 fn held_leaf_statuses() -> Vec<i32> {
-    vec![
-        ProtoTreeNodeStatus::Available as i32,
-        ProtoTreeNodeStatus::OnChain as i32,
-        ProtoTreeNodeStatus::Exited as i32,
-        ProtoTreeNodeStatus::ParentExited as i32,
-        ProtoTreeNodeStatus::RenewLocked as i32,
-        ProtoTreeNodeStatus::WatchtowerExited as i32,
-        ProtoTreeNodeStatus::WatchtowerExitRecovered as i32,
-        ProtoTreeNodeStatus::Returned as i32,
-    ]
+    (0..=i32::from(u8::MAX))
+        .filter_map(|value| ProtoTreeNodeStatus::try_from(value).ok())
+        .filter(|status| is_held_leaf_status(*status))
+        .map(|status| status as i32)
+        .collect()
 }
 
 fn query_nodes_request(
@@ -2280,8 +2300,8 @@ mod tests {
                 ProtoTreeNodeStatus::Available as i32,
                 ProtoTreeNodeStatus::OnChain as i32,
                 ProtoTreeNodeStatus::Exited as i32,
-                ProtoTreeNodeStatus::ParentExited as i32,
                 ProtoTreeNodeStatus::RenewLocked as i32,
+                ProtoTreeNodeStatus::ParentExited as i32,
                 ProtoTreeNodeStatus::WatchtowerExited as i32,
                 ProtoTreeNodeStatus::WatchtowerExitRecovered as i32,
                 ProtoTreeNodeStatus::Returned as i32,

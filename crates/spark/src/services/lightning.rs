@@ -30,6 +30,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, warn};
+use utils::amount::{msat_to_sat_ceil, sat_to_msat};
 
 use super::models::LightningSendRequestStatus;
 
@@ -181,6 +182,16 @@ pub struct LightningSendPayment {
     pub status: LightningSendStatus,
     pub transfer_id: Option<TransferId>,
     pub payment_preimage: Option<String>,
+}
+
+/// The amounts of a Lightning send, named so the two cannot trade places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LightningSendAmounts {
+    /// The sats to pay. Unset pays the invoice's own amount; an invoice without
+    /// one needs it.
+    pub amount_sat: Option<u64>,
+    /// The most the payer pays the provider in fees. Unset accepts any fee.
+    pub max_fee_sat: Option<u64>,
 }
 
 #[derive(Debug, Copy, Clone, Deserialize, Serialize)]
@@ -351,7 +362,7 @@ fn validate_received_invoice(
     }
     // A zero request asks for an amountless invoice, so a fixed amount is as much
     // of a mismatch as the wrong one: it pins the payer to an amount we never asked for.
-    let expected_amount_msats = (amount_sats > 0).then(|| amount_sats.saturating_mul(1000));
+    let expected_amount_msats = (amount_sats > 0).then(|| sat_to_msat(amount_sats));
     if decoded_invoice.amount_milli_satoshis() != expected_amount_msats {
         return Err(ServiceError::ValidationError(
             "SSP invoice amount does not match the requested amount".to_string(),
@@ -820,8 +831,7 @@ impl LightningService {
     pub async fn validate_payment(
         &self,
         invoice: &str,
-        max_fee_sat: Option<u64>,
-        amount_to_send: Option<u64>,
+        amounts: LightningSendAmounts,
         prefer_spark: bool,
     ) -> Result<(u64, Option<SparkAddress>), ServiceError> {
         let decoded_invoice = Bolt11Invoice::from_str(invoice)
@@ -834,7 +844,7 @@ impl LightningService {
         }
 
         // get the invoice amount in sats, then validate the amount
-        let to_pay_sat = get_invoice_amount_sats(&decoded_invoice, amount_to_send)?;
+        let to_pay_sat = get_invoice_amount_sats(&decoded_invoice, amounts.amount_sat)?;
         if prefer_spark && let Some(receiver_address) = self.extract_spark_address(&decoded_invoice)
         {
             return Ok((to_pay_sat, Some(receiver_address)));
@@ -848,7 +858,7 @@ impl LightningService {
         let fee_sat = fee_estimate
             .as_sats()
             .map_err(|_| ServiceError::Generic("Failed to parse fee".to_string()))?;
-        if let Some(max_fee_sat) = max_fee_sat
+        if let Some(max_fee_sat) = amounts.max_fee_sat
             && fee_sat > max_fee_sat
         {
             return Err(ServiceError::ValidationError(format!(
@@ -948,10 +958,8 @@ fn get_invoice_amount_sats(
     invoice: &Bolt11Invoice,
     amount_to_send: Option<u64>,
 ) -> Result<u64, ServiceError> {
-    let invoice_amount_sats = invoice
-        .amount_milli_satoshis()
-        .unwrap_or_default()
-        .div_ceil(1000);
+    // amount: an amountless invoice reads as zero, which needs `amount_to_send` below.
+    let invoice_amount_sats = msat_to_sat_ceil(invoice.amount_milli_satoshis().unwrap_or_default());
     let to_pay_sat = amount_to_send.unwrap_or(invoice_amount_sats);
     if to_pay_sat == 0 {
         return Err(ServiceError::ValidationError(
