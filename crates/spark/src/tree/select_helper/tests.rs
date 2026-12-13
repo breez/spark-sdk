@@ -161,27 +161,23 @@ fn fee_is_selected_from_the_leaves_the_amount_left() {
 }
 
 #[test]
-fn zero_fee_selects_no_fee_leaves() {
-    let input = leaves(&[4, 2]);
-    assert_eq!(
-        select_values(&input, &amount_and_fee(4, Some(0))).unwrap(),
-        (vec![4], None)
-    );
-    assert_eq!(
-        select_values(&input, &amount_and_fee(4, None)).unwrap(),
-        (vec![4], None)
-    );
+fn zero_fee_fails_selection() {
+    assert!(matches!(
+        select_values(&leaves(&[4, 2]), &amount_and_fee(4, Some(0))),
+        Err(TreeServiceError::InvalidAmount)
+    ));
 }
 
 #[test]
-fn swap_amounts_leave_out_a_zero_fee() {
-    assert_eq!(amount_and_fee(10, Some(3)).swap_amounts(), vec![10, 3]);
-    assert_eq!(amount_and_fee(10, Some(0)).swap_amounts(), vec![10]);
-    assert_eq!(amount_and_fee(10, None).swap_amounts(), vec![10]);
-    assert_eq!(
-        TargetAmounts::new_exact_denominations(vec![4, 2]).swap_amounts(),
-        vec![4, 2]
-    );
+fn equal_denominations_are_taken_in_swap_remove_order() {
+    let input = leaves(&[4, 4, 4]);
+    let selected = select_leaves_by_target_amounts(
+        &input,
+        Some(&TargetAmounts::new_exact_denominations(vec![4, 4])),
+    )
+    .unwrap();
+    let ids: Vec<usize> = selected.amount_leaves.iter().map(|l| l.id).collect();
+    assert_eq!(ids, vec![0, 2]);
 }
 
 #[test]
@@ -324,7 +320,7 @@ proptest! {
             prop_assert_eq!(sum(&selected.amount_leaves), amount);
             let fee_leaves = selected.fee_leaves.clone().unwrap_or_default();
             prop_assert_eq!(sum(&fee_leaves), fee.unwrap_or(0));
-            prop_assert_eq!(selected.fee_leaves.is_some(), fee.is_some_and(|f| f > 0));
+            prop_assert_eq!(selected.fee_leaves.is_some(), fee.is_some());
             let all: Vec<Leaf> = selected.amount_leaves.into_iter().chain(fee_leaves).collect();
             assert_distinct_and_from(&all, &input);
         }
@@ -526,7 +522,7 @@ fn generate_vectors() -> Vectors {
             }),
         ),
         (
-            "denominations take the first leaf of each value",
+            "equal denominations in swap-remove order",
             &[4, 4, 4],
             Some(Target::ExactDenominations {
                 denominations: vec![4, 4],
