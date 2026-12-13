@@ -1,5 +1,16 @@
 // The spawn and reqwest rules in the root clippy.toml guard shipped code, not tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+// The lints clippy.toml cannot relax in tests: test doubles leave unused methods
+// unimplemented and match arms unreachable.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        clippy::unimplemented,
+        clippy::unreachable,
+        reason = "a panic in a test is a failed assertion"
+    )
+)]
 
 #[cfg(feature = "uniffi")]
 pub mod bindings;

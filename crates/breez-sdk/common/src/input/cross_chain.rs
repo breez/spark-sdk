@@ -111,8 +111,9 @@ pub fn detect_address_family(input: &str) -> Option<CrossChainAddressFamily> {
 
     // EVM: 0x + 40 hex chars.
     if trimmed.len() == 42
-        && trimmed.starts_with("0x")
-        && trimmed[2..].chars().all(|c| c.is_ascii_hexdigit())
+        && trimmed
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.chars().all(|c| c.is_ascii_hexdigit()))
     {
         return Some(CrossChainAddressFamily::Evm);
     }
@@ -152,7 +153,7 @@ fn is_zcash_transparent_address(input: &str) -> bool {
     input.len() == 35
         && (input.starts_with("t1") || input.starts_with("t3"))
         && bitcoin::base58::decode_check(input).is_ok_and(|decoded| {
-            decoded.len() == 22 && decoded[0] == 0x1C && matches!(decoded[1], 0xB8 | 0xBD)
+            decoded.len() == 22 && matches!(decoded.as_slice(), [0x1C, 0xB8 | 0xBD, ..])
         })
 }
 
@@ -172,12 +173,13 @@ fn is_xrp_classic_address(input: &str) -> bool {
             RIPPLE
                 .iter()
                 .position(|&r| r == c)
-                .map(|i| char::from(BITCOIN[i]))
+                .and_then(|i| BITCOIN.get(i))
+                .map(|&b| char::from(b))
         })
         .collect();
     translated.is_some_and(|encoded| {
         bitcoin::base58::decode_check(&encoded)
-            .is_ok_and(|decoded| decoded.len() == 21 && decoded[0] == 0x00)
+            .is_ok_and(|decoded| decoded.len() == 21 && decoded.first() == Some(&0x00))
     })
 }
 

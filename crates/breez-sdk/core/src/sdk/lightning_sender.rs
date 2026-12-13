@@ -451,7 +451,8 @@ mod tests {
 
 /// The cache-backed half needs a real `Storage`, and the only one compiled into
 /// this crate is behind `sqlite`, which is off for wasm.
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod storage_tests {
     use super::*;
     use crate::persist::sqlite::SqliteStorage;

@@ -1,3 +1,8 @@
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a proc macro runs in the compiler: a panic is a build error, not an abort in the app"
+)]
+
 mod async_trait;
 mod derive_from;
 mod derive_into;

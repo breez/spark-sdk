@@ -865,7 +865,8 @@ mod reconcile_tests {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod chain_watch_tests {
     use super::*;
     use crate::chain::{ChainServiceError, RecommendedFees};

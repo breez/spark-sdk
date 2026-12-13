@@ -1,18 +1,5 @@
 // A command line tool prints by design.
 #![allow(clippy::print_stdout)]
-#![cfg_attr(
-    not(test),
-    warn(
-        clippy::expect_used,
-        clippy::indexing_slicing,
-        clippy::panic,
-        clippy::string_slice,
-        clippy::todo,
-        clippy::unimplemented,
-        clippy::unreachable,
-        clippy::unwrap_used
-    )
-)]
 
 use clap::{Parser, Subcommand};
 use ssp_internal_api::ListDisputesRequest;

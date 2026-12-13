@@ -641,7 +641,8 @@ async fn run_conversion_refunder(
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
+#[cfg(not(target_family = "wasm"))]
 mod tests {
     use std::str::FromStr;
     use std::sync::Mutex;

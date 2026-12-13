@@ -7,12 +7,16 @@ const ZBASE32_ALPHABET: &[u8; 32] = b"ybndrfg8ejkmcpqxot1uwisza345h769";
 /// Z-base-32 is a base32 encoding variant optimized for human readability.
 /// It encodes 5 bits per character and pads to full byte boundaries.
 #[allow(clippy::arithmetic_side_effects)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every index is masked to 5 bits, inside the 32-entry alphabet"
+)]
 pub fn encode_zbase32(data: &[u8]) -> String {
     if data.is_empty() {
         return String::new();
     }
 
-    let mut result = Vec::with_capacity((data.len() * 8).div_ceil(5));
+    let mut result = String::with_capacity((data.len() * 8).div_ceil(5));
     let mut buffer: u16 = 0;
     let mut bits_in_buffer: u8 = 0;
 
@@ -23,17 +27,17 @@ pub fn encode_zbase32(data: &[u8]) -> String {
         while bits_in_buffer >= 5 {
             bits_in_buffer -= 5;
             let index = ((buffer >> bits_in_buffer) & 0x1F) as usize;
-            result.push(ZBASE32_ALPHABET[index]);
+            result.push(char::from(ZBASE32_ALPHABET[index]));
         }
     }
 
     // Handle remaining bits
     if bits_in_buffer > 0 {
         let index = ((buffer << (5 - bits_in_buffer)) & 0x1F) as usize;
-        result.push(ZBASE32_ALPHABET[index]);
+        result.push(char::from(ZBASE32_ALPHABET[index]));
     }
 
-    String::from_utf8(result).expect("zbase32 alphabet is valid UTF-8")
+    result
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-#[cfg(all(test, not(feature = "browser-tests")))]
+#[cfg(test)]
+#[cfg(not(feature = "browser-tests"))]
 mod tests;
 
 use macros::async_trait;

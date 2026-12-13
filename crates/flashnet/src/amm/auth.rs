@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_challenge_without_the_expected_prefix_is_rejected() {
-        let nonce = &LIVE_CHALLENGE[CHALLENGE_PREFIX.len()..];
+        let nonce = LIVE_CHALLENGE.strip_prefix(CHALLENGE_PREFIX).unwrap();
         for challenge in [
             String::new(),
             nonce.to_string(),

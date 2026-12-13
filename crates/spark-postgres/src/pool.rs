@@ -299,11 +299,10 @@ fn driver_connection_string(conn_str: &str, ssl_mode: SslModeExt) -> String {
     let Some(range) = sslmode_param_range(conn_str) else {
         return conn_str.to_string();
     };
-    format!(
-        "{}sslmode=require{}",
-        &conn_str[..range.start],
-        &conn_str[range.end..]
-    )
+    match (conn_str.get(..range.start), conn_str.get(range.end..)) {
+        (Some(head), Some(tail)) => format!("{head}sslmode=require{tail}"),
+        _ => conn_str.to_string(),
+    }
 }
 
 /// Byte range of the whole `sslmode=<value>` parameter, if present. Mirrors the
@@ -314,7 +313,7 @@ fn sslmode_param_range(conn_str: &str) -> Option<std::ops::Range<usize>> {
     if conn_str.starts_with("postgres://") || conn_str.starts_with("postgresql://") {
         let query_start = conn_str.find('?')? + 1;
         let mut offset = query_start;
-        for param in conn_str[query_start..].split('&') {
+        for param in conn_str.get(query_start..)?.split('&') {
             if param
                 .split_once('=')
                 .is_some_and(|(key, _)| key == "sslmode")
@@ -329,7 +328,7 @@ fn sslmode_param_range(conn_str: &str) -> Option<std::ops::Range<usize>> {
         for token in conn_str.split_whitespace() {
             // Tokens are separated by whitespace only, so the first match at or
             // after the previous token's end is this token's position.
-            let start = conn_str[search_from..].find(token)? + search_from;
+            let start = conn_str.get(search_from..)?.find(token)? + search_from;
             search_from = start + token.len();
             if token
                 .split_once('=')

@@ -396,6 +396,10 @@ pub fn default_server_config(network: Network) -> Config {
 /// Surfaced through [`default_config`] as `Config::spark_config` so callers can read the
 /// baked-in operator and SSP endpoints and selectively override individual fields (e.g. to
 /// point at a staging environment) before passing the [`Config`] to [`connect`].
+#[expect(
+    clippy::expect_used,
+    reason = "built-in operator ids are small indexes, so they fit in u32"
+)]
 fn default_spark_config(network: Network) -> crate::models::SparkConfig {
     use crate::models::{SparkSigningOperator, SparkSspConfig};
 

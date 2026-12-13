@@ -1,6 +1,10 @@
 //! `init_logging` installs a process-wide subscriber, so its tests run in a
 //! binary of their own, as one test.
 #![cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a panic in a test is a failed assertion"
+)]
 
 use std::{
     fs,

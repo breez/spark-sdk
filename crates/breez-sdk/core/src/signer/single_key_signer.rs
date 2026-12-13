@@ -107,8 +107,9 @@ impl CpfpSigner for SingleKeySigner {
             let mut witness = Witness::new();
             witness.push(signature.to_vec());
             witness.push(pk.to_bytes());
-            psbt.inputs[i].final_script_witness = Some(witness);
-            psbt.inputs[i].partial_sigs.clear();
+            let input = psbt_input(&mut psbt.inputs, i)?;
+            input.final_script_witness = Some(witness);
+            input.partial_sigs.clear();
         }
 
         if !taproot_indices.is_empty() {
@@ -138,13 +139,23 @@ impl CpfpSigner for SingleKeySigner {
                 };
                 let mut witness = Witness::new();
                 witness.push(tap_sig.to_vec());
-                psbt.inputs[i].final_script_witness = Some(witness);
-                psbt.inputs[i].tap_key_sig = None;
+                let input = psbt_input(&mut psbt.inputs, i)?;
+                input.final_script_witness = Some(witness);
+                input.tap_key_sig = None;
             }
         }
 
         Ok(psbt.serialize())
     }
+}
+
+fn psbt_input(
+    inputs: &mut [bitcoin::psbt::Input],
+    index: usize,
+) -> Result<&mut bitcoin::psbt::Input, SignerError> {
+    inputs
+        .get_mut(index)
+        .ok_or_else(|| SignerError::InvalidInput(format!("PSBT has no input {index}")))
 }
 
 #[cfg(test)]

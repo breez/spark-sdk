@@ -352,6 +352,7 @@ mod tests {
     }
 
     #[macros::async_trait]
+    #[allow(clippy::unimplemented, reason = "methods these tests never call")]
     impl TreeService for MockTreeService {
         fn subscribe_leaves_added(&self) -> platform_utils::tokio::sync::broadcast::Receiver<()> {
             unimplemented!("not exercised by ExitChainResolver")

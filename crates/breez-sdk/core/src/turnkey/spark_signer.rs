@@ -359,10 +359,8 @@ impl TurnkeySparkSigner {
 
     fn leaf_index(leaf_id: &TreeNodeId) -> u32 {
         let hash = sha256::Hash::hash(leaf_id.to_string().as_bytes());
-        let bytes: [u8; 4] = hash.as_byte_array()[..4]
-            .try_into()
-            .expect("sha256 digest is 32 bytes");
-        u32::from_be_bytes(bytes) % (1 << 31)
+        let [b0, b1, b2, b3, ..] = *hash.as_byte_array();
+        u32::from_be_bytes([b0, b1, b2, b3]) % (1 << 31)
     }
 
     async fn pubkey_at_path(&self, path: String) -> Result<PublicKey, SignerError> {
