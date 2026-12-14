@@ -174,7 +174,7 @@ async fn spark_invoice_created_new_claimed_old() -> Result<()> {
 /// 5. vnew A claims the transfer sent by the old build.
 #[test_log::test(tokio::test)]
 async fn leaves_cross_version_spend_round_trip() -> Result<()> {
-    let fx = TestFixtures::new().await?;
+    let fx = TestFixtures::builder().with_sspd().build().await?;
     let seed_a = random_seed();
     let seed_b = random_seed();
 

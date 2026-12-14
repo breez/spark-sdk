@@ -219,9 +219,13 @@ pub async fn wallets(#[future] test_fixtures: TestFixtures) -> WalletsFixture {
 /// Alice and Bob with the cluster's sspd as their SSP, once its pool holds a
 /// leaf of every denomination.
 #[fixture]
-pub async fn ssp_wallets(#[future] test_fixtures: TestFixtures) -> WalletsFixture {
-    let fixtures = test_fixtures.await;
-    let sspd = fixtures.sspd().await.expect("failed to start sspd");
+pub async fn ssp_wallets() -> WalletsFixture {
+    let fixtures = TestFixtures::builder()
+        .with_sspd()
+        .build()
+        .await
+        .expect("Failed to initialize test fixtures");
+    let sspd = fixtures.sspd();
     sspd.wait_for_pool(&fixtures.bitcoind, 1, Duration::from_secs(600))
         .await
         .expect("sspd did not stock its pool");

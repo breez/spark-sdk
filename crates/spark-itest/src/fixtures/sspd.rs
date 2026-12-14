@@ -40,7 +40,8 @@ const INTERNAL_PORT: u16 = 8081;
 
 pub use spark_itest_images::cluster::{LEAVES_PER_DENOMINATION, MAX_DENOMINATION_POWER};
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// A ceiling, as for the operators, which start at the same time.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Short enough for a test to wait out a HODL receive whose preimage is never
 /// revealed.
@@ -374,7 +375,6 @@ impl SspdFixture {
         let deadline = Instant::now() + timeout;
         let mut short = Vec::new();
         while Instant::now() < deadline {
-            bitcoind.generate_blocks(1).await?;
             let counts = self.pool_leaf_counts().await?;
             short = denominations
                 .iter()
@@ -385,6 +385,7 @@ impl SspdFixture {
                 info!("sspd pool stocked: {counts:?}");
                 return Ok(());
             }
+            bitcoind.generate_blocks(1).await?;
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         anyhow::bail!(

@@ -176,7 +176,7 @@ async fn test_transfer_with_odd_leaf_greedy_succeeds(
     let bob_address = bob.get_spark_address()?;
     info!("Bob's Spark address: {:?}", bob_address);
 
-    let sspd = fixture.fixtures.sspd().await?;
+    let sspd = fixture.fixtures.sspd();
     let swaps_before = sspd.swaps().await?.len();
     alice.transfer(3072, &bob_address, None).await?;
     info!("Transfer completed");
