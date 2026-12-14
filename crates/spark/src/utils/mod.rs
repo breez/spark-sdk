@@ -1,6 +1,8 @@
 pub mod byte_padding;
 pub mod fee_ladder;
 pub mod frost;
+#[cfg(test)]
+pub(crate) mod golden;
 pub mod htlc_transactions;
 pub mod leaf_key_tweak;
 pub mod paging;

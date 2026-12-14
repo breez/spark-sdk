@@ -219,14 +219,39 @@ mod tests {
         }
     }
 
+    /// Bounds each step from both sides. Below: the operators' 1.25x minimum.
+    /// Above: the even step that reaches the top in `LADDER_MAX_RUNGS`, or 1.25x
+    /// when that is smaller, rounded up to a whole sat. The top rung may sit up
+    /// to one more minimum step above the rung before it.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
     fn assert_valid_ladder(fees: &[u64], value: u64, vsize: u64) {
         assert!(!fees.is_empty() && fees.len() <= LADDER_MAX_RUNGS);
         assert!(fees[0] >= vsize);
-        assert_eq!(*fees.last().unwrap(), value - dust());
-        for pair in fees.windows(2) {
+        let top = value - dust();
+        assert_eq!(*fees.last().unwrap(), top);
+        let even_step = (top as f64 / fees[0] as f64).powf(1.0 / (LADDER_MAX_RUNGS - 1) as f64);
+        let step = even_step.max(1.25);
+        let largest_next =
+            |prev: u64| ((prev as f64 * step).ceil() as u64).max((prev * 125).div_ceil(100));
+        for (i, pair) in fees.windows(2).enumerate() {
             assert!(
                 pair[1] * 100 >= pair[0] * 125,
-                "{} after {}",
+                "{} after {} is below the minimum step",
+                pair[1],
+                pair[0]
+            );
+            let limit = if i + 2 == fees.len() {
+                (largest_next(pair[0]) + 1) * 125 / 100 + 1
+            } else {
+                largest_next(pair[0])
+            };
+            assert!(
+                pair[1] <= limit,
+                "{} after {} is above the step of {step}",
                 pair[1],
                 pair[0]
             );
@@ -260,6 +285,23 @@ mod tests {
         assert_eq!(fees(600, 222), vec![270]);
     }
 
+    /// A rung exactly at the largest fee the top is still a valid step above is
+    /// kept, and so is a floor there.
+    #[test]
+    fn a_rung_may_sit_exactly_one_minimum_step_below_the_top() {
+        assert_eq!(fees(608, 222), vec![222, 278]);
+        assert_eq!(fees(678, 222), vec![222, 278, 348]);
+    }
+
+    /// Above 2^53 sats an f64 cannot hold every fee, so the scaled step can round
+    /// below 1.25x. The integer minimum still holds.
+    #[test]
+    fn the_minimum_step_holds_where_f64_loses_precision() {
+        let vsize = (1 << 54) + 1;
+        let value = 2 * vsize + dust();
+        assert_valid_ladder(&fees(value, vsize), value, vsize);
+    }
+
     #[test]
     fn an_output_that_cannot_fund_the_floor_gets_no_ladder() {
         assert!(fees(551, 222).is_empty());
@@ -285,12 +327,16 @@ mod tests {
 
     #[test]
     fn a_refund_ladder_prices_the_refund_and_the_rung() {
+        // One key-path input and one P2TR output: 10.5 + 57.5 + 43 vbytes.
         let refund = anchorless_refund(100_000);
-        let rung_vsize = signed_key_path_vsize(&refund_rung_tx(&refund, 100_000));
-        assert_eq!(rung_vsize, signed_key_path_vsize(&refund));
+        assert_eq!(signed_key_path_vsize(&refund), 111);
+        assert_eq!(
+            signed_key_path_vsize(&refund_rung_tx(&refund, 100_000)),
+            111
+        );
         let ladder = refund_ladder_fees(&refund);
-        assert_valid_ladder(&ladder, 100_000, rung_vsize * 2);
-        assert_eq!(ladder[0], rung_vsize * 2);
+        assert_valid_ladder(&ladder, 100_000, 222);
+        assert_eq!(ladder[0], 222);
     }
 
     #[test]
@@ -316,5 +362,66 @@ mod tests {
             .map(|rung| 50_000 - rung.output[0].value.to_sat())
             .collect();
         assert_valid_ladder(&fees, 50_000, signed_key_path_vsize(&rungs[0]));
+    }
+
+    #[test]
+    fn ladders_have_fixed_rungs() {
+        for (value, expected) in [
+            (
+                5_000,
+                vec![
+                    222, 278, 348, 435, 544, 680, 850, 1063, 1329, 1662, 2078, 2598, 3248, 4670,
+                ],
+            ),
+            (
+                100_000,
+                vec![
+                    222, 290, 379, 495, 646, 843, 1100, 1435, 1872, 2442, 3185, 4154, 5418, 7066,
+                    9215, 12_018, 15_673, 20_440, 26_656, 34_763, 45_335, 59_122, 77_102, 99_670,
+                ],
+            ),
+            (
+                21_000_000 * 100_000_000,
+                vec![
+                    222,
+                    814,
+                    2984,
+                    10_939,
+                    40_101,
+                    147_003,
+                    538_883,
+                    1_975_435,
+                    7_241_539,
+                    26_545_993,
+                    97_312_152,
+                    356_726_340,
+                    1_307_685_412,
+                    4_793_705_833,
+                    17_572_739_895,
+                    64_418_051_121,
+                    236_143_329_669,
+                    865_652_890_402,
+                    3_173_305_499_298,
+                    11_632_685_460_332,
+                    42_643_032_966_396,
+                    156_320_590_526_930,
+                    573_039_141_984_681,
+                    2_099_999_999_999_670,
+                ],
+            ),
+        ] {
+            assert_eq!(fees(value, 222), expected, "value {value}");
+        }
+    }
+
+    #[test]
+    fn ladder_rungs_are_fixed_transactions() {
+        use crate::utils::golden::{assert_golden_tx, leaf_script};
+
+        let refund = anchorless_refund(100_000);
+        assert_golden_tx("refund_ladder_rung", &refund_rung_tx(&refund, 99_778));
+        let rungs = direct_node_ladder_txs(&refund, &leaf_script(), 100_000);
+        assert_golden_tx("direct_node_ladder_first_rung", &rungs[0]);
+        assert_golden_tx("direct_node_ladder_last_rung", rungs.last().unwrap());
     }
 }

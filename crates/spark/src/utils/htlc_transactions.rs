@@ -311,3 +311,72 @@ pub fn create_sequence_lock_script(
         .push_opcode(OP_CHECKSIG)
         .into_script()
 }
+
+#[cfg(test)]
+mod tests {
+    use bitcoin::Sequence;
+
+    use super::*;
+    use crate::utils::{
+        golden::{
+            assert_golden_script, assert_golden_tx, hash_lock_pubkey, parent_tx, payment_hash,
+            sequence_lock_pubkey,
+        },
+        transactions::{create_initial_timelock_node_txs, ephemeral_anchor_output},
+    };
+
+    #[test]
+    fn hash_lock_script() {
+        assert_golden_script(
+            "htlc_hash_lock_script",
+            &create_hash_lock_script(&payment_hash(), &hash_lock_pubkey()),
+        );
+    }
+
+    #[test]
+    fn sequence_lock_script() {
+        assert_golden_script(
+            "htlc_sequence_lock_script",
+            &create_sequence_lock_script(
+                Sequence::from_height(LIGHTNING_HTLC_TIME_LOCK),
+                &sequence_lock_pubkey(),
+            ),
+        );
+    }
+
+    #[test]
+    fn htlc_taproot_address() {
+        let script = create_htlc_taproot_address(
+            &payment_hash(),
+            &hash_lock_pubkey(),
+            Sequence::from_height(LIGHTNING_HTLC_TIME_LOCK),
+            &sequence_lock_pubkey(),
+            Network::Regtest,
+        )
+        .unwrap();
+        assert_golden_script("htlc_taproot_script", &script);
+    }
+
+    #[test]
+    fn lightning_htlc_refund_txs() {
+        let node = create_initial_timelock_node_txs(&parent_tx()).unwrap();
+        let refunds = create_lightning_htlc_refund_txs(CreateLightningHtlcRefundTxsParams {
+            node_tx: &node.cpfp_tx,
+            direct_tx: Some(&node.direct_tx),
+            cpfp_sequence: Sequence::from_height(2000),
+            direct_sequence: Sequence::from_height(2050),
+            hash: &payment_hash(),
+            hash_lock_pubkey: &hash_lock_pubkey(),
+            sequence_lock_pubkey: &sequence_lock_pubkey(),
+            network: Network::Regtest,
+        })
+        .unwrap();
+        assert_eq!(refunds.cpfp_tx.output[1], ephemeral_anchor_output());
+        assert_golden_tx("htlc_refund_cpfp", &refunds.cpfp_tx);
+        assert_golden_tx("htlc_refund_direct", &refunds.direct_tx.unwrap());
+        assert_golden_tx(
+            "htlc_refund_direct_from_cpfp",
+            &refunds.direct_from_cpfp_tx.unwrap(),
+        );
+    }
+}
