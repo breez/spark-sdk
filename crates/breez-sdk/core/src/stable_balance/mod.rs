@@ -839,7 +839,8 @@ impl EventMiddleware for StableBalanceMiddleware {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod tests {
     use super::*;
     use crate::persist::sqlite::SqliteStorage;

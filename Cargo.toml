@@ -178,6 +178,18 @@ mem_forget = "warn"
 print_stderr = "warn"
 print_stdout = "warn"
 rc_mutex = "warn"
+# A panic in a shipped crate aborts the app that embeds it: release builds set
+# `panic = "abort"`, and data from operators, the SSP and the integrator reaches
+# most of this code. clippy.toml relaxes the common ones in tests.
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
 
 [workspace.dependencies]
 aes = "0.8.4"

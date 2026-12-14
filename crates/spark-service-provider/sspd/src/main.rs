@@ -1,19 +1,6 @@
 // Not SDK code: the spawn and reqwest rules in the root clippy.toml guard what
 // integrators ship.
 #![allow(clippy::disallowed_methods)]
-#![cfg_attr(
-    not(test),
-    warn(
-        clippy::expect_used,
-        clippy::indexing_slicing,
-        clippy::panic,
-        clippy::string_slice,
-        clippy::todo,
-        clippy::unimplemented,
-        clippy::unreachable,
-        clippy::unwrap_used
-    )
-)]
 
 use std::collections::{HashMap, HashSet};
 use std::{path::PathBuf, sync::Arc, time::Duration};

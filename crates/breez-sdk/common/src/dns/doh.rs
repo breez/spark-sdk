@@ -101,7 +101,8 @@ async fn send_query(client: &Client, endpoint: &str, query: &[u8]) -> Result<Vec
     Ok(read_capped_bytes(response, MAX_DOH_RESPONSE_BYTES).await?)
 }
 
-#[cfg(all(test, not(all(target_family = "wasm", target_os = "unknown"))))]
+#[cfg(test)]
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

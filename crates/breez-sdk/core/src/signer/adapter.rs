@@ -12,15 +12,17 @@ use std::sync::Arc;
 fn recoverable_from_bytes(
     bytes: &[u8],
 ) -> Result<secp256k1::ecdsa::RecoverableSignature, SdkError> {
-    if bytes.len() != 65 {
+    let Ok(&[recovery_byte, ref compact @ ..]) =
+        <&[u8; secp256k1::constants::COMPACT_SIGNATURE_SIZE + 1]>::try_from(bytes)
+    else {
         return Err(SdkError::Signer(
             "Invalid recoverable signature length".to_string(),
         ));
-    }
+    };
     let recovery_id =
-        secp256k1::ecdsa::RecoveryId::from_i32(i32::from(bytes[0]).saturating_sub(31))
+        secp256k1::ecdsa::RecoveryId::from_i32(i32::from(recovery_byte).saturating_sub(31))
             .map_err(|e| SdkError::Signer(format!("Invalid recovery ID: {e}")))?;
-    secp256k1::ecdsa::RecoverableSignature::from_compact(&bytes[1..], recovery_id)
+    secp256k1::ecdsa::RecoverableSignature::from_compact(compact, recovery_id)
         .map_err(|e| SdkError::Signer(format!("Invalid recoverable signature: {e}")))
 }
 

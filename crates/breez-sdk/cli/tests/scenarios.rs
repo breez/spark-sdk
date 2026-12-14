@@ -3,12 +3,17 @@
 //! scenario name. A plain `cargo test` ignores them: the itest make targets run
 //! them, and even there the suite soft-skips unless `FAUCET_USERNAME` is set
 //! (see `harness::engine::run_scenario`).
-
 // Not SDK code: the spawn and reqwest rules in the root clippy.toml guard what
 // integrators ship.
 #![allow(clippy::disallowed_methods)]
 // The harness reports skips and retries on stderr.
 #![allow(clippy::print_stderr)]
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "a panic in a test is a failed assertion"
+)]
 
 mod harness;
 

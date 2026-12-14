@@ -24,4 +24,8 @@ pub use platform_utils::{
 pub use platform_utils::HttpError as ServiceConnectivityError;
 
 #[cfg(any(test, feature = "test-utils"))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test doubles: a panic fails the test that uses them"
+)]
 pub mod test_utils;

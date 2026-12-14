@@ -424,7 +424,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod storage_tests {
     use std::path::PathBuf;
 

@@ -137,7 +137,8 @@ fn verify_tx_hex(tx_hex: &str, requested_txid: Txid) -> Result<Transaction, SdkE
     Ok(tx)
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod tests {
     use super::*;
     use crate::chain::{ChainServiceError, Outspend, RecommendedFees, TxStatus, Utxo};

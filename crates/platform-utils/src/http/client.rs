@@ -320,7 +320,8 @@ impl HttpClient for ReqwestHttpClient {
     }
 }
 
-#[cfg(all(test, not(all(target_family = "wasm", target_os = "unknown"))))]
+#[cfg(test)]
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -849,7 +850,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_family = "wasm", target_os = "unknown"))]
+#[cfg(test)]
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 mod wasm_tests {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::JsValue;

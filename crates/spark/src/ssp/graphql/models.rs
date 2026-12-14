@@ -774,7 +774,8 @@ pub struct InstantStaticDepositClaim {
     pub claim_id: String,
 }
 
-#[cfg(all(test, feature = "test-arbitrary-precision"))]
+#[cfg(test)]
+#[cfg(feature = "test-arbitrary-precision")]
 mod tests {
     use super::*;
 

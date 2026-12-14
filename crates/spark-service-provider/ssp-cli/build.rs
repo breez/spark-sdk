@@ -1,4 +1,4 @@
-fn main() {
+fn main() -> std::io::Result<()> {
     tonic_build::configure()
         .emit_rerun_if_changed(true)
         .build_client(true)
@@ -8,5 +8,4 @@ fn main() {
             &["../sspd/proto/ssp_internal/ssp_internal.proto"],
             &["../sspd/proto/ssp_internal"],
         )
-        .unwrap();
 }

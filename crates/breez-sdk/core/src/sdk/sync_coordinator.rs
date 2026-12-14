@@ -118,13 +118,11 @@ impl SyncCoordinator {
             // Take waiters matching the first waiter's sync_type
             let (sync_type, force, batch_senders) = {
                 let mut inner = self.inner.lock().await;
-                if inner.waiters.is_empty() {
+                // Use first waiter's sync_type as the batch type
+                let Some(batch_type) = inner.waiters.first().map(|w| w.sync_type.clone()) else {
                     inner.sync_running = false;
                     return;
-                }
-
-                // Use first waiter's sync_type as the batch type
-                let batch_type = inner.waiters[0].sync_type.clone();
+                };
                 let mut batch_force = false;
                 let mut batch_senders = Vec::new();
                 let mut remaining = Vec::new();

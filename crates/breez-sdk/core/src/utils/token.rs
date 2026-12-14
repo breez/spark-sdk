@@ -241,7 +241,7 @@ pub(crate) fn payments_from_token_transaction(
             }
         };
 
-        if output.owner_public_key == PublicKey::from_slice(BURN_PUBLIC_KEY).unwrap() {
+        if output.owner_public_key.serialize() == *BURN_PUBLIC_KEY {
             tx_type = TokenTransactionType::Burn;
         }
 

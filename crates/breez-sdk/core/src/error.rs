@@ -258,7 +258,8 @@ mod docs_url {
     pub(super) const INSUFFICIENT_CPFP_FUNDS: &str = errors_page!("insufficient-cpfp-funds");
     pub(super) const TOKEN_ALLOWANCE: &str = errors_page!("token-allowance");
 
-    #[cfg(all(test, not(target_family = "wasm")))]
+    #[cfg(test)]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) const SECTION_PREFIX: &str = errors_page!("");
 }
 

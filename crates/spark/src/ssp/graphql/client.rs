@@ -629,6 +629,7 @@ mod tests {
     }
 
     #[macros::async_trait]
+    #[allow(clippy::unimplemented, reason = "methods these tests never call")]
     impl HttpClient for MockHttpClient {
         async fn get(
             &self,

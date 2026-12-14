@@ -787,7 +787,8 @@ impl Storage for SyncedStorage {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod tests {
     use super::*;
     use crate::{SparkHtlcDetails, persist::sqlite::SqliteStorage};

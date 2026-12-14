@@ -424,7 +424,8 @@ impl ConversionQueue {
     /// Per-receive tasks take priority over auto-convert/deactivation.
     /// Skips deferred per-receive tasks, and while the delay from a previous
     /// failure runs yields only a woken one.
-    #[cfg(all(test, feature = "sqlite"))]
+    #[cfg(test)]
+    #[cfg(feature = "sqlite")]
     pub async fn next_task(&self) -> Option<ConversionTask> {
         self.next_task_or_delay().await.ok()?
     }
@@ -811,7 +812,8 @@ impl StableBalance {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod tests {
     use std::path::PathBuf;
 

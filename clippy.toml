@@ -35,9 +35,9 @@ disallowed-methods = [
   { path = "reqwest::ClientBuilder::new", reason = "build clients via platform_utils::create_http_client_with_proxy so they honour Config.proxy" },
 ]
 
-# `crates/spark` and `crates/spark-wallet` warn on code that can panic, so wire
-# data cannot abort the wallet. Tests may panic, which is a failed assertion,
-# and may print.
+# Panics in tests are failed assertions, and tests may print. These keys cover
+# `#[test]` functions and `#[cfg(test)]` items, so test modules put `cfg(test)`
+# in its own attribute.
 allow-indexing-slicing-in-tests = true
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

@@ -186,7 +186,10 @@ impl AdaptivePacer {
     /// actually sent.
     fn reserve(&self) -> SlotReservation<'_> {
         let now = Instant::now();
-        let mut inner = self.inner.lock().expect("pacer mutex poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev_slot = inner.next_slot;
         let slot = prev_slot.max(now);
         let reserved = slot.checked_add(inner.gap).unwrap_or(slot);
@@ -203,7 +206,10 @@ impl AdaptivePacer {
     /// Records a successful request, narrowing the gap by one step every
     /// `PACE_RECOVER_STREAK` successes (down to the configured rate).
     fn on_success(&self) {
-        let mut inner = self.inner.lock().expect("pacer mutex poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.successes = inner.successes.saturating_add(1);
         if inner.successes >= PACE_RECOVER_STREAK {
             inner.successes = 0;
@@ -218,7 +224,10 @@ impl AdaptivePacer {
     /// further if they also 429. Returns the new gap for the retry-budget check.
     fn on_throttle(&self) -> Duration {
         let now = Instant::now();
-        let mut inner = self.inner.lock().expect("pacer mutex poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.successes = 0;
         inner.gap = inner.gap.saturating_mul(2).min(PACE_MAX_GAP);
         inner.next_slot = inner
@@ -261,7 +270,11 @@ impl Drop for SlotReservation<'_> {
         if self.committed {
             return;
         }
-        let mut inner = self.pacer.inner.lock().expect("pacer mutex poisoned");
+        let mut inner = self
+            .pacer
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.next_slot == self.reserved {
             inner.next_slot = self.prev_slot;
         }

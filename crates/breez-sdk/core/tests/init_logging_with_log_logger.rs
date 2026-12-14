@@ -1,6 +1,10 @@
 //! `init_logging` in a process that already has a `log` logger. Both are
 //! process-wide, so this test runs in a binary of its own.
 #![cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a panic in a test is a failed assertion"
+)]
 
 use std::sync::{Arc, Mutex};
 

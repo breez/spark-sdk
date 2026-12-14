@@ -148,7 +148,8 @@ impl RewardsDelegator {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod tests {
     use std::str::FromStr;
 

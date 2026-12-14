@@ -56,7 +56,10 @@ impl Attribution {
 
     fn partner_affiliate_in_use(&self, now: u64) -> Option<&str> {
         let partner = self.partner_affiliate_id.as_deref()?;
-        let rejected_at = *self.partner_affiliate_rejected_at.lock().unwrap();
+        let rejected_at = *self
+            .partner_affiliate_rejected_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match rejected_at {
             Some(at) if now.saturating_sub(at) < PARTNER_AFFILIATE_RETRY_SECS => None,
             _ => Some(partner),
@@ -64,7 +67,10 @@ impl Attribution {
     }
 
     fn reject_partner_affiliate(&self, now: u64) {
-        *self.partner_affiliate_rejected_at.lock().unwrap() = Some(now);
+        *self
+            .partner_affiliate_rejected_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
     }
 
     /// Runs `request` with the current affiliate ids. If a request carrying the

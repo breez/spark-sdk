@@ -84,10 +84,7 @@ async fn test_reserve_token_outputs_and_set_add_output() {
 
     // InMemory-specific: check internal state directly
     let token_outputs_state = store.token_outputs.lock().await;
-    let reserved_token_outputs = token_outputs_state
-        .reservations
-        .get(&reservation.id)
-        .unwrap();
+    let reserved_token_outputs = &token_outputs_state.reservations[&reservation.id];
     assert_eq!(reserved_token_outputs.stored_outputs.len(), 1);
     drop(token_outputs_state);
 
@@ -175,10 +172,7 @@ async fn test_reserve_token_outputs_and_set_remove_reserved_output() {
 
     // InMemory-specific: check internal state
     let token_outputs_state = store.token_outputs.lock().await;
-    let reserved_token_outputs = token_outputs_state
-        .reservations
-        .get(&reservation.id)
-        .unwrap();
+    let reserved_token_outputs = &token_outputs_state.reservations[&reservation.id];
     assert_eq!(reserved_token_outputs.stored_outputs.len(), 1);
     drop(token_outputs_state);
 

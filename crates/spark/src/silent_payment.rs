@@ -202,7 +202,7 @@ mod tests {
 
     #[test_all]
     fn test_mixed_case() {
-        let mixed = format!("SP{}", &VECTOR_ADDRESS[2..]);
+        let mixed = format!("SP{}", VECTOR_ADDRESS.strip_prefix("sp").unwrap());
         assert!(matches!(
             mixed.parse::<SilentPaymentAddress>(),
             Err(SilentPaymentAddressError::Encoding(_))
