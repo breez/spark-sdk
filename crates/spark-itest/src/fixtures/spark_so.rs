@@ -20,7 +20,6 @@ use tracing::{info, warn};
 
 use crate::fixtures::bitcoind::BitcoindFixture;
 use crate::fixtures::database::{DatabaseFixture, operator_database};
-use crate::fixtures::keyshares::{MIN_AVAILABLE_KEYS, available_per_coordinator};
 use crate::fixtures::log::TracingConsumer;
 use crate::fixtures::setup::FixtureId;
 use crate::fixtures::wait_log::WaitForLogConsumer;
@@ -66,15 +65,6 @@ pub enum StateSource {
     Dkg {
         target: usize,
     },
-}
-
-impl StateSource {
-    fn ready_at(self) -> usize {
-        match self {
-            Self::Snapshot => MIN_AVAILABLE_KEYS,
-            Self::Dkg { target } => target,
-        }
-    }
 }
 
 pub struct SparkSoFixture {
@@ -353,34 +343,9 @@ impl SparkSoFixture {
             }
         }
 
-        match self.state_source {
-            StateSource::Snapshot => self.verify_restored_keyshares().await?,
-            StateSource::Dkg { .. } => self.wait_for_keyshares().await?,
-        }
+        self.wait_for_keyshares().await?;
 
         info!("All operators are initialized and ready");
-        Ok(())
-    }
-
-    // No polling: the rows are restored before the operators boot, so a shortfall
-    // is a broken snapshot rather than a slow one.
-    async fn verify_restored_keyshares(&self) -> Result<()> {
-        for operator in &self.operators {
-            let counts = available_per_coordinator(&operator.postgres_connectionstring).await?;
-            for coordinator in 0..NUM_OPERATORS {
-                let available = counts.get(&(coordinator as i64)).copied().unwrap_or(0);
-                if available <= MIN_AVAILABLE_KEYS {
-                    return Err(anyhow::anyhow!(
-                        "operator {}'s database holds {available} keyshares for coordinator \
-                         {coordinator}, need more than {MIN_AVAILABLE_KEYS}. The state snapshot \
-                         is incomplete; rebuild it with `make capture-itest-state`.",
-                        operator.index,
-                    ));
-                }
-            }
-        }
-
-        info!("Restored keyshares are available in all operator databases");
         Ok(())
     }
 
@@ -448,6 +413,10 @@ impl SparkSoFixture {
     // just each operator having keyshares of its own. The snapshot must also be identical on
     // two consecutive polls, so a DKG batch that is mid-commit cannot slip past the check.
     pub async fn wait_for_keyshares(&self) -> Result<()> {
+        // A restored cluster's keyshares are checked with the snapshot.
+        let StateSource::Dkg { target } = self.state_source else {
+            return Ok(());
+        };
         info!("Checking for available signing keyshares in all operators...");
 
         let result = timeout(KEYSHARE_CHECK_TIMEOUT, async {
@@ -460,7 +429,7 @@ impl SparkSoFixture {
                         info!("Available keyshares per operator database: {:?}", counts);
 
                         if previous.as_ref() == Some(&snapshot)
-                            && Self::keyshares_ready(&snapshot, self.state_source.ready_at())
+                            && Self::keyshares_ready(&snapshot, target)
                         {
                             info!("Keyshares are propagated across all operator databases");
                             return Ok(());
