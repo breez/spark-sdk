@@ -348,8 +348,9 @@ pub struct GetChallengeOutput {
 }
 
 /// `VerifyChallengeOutput` response
-#[derive(Debug, Clone, Deserialize)]
+#[derive(macros::RedactedDebug, Clone, Deserialize)]
 pub struct VerifyChallengeOutput {
+    #[redact]
     pub session_token: String,
     pub valid_until: DateTime<Utc>,
 }

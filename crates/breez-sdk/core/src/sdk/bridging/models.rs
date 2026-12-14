@@ -7,10 +7,11 @@ use crate::{
 
 /// Settings for a [`BridgingClient`](super::BridgingClient) built with
 /// [`new_bridging_client`](super::new_bridging_client).
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BridgingConfig {
     /// Breez API key.
+    #[redact]
     pub api_key: String,
     /// Routes the client's connections through a SOCKS5 proxy.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
