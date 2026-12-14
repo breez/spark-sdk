@@ -123,9 +123,12 @@ fn is_lightning_funded(order: &Order) -> bool {
 }
 
 /// Whether the Lightning `order` timed out unpaid: `expired`, or
-/// `unfulfilled` by a deposit timeout. An order unfulfilled for another
-/// reason may have taken the payment.
+/// `unfulfilled` by a deposit timeout, with no Spark transfer or refund. An
+/// order unfulfilled for another reason may have taken the payment.
 fn timed_out_unpaid(order: &Order) -> bool {
+    if order.spark_tx_hash.is_some() || order.refund_tx_hash.is_some() {
+        return false;
+    }
     match order.status {
         OrderStatus::Expired => true,
         OrderStatus::Unfulfilled => order
@@ -320,6 +323,22 @@ mod tests {
         assert_eq!(response.status, BridgeStatus::Pending);
         assert_eq!(response.order_id.as_deref(), Some("ord_1"));
         assert_eq!(response.error_code.as_deref(), Some("something_else"));
+    }
+
+    #[test_all]
+    fn a_timed_out_lightning_order_with_its_spark_transfer_or_a_refund_reads_as_its_order() {
+        let lapsed = ORDER_UPDATED_SECS + LIGHTNING_RECHECK_SECS;
+        let mut refunded = order("unfulfilled");
+        refunded.refund_tx_hash = Some("refund_tx".to_string());
+        let response = lightning_order_status_response(Some(&refunded), lapsed);
+        assert_eq!(response.status, BridgeStatus::Pending);
+        assert_eq!(response.refund_tx_hash.as_deref(), Some("refund_tx"));
+        let mut paid = order("unfulfilled");
+        paid.error_code = Some(LIGHTNING_DEPOSIT_TIMEOUT.to_string());
+        paid.spark_tx_hash = Some("spark_tx".to_string());
+        let response = lightning_order_status_response(Some(&paid), lapsed);
+        assert_eq!(response.status, BridgeStatus::Pending);
+        assert_eq!(response.order_id.as_deref(), Some("ord_1"));
     }
 
     #[test_all]
