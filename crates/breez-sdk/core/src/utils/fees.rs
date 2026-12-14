@@ -26,6 +26,18 @@ pub(crate) fn fee_overpayment(stored_fee: u64, current_fee: u64) -> Result<u64, 
     Ok(overpayment)
 }
 
+/// What a `FeesIncluded` send pays the receiver once the fee is re-estimated:
+/// the receiver amount plus the fee the prepare reserved and no longer needs,
+/// so the send still spends the whole prepared amount.
+pub(crate) fn receiver_amount_with_overpayment(
+    receiver_amount: u64,
+    stored_fee: u64,
+    current_fee: u64,
+) -> Result<u64, SdkError> {
+    let overpayment = fee_overpayment(stored_fee, current_fee)?;
+    Ok(receiver_amount.saturating_add(overpayment))
+}
+
 /// The fee a Bolt11 send pays: the Spark transfer fee when Spark is preferred
 /// and the invoice carries a Spark address, otherwise the Lightning fee.
 /// Returns whether the Spark route is taken, and the fee.
@@ -148,9 +160,11 @@ pub(crate) fn lnurl_fees_included_invoice_amount(
     Ok(invoice_amount)
 }
 
-/// Fails when the fee for the smaller `FeesIncluded` LNURL invoice is above
-/// the fee estimated for the full amount, which the amount no longer covers.
-pub(crate) fn check_lnurl_fee_not_increased(
+/// Checks the fee for the smaller `FeesIncluded` LNURL invoice against the
+/// fee estimated for the full amount, which the prepare keeps. Fails when it
+/// is higher, which the amount no longer covers, or lower by more than the
+/// send accepts as overpayment, so a prepare that passes can also be sent.
+pub(crate) fn check_lnurl_invoice_fee(
     estimated_fee_sats: u64,
     invoice_fee_sats: u64,
 ) -> Result<(), SdkError> {
@@ -159,7 +173,25 @@ pub(crate) fn check_lnurl_fee_not_increased(
             "Fee increased between queries. Please retry.".to_string(),
         ));
     }
+    fee_overpayment(estimated_fee_sats, invoice_fee_sats)?;
     Ok(())
+}
+
+/// The amount an LNURL send with a conversion hands to the send flow. When
+/// the conversion was quoted for a minimum output above the prepared amount,
+/// the send converts for that amount plus the fee, so it gets the invoice
+/// amount and the fee is added once. Otherwise the conversion runs on its
+/// input amount and the prepared amount stays.
+pub(crate) fn lnurl_conversion_send_amount(
+    prepared_amount_sats: u64,
+    receiver_amount_sats: u64,
+    conversion_amount_out: u128,
+) -> u64 {
+    if u128::from(prepared_amount_sats) < conversion_amount_out {
+        receiver_amount_sats
+    } else {
+        prepared_amount_sats
+    }
 }
 
 /// The amount a prepared LNURL payment delivers: the invoice amount in whole
@@ -181,9 +213,10 @@ pub(crate) fn lnurl_receiver_amount_sats(
 mod tests {
     use super::{
         bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
-        check_conversion_covers_bolt11, check_lnurl_fee_not_increased, check_lnurl_sendable_range,
-        fee_overpayment, fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
-        lnurl_receiver_amount_sats,
+        check_conversion_covers_bolt11, check_lnurl_invoice_fee, check_lnurl_sendable_range,
+        fee_overpayment, fees_included_receiver_amount, lnurl_conversion_send_amount,
+        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
+        receiver_amount_with_overpayment,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -603,22 +636,112 @@ mod tests {
     }
 
     #[test_all]
-    fn test_check_lnurl_fee_not_increased_table() {
+    fn test_check_lnurl_invoice_fee_table() {
         const INCREASED: &str = "Error: Fee increased between queries. Please retry.";
         // (case, estimated_fee_sats, invoice_fee_sats, expected)
         let cases = [
             ("unchanged", 10, 10, Ok(())),
             ("decreased", 10, 9, Ok(())),
-            ("decreased to zero", 10, 0, Ok(())),
+            ("decreased to half", 10, 5, Ok(())),
             ("both zero", 0, 0, Ok(())),
+            ("decreased to zero from one", 1, 0, Ok(())),
+            // Send caps the overpayment at the current fee, so a drop past it
+            // fails here rather than on every send of this prepare.
+            (
+                "decreased past half",
+                10,
+                4,
+                Err("Error: Fee overpayment (6 sats) exceeds allowed maximum (4 sats)"),
+            ),
+            (
+                "decreased to zero",
+                10,
+                0,
+                Err("Error: Fee overpayment (10 sats) exceeds allowed maximum (1 sats)"),
+            ),
             ("increased by one", 10, 11, Err(INCREASED)),
             ("increased from zero", 0, 1, Err(INCREASED)),
         ];
         for (case, estimated, invoice_fee, expected) in cases {
             assert_outcome(
                 case,
-                check_lnurl_fee_not_increased(estimated, invoice_fee),
+                check_lnurl_invoice_fee(estimated, invoice_fee),
                 expected,
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_check_lnurl_invoice_fee_accepts_what_send_accepts() {
+        for estimated in 0..=40 {
+            for invoice_fee in 0..=estimated {
+                assert_eq!(
+                    check_lnurl_invoice_fee(estimated, invoice_fee).is_ok(),
+                    fee_overpayment(estimated, invoice_fee).is_ok(),
+                    "estimated {estimated}, invoice fee {invoice_fee}"
+                );
+            }
+        }
+    }
+
+    #[test_all]
+    fn test_receiver_amount_with_overpayment_table() {
+        // (case, receiver_amount, stored_fee, current_fee, expected)
+        let cases = [
+            ("fee unchanged", 9_980, 20, 20, Ok(9_980)),
+            // The drained wallet still spends the whole 10_000.
+            ("fee dropped", 9_980, 20, 12, Ok(9_988)),
+            ("fee halved", 9_980, 20, 10, Ok(9_990)),
+            (
+                "fee dropped past the cap",
+                9_980,
+                20,
+                9,
+                Err("Error: Fee overpayment (11 sats) exceeds allowed maximum (9 sats)"),
+            ),
+            (
+                "fee increased",
+                9_980,
+                20,
+                21,
+                Err("Error: Fee increased since prepare. Please retry."),
+            ),
+            ("saturates", u64::MAX, 2, 1, Ok(u64::MAX)),
+        ];
+        for (case, receiver, stored, current, expected) in cases {
+            assert_outcome(
+                case,
+                receiver_amount_with_overpayment(receiver, stored, current),
+                expected,
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_lnurl_conversion_send_amount_table() {
+        // (case, prepared_amount_sats, receiver_amount_sats, conversion_amount_out, expected)
+        let cases = [
+            // Quoted for a minimum output with slack: the send adds the fee
+            // to the invoice amount, so 9_970 + 30 is converted, not 10_030.
+            ("min amount out with slack", 10_000, 9_970, 10_005, 9_970),
+            (
+                "min amount out, one sat of slack",
+                10_000,
+                9_970,
+                10_001,
+                9_970,
+            ),
+            // Quoted exactly, as a token amount always is: the conversion
+            // runs on its input and the send takes the fee out of what arrives.
+            ("output equals prepared", 10_000, 9_970, 10_000, 10_000),
+            // Send all: the prepared amount adds the sat balance.
+            ("send all", 12_000, 11_970, 10_000, 12_000),
+        ];
+        for (case, prepared, receiver, amount_out, expected) in cases {
+            assert_eq!(
+                lnurl_conversion_send_amount(prepared, receiver, amount_out),
+                expected,
+                "{case}"
             );
         }
     }

@@ -202,6 +202,19 @@ async fn build_lightning_package(
     } else {
         amount_sat
     };
+    // As the server send does: a fee that dropped since prepare goes to the
+    // receiver, or the leaves selected below cover less than the amount.
+    let receiver_sat = if fee_policy == FeePolicy::FeesIncluded {
+        send::bolt11::receiver_amount_with_overpayment(
+            sdk,
+            &invoice_details.invoice.bolt11,
+            receiver_sat,
+            lightning_fee_sats,
+        )
+        .await?
+    } else {
+        receiver_sat
+    };
 
     let prep = sdk
         .spark_wallet

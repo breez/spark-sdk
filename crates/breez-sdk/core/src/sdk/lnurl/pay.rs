@@ -176,7 +176,7 @@ async fn prepare_fees_included(
         .fetch_lightning_send_fee_estimate(&success_data.pr, None)
         .await?;
 
-    fees::check_lnurl_fee_not_increased(first_fee, actual_fee)?;
+    fees::check_lnurl_invoice_fee(first_fee, actual_fee)?;
 
     // Parse the invoice to get details
     let parsed = sdk.parse(&success_data.pr).await?;
@@ -207,6 +207,23 @@ pub(super) async fn send(
     sdk: &BreezSdk,
     request: LnurlPayRequest,
 ) -> Result<LnurlPayResponse, SdkError> {
+    // A retry of a payment that went through returns it before anything that
+    // can fail, like a fee that changed since, or the app may prepare again
+    // under a new key and pay twice.
+    if let Some(idempotency_key) = &request.idempotency_key
+        && let Ok(payment) = sdk.storage.get_payment_by_id(idempotency_key.clone()).await
+    {
+        return finalize_lnurl_pay(
+            sdk,
+            payment,
+            request.prepare_response.pay_request,
+            request.prepare_response.comment,
+            request.prepare_response.success_action,
+            false,
+        )
+        .await;
+    }
+
     sdk.maybe_ensure_spark_private_mode_initialized().await?;
 
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
@@ -234,17 +251,21 @@ pub(super) async fn send(
 
         // Reconcile the prepare-time fee against the re-estimated fee, overpaying
         // by the difference to respect the prepared amount.
-        let overpayment = fees::fee_overpayment(fees_included_fee, current_fee)?;
+        let amount = fees::receiver_amount_with_overpayment(
+            receiver_amount_sats,
+            fees_included_fee,
+            current_fee,
+        )?;
 
-        if overpayment > 0 {
+        if amount > receiver_amount_sats {
             tracing::info!(
-                overpayment_sats = overpayment,
+                overpayment_sats = amount.saturating_sub(receiver_amount_sats),
                 fees_included_fee_sats = fees_included_fee,
                 current_fee_sats = current_fee,
                 "FeesIncluded fee overpayment applied"
             );
         }
-        Some(receiver_amount_sats.saturating_add(overpayment))
+        Some(amount)
     } else {
         None
     };
@@ -258,6 +279,14 @@ pub(super) async fn send(
     } else {
         FeePolicy::FeesExcluded
     };
+    let send_amount = match &request.prepare_response.conversion_estimate {
+        Some(estimate) => fees::lnurl_conversion_send_amount(
+            request.prepare_response.amount_sats,
+            receiver_amount_sats,
+            estimate.amount_out,
+        ),
+        None => receiver_amount_sats,
+    };
 
     let payment = Box::pin(send::orchestrate_send(
         sdk,
@@ -268,15 +297,7 @@ pub(super) async fn send(
                     spark_transfer_fee_sats: None,
                     lightning_fee_sats: request.prepare_response.fee_sats,
                 },
-                // For conversions, use the prepare's total amount (before fee
-                // deduction) so the sats_change logic in complete_conversion_and_send
-                // correctly computes the post-conversion amount override.
-                // For non-conversions, use the invoice amount.
-                amount: if has_conversion {
-                    u128::from(request.prepare_response.amount_sats)
-                } else {
-                    u128::from(receiver_amount_sats)
-                },
+                amount: u128::from(send_amount),
                 // LNURL always sends sats — token_identifier is None on the
                 // internal PrepareSendPaymentResponse even when a conversion
                 // is present (the token info is in conversion_estimate).
@@ -642,5 +663,190 @@ mod tests {
     fn test_validate_lnurl_pay_no_token_identifier_no_fee_policy_ok() {
         // Plain LNURL pay (no token, no fee policy) — must work.
         assert!(validate_request(&request_with(1_000, None, None)).is_ok());
+    }
+
+    /// A retry of a sent payment, on an SDK whose operators and SSP are
+    /// unreachable, so anything that re-estimates the fee fails it.
+    #[cfg(all(feature = "sqlite", not(target_family = "wasm")))]
+    mod replay {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        use super::pay_request_details;
+        use crate::{
+            BitcoinNetwork, Bolt11Invoice, Bolt11InvoiceDetails, EventListener, FeePolicy,
+            LnurlPayRequest, Network, Payment, PaymentDetails, PaymentMethod, PaymentRequestSource,
+            PaymentStatus, PaymentType, PrepareLnurlPayResponse, SdkEvent, Seed, SparkConfig,
+            SparkHtlcDetails, SparkHtlcStatus, SparkSigningOperator, SparkSspConfig,
+            default_server_config, sdk::BreezSdk, sdk_builder::SdkBuilder,
+        };
+
+        const PAYMENT_ID: &str = "019b1f8e-5e0b-7b5c-9d43-2a1f3c4d5e6f";
+        const BOLT11: &str = "lnbc_replay";
+
+        struct PaymentEvents(Arc<AtomicUsize>);
+
+        #[macros::async_trait]
+        impl EventListener for PaymentEvents {
+            async fn on_event(&self, event: SdkEvent) {
+                if matches!(
+                    event,
+                    SdkEvent::PaymentSucceeded { .. }
+                        | SdkEvent::PaymentPending { .. }
+                        | SdkEvent::PaymentFailed { .. }
+                ) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        async fn offline_sdk() -> BreezSdk {
+            let identifier = format!("{:064x}", 1);
+            let public_key = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+            let mut config = default_server_config(Network::Signet);
+            config.spark_config = Some(SparkConfig {
+                coordinator_identifier: identifier.clone(),
+                threshold: 1,
+                signing_operators: vec![SparkSigningOperator {
+                    id: 0,
+                    identifier,
+                    address: "https://signet-operator.invalid".to_string(),
+                    identity_public_key: public_key.to_string(),
+                    ca_cert_pem: None,
+                }],
+                ssp_config: SparkSspConfig {
+                    base_url: "https://signet-ssp.invalid".to_string(),
+                    identity_public_key: public_key.to_string(),
+                    schema_endpoint: None,
+                },
+                expected_withdraw_bond_sats: 10_000,
+                expected_withdraw_relative_block_locktime: 1_000,
+                max_token_transaction_inputs: None,
+            });
+            let seed = Seed::Mnemonic {
+                mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon \
+                           abandon abandon abandon about"
+                    .to_string(),
+                passphrase: None,
+            };
+            let storage_dir = std::env::temp_dir()
+                .join(format!(
+                    "breez-sdk-test-lnurl-replay-{}",
+                    uuid::Uuid::new_v4()
+                ))
+                .to_string_lossy()
+                .into_owned();
+            SdkBuilder::new(config, seed)
+                .with_rest_chain_service(
+                    "https://signet-chain.invalid/api".to_string(),
+                    crate::ChainApiType::Esplora,
+                    None,
+                )
+                .with_default_storage(storage_dir)
+                .build()
+                .await
+                .unwrap()
+        }
+
+        fn sent_payment() -> Payment {
+            Payment {
+                id: PAYMENT_ID.to_string(),
+                payment_type: PaymentType::Send,
+                status: PaymentStatus::Completed,
+                amount: 9_970,
+                fees: 30,
+                timestamp: 1_700_000_000,
+                method: PaymentMethod::Lightning,
+                details: Some(PaymentDetails::Lightning {
+                    description: None,
+                    invoice: BOLT11.to_string(),
+                    destination_pubkey: "02aa".to_string(),
+                    htlc_details: SparkHtlcDetails {
+                        payment_hash: "11".repeat(32),
+                        preimage: Some("22".repeat(32)),
+                        expiry_time: 0,
+                        status: SparkHtlcStatus::PreimageShared,
+                    },
+                    lnurl_pay_info: None,
+                    lnurl_withdraw_info: None,
+                    lnurl_receive_metadata: None,
+                    conversion_info: None,
+                }),
+                conversion_details: None,
+            }
+        }
+
+        fn retry_request() -> LnurlPayRequest {
+            LnurlPayRequest {
+                prepare_response: PrepareLnurlPayResponse {
+                    amount_sats: 10_000,
+                    comment: Some("thanks".to_string()),
+                    pay_request: pay_request_details(),
+                    fee_sats: 30,
+                    invoice_details: Bolt11InvoiceDetails {
+                        amount_msat: Some(9_970_000),
+                        description: None,
+                        description_hash: None,
+                        expiry: 3_600,
+                        invoice: Bolt11Invoice {
+                            bolt11: BOLT11.to_string(),
+                            source: PaymentRequestSource {
+                                bip_21_uri: None,
+                                bip_353_address: None,
+                            },
+                        },
+                        min_final_cltv_expiry_delta: 18,
+                        network: BitcoinNetwork::Signet,
+                        payee_pubkey: "02aa".to_string(),
+                        payment_hash: "11".repeat(32),
+                        payment_secret: "33".repeat(32),
+                        routing_hints: Vec::new(),
+                        timestamp: 1_700_000_000,
+                    },
+                    success_action: None,
+                    conversion_estimate: None,
+                    fee_policy: FeePolicy::FeesIncluded,
+                },
+                idempotency_key: Some(PAYMENT_ID.to_string()),
+            }
+        }
+
+        #[tokio::test]
+        async fn retry_of_a_sent_payment_returns_it_without_reaching_the_network() {
+            let sdk = offline_sdk().await;
+            sdk.storage
+                .apply_payment_update(sent_payment())
+                .await
+                .unwrap();
+            let events = Arc::new(AtomicUsize::new(0));
+            sdk.add_event_listener(Box::new(PaymentEvents(events.clone())))
+                .await;
+
+            let response = super::super::send(&sdk, retry_request()).await.unwrap();
+
+            assert_eq!(response.payment.id, PAYMENT_ID);
+            assert_eq!(response.payment.amount, 9_970);
+            let Some(PaymentDetails::Lightning { lnurl_pay_info, .. }) = response.payment.details
+            else {
+                panic!("expected lightning details");
+            };
+            let lnurl_pay_info = lnurl_pay_info.expect("lnurl pay info attached");
+            assert_eq!(lnurl_pay_info.comment.as_deref(), Some("thanks"));
+            assert_eq!(lnurl_pay_info.domain.as_deref(), Some("example.com"));
+            assert_eq!(events.load(Ordering::SeqCst), 0, "a replay emits no event");
+            sdk.disconnect().await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn send_under_a_new_key_still_re_estimates_the_fee() {
+            let sdk = offline_sdk().await;
+            let mut request = retry_request();
+            request.idempotency_key = Some("019b1f8e-5e0b-7b5c-9d43-ffffffffffff".to_string());
+
+            assert!(super::super::send(&sdk, request).await.is_err());
+            sdk.disconnect().await.unwrap();
+        }
     }
 }
