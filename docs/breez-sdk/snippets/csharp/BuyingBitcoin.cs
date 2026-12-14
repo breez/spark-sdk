@@ -69,5 +69,19 @@ namespace BreezSdkSnippets
             Console.WriteLine($"{response.url}");
             // ANCHOR_END: buy-bitcoin-cashapp
         }
+
+        async Task BuyBitcoinViaMtpelerin(BreezSdk sdk)
+        {
+            // ANCHOR: buy-bitcoin-mtpelerin
+            // Prefill the sats to buy, or the fiat to spend with a source amount
+            var amount = new MtPelerinAmount.Destination(amountSats: 100_000);
+
+            var request = new BuyBitcoinRequest.MtPelerin(amount: amount);
+
+            var response = await sdk.BuyBitcoin(request: request);
+            Console.WriteLine("Open this URL in a browser to complete the purchase:");
+            Console.WriteLine($"{response.url}");
+            // ANCHOR_END: buy-bitcoin-mtpelerin
+        }
     }
 }

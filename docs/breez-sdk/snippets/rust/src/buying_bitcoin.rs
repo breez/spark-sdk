@@ -65,3 +65,19 @@ async fn buy_bitcoin_via_cashapp(sdk: &BreezSdk) -> Result<()> {
     // ANCHOR_END: buy-bitcoin-cashapp
     Ok(())
 }
+
+async fn buy_bitcoin_via_mtpelerin(sdk: &BreezSdk) -> Result<()> {
+    // ANCHOR: buy-bitcoin-mtpelerin
+    // Prefill the sats to buy, or the fiat to spend with a source amount
+    let amount = MtPelerinAmount::Destination {
+        amount_sats: 100_000,
+    };
+
+    let request = BuyBitcoinRequest::MtPelerin { amount };
+
+    let response = sdk.buy_bitcoin(request).await?;
+    info!("Open this URL in a browser to complete the purchase:");
+    info!("{}", response.url);
+    // ANCHOR_END: buy-bitcoin-mtpelerin
+    Ok(())
+}

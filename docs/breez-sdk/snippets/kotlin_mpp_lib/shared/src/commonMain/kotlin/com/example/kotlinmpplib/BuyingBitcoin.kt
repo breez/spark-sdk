@@ -60,4 +60,17 @@ class BuyingBitcoin {
         // Log.v("Breez", "${response.url}")
         // ANCHOR_END: buy-bitcoin-cashapp
     }
+
+    suspend fun buyBitcoinViaMtpelerin(sdk: BreezSdk) {
+        // ANCHOR: buy-bitcoin-mtpelerin
+        // Prefill the sats to buy, or the fiat to spend with a source amount
+        val amount = MtPelerinAmount.Destination(amountSats = 100_000u)
+
+        val request = BuyBitcoinRequest.MtPelerin(amount = amount)
+
+        val response = sdk.buyBitcoin(request)
+        // Log.v("Breez", "Open this URL in a browser to complete the purchase:")
+        // Log.v("Breez", "${response.url}")
+        // ANCHOR_END: buy-bitcoin-mtpelerin
+    }
 }

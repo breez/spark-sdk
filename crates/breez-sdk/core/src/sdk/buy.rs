@@ -1,9 +1,14 @@
-use breez_sdk_common::buy::{cashapp::CashAppProvider, moonpay::USDC_SOLANA_PRECISION};
+use bitcoin::secp256k1::rand::{Rng, thread_rng};
+use breez_sdk_common::buy::{
+    cashapp::CashAppProvider,
+    moonpay::USDC_SOLANA_PRECISION,
+    mtpelerin::{MtPelerinProvider, WidgetAmount},
+};
 use tracing::warn;
 
 use crate::{
-    BuyBitcoinRequest, BuyBitcoinResponse, MoonpayDelivery, Network, ReceivePaymentMethod,
-    ReceivePaymentRequest,
+    BuyBitcoinRequest, BuyBitcoinResponse, MoonpayDelivery, MtPelerinAmount, Network,
+    ReceivePaymentMethod, ReceivePaymentRequest, SignMessageRequest,
     cross_chain::{
         CrossChainFeeMode, CrossChainProvider, CrossChainReceiveInfo, CrossChainRouteFilter,
         CrossChainRoutePair, rescale_decimals,
@@ -30,6 +35,8 @@ impl BreezSdk {
     /// - [`BuyBitcoinRequest::Moonpay`]: Fiat-to-Bitcoin, delivered to an
     ///   on-chain deposit address or as USDC on Solana (see [`MoonpayDelivery`]).
     /// - [`BuyBitcoinRequest::CashApp`]: Lightning invoice + `cash.app` deep link (mainnet only).
+    /// - [`BuyBitcoinRequest::MtPelerin`]: Fiat-to-Bitcoin, delivered over Lightning to the
+    ///   wallet's Lightning address (mainnet only).
     pub async fn buy_bitcoin(
         &self,
         request: BuyBitcoinRequest,
@@ -91,6 +98,7 @@ impl BreezSdk {
                     cross_chain_info: Some(info),
                 });
             }
+            BuyBitcoinRequest::MtPelerin { amount } => self.mt_pelerin_url(amount).await?,
         };
 
         Ok(BuyBitcoinResponse {
@@ -142,6 +150,33 @@ impl BreezSdk {
         check_deposit_target(&self.parse(&invoice).await, expected_sats)?;
         let info = orchestra.track_lightning_receive(order).await?;
         Ok((CashAppProvider::build_url(&invoice), info))
+    }
+
+    async fn mt_pelerin_url(&self, amount: MtPelerinAmount) -> Result<String, SdkError> {
+        if !matches!(self.config.network, Network::Mainnet) {
+            return Err(SdkError::Generic(
+                "Mt Pelerin is only available on mainnet".to_string(),
+            ));
+        }
+        let amount = mt_pelerin_widget_amount(amount)?;
+        let Some(address) = self.get_lightning_address().await? else {
+            return Err(SdkError::Generic(
+                "Mt Pelerin requires a registered Lightning address".to_string(),
+            ));
+        };
+        let code = thread_rng().gen_range(MtPelerinProvider::VALIDATION_CODES);
+        let signed = self
+            .sign_message(SignMessageRequest {
+                message: MtPelerinProvider::validation_message(code),
+                compact: false,
+            })
+            .await?;
+        Ok(MtPelerinProvider::build_url(
+            &address.lightning_address,
+            code,
+            &signed.signature,
+            amount,
+        ))
     }
 
     /// Quotes a USDC-on-Solana receive for a `MoonPay` purchase to fund.
@@ -208,6 +243,29 @@ impl BreezSdk {
             USDC_SOLANA_PRECISION,
         );
         Ok((info, decimals))
+    }
+}
+
+fn mt_pelerin_widget_amount(amount: MtPelerinAmount) -> Result<WidgetAmount, SdkError> {
+    match amount {
+        MtPelerinAmount::Destination { amount_sats: 0 }
+        | MtPelerinAmount::Source { amount: 0, .. } => Err(SdkError::InvalidInput(
+            "Mt Pelerin requires a non-zero amount".to_string(),
+        )),
+        MtPelerinAmount::Destination { amount_sats } => {
+            Ok(WidgetAmount::Destination { amount_sats })
+        }
+        MtPelerinAmount::Source {
+            amount,
+            currency: code,
+        } => {
+            let Some(currency) = MtPelerinProvider::fiat_currency(&code) else {
+                return Err(SdkError::InvalidInput(format!(
+                    "Mt Pelerin does not sell bitcoin for the currency {code}"
+                )));
+            };
+            Ok(WidgetAmount::Source { amount, currency })
+        }
     }
 }
 

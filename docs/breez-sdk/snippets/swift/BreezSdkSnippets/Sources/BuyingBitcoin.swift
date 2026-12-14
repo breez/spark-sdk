@@ -56,3 +56,16 @@ func buyBitcoinViaCashapp(sdk: BreezSdk) async throws {
     print("\(response.url)")
     // ANCHOR_END: buy-bitcoin-cashapp
 }
+
+func buyBitcoinViaMtpelerin(sdk: BreezSdk) async throws {
+    // ANCHOR: buy-bitcoin-mtpelerin
+    // Prefill the sats to buy, or the fiat to spend with a source amount
+    let amount = MtPelerinAmount.destination(amountSats: 100_000)
+
+    let request = BuyBitcoinRequest.mtPelerin(amount: amount)
+
+    let response = try await sdk.buyBitcoin(request: request)
+    print("Open this URL in a browser to complete the purchase:")
+    print("\(response.url)")
+    // ANCHOR_END: buy-bitcoin-mtpelerin
+}

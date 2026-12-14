@@ -56,3 +56,16 @@ Future<void> buyBitcoinViaCashapp(BreezSdk sdk) async {
   print(response.url);
   // ANCHOR_END: buy-bitcoin-cashapp
 }
+
+Future<void> buyBitcoinViaMtpelerin(BreezSdk sdk) async {
+  // ANCHOR: buy-bitcoin-mtpelerin
+  // Prefill the sats to buy, or the fiat to spend with a source amount
+  final amount = MtPelerinAmount.destination(BigInt.from(100000));
+
+  final request = BuyBitcoinRequest.mtPelerin(amount);
+
+  final response = await sdk.buyBitcoin(request: request);
+  print("Open this URL in a browser to complete the purchase:");
+  print(response.url);
+  // ANCHOR_END: buy-bitcoin-mtpelerin
+}
