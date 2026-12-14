@@ -3128,7 +3128,7 @@ const SUBMIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[async_test_all]
 async fn submit_quote_sends_only_the_quote_id() {
-    let http = FakeOrchestra::submitting(vec![submitted()]);
+    let http = FakeOrchestra::submitting(vec![submitted("ord_1")]);
     let response = quoter(Arc::clone(&http))
         .submit_quote("q_1", SUBMIT_TIMEOUT)
         .await
@@ -3149,7 +3149,7 @@ async fn submit_quote_retries_a_server_error_under_one_key() {
     let http = FakeOrchestra::submitting(vec![
         (500, error_body("internal", "down")),
         (502, error_body("bad_gateway", "down")),
-        submitted(),
+        submitted("ord_1"),
     ]);
     let response = quoter(Arc::clone(&http))
         .submit_quote("q_1", SUBMIT_TIMEOUT)
@@ -3169,7 +3169,7 @@ async fn submit_quote_retries_a_submit_still_in_progress_under_one_key() {
             409,
             error_body("idempotency_in_progress", "Request in progress"),
         ),
-        submitted(),
+        submitted("ord_1"),
     ]);
     let response = quoter(Arc::clone(&http))
         .submit_quote("q_1", SUBMIT_TIMEOUT)
@@ -3253,11 +3253,11 @@ fn a_submit_is_retried_after_a_transport_or_server_failure() {
     )));
 }
 
-fn submitted() -> (u16, serde_json::Value) {
+fn submitted(order_id: &str) -> (u16, serde_json::Value) {
     (
         200,
         serde_json::json!({
-            "orderId": "ord_1", "status": "processing", "readToken": "rt_order",
+            "orderId": order_id, "status": "processing", "readToken": "rt_order",
         }),
     )
 }
@@ -3403,31 +3403,17 @@ fn delivery(status: &str, chain: &str, payment_hash: Option<&str>) -> Order {
     }
 }
 
-/// A `/submit` answer for the completed order `order_id`, with a new token.
-fn resubmitted(order_id: &str) -> (u16, serde_json::Value) {
-    (
-        200,
-        serde_json::json!({ "orderId": order_id, "status": "completed", "readToken": "rt_renewed" }),
-    )
-}
-
 #[async_test_all]
 async fn a_lightning_delivery_is_reread_for_its_payment_hash() {
     let mut status = status_body("completed");
     status["order"]["destinationChain"] = "lightning".into();
     status["order"]["lightningPaymentHash"] = "hash".into();
-    let http = FakeOrchestra::with_submit((200, status), &[], Some(resubmitted("ord_1")));
+    let http = FakeOrchestra::with_submit((200, status), &[], Some(submitted("ord_1")));
     let order = quoter(Arc::clone(&http))
         .reread_lightning_delivery("q_1", delivery("completed", "lightning", None))
         .await;
     assert_eq!(order.lightning_payment_hash.as_deref(), Some("hash"));
-    assert_eq!(
-        http.requests(),
-        vec![
-            SUBMIT,
-            "GET https://orchestra.test/v1/orchestration/status?id=ord_1 rt_renewed",
-        ]
-    );
+    assert_eq!(http.requests(), vec![SUBMIT, ORDER_STATUS]);
 }
 
 #[async_test_all]
@@ -3435,7 +3421,7 @@ async fn a_failed_reread_keeps_the_delivery_read() {
     // A submit naming another order is a deposit another order recovered.
     for submit in [
         (429, error_body("rate_limited", "Too many requests")),
-        resubmitted("ord_0"),
+        submitted("ord_0"),
     ] {
         let http = FakeOrchestra::with_submit(unused(), &[], Some(submit));
         let order = quoter(Arc::clone(&http))
