@@ -2923,9 +2923,12 @@ struct FakeOrchestra {
     quote_status: (u16, serde_json::Value),
     /// Explorer answers by the looked-up id. Any other id is not found.
     explorer: HashMap<String, (u16, serde_json::Value)>,
-    /// The `/submit` answer. Without one, a submit fails the test.
-    submit: Option<(u16, serde_json::Value)>,
+    /// The answers to `/submit` in turn. The last one repeats, and
+    /// `NO_ANSWER` never answers.
+    submit: std::sync::Mutex<Vec<(u16, serde_json::Value)>>,
     requests: std::sync::Mutex<Vec<String>>,
+    /// The idempotency key of each `/submit`.
+    submit_keys: std::sync::Mutex<Vec<String>>,
 }
 
 impl FakeOrchestra {
@@ -2947,8 +2950,21 @@ impl FakeOrchestra {
                 .iter()
                 .map(|(id, response)| ((*id).to_string(), response.clone()))
                 .collect(),
-            submit,
+            submit: std::sync::Mutex::new(vec![submit.unwrap_or_else(unused)]),
             requests: std::sync::Mutex::new(Vec::new()),
+            submit_keys: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    /// An Orchestra that answers `/submit` with `answers` in turn, the
+    /// last one repeating.
+    fn submitting(answers: Vec<(u16, serde_json::Value)>) -> Arc<Self> {
+        Arc::new(Self {
+            quote_status: unused(),
+            explorer: HashMap::new(),
+            submit: std::sync::Mutex::new(answers),
+            requests: std::sync::Mutex::new(Vec::new()),
+            submit_keys: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -3007,6 +3023,9 @@ fn unused() -> (u16, serde_json::Value) {
     (500, error_body("internal", "unused"))
 }
 
+/// A `/submit` status that makes the fake hang instead of answering.
+const NO_ANSWER: u16 = 0;
+
 #[macros::async_trait]
 impl platform_utils::HttpClient for FakeOrchestra {
     async fn get(
@@ -3036,18 +3055,35 @@ impl platform_utils::HttpClient for FakeOrchestra {
     async fn post(
         &self,
         url: String,
-        _: Option<HashMap<String, String>>,
-        _: Option<String>,
+        headers: Option<HashMap<String, String>>,
+        body: Option<String>,
     ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-        let submit = self
-            .submit
-            .as_ref()
-            .filter(|_| url.ends_with("/orchestration/submit"));
-        let Some(submit) = submit else {
-            unreachable!("unexpected POST {url}")
+        assert!(
+            url.ends_with("/v1/orchestration/submit"),
+            "unexpected POST {url}"
+        );
+        let key = headers
+            .unwrap_or_default()
+            .get("X-Idempotency-Key")
+            .cloned()
+            .unwrap_or_default();
+        self.submit_keys.lock().unwrap().push(key);
+        self.requests
+            .lock()
+            .unwrap()
+            .push(format!("POST {url} {}", body.unwrap_or_default()));
+        let answer = {
+            let mut answers = self.submit.lock().unwrap();
+            if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers[0].clone()
+            }
         };
-        self.requests.lock().unwrap().push(format!("POST {url}"));
-        Ok(Self::respond(submit))
+        if answer.0 == NO_ANSWER {
+            std::future::pending::<()>().await;
+        }
+        Ok(Self::respond(&answer))
     }
 
     async fn delete(
@@ -3086,6 +3122,144 @@ const QUOTE_STATUS: &str =
 
 fn explorer_request(id: &str) -> String {
     format!("GET https://orchestra.test/v1/explorer/operations?q={id} (no key)")
+}
+
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[async_test_all]
+async fn submit_quote_sends_only_the_quote_id() {
+    let http = FakeOrchestra::submitting(vec![submitted("ord_1")]);
+    let response = quoter(Arc::clone(&http))
+        .submit_quote("q_1", SUBMIT_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(response.order_id, "ord_1");
+    assert_eq!(
+        response.read_token.map(|t| t.0).as_deref(),
+        Some("rt_order")
+    );
+    assert_eq!(
+        http.requests(),
+        vec![r#"POST https://orchestra.test/v1/orchestration/submit {"quoteId":"q_1"}"#]
+    );
+}
+
+#[async_test_all]
+async fn submit_quote_retries_a_server_error_under_one_key() {
+    let http = FakeOrchestra::submitting(vec![
+        (500, error_body("internal", "down")),
+        (502, error_body("bad_gateway", "down")),
+        submitted("ord_1"),
+    ]);
+    let response = quoter(Arc::clone(&http))
+        .submit_quote("q_1", SUBMIT_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(response.order_id, "ord_1");
+    let keys = http.submit_keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 3);
+    assert!(!keys[0].is_empty());
+    assert!(keys.iter().all(|key| *key == keys[0]));
+}
+
+#[async_test_all]
+async fn submit_quote_retries_a_submit_still_in_progress_under_one_key() {
+    let http = FakeOrchestra::submitting(vec![
+        (
+            409,
+            error_body("idempotency_in_progress", "Request in progress"),
+        ),
+        submitted("ord_1"),
+    ]);
+    let response = quoter(Arc::clone(&http))
+        .submit_quote("q_1", SUBMIT_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(response.order_id, "ord_1");
+    let keys = http.submit_keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[async_test_all]
+async fn submit_quote_gives_up_after_its_retries() {
+    let http = FakeOrchestra::submitting(vec![(500, error_body("internal", "down"))]);
+    assert!(
+        quoter(Arc::clone(&http))
+            .submit_quote("q_1", SUBMIT_TIMEOUT)
+            .await
+            .is_err()
+    );
+    assert_eq!(http.requests().len(), 3);
+}
+
+#[async_test_all]
+async fn submit_quote_does_not_retry_a_rejection() {
+    for rejection in [
+        (409, error_body("conflict", "Conflict")),
+        (429, error_body("rate_limited", "Too many requests")),
+    ] {
+        let http = FakeOrchestra::submitting(vec![rejection]);
+        assert!(
+            quoter(Arc::clone(&http))
+                .submit_quote("q_1", SUBMIT_TIMEOUT)
+                .await
+                .is_err()
+        );
+        assert_eq!(http.requests().len(), 1);
+    }
+}
+
+#[async_test_all]
+async fn submit_quote_gives_up_at_its_timeout() {
+    let http = FakeOrchestra::submitting(vec![(NO_ANSWER, serde_json::Value::Null)]);
+    let result = quoter(Arc::clone(&http))
+        .submit_quote("q_1", Duration::from_millis(50))
+        .await;
+    assert!(
+        matches!(result, Err(FlashnetError::Network { code: None, .. })),
+        "{result:?}"
+    );
+    assert_eq!(http.requests().len(), 1);
+}
+
+#[test_all]
+fn a_submit_is_retried_after_a_transport_or_server_failure() {
+    let network = |code| FlashnetError::Network {
+        reason: String::new(),
+        code,
+    };
+    assert!(is_retryable_submit_error(&network(None)));
+    assert!(is_retryable_submit_error(&network(Some(408))));
+    assert!(is_retryable_submit_error(&network(Some(503))));
+    assert!(is_retryable_submit_error(
+        &FlashnetError::RequestInProgress {
+            reason: String::new(),
+        }
+    ));
+    assert!(is_retryable_submit_error(
+        &FlashnetError::RouteUnavailable {
+            reason: String::new(),
+            temporary: true,
+        }
+    ));
+    assert!(!is_retryable_submit_error(&network(Some(429))));
+    assert!(!is_retryable_submit_error(&FlashnetError::InvalidRequest {
+        reason: String::new(),
+        code: 400,
+    }));
+    assert!(!is_retryable_submit_error(&FlashnetError::Generic(
+        String::new()
+    )));
+}
+
+fn submitted(order_id: &str) -> (u16, serde_json::Value) {
+    (
+        200,
+        serde_json::json!({
+            "orderId": order_id, "status": "processing", "readToken": "rt_order",
+        }),
+    )
 }
 
 #[async_test_all]
@@ -3218,7 +3392,7 @@ async fn find_order_surfaces_a_provider_outage() {
     assert!(quoter(http).find_order("q_1", None).await.is_err());
 }
 
-const SUBMIT: &str = "POST https://orchestra.test/v1/orchestration/submit";
+const SUBMIT: &str = r#"POST https://orchestra.test/v1/orchestration/submit {"quoteId":"q_1"}"#;
 
 /// Order `ord_1` under quote `q_1`, paying out on `chain`.
 fn delivery(status: &str, chain: &str, payment_hash: Option<&str>) -> Order {
@@ -3227,13 +3401,6 @@ fn delivery(status: &str, chain: &str, payment_hash: Option<&str>) -> Order {
         lightning_payment_hash: payment_hash.map(str::to_string),
         ..order(status)
     }
-}
-
-fn submitted(order_id: &str) -> (u16, serde_json::Value) {
-    (
-        200,
-        serde_json::json!({ "orderId": order_id, "status": "completed", "readToken": "rt_renewed" }),
-    )
 }
 
 #[async_test_all]
@@ -3246,13 +3413,7 @@ async fn a_lightning_delivery_is_reread_for_its_payment_hash() {
         .reread_lightning_delivery("q_1", delivery("completed", "lightning", None))
         .await;
     assert_eq!(order.lightning_payment_hash.as_deref(), Some("hash"));
-    assert_eq!(
-        http.requests(),
-        vec![
-            SUBMIT,
-            "GET https://orchestra.test/v1/orchestration/status?id=ord_1 rt_renewed",
-        ]
-    );
+    assert_eq!(http.requests(), vec![SUBMIT, ORDER_STATUS]);
 }
 
 #[async_test_all]
