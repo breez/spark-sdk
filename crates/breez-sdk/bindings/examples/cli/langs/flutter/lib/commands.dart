@@ -1074,10 +1074,12 @@ Future<void> _handleListUnclaimedDeposits(BreezSdk sdk, TokenIssuer tokenIssuer,
 
 Future<void> _handleBuyBitcoin(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> args) async {
   final parser = _parser('buy-bitcoin')
-    ..addOption('provider', defaultsTo: 'moonpay', help: 'Provider: moonpay (default) or cashapp')
+    ..addOption('provider', defaultsTo: 'moonpay', help: 'Provider: moonpay (default), cashapp or mtpelerin')
     ..addOption('amount-sat', help: 'Amount in satoshis')
     ..addOption('amount', help: 'USDC amount in 6-decimal base units (MoonPay cross-chain)')
     ..addFlag('fees-included', defaultsTo: false, help: 'Deduct fee from --amount instead of adding on top')
+    ..addOption('source-amount', help: 'Fiat to spend, in whole units of --source-currency (Mt Pelerin only)')
+    ..addOption('source-currency', help: 'Currency of --source-amount, such as EUR (Mt Pelerin only)')
     ..addOption('redirect-url', help: 'Redirect URL after purchase (MoonPay only)');
   final results = _parseArgs(parser, args, 'buy-bitcoin [options]');
   if (results == null) return;
@@ -1088,6 +1090,9 @@ Future<void> _handleBuyBitcoin(BreezSdk sdk, TokenIssuer tokenIssuer, List<Strin
   final amountStr = results.option('amount');
   final amount = amountStr != null ? parseU128(amountStr) : null;
   final feesIncluded = results.flag('fees-included');
+  final sourceAmountStr = results.option('source-amount');
+  final sourceAmount = sourceAmountStr != null ? BigInt.parse(sourceAmountStr) : null;
+  final sourceCurrency = results.option('source-currency');
   final redirectUrl = results.option('redirect-url');
 
   if (amount != null && amountSat != null) {
@@ -1096,6 +1101,14 @@ Future<void> _handleBuyBitcoin(BreezSdk sdk, TokenIssuer tokenIssuer, List<Strin
   }
   if (feesIncluded && amount == null) {
     print('--fees-included requires --amount');
+    return;
+  }
+  if ((sourceAmount != null) != (sourceCurrency != null)) {
+    print('--source-amount and --source-currency must be specified together');
+    return;
+  }
+  if (sourceAmount != null && (amountSat != null || amount != null)) {
+    print('--source-amount conflicts with --amount-sat and --amount');
     return;
   }
 
@@ -1107,6 +1120,17 @@ Future<void> _handleBuyBitcoin(BreezSdk sdk, TokenIssuer tokenIssuer, List<Strin
         return;
       }
       request = CashAppBuyBitcoinRequest(amountSat);
+    case 'mtpelerin' || 'mt_pelerin' || 'mt-pelerin':
+      MtPelerinAmount mtPelerinAmount;
+      if (amountSat != null) {
+        mtPelerinAmount = DestinationMtPelerinAmount(amountSat);
+      } else if (sourceAmount != null && sourceCurrency != null) {
+        mtPelerinAmount = SourceMtPelerinAmount(amount: sourceAmount, currency: sourceCurrency);
+      } else {
+        print('--amount-sat or --source-amount is required when --provider is mtpelerin');
+        return;
+      }
+      request = MtPelerinBuyBitcoinRequest(mtPelerinAmount);
     default:
       MoonpayDelivery? delivery;
       if (amount != null) {

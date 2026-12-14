@@ -65,6 +65,9 @@ declare module '@breeztech/breez-sdk-spark-react-native' {
   export const MoonpayDelivery: any;
   export type MoonpayDelivery = any;
 
+  export const MtPelerinAmount: any;
+  export type MtPelerinAmount = any;
+
   export const WebhookEventType: any;
   export type WebhookEventType = any;
 

@@ -1298,10 +1298,12 @@ func handleListUnclaimedDeposits(sdk *breez_sdk_spark.BreezSdk, _ *readline.Inst
 
 func handleBuyBitcoin(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, args []string) error {
 	fs := flag.NewFlagSet("buy-bitcoin", flag.ContinueOnError)
-	provider := fs.String("provider", "moonpay", "Provider: moonpay or cashapp")
+	provider := fs.String("provider", "moonpay", "Provider: moonpay, cashapp, or mtpelerin")
 	amountSat := fs.Uint64("amount-sat", 0, "Amount in satoshis")
 	amountStr := fs.String("amount", "", "Deliver as USDC on Solana (MoonPay only): USD amount in 6-decimal base units")
 	feesIncluded := fs.Bool("fees-included", false, "Deduct the conversion fee from --amount instead of adding it on top")
+	sourceAmount := fs.Uint64("source-amount", 0, "Fiat to spend, in whole units of --source-currency (Mt Pelerin only)")
+	sourceCurrency := fs.String("source-currency", "", "Currency of --source-amount, such as EUR (Mt Pelerin only)")
 	redirectUrl := fs.String("redirect-url", "", "Redirect URL after purchase (MoonPay only)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -1313,6 +1315,12 @@ func handleBuyBitcoin(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, args 
 	if *feesIncluded && *amountStr == "" {
 		return fmt.Errorf("--fees-included requires --amount")
 	}
+	if (*sourceAmount > 0) != (*sourceCurrency != "") {
+		return fmt.Errorf("--source-amount and --source-currency must be used together")
+	}
+	if *sourceAmount > 0 && (*amountSat > 0 || *amountStr != "") {
+		return fmt.Errorf("--source-amount conflicts with --amount-sat and --amount")
+	}
 
 	var req breez_sdk_spark.BuyBitcoinRequest
 	switch strings.ToLower(*provider) {
@@ -1321,6 +1329,17 @@ func handleBuyBitcoin(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, args 
 			return fmt.Errorf("--amount-sat is required when --provider is cashapp")
 		}
 		req = breez_sdk_spark.BuyBitcoinRequestCashApp{AmountSats: *amountSat}
+	case "mtpelerin", "mt_pelerin", "mt-pelerin":
+		var mtPelerinAmount breez_sdk_spark.MtPelerinAmount
+		switch {
+		case *amountSat > 0:
+			mtPelerinAmount = breez_sdk_spark.MtPelerinAmountDestination{AmountSats: *amountSat}
+		case *sourceAmount > 0:
+			mtPelerinAmount = breez_sdk_spark.MtPelerinAmountSource{Amount: *sourceAmount, Currency: *sourceCurrency}
+		default:
+			return fmt.Errorf("--amount-sat or --source-amount is required when --provider is mtpelerin")
+		}
+		req = breez_sdk_spark.BuyBitcoinRequestMtPelerin{Amount: mtPelerinAmount}
 	default:
 		moonpayReq := breez_sdk_spark.BuyBitcoinRequestMoonpay{}
 		if *amountStr != "" {

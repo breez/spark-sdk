@@ -157,9 +157,14 @@ Buy Bitcoin via an external provider:
 ```
 buy-bitcoin --provider moonpay --amount-sat 100000 --redirect-url https://example.com
 buy-bitcoin --provider cashapp --amount-sat 50000
+buy-bitcoin --provider mtpelerin --amount-sat 100000
+buy-bitcoin --provider mtpelerin --source-amount 100 --source-currency EUR
 ```
 
-Supported providers: `moonpay` (default), `cashapp`.
+Supported providers: `moonpay` (default), `cashapp`, `mtpelerin`.
+
+Mt Pelerin accepts either `--amount-sat` (destination sats) or `--source-amount` with
+`--source-currency` (fiat to spend in whole units, e.g. EUR).
 
 ### Bridging
 

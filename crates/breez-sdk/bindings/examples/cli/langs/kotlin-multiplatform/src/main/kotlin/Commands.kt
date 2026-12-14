@@ -1048,6 +1048,8 @@ suspend fun handleBuyBitcoin(sdk: BreezSdk, reader: LineReader, args: List<Strin
     val amountSat = fp.getULong("amount-sat")
     val amount = fp.getBigInteger("amount")
     val feesIncluded = fp.hasFlag("fees-included")
+    val sourceAmount = fp.getULong("source-amount")
+    val sourceCurrency = fp.getString("source-currency")
     val redirectUrl = fp.getString("redirect-url")
 
     if (amount != null && amountSat != null) {
@@ -1066,6 +1068,17 @@ suspend fun handleBuyBitcoin(sdk: BreezSdk, reader: LineReader, args: List<Strin
                 return
             }
             BuyBitcoinRequest.CashApp(amountSats = amountSat)
+        }
+        "mtpelerin", "mt_pelerin", "mt-pelerin" -> {
+            val mtPelerinAmount = when {
+                amountSat != null -> MtPelerinAmount.Destination(amountSats = amountSat)
+                sourceAmount != null && sourceCurrency != null -> MtPelerinAmount.Source(amount = sourceAmount, currency = sourceCurrency)
+                else -> {
+                    println("--amount-sat or --source-amount is required when --provider is mtpelerin")
+                    return
+                }
+            }
+            BuyBitcoinRequest.MtPelerin(amount = mtPelerinAmount)
         }
         else -> {
             val delivery = when {

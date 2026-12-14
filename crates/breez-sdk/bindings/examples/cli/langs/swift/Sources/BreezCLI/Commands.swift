@@ -130,7 +130,7 @@ func buildCommandRegistry() -> [String: CommandEntry] {
         "parse":                             CommandEntry(name: "parse", description: "Parse an input (invoice, address, LNURL)", run: handleParse),
         "refund-deposit":                    CommandEntry(name: "refund-deposit", description: "Refund an on-chain deposit", run: handleRefundDeposit),
         "list-unclaimed-deposits":           CommandEntry(name: "list-unclaimed-deposits", description: "List unclaimed on-chain deposits", run: handleListUnclaimedDeposits),
-        "buy-bitcoin":                       CommandEntry(name: "buy-bitcoin", description: "Buy Bitcoin via MoonPay", run: handleBuyBitcoin),
+        "buy-bitcoin":                       CommandEntry(name: "buy-bitcoin", description: "Buy Bitcoin using an external provider", run: handleBuyBitcoin),
         "check-lightning-address-available": CommandEntry(name: "check-lightning-address-available", description: "Check if a lightning address username is available", run: handleCheckLightningAddress),
         "get-lightning-address":             CommandEntry(name: "get-lightning-address", description: "Get registered lightning address", run: handleGetLightningAddress),
         "register-lightning-address":        CommandEntry(name: "register-lightning-address", description: "Register a lightning address", run: handleRegisterLightningAddress),
@@ -979,6 +979,8 @@ func handleBuyBitcoin(_ sdk: BreezSdk, _ args: [String]) async throws {
     let amountSat = fp.get("amount-sat").flatMap { UInt64($0) }
     let amount: BInt? = fp.get("amount").flatMap { BInt($0) }
     let feesIncluded = fp.has("fees-included")
+    let sourceAmount = fp.get("source-amount").flatMap { UInt64($0) }
+    let sourceCurrency = fp.get("source-currency")
     let redirectUrl = fp.get("redirect-url")
 
     let request: BuyBitcoinRequest
@@ -989,6 +991,17 @@ func handleBuyBitcoin(_ sdk: BreezSdk, _ args: [String]) async throws {
             return
         }
         request = .cashApp(amountSats: amountSats)
+    case "mtpelerin", "mt_pelerin", "mt-pelerin":
+        let mtPelerinAmount: MtPelerinAmount
+        if let amountSats = amountSat {
+            mtPelerinAmount = .destination(amountSats: amountSats)
+        } else if let sourceAmount, let sourceCurrency {
+            mtPelerinAmount = .source(amount: sourceAmount, currency: sourceCurrency)
+        } else {
+            print("--amount-sat or --source-amount is required when --provider is mtpelerin")
+            return
+        }
+        request = .mtPelerin(amount: mtPelerinAmount)
     default:
         let delivery: MoonpayDelivery?
         if let amount {
