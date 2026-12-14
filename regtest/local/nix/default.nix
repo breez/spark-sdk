@@ -8,7 +8,7 @@ in
   packages = {
     inherit (packages)
       spark-operator
-      spark-frost-signer
+      spark-frost-ffi
       ldk-server
       sspd
       lnurl

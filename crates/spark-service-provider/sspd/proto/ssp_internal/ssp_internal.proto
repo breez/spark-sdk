@@ -29,7 +29,8 @@ service Pool {
     rpc ListRefundOutputs(ListRefundOutputsRequest) returns (ListRefundOutputsResponse);
     // Sweeps those outputs into the onchain wallet.
     rpc SweepRefundOutputs(SweepRefundOutputsRequest) returns (SweepRefundOutputsResponse);
-    // The unreserved leaves that only one of the SSP and the operators would use.
+    // The unreserved pool leaves that only one of the SSP and the operators would
+    // use.
     rpc ListDisputes(ListDisputesRequest) returns (ListDisputesResponse);
     rpc ListReservations(ListReservationsRequest) returns (ListReservationsResponse);
 }
@@ -237,14 +238,25 @@ message RequestRestockResponse {
 
 message PoolStatusRequest {}
 
-message PoolLeafCount {
-    uint64 denomination_sats = 1;
+// How many leaves of each value there are, and their total value.
+message LeafCounts {
+    repeated LeafCount by_value = 1;
+    uint64 total_sats = 2;
+}
+
+message LeafCount {
+    uint64 value_sats = 1;
     uint32 count = 2;
 }
 
 message PoolStatusResponse {
-    repeated PoolLeafCount available = 1;
-    uint64 available_sats = 2;
+    LeafCounts available = 1;
+    // The SSP's externally created leaves, the leaves of trees that it did not
+    // create, without the exiting ones. With the deposit-root gate on, the
+    // operators refuse to transfer a deposit's leaf to anyone but an allowlisted
+    // SSP and do not report which leaves are deposit leaves, so the SSP adds no
+    // externally created leaf to its pool.
+    LeafCounts externally_created = 2;
     repeated RestockDenomination pending_restock = 3;
 }
 

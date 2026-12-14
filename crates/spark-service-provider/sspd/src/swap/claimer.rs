@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
 use crate::in_flight::InFlight;
-use crate::leaves::{ClaimDeps, claim_into_pool};
+use crate::leaves::{ClaimDeps, claim_leaves};
 use crate::pool::operator_view;
 use crate::swap::SwapStore;
 use crate::swap::repository::{SwapLeaf, SwapRecord};
@@ -115,7 +115,7 @@ async fn claim_one_swap(deps: &SwapClaimDeps, swap: &SwapRecord) -> Result<(), B
         .await?;
 
     info!(swap_id = %swap.id, status = %transfer.status, "Claiming user leaves for swap");
-    let claimed = claim_into_pool(&deps.claim, &transfer).await?;
+    let claimed = claim_leaves(&deps.claim, &transfer).await?;
 
     let inbound: Vec<SwapLeaf> = claimed
         .iter()
@@ -127,7 +127,7 @@ async fn claim_one_swap(deps: &SwapClaimDeps, swap: &SwapRecord) -> Result<(), B
     deps.swap_repo
         .record_inbound_leaves(&swap.id, &inbound)
         .await?;
-    info!(swap_id = %swap.id, count = inbound.len(), "Claimed user leaves into the pool");
+    info!(swap_id = %swap.id, count = inbound.len(), "Claimed user leaves");
     Ok(())
 }
 

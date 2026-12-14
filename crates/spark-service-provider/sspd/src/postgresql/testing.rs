@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use deadpool_postgres::Pool;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
+use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -30,7 +30,8 @@ impl TestDatabase {
     }
 
     async fn start() -> Result<Self, BoxError> {
-        let postgres = Postgres::default().start().await?;
+        // The version regtest/local and the itests run.
+        let postgres = Postgres::default().with_tag("16-alpine").start().await?;
         let port = postgres.get_host_port_ipv4(5432).await?;
         let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
         let pool = Arc::new(super::connect(&url, 10).await?);

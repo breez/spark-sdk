@@ -38,6 +38,14 @@ knobs:
     # Off by default: settles a provided preimage only for the transfer the claim
     # names, when it names one.
     spark.so.lightning.enforce_provide_preimage_transfer_id: 1
+    # Off by default: hides a leaf's keys from every caller but its owner.
+    "spark.so.redact_counterparty_leaf_keys.enabled@REGTEST": 1
+    # Off by default: lets a single-use deposit's root leaf go only to an
+    # allowlisted SSP. The allowlisted identity is the one sspd's seed
+    # (SSPD_WALLET_SEED_HEX in the itests, SSP_WALLET_SEED in regtest/local)
+    # derives.
+    spark.so.deposit_root_ssp_only.enabled: 1
+    "spark.so.ssp_destination_allowlist.destination@03e7343c4fdcffdce7b0041c4f482948a1058f8fe8d5a48e0a0c4e884d0e7cc124": 1
 bitcoind:
   regtest:
     network: regtest

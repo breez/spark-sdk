@@ -123,7 +123,7 @@ async fn spark_invoice_created_old_claimed_new() -> Result<()> {
     let payer_seed = random_seed();
 
     let payer = vold::wallet(&fx, &payer_seed).await?;
-    vold::fund(&payer, &fx.bitcoind).await?;
+    vold::fund_by_transfer(&fx, &payer).await?;
 
     let invoice = {
         let receiver = vold::wallet(&fx, &receiver_seed).await?;
@@ -149,7 +149,7 @@ async fn spark_invoice_created_new_claimed_old() -> Result<()> {
     let payer_seed = random_seed();
 
     let payer = vnew::wallet(&fx, &payer_seed).await?;
-    vnew::fund(&payer, &fx.bitcoind).await?;
+    vnew::fund_by_transfer(&fx, &payer).await?;
 
     let invoice = {
         let receiver = vnew::wallet(&fx, &receiver_seed).await?;
@@ -166,7 +166,9 @@ async fn spark_invoice_created_new_claimed_old() -> Result<()> {
 
 /// Full leaf-continuity round trip:
 /// 1. vold A deposits and claims, so A's leaves were created by the old build.
-/// 2. vnew A (same seed) discovers and spends those leaves to B (new sender).
+/// 2. vnew A (same seed) discovers and spends those leaves: it swaps them with
+///    the SSP, the only receiver the operators allow for a deposit's leaf, and
+///    sends the leaves the SSP gave it to B (new sender).
 /// 3. vold B (fresh seed) claims the transfer sent by the new build.
 /// 4. vold B spends the leaves it just claimed back to A (old sender).
 /// 5. vnew A claims the transfer sent by the old build.
@@ -182,7 +184,7 @@ async fn leaves_cross_version_spend_round_trip() -> Result<()> {
         // dropped: A's old-build leaves stay with the operators
     }
 
-    let a_new = vnew::wallet(&fx, &seed_a).await?;
+    let a_new = vnew::wallet_with_ssp(&fx, &seed_a).await?;
     vnew::await_balance(&a_new, FUND_SATS).await?;
     let a_address = vnew::address_string(&a_new)?;
 
@@ -190,6 +192,7 @@ async fn leaves_cross_version_spend_round_trip() -> Result<()> {
     let b_address = vold::address_string(&b_old)?;
 
     // New build spends the leaves the old build created.
+    vnew::swap_all(&a_new).await?;
     vnew::send_all(&a_new, &b_address).await?;
     vnew::await_balance(&a_new, 0).await?;
 

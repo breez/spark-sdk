@@ -7,6 +7,7 @@ use bitcoin::Amount;
 use bitcoin::address::NetworkUnchecked;
 use bitcoin::secp256k1::PublicKey;
 use spark::signer::{DefaultSigner, derive_identity_public_key};
+use spark_wallet::{RetryConfig, ServiceProviderConfig};
 use testcontainers::core::{ContainerPort, Mount};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
@@ -89,6 +90,17 @@ impl Drop for SspdFixture {
 }
 
 impl SspdFixture {
+    /// The daemon as a wallet on the host reaches it.
+    pub fn service_provider_config(&self) -> ServiceProviderConfig {
+        ServiceProviderConfig {
+            base_url: self.base_url.clone(),
+            schema_endpoint: Some("graphql/spark/rc".to_string()),
+            identity_public_key: self.identity_public_key,
+            user_agent: Some("spark-itest/0.1.0".to_string()),
+            retry_config: RetryConfig::default(),
+        }
+    }
+
     pub async fn leaf_store(&self) -> Result<sspd_lib::postgresql::PostgresLeafStore> {
         let port = self.postgres.get_host_port_ipv4(POSTGRES_PORT).await?;
         let url = format!(
@@ -115,6 +127,7 @@ impl SspdFixture {
 
         let postgres_container_name = format!("sspd-postgres-{fixture_id}");
         let postgres = Postgres::default()
+            .with_tag(state_snapshot::POSTGRES_TAG)
             .with_network(fixture_id.to_network())
             .with_container_name(&postgres_container_name)
             .with_mount(state_snapshot::mount())
@@ -318,8 +331,10 @@ impl SspdFixture {
             .into_inner();
         Ok(status
             .available
+            .context("sspd returned a pool status without available leaves")?
+            .by_value
             .into_iter()
-            .map(|count| (count.denomination_sats, count.count))
+            .map(|count| (count.value_sats, count.count))
             .collect())
     }
 

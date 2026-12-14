@@ -2559,6 +2559,39 @@ impl SparkWallet {
         Ok(response.nodes.values().map(|node| node.value).sum())
     }
 
+    /// Swaps the leaves `leaf_ids` with the SSP for leaves of `target_amounts`,
+    /// or of the SSP's choice when unset.
+    #[cfg(feature = "test-utils")]
+    pub async fn swap_leaves(
+        &self,
+        leaf_ids: &[TreeNodeId],
+        target_amounts: Option<Vec<u64>>,
+    ) -> Result<Vec<WalletLeaf>, SparkWalletError> {
+        let reservation = self
+            .tree_service
+            .reserve_leaves_by_ids(leaf_ids, ReservationPurpose::Swap)
+            .await?;
+        let claimed = match self
+            .swap_service
+            .swap_leaves(
+                &with_node_id_keys(reservation.leaves.clone()),
+                target_amounts,
+            )
+            .await
+        {
+            Ok(claimed) => claimed,
+            Err(e) => {
+                let _ = self.tree_service.cancel_reservation(reservation).await;
+                return Err(e.into());
+            }
+        };
+        self.tree_service
+            .finalize_reservation(reservation.id, Some(&claimed))
+            .await?;
+        self.on_leaves_changed();
+        Ok(claimed.into_iter().map(WalletLeaf::from).collect())
+    }
+
     /// Manually drives leaf optimization, blocking until the requested work
     /// is done.
     ///

@@ -1,4 +1,4 @@
-//! The store's record of what the operators report for the SSP's leaves, and
+//! The store's record of what the operators report for the pool's leaves, and
 //! the code that keeps it up to date.
 //!
 //! The SSP decides for itself which leaves are its own, and uses a leaf only

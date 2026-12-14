@@ -5,7 +5,7 @@
 ARG USER=so
 # A commit on the mirror's breez branch. migrations-private.dockerfile must pin
 # the same commit.
-ARG VERSION=729d4e711647d47e72f822754be1b0be10314e58
+ARG VERSION=a3428001db8cdffd9afe0e85a1f2ed3a4bff57de
 
 FROM ghcr.io/breez/spark-operator:${VERSION} AS operator
 
@@ -41,6 +41,5 @@ EXPOSE 8535
 
 COPY so.config.yaml /config/
 COPY --from=operator /usr/local/bin/spark-operator /bin/operator
-COPY --from=operator /usr/local/bin/spark-frost-signer /bin/
 
 ENTRYPOINT ["/entrypoint.sh"]

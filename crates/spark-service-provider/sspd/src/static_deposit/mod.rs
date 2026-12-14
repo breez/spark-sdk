@@ -1280,17 +1280,17 @@ async fn query_deposit_address(
     deposit_address: &str,
     network: spark::Network,
 ) -> Result<pb::DepositAddressQueryResult, StaticDepositError> {
-    let addresses = operator_pool
-        .get_coordinator()
-        .client
-        .query_static_deposit_addresses(pb::QueryStaticDepositAddressesRequest {
+    let addresses = crate::operator_rpc::query_static_deposit_addresses_internal(
+        &operator_pool.get_coordinator().client,
+        pb::QueryStaticDepositAddressesRequest {
             identity_public_key: user.serialize().to_vec(),
             network: network.to_proto_network() as i32,
             limit: 1,
             deposit_address: Some(deposit_address.to_string()),
             ..Default::default()
-        })
-        .await?;
+        },
+    )
+    .await?;
     addresses
         .deposit_addresses
         .into_iter()

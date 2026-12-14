@@ -33,11 +33,11 @@ pub mod ssp_internal_api {
 use ssp_internal_api::{
     BalanceRequest, BalanceResponse, CoopExit, FundingBroadcast, GetInfoRequest, GetInfoResponse,
     GetLightningRequestRequest, GetLightningRequestResponse, GetStaticDepositClaimRequest,
-    GetStaticDepositClaimResponse, LeavesAvailable, LightningReceive, LightningSend,
-    ListCoopExitsRequest, ListCoopExitsResponse, ListPendingLightningRequest,
+    GetStaticDepositClaimResponse, LeafCount, LeafCounts, LeavesAvailable, LightningReceive,
+    LightningSend, ListCoopExitsRequest, ListCoopExitsResponse, ListPendingLightningRequest,
     ListPendingLightningResponse, ListRefundOutputsRequest, ListRefundOutputsResponse,
     ListSwapsRequest, ListSwapsResponse, NewAddressRequest, NewAddressResponse,
-    PoolEvent as ApiPoolEvent, PoolLeafCount, PoolStatusRequest, PoolStatusResponse, RefundOutput,
+    PoolEvent as ApiPoolEvent, PoolStatusRequest, PoolStatusResponse, RefundOutput,
     RequestRestockRequest, RequestRestockResponse, RestockDenomination, StaticDepositClaim,
     StopRequest, StopResponse, SubscribePoolEventsRequest, Swap, SwapLeaf,
     SweepRefundOutputsRequest, SweepRefundOutputsResponse, Utxo, UtxosRequest, UtxosResponse,
@@ -472,6 +472,22 @@ impl PoolServer {
     }
 }
 
+fn leaf_counts(counts: HashMap<u64, u32>) -> LeafCounts {
+    let total_sats = counts
+        .iter()
+        .map(|(value, count)| value.saturating_mul(u64::from(*count)))
+        .fold(0u64, u64::saturating_add);
+    let mut by_value: Vec<LeafCount> = counts
+        .into_iter()
+        .map(|(value_sats, count)| LeafCount { value_sats, count })
+        .collect();
+    by_value.sort_by_key(|count| count.value_sats);
+    LeafCounts {
+        by_value,
+        total_sats,
+    }
+}
+
 fn to_restock_denominations(pending: HashMap<u64, u32>) -> Vec<RestockDenomination> {
     let mut out: Vec<RestockDenomination> = pending
         .into_iter()
@@ -513,27 +529,22 @@ impl Pool for PoolServer {
         &self,
         _request: Request<PoolStatusRequest>,
     ) -> Result<Response<PoolStatusResponse>, Status> {
-        let counts = self
+        let available = self
             .leaf_store
             .counts()
             .await
             .map_err(|e| Status::internal(format!("could not read the leaf pool: {e}")))?
             .available;
-        let available_sats = counts
-            .iter()
-            .map(|(value, count)| value.saturating_mul(u64::from(*count)))
-            .fold(0u64, u64::saturating_add);
-        let mut available: Vec<PoolLeafCount> = counts
-            .into_iter()
-            .map(|(denomination_sats, count)| PoolLeafCount {
-                denomination_sats,
-                count,
-            })
-            .collect();
-        available.sort_by_key(|c| c.denomination_sats);
+        let externally_created = self
+            .leaf_store
+            .externally_created_leaf_counts()
+            .await
+            .map_err(|e| {
+                Status::internal(format!("could not read the externally created leaves: {e}"))
+            })?;
         Ok(Response::new(PoolStatusResponse {
-            available,
-            available_sats,
+            available: Some(leaf_counts(available)),
+            externally_created: Some(leaf_counts(externally_created)),
             pending_restock: to_restock_denominations(self.restock.pending()),
         }))
     }

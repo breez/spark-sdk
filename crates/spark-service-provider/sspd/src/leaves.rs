@@ -12,14 +12,14 @@ use spark::tree::{LeafPedigree, TreeNode, TreeNodeId, assemble_exit_chains, chai
 
 use crate::incoming_leaves::verify_claimed;
 use crate::operator_rpc::{self, NodeQuery};
-use crate::postgresql::PostgresLeafStore;
+use crate::postgresql::{PoolRepository, PostgresLeafStore};
 use crate::wakeup::Wakeup;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Which id derives a pool leaf's signing key. A deposit-tree leaf signs under the
-/// leaf id the SSP picked, not the node id the operators assigned, until the SSP
-/// claims the leaf from a transfer.
+/// Which id derives a leaf's signing key. A deposit-tree leaf signs under the leaf
+/// id the SSP picked, not the node id the operators assigned, until the SSP claims
+/// the leaf from a transfer.
 #[async_trait::async_trait]
 pub trait LeafSigningKeys: Send + Sync {
     /// Returns, for each of `node_ids`, the id that the signer derives the
@@ -93,11 +93,15 @@ impl IncomingTransfer {
             .iter()
             .filter_map(|leaf| {
                 let node = leaf.leaf.as_ref()?;
-                let held_under = held_under_after_tweak(
-                    &key(&node.verifying_public_key)?,
-                    &key(&node.signing_keyshare.as_ref()?.public_key)?,
-                    &key(&leaf.pending_key_tweak_public_key)?,
-                )?;
+                // Operators that predate the pending owner key send only the
+                // pending key tweak.
+                let held_under = key(&leaf.pending_owner_signing_public_key).or_else(|| {
+                    held_under_after_tweak(
+                        &key(&node.verifying_public_key)?,
+                        &key(&node.signing_keyshare.as_ref()?.public_key)?,
+                        &key(&leaf.pending_key_tweak_public_key)?,
+                    )
+                })?;
                 Some((node.id.parse().ok()?, held_under))
             })
             .collect();
@@ -193,16 +197,15 @@ pub struct ClaimDeps {
     pub transfer_service: Arc<TransferService>,
     pub operator_pool: Arc<OperatorPool>,
     pub network: spark::Network,
-    pub signing_keys: Arc<dyn LeafSigningKeys>,
+    pub pool_repo: Arc<PoolRepository>,
     pub leaf_store: Arc<PostgresLeafStore>,
     pub renewal: Wakeup,
 }
 
 /// Once the SSP has claimed a leaf, the signer derives the leaf's signing key
-/// from the leaf's node id. The function records that before it adds the
-/// leaves to the pool: code that read the old id would sign with a key the
-/// operators reject.
-pub async fn claim_into_pool(
+/// from the leaf's node id. The function records that before it stores the
+/// leaves: code that read the old id would sign with a key the operators reject.
+pub async fn claim_leaves(
     deps: &ClaimDeps,
     transfer: &Transfer,
 ) -> Result<Vec<TreeNode>, BoxError> {
@@ -219,9 +222,7 @@ pub async fn claim_into_pool(
         )
         .await?;
     let node_ids: Vec<String> = claimed.iter().map(|node| node.id.to_string()).collect();
-    deps.signing_keys
-        .mark_signing_under_node_id(&node_ids)
-        .await?;
+    deps.pool_repo.mark_signing_under_node_id(&node_ids).await?;
     let pedigrees = with_ancestors(
         &deps.operator_pool,
         deps.network,
@@ -241,8 +242,12 @@ pub async fn claim_into_pool(
     for pedigree in &pedigrees {
         verify_claimed(pedigree, &stored)?;
     }
+    // The operators let the leaf of a wallet's deposit go to no one but an
+    // allowlisted SSP, and do not report which leaves those are. No leaf of a
+    // tree that the SSP created is one of them.
+    let (pooled, externally_created) = deps.pool_repo.partition_by_creator(pedigrees).await?;
     deps.leaf_store
-        .claimed(&transfer.id, &pedigrees, queried_at)
+        .claimed(&transfer.id, &pooled, &externally_created, queried_at)
         .await?;
     // The refund of a claimed leaf may need renewal before the SSP can use the
     // leaf.

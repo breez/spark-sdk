@@ -17,8 +17,8 @@ bitcoin = { version = "0.32.6", features = ["serde"] }
 rand = "0.8"
 tokio = { version = "1.45.1", features = ["full"] }
 
-# Current build under test.
-spark-wallet = { path = "../spark-wallet" }
+# Current build under test, with its test-only leaf swap.
+spark-wallet = { path = "../spark-wallet", features = ["test-utils"] }
 # Latest released SDK. Bump the tag when a new version is released.
 spark-wallet-old = { package = "spark-wallet", git = "https://github.com/breez/spark-sdk.git", tag = "0.26.1" }
 

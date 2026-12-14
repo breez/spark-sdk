@@ -18,8 +18,13 @@ ALTER TABLE brz_ssp_tx_inputs RENAME TO brz_ssp_chain_tx_inputs;
 ALTER INDEX brz_ssp_tx_inputs_pkey RENAME TO brz_ssp_chain_tx_inputs_pkey;
 ALTER INDEX brz_ssp_tx_inputs_tx_id_output_index_idx
     RENAME TO brz_ssp_chain_tx_inputs_tx_id_output_index_idx;
+-- Postgres 11 names a foreign key over several columns after its first column,
+-- Postgres 15 and later after all of them.
 ALTER TABLE brz_ssp_chain_tx_inputs
-    RENAME CONSTRAINT brz_ssp_tx_inputs_tx_id_fkey TO brz_ssp_chain_tx_inputs_tx_id_fkey;
+    DROP CONSTRAINT IF EXISTS brz_ssp_tx_inputs_tx_id_fkey,
+    DROP CONSTRAINT IF EXISTS brz_ssp_tx_inputs_tx_id_output_index_fkey,
+    ADD CONSTRAINT brz_ssp_chain_tx_inputs_tx_id_fkey FOREIGN KEY (tx_id, output_index)
+        REFERENCES brz_ssp_chain_tx_outputs (tx_id, output_index) ON DELETE CASCADE;
 
 ALTER TABLE brz_ssp_tx_blocks RENAME TO brz_ssp_chain_tx_blocks;
 ALTER INDEX brz_ssp_tx_blocks_pkey RENAME TO brz_ssp_chain_tx_blocks_pkey;

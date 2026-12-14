@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use spark::operator::rpc::spark::{
     AdaptorPublicKeyPackage, FinalizeNodeSignaturesResponse, GetUtxosForAddressRequest,
     GetUtxosForAddressResponse, PrepareTreeAddressRequest, PrepareTreeAddressResponse,
-    QueryNodesRequest, QueryNodesResponse, TreeNodeIds, query_nodes_request::Source,
+    QueryNodesRequest, QueryNodesResponse, QueryStaticDepositAddressesRequest,
+    QueryStaticDepositAddressesResponse, TreeNodeIds, query_nodes_request::Source,
 };
 use spark::operator::rpc::{HeaderInterceptor, SparkRpcClient};
 use spark::tree::{TreeNode, TreeNodeId};
@@ -167,6 +168,20 @@ pub async fn query_nodes_internal(
         let mut c = ssp_client(client, interceptor);
         let req = req.clone();
         async move { c.query_nodes(req).await }
+    })
+    .await
+}
+
+/// Unlike the public query, returns a user's static deposit addresses to a caller
+/// without read access to the user's wallet.
+pub async fn query_static_deposit_addresses_internal(
+    client: &SparkRpcClient,
+    req: QueryStaticDepositAddressesRequest,
+) -> Result<QueryStaticDepositAddressesResponse> {
+    with_auth_retry(client, |interceptor| {
+        let mut c = ssp_client(client, interceptor);
+        let req = req.clone();
+        async move { c.query_static_deposit_addresses(req).await }
     })
     .await
 }

@@ -211,7 +211,22 @@ async fn test_swap_ssp_claims_user_leaves() -> Result<()> {
     let alice = &fixture.alice_wallet;
     let bitcoind = &fixture.fixtures.bitcoind;
 
-    deposit_with_amount(alice, bitcoind, 3072).await?;
+    // The daemon's pool has only leaves of trees that the daemon created. Alice
+    // first swaps her deposit's leaf for one of them, then swaps that.
+    let deposited: Vec<TreeNodeId> = deposit_with_amount(alice, bitcoind, 2048)
+        .await?
+        .into_iter()
+        .map(|leaf| leaf.id)
+        .collect();
+    client_swap_leaves(
+        &fixture.alice_config,
+        fixture.alice_signer.clone(),
+        &fixture.ssp_config,
+        &deposited,
+        None,
+    )
+    .await?;
+    alice.sync().await?;
     let leaves_before = alice.list_leaves().await?;
     assert_eq!(leaves_before.available.len(), 1);
     let leaf_to_swap = leaves_before.available[0].id.clone();
@@ -220,25 +235,15 @@ async fn test_swap_ssp_claims_user_leaves() -> Result<()> {
         &fixture.alice_config,
         fixture.alice_signer.clone(),
         &fixture.ssp_config,
-        &[leaf_to_swap],
+        std::slice::from_ref(&leaf_to_swap),
         None,
     )
     .await?;
 
-    let inbound = 'claim: {
-        for _ in 0..30 {
-            let swaps = fixture.swaps().await?;
-            if let Some(swap) = swaps.iter().find(|swap| !swap.inbound.is_empty()) {
-                break 'claim swap.inbound.clone();
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        panic!("the daemon did not claim Alice's leaf within the timeout");
-    };
-
+    let inbound = claimed_by_daemon(&fixture, &leaf_to_swap).await?;
     let claimed_total: u64 = inbound.iter().map(|leaf| leaf.value_sats).sum();
     assert_eq!(inbound.len(), 1, "the daemon takes Alice's single leaf");
-    assert_eq!(claimed_total, 3072, "the daemon takes 3072 sats from Alice");
+    assert_eq!(claimed_total, 2048, "the daemon takes 2048 sats from Alice");
 
     // A claimed leaf is admitted to the pool separately, after its refund
     // timelock is checked.
@@ -259,7 +264,35 @@ async fn test_swap_ssp_claims_user_leaves() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
+    claimed_by_daemon(&fixture, &deposited[0]).await?;
+    assert!(
+        !store
+            .node_ids(None, usize::MAX)
+            .await?
+            .contains(&deposited[0]),
+        "the daemon keeps the deposit's own leaf out of its pool"
+    );
+
     Ok(())
+}
+
+/// The leaves the daemon claimed in the swap that took `leaf`.
+async fn claimed_by_daemon(
+    fixture: &SwapFixture,
+    leaf: &TreeNodeId,
+) -> Result<Vec<internal_api::SwapLeaf>> {
+    let leaf = leaf.to_string();
+    for _ in 0..30 {
+        let swaps = fixture.swaps().await?;
+        if let Some(swap) = swaps
+            .iter()
+            .find(|swap| swap.inbound.iter().any(|claimed| claimed.leaf_id == leaf))
+        {
+            return Ok(swap.inbound.clone());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    anyhow::bail!("the daemon did not claim leaf {leaf} within the timeout")
 }
 
 #[tokio::test]
