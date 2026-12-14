@@ -200,7 +200,7 @@ pub(in crate::sdk::payments) async fn convert_token(
         &spark_address.identity_public_key.to_string(),
         address.to_string(),
     );
-    let response = sdk
+    let result = sdk
         .token_converter
         .convert(
             sdk.event_emitter.clone(),
@@ -210,6 +210,7 @@ pub(in crate::sdk::payments) async fn convert_token(
             conversion_amount,
             None,
         )
-        .await?;
+        .await;
+    let response = conversion::settle_self_transfer_that_ran(result, &purpose)?;
     Ok((response, purpose))
 }

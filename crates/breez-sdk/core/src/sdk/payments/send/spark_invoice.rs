@@ -60,7 +60,7 @@ pub(in crate::sdk::payments) async fn convert_token(
         &spark_invoice_details.identity_public_key,
         spark_invoice_details.invoice.clone(),
     );
-    let response = sdk
+    let result = sdk
         .token_converter
         .convert(
             sdk.event_emitter.clone(),
@@ -70,6 +70,7 @@ pub(in crate::sdk::payments) async fn convert_token(
             conversion_amount,
             None,
         )
-        .await?;
+        .await;
+    let response = conversion::settle_self_transfer_that_ran(result, &purpose)?;
     Ok((response, purpose))
 }
