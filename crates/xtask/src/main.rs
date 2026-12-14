@@ -6,11 +6,14 @@ mod test_run;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
 use clap::{Parser, Subcommand, ValueEnum};
+use spark_itest_images::cluster::{
+    BITCOIND_IMAGE, BITCOIND_VERSION, POSTGRES_IMAGE, POSTGRES_VERSION,
+};
 use spark_itest_images::{images as itest_images, snapshot as itest_snapshot};
 use xshell::{Shell, cmd};
 
@@ -433,8 +436,8 @@ fn test_cmd(
     // breez-itest runs a local cluster only under `local-itest`, which this
     // command cannot enable.
     if package.as_deref() == Some("spark-itest") {
-        let sh = prepare_itest_images(ITEST_IMAGES)?;
-        ensure_itest_state(&sh)?;
+        prepare_itest_images(&itest_images::ALL, Output::All)?;
+        ensure_itest_state(&Shell::new()?)?;
     }
 
     let mut scope: Vec<String> = Vec::new();
@@ -1268,7 +1271,18 @@ fn itest_cmd(shard: Option<ItestShard>) -> Result<()> {
         let lists = SUITE_LISTS.map(|(_, path)| path).join(" nor ");
         bail!("neither {lists} names a suite for this shard");
     }
-    let sh = prepare_itest_images(ITEST_IMAGES)?;
+    let sh = Shell::new()?;
+    require_docker(&sh)?;
+    // xtask prepares the images while cargo compiles: Docker needs nothing cargo
+    // builds.
+    let mut compiling = start_building_suites(&sh, &suites, runs_unit_tests)?;
+    let images = prepare_itest_images(&itest_images::ALL, Output::Failures)
+        .and_then(|()| build_snapshot_images());
+    let compiled = compiling.wait()?;
+    images?;
+    if !compiled.success() {
+        bail!("compiling the suites failed with {compiled}");
+    }
     ensure_itest_state(&sh)?;
     run_suites(&sh, &suites, runs_unit_tests)
 }
@@ -1311,6 +1325,20 @@ fn itest_cargo<'a>(sh: &'a Shell, tests: &[&str]) -> xshell::Cmd<'a> {
         args.extend(["--test", test]);
     }
     cmd!(sh, "cargo {args...}")
+}
+
+/// Starts cargo compiling `suites` and the snapshot's suite, and with
+/// `runs_unit_tests` the packages' unit tests, without running them.
+fn start_building_suites(sh: &Shell, suites: &[&Suite], runs_unit_tests: bool) -> Result<Child> {
+    let mut tests: Vec<&str> = suites.iter().map(|suite| suite.name.as_str()).collect();
+    tests.push(SNAPSHOT_SUITE);
+    let mut cargo = itest_cargo(sh, &tests);
+    if runs_unit_tests {
+        cargo = cargo.arg("--lib");
+    }
+    let cargo = cargo.arg("--no-run");
+    eprintln!("$ {cargo}");
+    Ok(Command::from(cargo).spawn()?)
 }
 
 /// Runs the suites two tests at a time: every test stands up a bitcoind and
@@ -1400,7 +1428,8 @@ fn itest_image_tags_cmd(images: &[String]) -> Result<()> {
 
 /// Captures the snapshot and checks it, so CI caches only one that passes.
 fn capture_itest_state_cmd() -> Result<()> {
-    let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
+    prepare_itest_images(SNAPSHOT_IMAGES, Output::All)?;
+    let sh = Shell::new()?;
     capture_itest_state(&sh)?;
     state_snapshot_is_ready(&sh)
 }
@@ -1439,7 +1468,8 @@ fn capture_itest_state(sh: &Shell) -> Result<()> {
 fn compat_itest_cmd() -> Result<()> {
     // The tests start no daemon. Its image is for `ensure_itest_state`, which
     // captures a new snapshot when the current one is stale.
-    let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
+    prepare_itest_images(SNAPSHOT_IMAGES, Output::All)?;
+    let sh = Shell::new()?;
     ensure_itest_state(&sh)?;
 
     // The compat crate is a standalone workspace (it links the previous SDK
@@ -1452,58 +1482,98 @@ fn compat_itest_cmd() -> Result<()> {
     Ok(())
 }
 
-/// Every image a local cluster can run.
-const ITEST_IMAGES: &[&str] = &["spark-so", "spark-migrations", "ldk-server", "sspd"];
-
 /// What building the state snapshot runs: the operators and the daemon.
-const SNAPSHOT_IMAGES: &[&str] = &["spark-so", "spark-migrations", "sspd"];
+const SNAPSHOT_IMAGES: &[&str] = &[
+    itest_images::SPARK_SO,
+    itest_images::MIGRATIONS,
+    itest_images::SSPD,
+];
 
 fn itest_images_cmd(images: &[String]) -> Result<()> {
     let named: Vec<&str> = images.iter().map(String::as_str).collect();
     let images = if named.is_empty() {
-        ITEST_IMAGES
+        &itest_images::ALL[..]
     } else {
         &named
     };
-    prepare_itest_images(images).map(|_| ())
+    prepare_itest_images(images, Output::All)
 }
 
-/// Pulls the base images and builds `images`, skipping those already present.
-fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
-    let sh = Shell::new()?;
+/// What a docker command shows of its output.
+#[derive(Clone, Copy)]
+enum Output {
+    All,
+    /// Only a failing command's output, for a caller that compiles meanwhile.
+    Failures,
+}
 
-    // Verify Docker is available
-    cmd!(sh, "docker --version").run().with_context(
-        || "docker is required for integration tests; please install and start Docker Desktop",
-    )?;
-
-    // Pull base images used by tests
-    if let Err(e) = cmd!(sh, "docker image pull postgres:11-alpine").run() {
-        println!(
-            "Failed to pull postgres:11-alpine, continuing anyway, it might exist locally already: {e}"
-        );
+fn run_docker(cmd: xshell::Cmd<'_>, output: Output) -> Result<()> {
+    if let Output::All = output {
+        cmd.run()?;
+        return Ok(());
     }
-    // The regtest node runs the official Bitcoin Core image (see the bitcoind
-    // fixture); testcontainers pulls it on demand, this just warms the cache.
-    if let Err(e) = cmd!(sh, "docker image pull bitcoin/bitcoin:31.0").run() {
-        println!(
-            "Failed to pull bitcoin/bitcoin:31.0, continuing anyway, it might exist locally already: {e}"
+    let shown = cmd.to_string();
+    let result = cmd.quiet().ignore_status().output()?;
+    if !result.status.success() {
+        eprint!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
         );
+        bail!("`{shown}` failed with {}", result.status);
+    }
+    Ok(())
+}
+
+/// Fails unless the docker daemon answers.
+fn require_docker(sh: &Shell) -> Result<()> {
+    cmd!(sh, "docker info")
+        .quiet()
+        .ignore_stdout()
+        .run()
+        .with_context(
+            || "docker is required for integration tests; please install and start Docker Desktop",
+        )?;
+    Ok(())
+}
+
+fn is_operator_image(image: &str) -> bool {
+    image == itest_images::SPARK_SO || image == itest_images::MIGRATIONS
+}
+
+/// Pulls the base images and builds `images` where they are missing.
+fn prepare_itest_images(images: &[&str], output: Output) -> Result<()> {
+    let sh = Shell::new()?;
+    require_docker(&sh)?;
+
+    // testcontainers pulls these on demand; pulling them first only warms the
+    // cache, so a failure is not fatal.
+    for base in [
+        format!("{POSTGRES_IMAGE}:{POSTGRES_VERSION}"),
+        format!("{BITCOIND_IMAGE}:{BITCOIND_VERSION}"),
+    ] {
+        if let Err(e) = run_docker(cmd!(sh, "docker image pull {base}"), output) {
+            println!(
+                "Failed to pull {base}, continuing anyway, it might exist locally already: {e}"
+            );
+        }
     }
 
     let docker_dir = itest_images::docker_dir();
     for image in images {
         let reference = itest_images::reference(image)?;
         if cmd!(sh, "docker image inspect {reference}")
+            .quiet()
             .ignore_stdout()
             .ignore_stderr()
             .run()
             .is_ok()
         {
-            println!("Image {reference} is already built.");
+            if let Output::All = output {
+                println!("Image {reference} is already built.");
+            }
             continue;
         }
-
         // sspd builds from the working tree, with the repository root as context.
         let (dockerfile, context) = match *image {
             itest_images::SPARK_SO => ("spark-so-private.dockerfile", docker_dir.clone()),
@@ -1513,7 +1583,11 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
             other => bail!("no build for itest image {other}"),
         };
         let dockerfile = docker_dir.join(dockerfile);
-        let built = cmd!(sh, "docker build -t {reference} -f {dockerfile} {context}").run();
+        println!("Building {reference}");
+        let built = run_docker(
+            cmd!(sh, "docker build -t {reference} -f {dockerfile} {context}"),
+            output,
+        );
         if is_operator_image(image) {
             built.context(
                 "the operator images start from ghcr.io/breez/spark-operator, which is private. \
@@ -1526,11 +1600,18 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
         }
     }
 
-    Ok(sh)
+    Ok(())
 }
 
-fn is_operator_image(image: &str) -> bool {
-    image == itest_images::SPARK_SO || image == itest_images::MIGRATIONS
+/// Builds the images a cluster starts from, when the snapshot on disk is current.
+/// A stale or missing one is for `ensure_itest_state` to capture again, and the
+/// readiness test after the capture builds these.
+fn build_snapshot_images() -> Result<()> {
+    if itest_snapshot::check().is_ok() {
+        itest_snapshot::build_database_image()?;
+        itest_snapshot::build_chain_image()?;
+    }
+    Ok(())
 }
 
 fn flutter_check_cmd() -> Result<()> {

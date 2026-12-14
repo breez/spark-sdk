@@ -170,7 +170,8 @@ spark-itest-mysql:
 deployed-itest:
 	cargo xtask deployed-itest
 
-# Build the images a local cluster runs, skipping those already present.
+# Build the images a local cluster runs, skipping those already present. `make itest`
+# also builds the two that hold the state snapshot.
 itest-images:
 	cargo xtask itest-images
 
