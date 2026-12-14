@@ -515,6 +515,9 @@ impl From<SparkWalletError> for SdkError {
                 failure,
                 message,
             }) => SdkError::token_allowance(failure.into(), message),
+            _ if e.is_operator_unavailable() || e.is_service_provider_unavailable() => {
+                SdkError::NetworkError(e.to_string())
+            }
             _ => SdkError::SparkError(e.to_string()),
         }
     }

@@ -42,18 +42,54 @@ wasm_error_wrapper!(ParseError, PasskeyError, SignerError);
 
 #[wasm_bindgen(typescript_custom_section)]
 const SDK_ERROR: &'static str = r#"/**
- * The error SDK methods throw. `docsUrl` links to the guide section that
- * explains the error, when it has one.
+ * The error SDK methods throw. `kind` names the variant, such as
+ * `"NetworkError"`, so callers can tell errors apart without reading the
+ * message. `docsUrl` links to the guide section that explains the error, when
+ * it has one.
  */
 export interface SdkError extends Error {
+    kind: string;
     docsUrl?: string;
 }"#;
+
+/// The variant's name, which JavaScript reads as the error's `kind`.
+fn kind(err: &SdkError) -> &'static str {
+    match err {
+        SdkError::SparkError(_) => "SparkError",
+        SdkError::InsufficientFunds { .. } => "InsufficientFunds",
+        SdkError::InvalidUuid(_) => "InvalidUuid",
+        SdkError::InvalidInput(_) => "InvalidInput",
+        SdkError::CrossChainAmountOutOfRange { .. } => "CrossChainAmountOutOfRange",
+        SdkError::CrossChainRouteUnavailable { .. } => "CrossChainRouteUnavailable",
+        SdkError::CrossChainDisabled { .. } => "CrossChainDisabled",
+        SdkError::NetworkError(_) => "NetworkError",
+        SdkError::StorageError(_) => "StorageError",
+        SdkError::ChainServiceError(_) => "ChainServiceError",
+        SdkError::MaxDepositClaimFeeExceeded { .. } => "MaxDepositClaimFeeExceeded",
+        SdkError::MissingUtxo { .. } => "MissingUtxo",
+        SdkError::DepositTooSmall { .. } => "DepositTooSmall",
+        SdkError::DepositClaimInProgress { .. } => "DepositClaimInProgress",
+        SdkError::RefundReplacementFeeTooLow { .. } => "RefundReplacementFeeTooLow",
+        SdkError::LnurlError(_) => "LnurlError",
+        SdkError::Signer(_) => "Signer",
+        SdkError::OptimizationAlreadyRunning => "OptimizationAlreadyRunning",
+        SdkError::OptimizationCancelled => "OptimizationCancelled",
+        SdkError::InsufficientCpfpFunds { .. } => "InsufficientCpfpFunds",
+        SdkError::TokenAllowance { .. } => "TokenAllowance",
+        SdkError::Generic(_) => "Generic",
+    }
+}
 
 impl From<SdkError> for WasmError {
     fn from(err: SdkError) -> Self {
         let js_error: JsValue = JsError::new(&err.to_string()).into();
+        // Setting a property on a fresh `Error` object cannot fail.
+        let _ = js_sys::Reflect::set(
+            &js_error,
+            &JsValue::from_str("kind"),
+            &JsValue::from_str(kind(&err)),
+        );
         if let Some(docs_url) = err.docs_url() {
-            // Setting a property on a fresh `Error` object cannot fail.
             let _ = js_sys::Reflect::set(
                 &js_error,
                 &JsValue::from_str("docsUrl"),
@@ -92,6 +128,13 @@ mod tests {
             Some("https://example.com/guide")
         );
         assert!(!String::from(err.message()).contains("https://"));
+    }
+
+    #[wasm_bindgen_test]
+    fn exposes_the_variant_as_its_kind() {
+        let err = thrown(SdkError::NetworkError("error sending request".to_string()));
+        let kind = js_sys::Reflect::get(&err, &JsValue::from_str("kind")).unwrap();
+        assert_eq!(kind.as_string().as_deref(), Some("NetworkError"));
     }
 
     #[wasm_bindgen_test]

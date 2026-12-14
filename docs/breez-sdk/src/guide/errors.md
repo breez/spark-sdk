@@ -8,7 +8,7 @@ When a `BreezSdk` method fails, it returns an `SdkError` (`SdkException` in Kotl
 
 How errors appear differs by language:
 
-- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. The message describes the error, and errors that link to the guide also have a `docsUrl` property. There are no per-variant error types to match on.
+- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. The message describes the error, the `kind` property names the variant (for example `"NetworkError"`), and errors that link to the guide also have a `docsUrl` property. There are no per-variant error types to match on, so match on `kind`.
 - **React Native**: each variant is a class under `SdkError`. Match it with `instanceOf` and read its fields from `inner`.
 - **Other languages**: each variant is its own error type or case, with its fields available directly.
 
@@ -62,7 +62,9 @@ USDC/USDT payments are not enabled on this SDK instance, so every cross-chain ca
     <a class="header" href="#network-error">NetworkError</a>
 </h3>
 
-A request to a remote service failed, for example an LNURL server, the Lightning address service, a fiat rate provider or a USDC/USDT provider. The message carries the service's response.
+A request to a remote service failed, for example an LNURL server, the Lightning address service, a fiat rate provider, a USDC/USDT provider, the Spark operators or the Lightning service provider. The message carries the service's response, or the connection failure.
+
+A payment can still complete after this error: the request may have reached the service before the response was lost. To find out, sync and look the payment up with {{#name get_payment}} by the idempotency key you sent it with, rather than paying again.
 
 <h3 id="storage-error">
     <a class="header" href="#storage-error">StorageError</a>
