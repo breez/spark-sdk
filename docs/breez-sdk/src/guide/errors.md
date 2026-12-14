@@ -64,7 +64,7 @@ USDC/USDT payments are not enabled on this SDK instance, so every cross-chain ca
 
 A request to a remote service failed, for example an LNURL server, the Lightning address service, a fiat rate provider, a USDC/USDT provider, the Spark operators or the Lightning service provider. The message carries the service's response, or the connection failure.
 
-A payment can still complete after this error: the request may have reached the service before the response was lost. To find out, sync and look the payment up with {{#name get_payment}} by the idempotency key you sent it with, rather than paying again.
+A payment can still complete after this error: the request may have reached the service before the response was lost. To retry, call {{#name send_payment}} again with the same prepared request and the same idempotency key: a payment is never made twice for one key. A payment sent without a key, such as a token payment, can't be retried safely. Once the service is reachable again, look for it with {{#name list_payments}}, or with {{#name fetch_lightning_send_status}} for a BOLT11 invoice, before paying again.
 
 <h3 id="storage-error">
     <a class="header" href="#storage-error">StorageError</a>
