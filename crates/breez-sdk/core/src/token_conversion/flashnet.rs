@@ -1902,7 +1902,15 @@ impl TokenConverter for FlashnetTokenConverter {
                         // is what failed. The listing records swaps, not refunds.
                         None,
                         executed.is_some(),
-                        None,
+                        // The fee arrives in the swap response, which is what
+                        // failed, so the listing's fee stands in.
+                        executed.as_ref().map(|swap| {
+                            if swap.asset_in_address == BTC_ASSET_ADDRESS {
+                                FeeSplit::Received(swap.fee_paid)
+                            } else {
+                                FeeSplit::Sent(swap.fee_paid)
+                            }
+                        }),
                         purpose,
                         amount_adjustment.clone(),
                         // The listing states that a swap ran, not how it went.
