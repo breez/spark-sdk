@@ -8,6 +8,7 @@ use anyhow::Result;
 use regex_lite::Regex;
 
 use super::layers;
+use super::shipped::{is_test_file, test_module_lines};
 
 /// Where the conversions live, so the only file allowed to write them out.
 const HELPERS: &str = "crates/utils/src/amount.rs";
@@ -53,10 +54,6 @@ pub fn amount_conversions(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<V
         }
     }
     Ok(failures)
-}
-
-fn is_test_file(file: &str) -> bool {
-    file.contains("/tests/") || file.ends_with("/tests.rs") || file.ends_with("_tests.rs")
 }
 
 /// The added lines of `text`, outside its `#[cfg(test)]` modules, that break the rule.
@@ -106,55 +103,6 @@ fn findings(text: &str, added: &BTreeSet<usize>) -> Vec<(usize, Finding)> {
         }
     }
     out
-}
-
-/// Whether `line` is a `cfg` that compiles only under test: `test`, or `all(..)` naming it.
-fn is_test_cfg(line: &str) -> bool {
-    let negated = Regex::new(r"not\([^()]*\)").unwrap();
-    let Some(args) = line.trim_start().strip_prefix("#[cfg(") else {
-        return false;
-    };
-    args.starts_with("test)")
-        || (args.starts_with("all(")
-            && Regex::new(r"\btest\b")
-                .unwrap()
-                .is_match(&negated.replace_all(args, "")))
-}
-
-/// The line numbers inside each test-only `mod` block. A test `cfg` on any other
-/// item covers that item only, so the lines after it are still checked.
-fn test_module_lines(lines: &[&str]) -> BTreeSet<usize> {
-    let mut inside = BTreeSet::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if is_test_cfg(lines[i]) {
-            let mut j = i + 1;
-            while j < lines.len() && lines[j].trim_start().starts_with("#[") {
-                j += 1;
-            }
-            let opens_module = lines.get(j).is_some_and(|l| {
-                let l = l.trim_start();
-                (l.starts_with("mod ")
-                    || l.starts_with("pub mod ")
-                    || l.starts_with("pub(crate) mod "))
-                    && l.contains('{')
-            });
-            if opens_module {
-                let mut depth = 0i64;
-                for (k, line) in lines.iter().enumerate().skip(j) {
-                    inside.insert(k + 1);
-                    depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
-                    if depth <= 0 {
-                        i = k;
-                        break;
-                    }
-                    i = k;
-                }
-            }
-        }
-        i += 1;
-    }
-    inside
 }
 
 #[cfg(test)]

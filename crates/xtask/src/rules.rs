@@ -14,9 +14,12 @@ use anyhow::{Context, Result, bail};
 use regex_lite::Regex;
 
 mod amounts;
+mod error_text;
 mod layers;
 mod parity;
+pub mod ratchet;
 mod secret_debug;
+mod shipped;
 
 /// A shared test suite, and the test module of every implementation that runs it.
 struct SharedSuite {
@@ -127,11 +130,7 @@ const DASH_EXEMPT_SUFFIXES: &[&str] = &[".lock", "package-lock.json", ".svg"];
 const LISTED: usize = 10;
 
 pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
-    let merge_base = git(&["merge-base", base, "HEAD"])
-        .with_context(|| format!("no merge base with `{base}`: fetch it, or pass --base"))?;
-    let merge_base = merge_base.trim();
-    let untracked = untracked_files()?;
-    let added = added_lines(merge_base, &untracked)?;
+    let added = added_since(base)?;
     let mut failures = Vec::new();
     failures.extend(undeclared_source_files()?);
     failures.extend(storage_test_parity()?);
@@ -146,6 +145,9 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     failures.extend(snippet_line_length(&added)?);
     failures.extend(no_dashes(&added));
     failures.extend(amounts::amount_conversions(&added)?);
+    failures.extend(error_text::error_text_matching(&shipped::shipped_lines(
+        &added,
+    )?));
     if let Some(path) = pr_text {
         let text = fs::read_to_string(path)
             .with_context(|| format!("cannot read the PR text in {}", path.display()))?;
@@ -160,6 +162,13 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
         eprintln!("{failure}\n");
     }
     bail!("check-rules: {} rule violation(s)", failures.len())
+}
+
+/// Lines added in the working tree since the merge base with `base`, by file.
+fn added_since(base: &str) -> Result<BTreeMap<String, BTreeSet<usize>>> {
+    let merge_base = git(&["merge-base", base, "HEAD"])
+        .with_context(|| format!("no merge base with `{base}`: fetch it, or pass --base"))?;
+    added_lines(merge_base.trim(), &untracked_files()?)
 }
 
 /// Lines added in the working tree since `merge_base`, by file. `git diff` leaves out

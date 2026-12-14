@@ -22,7 +22,11 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
+      # Depth 2 gives the first parent, where new code starts for the lints
+      # that hold new code only.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Setup build environment
         uses: ./.github/actions/setup-build
@@ -35,7 +39,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libudev-dev
 
       - name: Run Clippy
-        run: make cargo-clippy-check
+        run: cargo xtask clippy --base HEAD^1
 
   # The checks that take under a minute each, in one job: as jobs of their own
   # they held a runner each, from a pool every job of the run waits on. Each
@@ -528,7 +532,11 @@ jobs:
     name: Wasm clippy
     runs-on: ubuntu-latest
     steps:
+      # Depth 2 gives the first parent, where new code starts for the lints
+      # that hold new code only.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Setup build environment
         uses: ./.github/actions/setup-build
@@ -536,7 +544,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run Clippy
-        run: make wasm-clippy-check
+        run: cargo xtask wasm-clippy --base HEAD^1
 
   wasm-test:
     name: Wasm test
