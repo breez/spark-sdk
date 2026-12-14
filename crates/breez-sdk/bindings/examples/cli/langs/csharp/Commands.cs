@@ -1308,6 +1308,8 @@ public static class Commands
         var amountSatStr = GetFlag(args, "--amount-sat");
         var amountStr = GetFlag(args, "--amount");
         var feesIncluded = HasFlag(args, "--fees-included");
+        var sourceAmountStr = GetFlag(args, "--source-amount");
+        var sourceCurrency = GetFlag(args, "--source-currency");
         var redirectUrl = GetFlag(args, "--redirect-url");
 
         BuyBitcoinRequest request;
@@ -1325,6 +1327,25 @@ public static class Commands
                 request = new BuyBitcoinRequest.CashApp(
                     amountSats: cashAppAmount.Value
                 );
+                break;
+            case "mtpelerin":
+            case "mt_pelerin":
+            case "mt-pelerin":
+                MtPelerinAmount mtPelerinAmount;
+                if (amountSatStr != null)
+                {
+                    mtPelerinAmount = new MtPelerinAmount.Destination(amountSats: ulong.Parse(amountSatStr));
+                }
+                else if (sourceAmountStr != null && sourceCurrency != null)
+                {
+                    mtPelerinAmount = new MtPelerinAmount.Source(amount: ulong.Parse(sourceAmountStr), currency: sourceCurrency);
+                }
+                else
+                {
+                    Console.Error.WriteLine("--amount-sat or --source-amount is required when --provider is mtpelerin");
+                    return;
+                }
+                request = new BuyBitcoinRequest.MtPelerin(amount: mtPelerinAmount);
                 break;
             default:
                 MoonpayDelivery? delivery = null;

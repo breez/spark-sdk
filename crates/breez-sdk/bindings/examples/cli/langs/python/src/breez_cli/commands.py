@@ -35,6 +35,7 @@ from breez_sdk_spark import (
     MaxFee,
     MaxOnchainFee,
     MoonpayDelivery,
+    MtPelerinAmount,
     OnchainConfirmationSpeed,
     PaymentDetailsFilter,
     PaymentRequest,
@@ -932,13 +933,17 @@ async def _handle_list_unclaimed_deposits(sdk, _token_issuer, _session, _args):
 def _build_buy_bitcoin_parser():
     p = _parser("buy-bitcoin", "Buy Bitcoin using an external provider")
     p.add_argument("--provider", default="moonpay",
-                   help='Provider to use: "moonpay" (default) or "cashapp"')
+                   help='Provider to use: "moonpay" (default), "cashapp" or "mtpelerin"')
     amount_group = p.add_mutually_exclusive_group()
     amount_group.add_argument("--amount-sat", type=int, default=None,
                               help="Amount in satoshis (meaning depends on provider)")
     amount_group.add_argument("--amount", type=int, default=None,
                               help="Deliver as USDC on Solana (MoonPay only): "
                               "USD amount in 6-decimal base units, so 1000000 = $1")
+    amount_group.add_argument("--source-amount", type=int, default=None,
+                              help="Fiat to spend, in whole units of --source-currency (Mt Pelerin only)")
+    p.add_argument("--source-currency", default=None,
+                   help="Currency of --source-amount, such as EUR (Mt Pelerin only)")
     p.add_argument("--fees-included", action="store_true", default=False,
                    help="Deduct the conversion fee from --amount instead of adding it on top")
     p.add_argument("--redirect-url", default=None,
@@ -949,12 +954,29 @@ async def _handle_buy_bitcoin(sdk, _token_issuer, _session, args):
     if args.fees_included and args.amount is None:
         print("--fees-included requires --amount")
         return
+    if args.source_amount is not None and args.source_currency is None:
+        print("--source-amount requires --source-currency")
+        return
+    if args.source_currency is not None and args.source_amount is None:
+        print("--source-currency requires --source-amount")
+        return
     provider = (args.provider or "moonpay").lower()
     if provider in ("cashapp", "cash_app", "cash-app"):
         if args.amount_sat is None:
             print("--amount-sat is required when --provider is cashapp")
             return
         request = BuyBitcoinRequest.CASH_APP(amount_sats=args.amount_sat)
+    elif provider in ("mtpelerin", "mt_pelerin", "mt-pelerin"):
+        if args.amount_sat is not None:
+            mt_pelerin_amount = MtPelerinAmount.DESTINATION(amount_sats=args.amount_sat)
+        elif args.source_amount is not None and args.source_currency is not None:
+            mt_pelerin_amount = MtPelerinAmount.SOURCE(
+                amount=args.source_amount, currency=args.source_currency,
+            )
+        else:
+            print("--amount-sat or --source-amount is required when --provider is mtpelerin")
+            return
+        request = BuyBitcoinRequest.MT_PELERIN(amount=mt_pelerin_amount)
     else:
         if args.amount is not None:
             fee_mode = CrossChainFeeMode.FEES_INCLUDED if args.fees_included else None

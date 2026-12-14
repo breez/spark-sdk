@@ -781,10 +781,12 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
   program
     .command('buy-bitcoin')
     .description('Buy Bitcoin using an external provider')
-    .option('--provider <provider>', 'Provider to use: "moonpay" (default) or "cashapp"', 'moonpay')
+    .option('--provider <provider>', 'Provider to use: "moonpay" (default), "cashapp" or "mtpelerin"', 'moonpay')
     .option('--amount-sat <amount>', 'Amount in satoshis (meaning depends on provider)', parseInt)
     .option('--amount <number>', 'Deliver as USDC on Solana (MoonPay only): USD amount in 6-decimal base units, so 1000000 = $1')
     .option('--fees-included', 'Deduct the conversion fee from --amount instead of adding it on top', false)
+    .option('--source-amount <number>', 'Fiat to spend, in whole units of --source-currency (Mt Pelerin only)', parseInt)
+    .option('--source-currency <code>', 'Currency of --source-amount, such as EUR (Mt Pelerin only)')
     .option('--redirect-url <url>', 'Custom redirect URL after purchase completion (MoonPay only)')
     .action(async (options) => {
       const sdk = getSdk()
@@ -794,6 +796,15 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
       if (options.feesIncluded && options.amount == null) {
         throw new Error('--fees-included requires --amount')
       }
+      if (options.sourceAmount != null && options.sourceCurrency == null) {
+        throw new Error('--source-amount requires --source-currency')
+      }
+      if (options.sourceCurrency != null && options.sourceAmount == null) {
+        throw new Error('--source-currency requires --source-amount')
+      }
+      if (options.sourceAmount != null && (options.amountSat != null || options.amount != null)) {
+        throw new Error('--source-amount cannot be used with --amount-sat or --amount')
+      }
       const provider = (options.provider || 'moonpay').toLowerCase()
       let request
       if (provider === 'cashapp' || provider === 'cash_app' || provider === 'cash-app') {
@@ -801,6 +812,16 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
           throw new Error('--amount-sat is required when --provider is cashapp')
         }
         request = { type: 'cashApp', amountSats: options.amountSat }
+      } else if (provider === 'mtpelerin' || provider === 'mt_pelerin' || provider === 'mt-pelerin') {
+        let amount
+        if (options.amountSat != null) {
+          amount = { type: 'destination', amountSats: options.amountSat }
+        } else if (options.sourceAmount != null && options.sourceCurrency != null) {
+          amount = { type: 'source', amount: options.sourceAmount, currency: options.sourceCurrency }
+        } else {
+          throw new Error('--amount-sat or --source-amount is required when --provider is mtpelerin')
+        }
+        request = { type: 'mtPelerin', amount }
       } else {
         let delivery
         if (options.amount != null) {

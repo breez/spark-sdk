@@ -36,6 +36,7 @@ import {
   TokenTransactionType,
   BuyBitcoinRequest,
   MoonpayDelivery,
+  MtPelerinAmount,
   getSparkStatus,
   PaymentRequest,
   CrossChainRouteFilter,
@@ -1153,6 +1154,8 @@ async function handleBuyBitcoin(sdk: BreezSdkInterface, _tokenIssuer: TokenIssue
   const amountSat = parseBigIntFlag(args, '--amount-sat')
   const amount = parseBigIntFlag(args, '--amount')
   const feesIncluded = hasFlag(args, '--fees-included')
+  const sourceAmount = parseBigIntFlag(args, '--source-amount')
+  const sourceCurrency = parseFlag(args, '--source-currency')
   const redirectUrl = parseFlag(args, '--redirect-url')
 
   if (amount !== undefined && amountSat !== undefined) {
@@ -1161,8 +1164,19 @@ async function handleBuyBitcoin(sdk: BreezSdkInterface, _tokenIssuer: TokenIssue
   if (feesIncluded && amount === undefined) {
     return 'Error: --fees-included requires --amount'
   }
+  if (sourceAmount !== undefined && sourceCurrency === undefined) {
+    return 'Error: --source-amount requires --source-currency'
+  }
+  if (sourceCurrency !== undefined && sourceAmount === undefined) {
+    return 'Error: --source-currency requires --source-amount'
+  }
+  if (sourceAmount !== undefined && (amountSat !== undefined || amount !== undefined)) {
+    return 'Error: --source-amount conflicts with --amount-sat and --amount'
+  }
 
-  let request: InstanceType<typeof BuyBitcoinRequest.Moonpay> | InstanceType<typeof BuyBitcoinRequest.CashApp>
+  let request: InstanceType<typeof BuyBitcoinRequest.Moonpay>
+    | InstanceType<typeof BuyBitcoinRequest.CashApp>
+    | InstanceType<typeof BuyBitcoinRequest.MtPelerin>
 
   switch (provider.toLowerCase()) {
     case 'cashapp':
@@ -1175,6 +1189,23 @@ async function handleBuyBitcoin(sdk: BreezSdkInterface, _tokenIssuer: TokenIssue
         amountSats: amountSat,
       })
       break
+    case 'mtpelerin':
+    case 'mt_pelerin':
+    case 'mt-pelerin': {
+      let mtPelerinAmount: InstanceType<typeof MtPelerinAmount.Destination>
+        | InstanceType<typeof MtPelerinAmount.Source>
+      if (amountSat !== undefined) {
+        mtPelerinAmount = new MtPelerinAmount.Destination({ amountSats: amountSat })
+      } else if (sourceAmount !== undefined && sourceCurrency !== undefined) {
+        mtPelerinAmount = new MtPelerinAmount.Source({ amount: sourceAmount, currency: sourceCurrency })
+      } else {
+        return 'Error: --amount-sat or --source-amount is required when --provider is mtpelerin'
+      }
+      request = new BuyBitcoinRequest.MtPelerin({
+        amount: mtPelerinAmount,
+      })
+      break
+    }
     default: {
       let delivery: InstanceType<typeof MoonpayDelivery.CrossChain>
         | InstanceType<typeof MoonpayDelivery.Bitcoin>
