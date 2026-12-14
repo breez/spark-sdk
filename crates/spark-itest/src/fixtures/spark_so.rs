@@ -6,6 +6,7 @@ use serde_json::json;
 use spark_wallet::Identifier;
 use std::collections::HashSet;
 use std::fs;
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 use testcontainers::GenericImage;
@@ -45,7 +46,9 @@ pub struct OperatorFixture {
 
 // Log patterns to wait for
 const STARTUP_COMPLETE_PATTERN: &str = "All startup tasks completed";
-const LOG_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// A ceiling that costs a quick start nothing: two clusters starting at once on a
+/// loaded machine start slowly.
+const LOG_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 
 // Database query constants
 const KEYSHARE_CHECK_TIMEOUT: Duration = Duration::from_secs(180);
@@ -326,27 +329,47 @@ impl SparkSoFixture {
         );
     }
 
-    pub async fn initialize(&mut self) -> Result<()> {
+    /// Waits for every operator to report its startup tasks done. Borrows
+    /// nothing of the fixture, so a caller can start what needs the operators'
+    /// addresses while they finish.
+    pub fn startup_wait(&mut self) -> impl Future<Output = Result<()>> + 'static {
         info!("Waiting for all operators to complete initialization...");
-
-        // Take the receivers out of self to avoid borrowing issues
         let startup_receivers = std::mem::take(&mut self.startup_receivers);
-
-        // Wait for all startup complete signals
-        for (index, startup_rx) in startup_receivers {
-            match timeout(LOG_WAIT_TIMEOUT, startup_rx).await {
-                Ok(Ok(())) => info!("Operator {} startup tasks completed", index),
-                _ => info!(
-                    "Timeout waiting for operator {} startup tasks to complete",
-                    index
-                ),
+        let log_consumers = self.log_consumers.clone();
+        async move {
+            for (index, startup_rx) in startup_receivers {
+                // The fixture holds a copy of each log consumer, and with it the
+                // signal's sender, so the wait for an operator that dies ends only
+                // at the timeout.
+                if !matches!(timeout(LOG_WAIT_TIMEOUT, startup_rx).await, Ok(Ok(()))) {
+                    let output = log_consumers
+                        .iter()
+                        .find(|(i, _)| *i == index)
+                        .map(|(_, consumer)| consumer.last_lines(40).join("\n"))
+                        .unwrap_or_default();
+                    anyhow::bail!(
+                        "operator {index} did not report its startup tasks done within \
+                         {LOG_WAIT_TIMEOUT:?}. Its last output:\n{output}"
+                    );
+                }
+                info!("Operator {index} startup tasks completed");
             }
+            Ok(())
         }
+    }
 
+    /// Finishes the operators' setup once they have started: a cluster that ran
+    /// DKG waits for its keyshares.
+    pub async fn finish_startup(&mut self) -> Result<()> {
         self.wait_for_keyshares().await?;
-
         info!("All operators are initialized and ready");
         Ok(())
+    }
+
+    /// Waits for the operators to start and finishes their setup.
+    pub async fn initialize(&mut self) -> Result<()> {
+        self.startup_wait().await?;
+        self.finish_startup().await
     }
 
     /// Stops every operator container so their RPC endpoints refuse connections,

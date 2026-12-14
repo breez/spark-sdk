@@ -78,6 +78,17 @@ impl WaitForLogConsumer {
         }
     }
 
+    /// The last `count` lines the container wrote.
+    pub fn last_lines(&self, count: usize) -> Vec<String> {
+        let Ok(buffer) = self.log_buffer.lock() else {
+            return Vec::new();
+        };
+        buffer[buffer.len().saturating_sub(count)..]
+            .iter()
+            .map(|line| line.trim_end().to_string())
+            .collect()
+    }
+
     /// Check the log buffer for a specific pattern
     pub fn check_log_buffer(&self, pattern: &str) -> bool {
         if let Ok(buffer) = self.log_buffer.lock() {

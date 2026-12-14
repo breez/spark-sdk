@@ -57,7 +57,6 @@ impl LocalSdk {
         let claim = self
             .fixtures
             .sspd()
-            .await?
             .manager_client()
             .await?
             .get_static_deposit_claim(internal_api::GetStaticDepositClaimRequest {
@@ -76,7 +75,6 @@ impl LocalSdk {
         Ok(self
             .fixtures
             .sspd()
-            .await?
             .manager_client()
             .await?
             .list_coop_exits(internal_api::ListCoopExitsRequest { limit: 0 })
@@ -148,7 +146,7 @@ async fn build_local_sdk_inner(
 ) -> Result<LocalSdk> {
     let wallet_config = fixtures.create_wallet_config().await?;
 
-    let sspd = fixtures.sspd().await?;
+    let sspd = fixtures.sspd();
 
     // Server mode runs no background sync, so the store only ever holds what
     // something wrote to it explicitly.
@@ -331,9 +329,6 @@ pub struct LocalStack {
     fixtures: Arc<TestFixtures>,
     /// Cached from [`TestFixtures::sspd`], which this stack has already started.
     ssp_base_url: String,
-    /// Lightning payments between this stack's wallets settle as self-payments on
-    /// this node, so it needs no channels.
-    _ldk: spark_itest::fixtures::ldk_server::LdkServerFixture,
     /// Mines until the stack is dropped.
     driver: tokio::task::JoinHandle<()>,
     /// Locked by the driver while it mines a block.
@@ -379,49 +374,20 @@ impl LocalStack {
 
     /// Starts operators, an sspd and a bitcoind, and stocks the SSP's pool.
     pub async fn start() -> Result<Self> {
-        let fixtures = Arc::new(TestFixtures::new().await?);
-
-        let fixtures_for_ldk = Arc::clone(&fixtures);
-        let ssp_ldk = tokio::task::spawn_blocking(move || -> Result<_> {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            rt.block_on(spark_itest::fixtures::ldk_server::LdkServerFixture::start(
-                &fixtures_for_ldk.fixture_id,
-                &fixtures_for_ldk.bitcoind,
-                "ssp",
-            ))
-        })
-        .await??;
-
-        let sspd = fixtures
-            .sspd_with_ldk(Some(&spark_itest::fixtures::sspd::LdkSettings {
-                internal_url: format!(
-                    "{}:{}",
-                    ssp_ldk.container_name,
-                    spark_itest::fixtures::ldk_server::GRPC_PORT
-                ),
-                api_key: ssp_ldk.api_key.clone(),
-                cert_pem: ssp_ldk.cert_pem.clone(),
-                invoice_signing_key_hex: ssp_ldk.node_secret_key_hex(),
-            }))
+        let fixtures = TestFixtures::builder()
+            .with_lightning(&["ssp"])
+            .build()
             .await?;
-        let ssp_base_url = sspd.base_url.clone();
+        let fixtures = Arc::new(fixtures);
+
+        let ssp_base_url = fixtures.sspd().base_url.clone();
 
         let mining = Arc::new(tokio::sync::Mutex::new(()));
         let driver = spawn_local_driver(Arc::clone(&fixtures), Arc::clone(&mining));
 
-        sspd.wait_for_pool(
-            &fixtures.bitcoind,
-            spark_itest::fixtures::sspd::LEAVES_PER_DENOMINATION,
-            POOL_TIMEOUT,
-        )
-        .await?;
-
         Ok(Self {
             fixtures,
             ssp_base_url,
-            _ldk: ssp_ldk,
             driver,
             mining,
         })
@@ -472,7 +438,7 @@ impl LocalStack {
     ) -> Result<SdkInstance> {
         let stack = self;
         let wallet_config = stack.fixtures.create_wallet_config().await?;
-        let sspd = stack.fixtures.sspd().await?;
+        let sspd = stack.fixtures.sspd();
 
         let mut config = base_local_config(
             &wallet_config,
@@ -541,7 +507,7 @@ impl LocalStack {
 
     /// An LNURL server that issues invoices through this stack's SSP.
     pub async fn lnurl_server(&self) -> Result<LnurlFixture> {
-        let sspd = self.fixtures.sspd().await?;
+        let sspd = self.fixtures.sspd();
         let spark_config = self.fixtures.network_wallet_config(ServiceProviderConfig {
             base_url: sspd.network_base_url.clone(),
             schema_endpoint: Some("graphql/spark/rc".to_string()),
@@ -552,8 +518,6 @@ impl LocalStack {
         LnurlFixture::on_local_cluster(&self.fixtures.fixture_id.to_network(), &spark_config).await
     }
 }
-
-const POOL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Mines in the background: test bodies written for the live regtest never mine,
 /// because it mines on its own.
