@@ -192,9 +192,15 @@ pub struct GetBridgeStatusResponse {
     pub amount_out: Option<u128>,
     /// The payer's transaction on the source chain.
     pub deposit_tx_hash: Option<String>,
-    /// The transaction that paid the recipient, or the Spark transfer when the
-    /// recipient is on Spark. Set once completed.
+    /// The transaction that paid the recipient, or the provider's Spark
+    /// transfer when the recipient is on Spark. Over Lightning it is the Spark
+    /// transfer that paid the invoice, and `delivery_payment_hash` holds its
+    /// payment hash. Set once completed.
     pub delivery_tx_hash: Option<String>,
+    /// The payment hash of the invoice that paid the recipient over
+    /// Lightning, as the recipient's node records it. Set once completed, if
+    /// the provider reports it.
+    pub delivery_payment_hash: Option<String>,
     /// The transaction that refunded the payer.
     pub refund_tx_hash: Option<String>,
     /// The provider's error code when the bridge failed.

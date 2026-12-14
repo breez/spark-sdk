@@ -3429,6 +3429,61 @@ impl OrchestraQuoter {
         }
     }
 
+    /// Re-reads a completed Lightning delivery that has no payment hash, as
+    /// the explorer returns it, since only the token-gated status carries it.
+    /// `/submit` is idempotent, and reissues a token for the quote's order. A
+    /// failure, or a token for another order, keeps `order`.
+    pub(crate) async fn reread_lightning_delivery(&self, quote_id: &str, order: Order) -> Order {
+        let to_lightning = order
+            .destination_chain
+            .as_deref()
+            .and_then(delivery_method_from_wire)
+            == Some(DeliveryMethod::Lightning);
+        if order.status != OrderStatus::Completed
+            || !to_lightning
+            || order.lightning_payment_hash.is_some()
+        {
+            return order;
+        }
+        let request = flashnet::orchestra::SubmitRequest {
+            quote_id: quote_id.to_string(),
+            spark_tx_hash: None,
+            source_spark_address: None,
+        };
+        let token = match self
+            .client
+            .submit(request, uuid::Uuid::new_v4().to_string())
+            .await
+        {
+            Ok(resp) if resp.order_id == order.id => resp.read_token,
+            Ok(resp) => {
+                debug!(
+                    "Orchestra quote {quote_id}: submit names order {}, not {}",
+                    resp.order_id, order.id
+                );
+                None
+            }
+            Err(e) => {
+                warn!("Orchestra quote {quote_id}: submit to re-read the delivery failed: {e}");
+                None
+            }
+        };
+        let Some(token) = token else {
+            return order;
+        };
+        match self.client.status_by_id(&order.id, Some(&token.0)).await {
+            Ok(resp) if resp.order.id == order.id => resp.order,
+            Ok(_) => order,
+            Err(e) => {
+                warn!(
+                    "Orchestra order {}: re-reading the delivery failed: {e}",
+                    order.id
+                );
+                order
+            }
+        }
+    }
+
     /// The order `order_id`, or `None` if Orchestra has none. Reads with the
     /// order's read token while it lasts, otherwise from the public explorer.
     pub(crate) async fn find_order_by_id(
