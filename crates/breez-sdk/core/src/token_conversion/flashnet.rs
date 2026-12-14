@@ -227,6 +227,13 @@ fn delivery_is_addressable(swap: &Swap) -> bool {
     }
 }
 
+/// The listing's fee for a swap, split as the swap response's would be. Only a
+/// swap from the token lists its fee in token units, as the response does, so
+/// a swap from BTC has none.
+fn listed_fee_split(swap: &Swap) -> Option<FeeSplit> {
+    (swap.asset_in_address != BTC_ASSET_ADDRESS).then_some(FeeSplit::Sent(swap.fee_paid))
+}
+
 /// Finds the swap the pool ran against the transfer we sent it.
 ///
 /// Compared whole: a partial match would attribute another swap's delivery to
@@ -1904,13 +1911,7 @@ impl TokenConverter for FlashnetTokenConverter {
                         executed.is_some(),
                         // The fee arrives in the swap response, which is what
                         // failed, so the listing's fee stands in.
-                        executed.as_ref().map(|swap| {
-                            if swap.asset_in_address == BTC_ASSET_ADDRESS {
-                                FeeSplit::Received(swap.fee_paid)
-                            } else {
-                                FeeSplit::Sent(swap.fee_paid)
-                            }
-                        }),
+                        executed.as_ref().and_then(listed_fee_split),
                         purpose,
                         amount_adjustment.clone(),
                         // The listing states that a swap ran, not how it went.
@@ -3364,6 +3365,21 @@ mod tests {
             // the label stands in as one rather than being used verbatim.
             outbound_transfer_id: format!("{:0>64}", hex::encode(outbound)),
         }
+    }
+
+    #[test]
+    fn a_listed_fee_is_taken_only_from_a_swap_from_the_token() {
+        let mut from_token = swap("in", "out");
+        from_token.fee_paid = 1_176;
+        assert!(matches!(
+            listed_fee_split(&from_token),
+            Some(FeeSplit::Sent(1_176))
+        ));
+
+        let mut from_btc = swap("in", "out");
+        from_btc.asset_in_address = BTC_ASSET_ADDRESS.to_string();
+        from_btc.fee_paid = 110_433;
+        assert!(listed_fee_split(&from_btc).is_none());
     }
 
     #[test]
