@@ -46,6 +46,9 @@ knobs:
     # derives.
     spark.so.deposit_root_ssp_only.enabled: 1
     "spark.so.ssp_destination_allowlist.destination@03e7343c4fdcffdce7b0041c4f482948a1058f8fe8d5a48e0a0c4e884d0e7cc124": 1
+    # Off by default: refuses an HTLC whose hash lock script lacks BOLT 3's preimage
+    # size check, so a test fails if the SDK still builds one.
+    spark.so.lightning.reject_legacy_htlc_hash_lock_script: 1
 bitcoind:
   regtest:
     network: regtest

@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use spark::operator::rpc::spark::{
-    AdaptorPublicKeyPackage, FinalizeNodeSignaturesResponse, GetUtxosForAddressRequest,
-    GetUtxosForAddressResponse, PrepareTreeAddressRequest, PrepareTreeAddressResponse,
-    QueryNodesRequest, QueryNodesResponse, QueryStaticDepositAddressesRequest,
-    QueryStaticDepositAddressesResponse, TreeNodeIds, query_nodes_request::Source,
+    AdaptorPublicKeyPackage, FinalizeNodeSignaturesResponse, PrepareTreeAddressRequest,
+    PrepareTreeAddressResponse, QueryNodesRequest, QueryNodesResponse,
+    QueryStaticDepositAddressesRequest, QueryStaticDepositAddressesResponse, TreeNodeIds,
+    query_nodes_request::Source,
 };
 use spark::operator::rpc::{HeaderInterceptor, SparkRpcClient};
 use spark::tree::{TreeNode, TreeNodeId};
@@ -236,19 +236,6 @@ pub async fn counter_transfer(
     })?;
 
     transfer.try_into()
-}
-
-pub async fn get_utxos_for_address(
-    client: &SparkRpcClient,
-    req: GetUtxosForAddressRequest,
-) -> Result<GetUtxosForAddressResponse> {
-    use spark::operator::rpc::spark::spark_service_client::SparkServiceClient;
-    with_auth_retry(client, |interceptor| {
-        let mut c = SparkServiceClient::with_interceptor(client.transport().clone(), interceptor);
-        let req = req.clone();
-        async move { c.get_utxos_for_address(req).await }
-    })
-    .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -15,7 +15,7 @@ let
   # to the private mirror.
   sparkSrc = builtins.fetchGit {
     url = "ssh://git@github.com/breez/spark-breez.git";
-    ref = "breez-2026-11-19-0f84dc7";
+    ref = "breez-2026-12-03-73c1a62";
     rev = pinnedVersion (dockerDir + "/spark-so-private.dockerfile");
   };
 
@@ -46,7 +46,7 @@ rec {
     # Docker builds the operator's image with this tag too.
     tags = [ "frostffi" ];
     # Moves with the operator pin in spark-so-private.dockerfile.
-    vendorHash = "sha256-bPkZpVth1LHDAgvydOKH9oGWk+5KxnjQN1Rccjl9NOQ=";
+    vendorHash = "sha256-tAMwe237rH3I4jAMDSMv+kC6N3230LhpCR722O/3VME=";
     nativeBuildInputs = [ pkgs.pkg-config ];
     buildInputs = [ pkgs.zeromq spark-frost-ffi ];
     doCheck = false;

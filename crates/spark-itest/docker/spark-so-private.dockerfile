@@ -3,9 +3,9 @@
 # (github.com/breez/spark-breez). The mirror builds and publishes it as a
 # private image, see its breez/README.md.
 ARG USER=so
-# A commit on the mirror's breez branch. migrations-private.dockerfile must pin
-# the same commit.
-ARG VERSION=a3428001db8cdffd9afe0e85a1f2ed3a4bff57de
+# A commit on one of the mirror's dated breez branches.
+# migrations-private.dockerfile must pin the same commit.
+ARG VERSION=39a2f31878ff455d56a97b9f6f3374366b24cb65
 
 FROM ghcr.io/breez/spark-operator:${VERSION} AS operator
 
