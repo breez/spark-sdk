@@ -325,6 +325,13 @@ mod tests {
 
     use super::*;
     use crate::core::next_lightning_htlc_sequence;
+    use crate::utils::{
+        transactions::{create_initial_timelock_node_txs, ephemeral_anchor_output},
+        tx_test_fixtures::{
+            assert_script_bytes, assert_tx_bytes, hash_lock_pubkey, parent_tx, payment_hash,
+            sequence_lock_pubkey,
+        },
+    };
 
     // The vectors are the operators' (spark/common/bitcoin_transaction/htlc_test.go): the
     // operators rebuild an HTLC and compare bytes, so both must build the same scripts.
@@ -397,6 +404,40 @@ mod tests {
                 .unwrap()
                 .to_string(),
             "bcrt1pfsk9gy3kmmmq2wnyk5jvy72szlnyh3t5gqh4pdkly6tn9gem3x5syhshne"
+        );
+    }
+
+    #[test]
+    fn sequence_lock_script() {
+        assert_script_bytes(
+            "htlc_sequence_lock_script",
+            &create_sequence_lock_script(
+                Sequence::from_height(LIGHTNING_HTLC_TIME_LOCK),
+                &sequence_lock_pubkey(),
+            ),
+        );
+    }
+
+    #[test]
+    fn lightning_htlc_refund_txs() {
+        let node = create_initial_timelock_node_txs(&parent_tx()).unwrap();
+        let refunds = create_lightning_htlc_refund_txs(CreateLightningHtlcRefundTxsParams {
+            node_tx: &node.cpfp_tx,
+            direct_tx: Some(&node.direct_tx),
+            cpfp_sequence: Sequence::from_height(1970),
+            direct_sequence: Sequence::from_height(1985),
+            hash: &payment_hash(),
+            hash_lock_pubkey: &hash_lock_pubkey(),
+            sequence_lock_pubkey: &sequence_lock_pubkey(),
+            network: Network::Regtest,
+        })
+        .unwrap();
+        assert_eq!(refunds.cpfp_tx.output[1], ephemeral_anchor_output());
+        assert_tx_bytes("htlc_refund_cpfp", &refunds.cpfp_tx);
+        assert_tx_bytes("htlc_refund_direct", &refunds.direct_tx.unwrap());
+        assert_tx_bytes(
+            "htlc_refund_direct_from_cpfp",
+            &refunds.direct_from_cpfp_tx.unwrap(),
         );
     }
 }

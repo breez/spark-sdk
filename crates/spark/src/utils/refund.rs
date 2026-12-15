@@ -306,4 +306,18 @@ mod tests {
             assert!(signed_under.iter().all(|key| *key == held_key));
         }
     }
+
+    #[async_test_all]
+    async fn each_leaf_takes_its_own_commitments() {
+        let commitments = vec![operator_commitments(2).await, operator_commitments(3).await];
+        assert_eq!(
+            super::commitments_at(&commitments, 0).unwrap(),
+            commitments[0]
+        );
+        assert_eq!(
+            super::commitments_at(&commitments, 1).unwrap(),
+            commitments[1]
+        );
+        assert!(super::commitments_at(&commitments, 2).is_err());
+    }
 }
