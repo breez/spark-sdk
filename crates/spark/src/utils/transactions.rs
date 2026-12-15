@@ -596,26 +596,26 @@ mod tests {
         assert_eq!(anchorless, stripped);
     }
 
-    mod golden {
+    mod expected_bytes {
         use bitcoin::{Address, Amount, Sequence, Transaction};
 
         use super::super::*;
-        use crate::utils::golden::{
-            assert_golden_script, assert_golden_tx, connector_outpoint, parent_tx, receiving_pubkey,
+        use crate::utils::expected_bytes::{
+            assert_script_bytes, assert_tx_bytes, connector_outpoint, parent_tx, receiving_pubkey,
         };
 
         fn assert_node_txs(name: &str, txs: &NodeTransactions) {
-            assert_golden_tx(&format!("{name}_cpfp"), &txs.cpfp_tx);
-            assert_golden_tx(&format!("{name}_direct"), &txs.direct_tx);
+            assert_tx_bytes(&format!("{name}_cpfp"), &txs.cpfp_tx);
+            assert_tx_bytes(&format!("{name}_direct"), &txs.direct_tx);
         }
 
         fn assert_refund_txs(name: &str, txs: &RefundTransactions) {
-            assert_golden_tx(&format!("{name}_cpfp"), &txs.cpfp_tx);
-            assert_golden_tx(
+            assert_tx_bytes(&format!("{name}_cpfp"), &txs.cpfp_tx);
+            assert_tx_bytes(
                 &format!("{name}_direct"),
                 txs.direct_tx.as_ref().expect("a direct refund"),
             );
-            assert_golden_tx(
+            assert_tx_bytes(
                 &format!("{name}_direct_from_cpfp"),
                 txs.direct_from_cpfp_tx
                     .as_ref()
@@ -676,7 +676,7 @@ mod tests {
                 Network::Regtest,
             )
             .unwrap();
-            assert_golden_tx("anchorless_refund", &tx);
+            assert_tx_bytes("anchorless_refund", &tx);
         }
 
         #[test]
@@ -705,14 +705,14 @@ mod tests {
                 bitcoin::Network::Regtest,
             );
             let tx = create_static_deposit_refund_tx(connector_outpoint(), 12_345, &address);
-            assert_golden_tx("static_deposit_refund", &tx);
+            assert_tx_bytes("static_deposit_refund", &tx);
         }
 
         #[test]
         fn ephemeral_anchor_script() {
             let anchor = ephemeral_anchor_output();
             assert_eq!(anchor.value, Amount::ZERO);
-            assert_golden_script("ephemeral_anchor", &anchor.script_pubkey);
+            assert_script_bytes("ephemeral_anchor", &anchor.script_pubkey);
         }
 
         #[test]

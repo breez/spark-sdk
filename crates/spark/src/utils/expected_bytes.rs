@@ -1,7 +1,8 @@
-//! Fixed inputs for the builder tests, and the expected outputs they are checked
-//! against in `testdata/transaction_builder_vectors.json`. A vector is a literal:
-//! a change to what a builder produces fails here until the vector is updated by
-//! hand, which is the point, since the operators rebuild these bytes and compare.
+//! Fixed inputs for the builder tests, and the serialized bytes each builder must
+//! produce from them, kept as literal hex in
+//! `testdata/transaction_builder_expected_bytes.json`. A change to a builder's
+//! output fails until that hex is edited by hand: the operators rebuild these
+//! transactions and compare them byte for byte.
 
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -14,25 +15,27 @@ use bitcoin::{
     transaction::Version,
 };
 
-const VECTORS_JSON: &str = include_str!("../../testdata/transaction_builder_vectors.json");
+const EXPECTED_BYTES_JSON: &str =
+    include_str!("../../testdata/transaction_builder_expected_bytes.json");
 
-static VECTORS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str(VECTORS_JSON).expect("transaction_builder_vectors.json is a map of hex")
+static EXPECTED_BYTES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(EXPECTED_BYTES_JSON)
+        .expect("transaction_builder_expected_bytes.json maps names to hex")
 });
 
-pub(crate) fn assert_golden_hex(name: &str, actual: &str) {
-    let expected = VECTORS
+pub(crate) fn assert_hex_bytes(name: &str, actual: &str) {
+    let expected = EXPECTED_BYTES
         .get(name)
-        .unwrap_or_else(|| panic!("no vector named {name}"));
-    assert_eq!(actual, expected, "{name} differs from its vector");
+        .unwrap_or_else(|| panic!("no expected bytes named {name}"));
+    assert_eq!(actual, expected, "{name} differs from its expected bytes");
 }
 
-pub(crate) fn assert_golden_tx(name: &str, tx: &Transaction) {
-    assert_golden_hex(name, &serialize_hex(tx));
+pub(crate) fn assert_tx_bytes(name: &str, tx: &Transaction) {
+    assert_hex_bytes(name, &serialize_hex(tx));
 }
 
-pub(crate) fn assert_golden_script(name: &str, script: &ScriptBuf) {
-    assert_golden_hex(name, &script.to_hex_string());
+pub(crate) fn assert_script_bytes(name: &str, script: &ScriptBuf) {
+    assert_hex_bytes(name, &script.to_hex_string());
 }
 
 fn pubkey(byte: u8) -> PublicKey {

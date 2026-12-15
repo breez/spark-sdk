@@ -416,12 +416,12 @@ mod tests {
 
     #[test]
     fn ladder_rungs_are_fixed_transactions() {
-        use crate::utils::golden::{assert_golden_tx, leaf_script};
+        use crate::utils::expected_bytes::{assert_tx_bytes, leaf_script};
 
         let refund = anchorless_refund(100_000);
-        assert_golden_tx("refund_ladder_rung", &refund_rung_tx(&refund, 99_778));
+        assert_tx_bytes("refund_ladder_rung", &refund_rung_tx(&refund, 99_778));
         let rungs = direct_node_ladder_txs(&refund, &leaf_script(), 100_000);
-        assert_golden_tx("direct_node_ladder_first_rung", &rungs[0]);
-        assert_golden_tx("direct_node_ladder_last_rung", rungs.last().unwrap());
+        assert_tx_bytes("direct_node_ladder_first_rung", &rungs[0]);
+        assert_tx_bytes("direct_node_ladder_last_rung", rungs.last().unwrap());
     }
 }

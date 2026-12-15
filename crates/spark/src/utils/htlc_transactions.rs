@@ -318,8 +318,8 @@ mod tests {
 
     use super::*;
     use crate::utils::{
-        golden::{
-            assert_golden_script, assert_golden_tx, hash_lock_pubkey, parent_tx, payment_hash,
+        expected_bytes::{
+            assert_script_bytes, assert_tx_bytes, hash_lock_pubkey, parent_tx, payment_hash,
             sequence_lock_pubkey,
         },
         transactions::{create_initial_timelock_node_txs, ephemeral_anchor_output},
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn hash_lock_script() {
-        assert_golden_script(
+        assert_script_bytes(
             "htlc_hash_lock_script",
             &create_hash_lock_script(&payment_hash(), &hash_lock_pubkey()),
         );
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn sequence_lock_script() {
-        assert_golden_script(
+        assert_script_bytes(
             "htlc_sequence_lock_script",
             &create_sequence_lock_script(
                 Sequence::from_height(LIGHTNING_HTLC_TIME_LOCK),
@@ -354,7 +354,7 @@ mod tests {
             Network::Regtest,
         )
         .unwrap();
-        assert_golden_script("htlc_taproot_script", &script);
+        assert_script_bytes("htlc_taproot_script", &script);
     }
 
     #[test]
@@ -372,9 +372,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(refunds.cpfp_tx.output[1], ephemeral_anchor_output());
-        assert_golden_tx("htlc_refund_cpfp", &refunds.cpfp_tx);
-        assert_golden_tx("htlc_refund_direct", &refunds.direct_tx.unwrap());
-        assert_golden_tx(
+        assert_tx_bytes("htlc_refund_cpfp", &refunds.cpfp_tx);
+        assert_tx_bytes("htlc_refund_direct", &refunds.direct_tx.unwrap());
+        assert_tx_bytes(
             "htlc_refund_direct_from_cpfp",
             &refunds.direct_from_cpfp_tx.unwrap(),
         );
