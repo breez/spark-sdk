@@ -1631,7 +1631,7 @@ impl TokenConverter for OrchestraTokenConverter {
         };
         // Records the legs without announcing them, as the caller links them.
         let silent = EventEmitter::new(false);
-        match self
+        let settlement = self
             .settle(
                 &silent,
                 &found.sent_payment_id,
@@ -1639,8 +1639,11 @@ impl TokenConverter for OrchestraTokenConverter {
                 found.from_bitcoin,
                 order,
             )
-            .await?
-        {
+            .await?;
+        if !matches!(settlement, Settlement::Unsettled) {
+            self.untrack(&found.quote_id).await;
+        }
+        match settlement {
             Settlement::Delivered {
                 received_payment_id,
                 ..
@@ -2739,6 +2742,29 @@ mod tests {
             vec![DELIVERY.to_string()],
             "the send nests under its delivery"
         );
+    }
+
+    #[tokio::test]
+    async fn a_conversion_found_by_lookup_is_untracked() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("completed", Some(DELIVERY), None)), false, 6).await;
+        store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+        storage
+            .apply_payment_update(payment(DELIVERY, PaymentType::Receive, None))
+            .await
+            .unwrap();
+
+        let found = converter
+            .find_completed_conversion(&SENT.parse().unwrap(), &ConversionPurpose::AutoConversion)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            found.map(|r| r.received_payment_id),
+            Some(DELIVERY.to_string())
+        );
+        assert!(converter.in_flight().await.is_empty());
     }
 
     /// A conversion a live call is still finishing is left to that call.
