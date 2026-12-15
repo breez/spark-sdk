@@ -15,6 +15,24 @@ use crate::{
     },
 };
 
+/// Whether a Bolt11 send prefers the Spark route, and how long it waits for
+/// completion. Without Bolt11 options the SDK's configured preference applies.
+fn bolt11_send_preferences(
+    options: Option<&SendPaymentOptions>,
+    default_prefer_spark: bool,
+) -> (bool, Option<u32>) {
+    match options {
+        Some(SendPaymentOptions::Bolt11Invoice {
+            prefer_spark,
+            completion_timeout_secs,
+        }) => (*prefer_spark, *completion_timeout_secs),
+        Some(
+            SendPaymentOptions::BitcoinAddress { .. } | SendPaymentOptions::SparkAddress { .. },
+        )
+        | None => (default_prefer_spark, None),
+    }
+}
+
 pub(super) async fn send(
     sdk: &BreezSdk,
     invoice_details: &Bolt11InvoiceDetails,
@@ -26,13 +44,10 @@ pub(super) async fn send(
 ) -> Result<SendPaymentResponse, SdkError> {
     // Determine routing preference and actual fee before calculating the send amount,
     // so FeesIncluded deducts the correct fee (Spark=0 vs Lightning).
-    let (prefer_spark, completion_timeout_secs) = match request.options {
-        Some(SendPaymentOptions::Bolt11Invoice {
-            prefer_spark,
-            completion_timeout_secs,
-        }) => (prefer_spark, completion_timeout_secs),
-        _ => (sdk.config.prefer_spark_over_lightning, None),
-    };
+    let (prefer_spark, completion_timeout_secs) = bolt11_send_preferences(
+        request.options.as_ref(),
+        sdk.config.prefer_spark_over_lightning,
+    );
     let (is_spark_route, fee_sats) =
         bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
 
@@ -220,13 +235,11 @@ pub(in crate::sdk::payments) async fn convert_token(
     let conversion_amount = match conversion_amount {
         ConversionAmount::AmountIn(_) => conversion_amount,
         ConversionAmount::MinAmountOut(amount) => {
-            // Determine the fee to be used based on preference
-            let prefer_spark = matches!(
-                request.options,
-                Some(SendPaymentOptions::Bolt11Invoice {
-                    prefer_spark: true,
-                    ..
-                })
+            // Size for the route the send takes, or tokens get converted for a
+            // fee that is never paid.
+            let (prefer_spark, _) = bolt11_send_preferences(
+                request.options.as_ref(),
+                sdk.config.prefer_spark_over_lightning,
             );
             let (_, fee_sats) =
                 bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
@@ -247,4 +260,58 @@ pub(in crate::sdk::payments) async fn convert_token(
         )
         .await?;
     Ok((response, purpose))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bolt11_send_preferences;
+    use crate::SendPaymentOptions;
+    use macros::test_all;
+
+    #[cfg(feature = "browser-tests")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    #[test_all]
+    fn test_bolt11_send_preferences_table() {
+        let bolt11 = |prefer_spark| SendPaymentOptions::Bolt11Invoice {
+            prefer_spark,
+            completion_timeout_secs: Some(5),
+        };
+        let other = SendPaymentOptions::SparkAddress { htlc_options: None };
+        // (case, options, default_prefer_spark, expected)
+        let cases = [
+            ("no options, config prefers spark", None, true, (true, None)),
+            (
+                "no options, config prefers lightning",
+                None,
+                false,
+                (false, None),
+            ),
+            (
+                "options prefer spark over config",
+                Some(&bolt11(true)),
+                false,
+                (true, Some(5)),
+            ),
+            (
+                "options prefer lightning over config",
+                Some(&bolt11(false)),
+                true,
+                (false, Some(5)),
+            ),
+            (
+                "options for another method fall back to config",
+                Some(&other),
+                true,
+                (true, None),
+            ),
+        ];
+        for (case, options, default_prefer_spark, expected) in cases {
+            assert_eq!(
+                bolt11_send_preferences(options, default_prefer_spark),
+                expected,
+                "{case}"
+            );
+        }
+    }
 }
