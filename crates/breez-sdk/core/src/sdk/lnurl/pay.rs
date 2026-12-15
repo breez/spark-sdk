@@ -1,7 +1,10 @@
+use std::str::FromStr;
+
 use breez_sdk_common::lnurl::{
     error::LnurlError,
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
+use spark_wallet::TransferId;
 use tracing::info;
 use utils::amount::sat_to_msat;
 
@@ -13,9 +16,9 @@ use crate::{
     error::SdkError,
     events::SdkEvent,
     models::{PrepareSendPaymentResponse, SendPaymentRequest},
-    persist::PaymentMetadata,
+    persist::{ObjectCacheRepository, PaymentMetadata},
     sdk::{
-        BreezSdk,
+        BreezSdk, PendingLightningSend,
         helpers::process_success_action,
         payments::{client_signing, conversion, send, validation},
     },
@@ -237,7 +240,11 @@ pub(super) async fn send(
 
     // Pays the invoice amount plus the part of the prepare-time fee the
     // re-estimated fee no longer needs, so the send spends the prepared amount.
-    let amount_override = if is_fees_included {
+    let amount_override = if !is_fees_included {
+        None
+    } else if let Some(amount) = in_flight_amount(sdk, request.idempotency_key.as_deref()).await {
+        Some(amount)
+    } else {
         Some(
             send::bolt11::receiver_amount_with_overpayment(
                 sdk,
@@ -247,8 +254,6 @@ pub(super) async fn send(
             )
             .await?,
         )
-    } else {
-        None
     };
 
     // For conversions, use FeesIncluded so the send path deducts fees from
@@ -304,6 +309,27 @@ pub(super) async fn send(
         true,
     )
     .await
+}
+
+/// The amount an earlier send under this idempotency key committed, while it
+/// is still pending. A retry resends it under the same transfer id, which the
+/// SSP answers with that same send, so it skips the fee re-estimate that
+/// could fail it.
+async fn in_flight_amount(sdk: &BreezSdk, idempotency_key: Option<&str>) -> Option<u64> {
+    let idempotency_key = idempotency_key?;
+    let pending = ObjectCacheRepository::new(sdk.storage.clone())
+        .fetch_pending_lightning_sends()
+        .await
+        .ok()?;
+    pending_send_amount(&pending, idempotency_key)
+}
+
+fn pending_send_amount(pending: &[PendingLightningSend], idempotency_key: &str) -> Option<u64> {
+    let transfer_id = TransferId::from_str(idempotency_key).ok()?.to_string();
+    pending
+        .iter()
+        .find(|entry| entry.transfer_id == transfer_id)
+        .and_then(|entry| entry.amount_sats)
 }
 
 /// The amount an LNURL send hands to the send flow. A conversion quoted for
@@ -681,6 +707,64 @@ mod tests {
     fn test_validate_lnurl_pay_no_token_identifier_no_fee_policy_ok() {
         // Plain LNURL pay (no token, no fee policy) — must work.
         assert!(validate_request(&request_with(1_000, None, None)).is_ok());
+    }
+
+    #[test_all]
+    fn test_pending_send_amount_table() {
+        use super::pending_send_amount;
+        use crate::sdk::PendingLightningSend;
+
+        const KEY: &str = "019b1f8e-5e0b-7b5c-9d43-2a1f3c4d5e6f";
+        let entry = |transfer_id: &str, amount_sats| PendingLightningSend {
+            transfer_id: transfer_id.to_string(),
+            invoice: BOLT11.to_string(),
+            amount_sats,
+            displayed_amount: 9_970,
+        };
+        let other = "019b1f8e-5e0b-7b5c-9d43-ffffffffffff";
+        // (case, pending, idempotency_key, expected)
+        let cases = [
+            (
+                "pending under the key",
+                vec![entry(KEY, Some(9_988))],
+                KEY,
+                Some(9_988),
+            ),
+            (
+                "key in another case",
+                vec![entry(KEY, Some(9_988))],
+                "019B1F8E-5E0B-7B5C-9D43-2A1F3C4D5E6F",
+                Some(9_988),
+            ),
+            (
+                "among others",
+                vec![entry(other, Some(1)), entry(KEY, Some(9_988))],
+                KEY,
+                Some(9_988),
+            ),
+            (
+                "pending under another key",
+                vec![entry(other, Some(1))],
+                KEY,
+                None,
+            ),
+            (
+                "pending without an amount",
+                vec![entry(KEY, None)],
+                KEY,
+                None,
+            ),
+            ("nothing pending", vec![], KEY, None),
+            (
+                "key not a transfer id",
+                vec![entry(KEY, Some(9_988))],
+                "retry-1",
+                None,
+            ),
+        ];
+        for (case, pending, key, expected) in cases {
+            assert_eq!(pending_send_amount(&pending, key), expected, "{case}");
+        }
     }
 
     #[test_all]
