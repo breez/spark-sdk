@@ -207,10 +207,12 @@ fn is_missing_entity_error(error: &OperatorRpcError) -> bool {
     operator_error_reason(error).as_deref() == Some(MISSING_ENTITY_REASON)
 }
 
-/// Retry window for a static deposit refund rejected with `MISSING_ENTITY`,
-/// matching the SDK's claim-transfer lookup: 3 attempts, 500ms base, exponential.
-const REFUND_MISSING_ENTITY_MAX_ATTEMPTS: u32 = 3;
+/// Retry window for a static deposit refund rejected with `MISSING_ENTITY`: about
+/// 15 seconds over 8 attempts, as the operators' chain watcher can trail the
+/// coordinator by several seconds.
+const REFUND_MISSING_ENTITY_MAX_ATTEMPTS: u32 = 8;
 const REFUND_MISSING_ENTITY_BASE_DELAY_MS: u64 = 500;
+const REFUND_MISSING_ENTITY_MAX_DELAY_MS: u64 = 3000;
 
 /// Checks if an error is a transient operator condition that clears on its own
 /// and should be retried after a backoff delay.
@@ -1001,8 +1003,11 @@ impl SparkWallet {
                     if is_missing_entity_error(&e)
                         && attempt.saturating_add(1) < REFUND_MISSING_ENTITY_MAX_ATTEMPTS =>
                 {
-                    let delay_ms = REFUND_MISSING_ENTITY_BASE_DELAY_MS
-                        .saturating_mul(2u64.saturating_pow(attempt));
+                    let delay_ms = spark::utils::backoff_delay_ms(
+                        REFUND_MISSING_ENTITY_BASE_DELAY_MS,
+                        attempt.saturating_add(1),
+                        REFUND_MISSING_ENTITY_MAX_DELAY_MS,
+                    );
                     info!(
                         "Static deposit refund UTXO not indexed yet (attempt {}/{}), backing off {delay_ms}ms",
                         attempt.saturating_add(1),
