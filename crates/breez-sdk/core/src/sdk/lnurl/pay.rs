@@ -235,37 +235,18 @@ pub(super) async fn send(
         request.prepare_response.amount_sats,
     )?;
 
-    // Calculate amount override for FeesIncluded operations
+    // Pays the invoice amount plus the part of the prepare-time fee the
+    // re-estimated fee no longer needs, so the send spends the prepared amount.
     let amount_override = if is_fees_included {
-        // Re-estimate current fee for the invoice
-        let current_fee = sdk
-            .spark_wallet
-            .fetch_lightning_send_fee_estimate(
+        Some(
+            send::bolt11::receiver_amount_with_overpayment(
+                sdk,
                 &request.prepare_response.invoice_details.invoice.bolt11,
-                None,
+                receiver_amount_sats,
+                request.prepare_response.fee_sats,
             )
-            .await?;
-
-        // fees_included_fee = first_fee (from prepare), which is the total we need to pay in fees
-        let fees_included_fee = request.prepare_response.fee_sats;
-
-        // Reconcile the prepare-time fee against the re-estimated fee, overpaying
-        // by the difference to respect the prepared amount.
-        let amount = fees::receiver_amount_with_overpayment(
-            receiver_amount_sats,
-            fees_included_fee,
-            current_fee,
-        )?;
-
-        if amount > receiver_amount_sats {
-            tracing::info!(
-                overpayment_sats = amount.saturating_sub(receiver_amount_sats),
-                fees_included_fee_sats = fees_included_fee,
-                current_fee_sats = current_fee,
-                "FeesIncluded fee overpayment applied"
-            );
-        }
-        Some(amount)
+            .await?,
+        )
     } else {
         None
     };

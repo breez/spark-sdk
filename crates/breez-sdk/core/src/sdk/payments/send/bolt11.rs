@@ -186,7 +186,8 @@ async fn calculate_fees_included_amount(
 
 /// Re-estimates the fee for paying `receiver_amount` and adds back what the
 /// stored fee reserved beyond it, so the send spends the whole prepared amount.
-pub(in crate::sdk::payments) async fn receiver_amount_with_overpayment(
+/// The raised amount is priced again, since its fee can be higher.
+pub(in crate::sdk) async fn receiver_amount_with_overpayment(
     sdk: &BreezSdk,
     invoice: &str,
     receiver_amount: u64,
@@ -197,7 +198,16 @@ pub(in crate::sdk::payments) async fn receiver_amount_with_overpayment(
         .fetch_lightning_send_fee_estimate(invoice, Some(receiver_amount))
         .await?;
 
-    let amount = fees::receiver_amount_with_overpayment(receiver_amount, stored_fee, current_fee)?;
+    let raised = fees::receiver_amount_with_overpayment(receiver_amount, stored_fee, current_fee)?;
+    let amount = if raised > receiver_amount {
+        let raised_fee = sdk
+            .spark_wallet
+            .fetch_lightning_send_fee_estimate(invoice, Some(raised))
+            .await?;
+        fees::fit_raised_amount(receiver_amount, stored_fee, raised, raised_fee)
+    } else {
+        raised
+    };
     if amount > receiver_amount {
         info!(
             overpayment_sats = amount.saturating_sub(receiver_amount),

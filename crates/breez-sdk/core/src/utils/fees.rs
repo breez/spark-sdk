@@ -38,6 +38,23 @@ pub(crate) fn receiver_amount_with_overpayment(
     Ok(receiver_amount.saturating_add(overpayment))
 }
 
+/// Fits a raised `FeesIncluded` amount to what the prepare reserved: when
+/// the fee for `raised` is above the fee for `receiver_amount`, the amount
+/// gives up the difference, so amount plus fee stays within
+/// `receiver_amount + stored_fee`. Never goes below `receiver_amount`.
+pub(crate) fn fit_raised_amount(
+    receiver_amount: u64,
+    stored_fee: u64,
+    raised: u64,
+    raised_fee: u64,
+) -> u64 {
+    let budget = receiver_amount.saturating_add(stored_fee);
+    if raised.saturating_add(raised_fee) <= budget {
+        return raised;
+    }
+    receiver_amount.saturating_add(stored_fee.saturating_sub(raised_fee))
+}
+
 /// The fee a Bolt11 send pays: the Spark transfer fee when Spark is preferred
 /// and the invoice carries a Spark address, otherwise the Lightning fee.
 /// Returns whether the Spark route is taken, and the fee.
@@ -197,8 +214,9 @@ mod tests {
     use super::{
         bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
         check_conversion_covers_bolt11, check_lnurl_invoice_fee, check_lnurl_sendable_range,
-        fee_overpayment, fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
-        lnurl_receiver_amount_sats, receiver_amount_with_overpayment,
+        fee_overpayment, fees_included_receiver_amount, fit_raised_amount,
+        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
+        receiver_amount_with_overpayment,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -394,6 +412,35 @@ mod tests {
         ];
         for (case, total, fee, expected) in cases {
             assert_outcome(case, fees_included_receiver_amount(total, fee), expected);
+        }
+    }
+
+    #[test_all]
+    fn test_fit_raised_amount_table() {
+        // (case, receiver_amount, stored_fee, raised, raised_fee, expected)
+        let cases = [
+            ("raised fee unchanged", 9_980, 20, 9_988, 12, 9_988),
+            // The whole balance is 10_041: 9_999 plus a 42 sat fee. The raise
+            // to 10_000 costs 42 too, so it gives up the extra sat.
+            ("raised fee one sat more", 9_999, 42, 10_000, 42, 9_999),
+            ("raised fee two sats more", 9_980, 20, 9_988, 14, 9_986),
+            (
+                "raised fee above the stored fee",
+                9_980,
+                20,
+                9_988,
+                21,
+                9_980,
+            ),
+            ("nothing raised", 9_980, 20, 9_980, 20, 9_980),
+            ("saturates", u64::MAX, 2, u64::MAX, 1, u64::MAX),
+        ];
+        for (case, receiver, stored, raised, raised_fee, expected) in cases {
+            assert_eq!(
+                fit_raised_amount(receiver, stored, raised, raised_fee),
+                expected,
+                "{case}"
+            );
         }
     }
 
