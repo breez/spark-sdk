@@ -3610,6 +3610,30 @@ pub async fn test_payment_metadata(storage: Box<dyn Storage>) {
         .await
         .unwrap();
     assert!(deleted.is_none());
+
+    // A token invoice runs past 255 characters, the longest MySQL key.
+    let invoice = "s".repeat(300);
+    cache
+        .save_conversion_delivery_metadata(&invoice, &metadata1)
+        .await
+        .unwrap();
+    let fetched = cache
+        .fetch_conversion_delivery_metadata(&invoice)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.lnurl_description.as_deref(), Some("desc1"));
+    cache
+        .delete_conversion_delivery_metadata(&invoice)
+        .await
+        .unwrap();
+    assert!(
+        cache
+            .fetch_conversion_delivery_metadata(&invoice)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 pub async fn test_payment_details_update_persistence(storage: Box<dyn Storage>) {

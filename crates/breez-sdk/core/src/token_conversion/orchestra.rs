@@ -547,7 +547,7 @@ impl OrchestraTokenConverter {
                 .save_conversion_delivery_invoice(quote_id, invoice)
                 .await?;
             cache
-                .save_payment_metadata(
+                .save_conversion_delivery_metadata(
                     invoice,
                     &PaymentMetadata {
                         conversion_info: Some(info),
@@ -575,7 +575,7 @@ impl OrchestraTokenConverter {
             }
         };
         if let Some(invoice) = invoice
-            && let Err(e) = cache.delete_payment_metadata(&invoice).await
+            && let Err(e) = cache.delete_conversion_delivery_metadata(&invoice).await
         {
             warn!("Could not drop the pending delivery record of quote {quote_id}: {e}");
             return;
@@ -1852,13 +1852,13 @@ pub(crate) async fn apply_cached_delivery_metadata(
     };
     let _writes = DELIVERY_WRITES.lock().await;
     let cache = ObjectCacheRepository::new(Arc::clone(storage));
-    let Some(metadata) = cache.fetch_payment_metadata(invoice).await? else {
+    let Some(metadata) = cache.fetch_conversion_delivery_metadata(invoice).await? else {
         return Ok(false);
     };
     storage
         .insert_payment_metadata(payment.id.clone(), metadata)
         .await?;
-    cache.delete_payment_metadata(invoice).await?;
+    cache.delete_conversion_delivery_metadata(invoice).await?;
     Ok(true)
 }
 

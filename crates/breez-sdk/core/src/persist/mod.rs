@@ -47,6 +47,7 @@ const TX_CACHE_KEY: &str = "tx_cache";
 const TOKEN_METADATA_KEY_PREFIX: &str = "token_metadata_v2_";
 const PAYMENT_METADATA_KEY_PREFIX: &str = "payment_metadata";
 const CONVERSION_DELIVERY_INVOICE_KEY_PREFIX: &str = "conversion_delivery_invoice";
+const CONVERSION_DELIVERY_METADATA_KEY_PREFIX: &str = "conversion_delivery_metadata";
 const CONVERSIONS_IN_FLIGHT_KEY: &str = "conversions_in_flight";
 const PUBLISHED_PACKAGE_KEY_PREFIX: &str = "published_package_";
 const SPARK_PRIVATE_MODE_INITIALIZED_KEY: &str = "spark_private_mode_initialized";
@@ -751,6 +752,14 @@ pub(crate) struct ObjectCacheRepository {
     storage: Arc<dyn Storage>,
 }
 
+fn conversion_delivery_metadata_key(invoice: &str) -> String {
+    use bitcoin::hashes::{Hash, sha256};
+    format!(
+        "{CONVERSION_DELIVERY_METADATA_KEY_PREFIX}-{}",
+        sha256::Hash::hash(invoice.as_bytes())
+    )
+}
+
 impl ObjectCacheRepository {
     pub(crate) fn new(storage: Arc<dyn Storage>) -> Self {
         ObjectCacheRepository { storage }
@@ -987,6 +996,45 @@ impl ObjectCacheRepository {
             .delete_cached_item(format!("{PAYMENT_METADATA_KEY_PREFIX}-{identifier}"))
             .await?;
         Ok(())
+    }
+
+    /// The pending record of a conversion delivery, cached under the Spark
+    /// invoice it pays. Keyed by the invoice's SHA-256, since a token invoice
+    /// is longer than a `MySQL` settings key allows.
+    pub(crate) async fn save_conversion_delivery_metadata(
+        &self,
+        invoice: &str,
+        value: &PaymentMetadata,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .set_cached_item(
+                conversion_delivery_metadata_key(invoice),
+                serde_json::to_string(value)?,
+            )
+            .await
+    }
+
+    pub(crate) async fn fetch_conversion_delivery_metadata(
+        &self,
+        invoice: &str,
+    ) -> Result<Option<PaymentMetadata>, StorageError> {
+        let value = self
+            .storage
+            .get_cached_item(conversion_delivery_metadata_key(invoice))
+            .await?;
+        match value {
+            Some(value) => Ok(Some(serde_json::from_str(&value)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn delete_conversion_delivery_metadata(
+        &self,
+        invoice: &str,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .delete_cached_item(conversion_delivery_metadata_key(invoice))
+            .await
     }
 
     /// The Spark invoice a conversion quote delivers to, kept until the
