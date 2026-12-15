@@ -40,18 +40,33 @@ fn findings(text: &str, added: &BTreeSet<usize>) -> Vec<usize> {
     let pattern = Regex::new(&format!("(?i){message}{compare}")).unwrap();
     let comment = Regex::new(r"//.*").unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    lines
-        .iter()
-        .enumerate()
-        .filter(|(i, line)| {
-            let previous = i.checked_sub(1).map_or("", |p| lines[p]);
-            added.contains(&(i + 1))
-                && !line.contains(MARKER)
-                && !previous.contains(MARKER)
-                && pattern.is_match(&comment.replace(line, ""))
-        })
-        .map(|(i, _)| i + 1)
-        .collect()
+    let mut out = Vec::new();
+    let mut start = 0;
+    // `cargo fmt` splits a long method chain over lines that start with `.`, so a chain
+    // is read as one line and reported at its first.
+    while start < lines.len() {
+        let mut end = start + 1;
+        while lines
+            .get(end)
+            .is_some_and(|l| l.trim_start().starts_with('.'))
+        {
+            end += 1;
+        }
+        let chain = &lines[start..end];
+        let previous = start.checked_sub(1).map_or("", |p| lines[p]);
+        let code: String = chain
+            .iter()
+            .map(|l| comment.replace(l, "").trim().to_string())
+            .collect();
+        if (start + 1..=end).any(|n| added.contains(&n))
+            && !chain.iter().chain([&previous]).any(|l| l.contains(MARKER))
+            && pattern.is_match(&code)
+        {
+            out.push(start + 1);
+        }
+        start = end;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -93,6 +108,15 @@ mod tests {
         ] {
             assert_eq!(all(text), Vec::<usize>::new(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_chain_split_over_lines_is_read_whole() {
+        let text = "let locked = err\n    .to_string()\n    .contains(\"transfer is locked\");";
+        assert_eq!(all(text), vec![1]);
+        assert_eq!(findings(text, &BTreeSet::from([3])), vec![1]);
+        let marked = format!("// error-text: the server sends no code\n{text}");
+        assert_eq!(all(&marked), Vec::<usize>::new());
     }
 
     #[test]
