@@ -8,7 +8,7 @@ When a `BreezSdk` method fails, it returns an `SdkError` (`SdkException` in Kotl
 
 How errors appear differs by language:
 
-- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. The message describes the error, the `kind` property names the variant (for example `"NetworkError"`), and errors that link to the guide also have a `docsUrl` property. There are no per-variant error types to match on, so match on `kind`.
+- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. The message describes the error, the `kind` property names the variant in camelCase (for example `"networkError"`), and errors that link to the guide also have a `docsUrl` property. There are no per-variant error types to match on, so match on `kind`.
 - **React Native**: each variant is a class under `SdkError`. Match it with `instanceOf` and read its fields from `inner`.
 - **Other languages**: each variant is its own error type or case, with its fields available directly.
 
@@ -21,6 +21,8 @@ Deposits the SDK claims in the background don't throw. When one of those claims 
 </h3>
 
 An operation on the Spark network failed, such as a transfer or a call to the Spark operators. The message carries the underlying cause.
+
+In rare cases a Lightning send still completes after this error: the funds were already locked for it, and the SDK finishes the send on its next sync. Look for it with {{#name list_payments}} before paying again.
 
 <h3 id="insufficient-funds">
     <a class="header" href="#insufficient-funds">InsufficientFunds</a>

@@ -10,11 +10,17 @@ const exampleHandleErrors = async (sdk: BreezSdk, request: PrepareSendPaymentReq
     const prepareResponse = await sdk.prepareSendPayment(request)
     console.log(`Payment prepared: ${prepareResponse.paymentMethod.type}`)
   } catch (error) {
-    // The SDK throws Error objects. Some also carry a docsUrl linking to the guide.
+    // The SDK throws Error objects whose kind names the variant.
     const sdkError = error as SdkError
-    console.log(`Failed to prepare the payment: ${sdkError.message}`)
-    if (sdkError.docsUrl !== undefined) {
-      console.log(`Learn more: ${sdkError.docsUrl}`)
+    switch (sdkError.kind) {
+      case 'insufficientFunds':
+        console.log('Not enough funds for this payment')
+        break
+      case 'crossChainDisabled':
+        console.log(`Cross-chain payments are not enabled, see ${sdkError.docsUrl}`)
+        break
+      default:
+        console.log(`Failed to prepare the payment: ${sdkError.message}`)
     }
   }
   // ANCHOR_END: handle-errors
