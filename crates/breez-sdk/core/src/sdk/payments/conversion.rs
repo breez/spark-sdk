@@ -630,7 +630,10 @@ pub(super) fn is_token_denominated(
 /// (plus any existing sat balance), so `amount >= amount_out`. The `MinAmountOut`
 /// path guarantees `amount_out >= amount` (strictly greater when there's slack).
 /// With no estimate the send isn't a conversion.
-fn uses_amount_in(amount: u128, conversion_estimate: Option<&ConversionEstimate>) -> bool {
+pub(in crate::sdk) fn uses_amount_in(
+    amount: u128,
+    conversion_estimate: Option<&ConversionEstimate>,
+) -> bool {
     conversion_estimate.is_some_and(|e| amount >= e.amount_out)
 }
 

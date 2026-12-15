@@ -279,14 +279,7 @@ pub(super) async fn send(
     } else {
         FeePolicy::FeesExcluded
     };
-    let send_amount = match &request.prepare_response.conversion_estimate {
-        Some(estimate) => fees::lnurl_conversion_send_amount(
-            request.prepare_response.amount_sats,
-            receiver_amount_sats,
-            estimate.amount_out,
-        ),
-        None => receiver_amount_sats,
-    };
+    let send_amount = conversion_send_amount(&request.prepare_response, receiver_amount_sats);
 
     let payment = Box::pin(send::orchestrate_send(
         sdk,
@@ -330,6 +323,24 @@ pub(super) async fn send(
         true,
     )
     .await
+}
+
+/// The amount an LNURL send hands to the send flow. A conversion quoted for
+/// a minimum output converts for that amount plus the fee, so it gets the
+/// invoice amount and the fee is added once. A conversion run on its input
+/// keeps the prepared amount, from which the send takes the fee.
+fn conversion_send_amount(
+    prepare_response: &PrepareLnurlPayResponse,
+    receiver_amount_sats: u64,
+) -> u64 {
+    let Some(estimate) = prepare_response.conversion_estimate.as_ref() else {
+        return receiver_amount_sats;
+    };
+    if conversion::uses_amount_in(u128::from(prepare_response.amount_sats), Some(estimate)) {
+        prepare_response.amount_sats
+    } else {
+        receiver_amount_sats
+    }
 }
 
 async fn finalize_lnurl_pay(
@@ -528,8 +539,9 @@ async fn query_lnurl_invoice(
 mod tests {
     use super::validate_request;
     use crate::{
-        ConversionOptions, ConversionType, FeePolicy, LnurlPayRequestDetails,
-        PrepareLnurlPayRequest, error::SdkError,
+        BitcoinNetwork, Bolt11Invoice, Bolt11InvoiceDetails, ConversionOptions, ConversionType,
+        FeePolicy, LnurlPayRequestDetails, PaymentRequestSource, PrepareLnurlPayRequest,
+        error::SdkError,
     };
     use macros::test_all;
 
@@ -548,6 +560,31 @@ mod tests {
             address: None,
             allows_nostr: None,
             nostr_pubkey: None,
+        }
+    }
+
+    const BOLT11: &str = "lnbc_test";
+
+    fn invoice_details() -> Bolt11InvoiceDetails {
+        Bolt11InvoiceDetails {
+            amount_msat: Some(9_970_000),
+            description: None,
+            description_hash: None,
+            expiry: 3_600,
+            invoice: Bolt11Invoice {
+                bolt11: BOLT11.to_string(),
+                source: PaymentRequestSource {
+                    bip_21_uri: None,
+                    bip_353_address: None,
+                },
+            },
+            min_final_cltv_expiry_delta: 18,
+            network: BitcoinNetwork::Signet,
+            payee_pubkey: "02aa".to_string(),
+            payment_hash: "11".repeat(32),
+            payment_secret: "33".repeat(32),
+            routing_hints: Vec::new(),
+            timestamp: 1_700_000_000,
         }
     }
 
@@ -665,6 +702,67 @@ mod tests {
         assert!(validate_request(&request_with(1_000, None, None)).is_ok());
     }
 
+    #[test_all]
+    fn test_conversion_send_amount_table() {
+        use super::conversion_send_amount;
+        use crate::{ConversionEstimate, PrepareLnurlPayResponse};
+
+        let prepared = |amount_sats: u64, amount_out: Option<u128>| PrepareLnurlPayResponse {
+            amount_sats,
+            comment: None,
+            pay_request: pay_request_details(),
+            fee_sats: 30,
+            invoice_details: invoice_details(),
+            success_action: None,
+            conversion_estimate: amount_out.map(|amount_out| ConversionEstimate {
+                options: to_bitcoin_options(),
+                amount_in: 1_000,
+                amount_out,
+                fee: 0,
+                amount_adjustment: None,
+            }),
+            fee_policy: FeePolicy::FeesIncluded,
+        };
+        // (case, prepared_amount_sats, conversion_amount_out, receiver_amount_sats, expected)
+        let cases = [
+            ("no conversion", 10_000, None, 9_970, 9_970),
+            // The send adds the fee to the invoice amount, so 9_970 + 30 is
+            // converted, not 10_030.
+            (
+                "min amount out with slack",
+                10_000,
+                Some(10_005),
+                9_970,
+                9_970,
+            ),
+            (
+                "min amount out, one sat of slack",
+                10_000,
+                Some(10_001),
+                9_970,
+                9_970,
+            ),
+            // Quoted exactly, as a token amount always is: the send takes
+            // the fee out of what the conversion delivers.
+            (
+                "output equals prepared",
+                10_000,
+                Some(10_000),
+                9_970,
+                10_000,
+            ),
+            // Send all: the prepared amount adds the sat balance.
+            ("send all", 12_000, Some(10_000), 11_970, 12_000),
+        ];
+        for (case, amount_sats, amount_out, receiver, expected) in cases {
+            assert_eq!(
+                conversion_send_amount(&prepared(amount_sats, amount_out), receiver),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
     /// A retry of a sent payment, on an SDK whose operators and SSP are
     /// unreachable, so anything that re-estimates the fee fails it.
     #[cfg(all(feature = "sqlite", not(target_family = "wasm")))]
@@ -674,17 +772,15 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         };
 
-        use super::pay_request_details;
+        use super::{BOLT11, invoice_details, pay_request_details};
         use crate::{
-            BitcoinNetwork, Bolt11Invoice, Bolt11InvoiceDetails, EventListener, FeePolicy,
-            LnurlPayRequest, Network, Payment, PaymentDetails, PaymentMethod, PaymentRequestSource,
-            PaymentStatus, PaymentType, PrepareLnurlPayResponse, SdkEvent, Seed, SparkConfig,
-            SparkHtlcDetails, SparkHtlcStatus, SparkSigningOperator, SparkSspConfig,
+            EventListener, FeePolicy, LnurlPayRequest, Network, Payment, PaymentDetails,
+            PaymentMethod, PaymentStatus, PaymentType, PrepareLnurlPayResponse, SdkEvent, Seed,
+            SparkConfig, SparkHtlcDetails, SparkHtlcStatus, SparkSigningOperator, SparkSspConfig,
             default_server_config, sdk::BreezSdk, sdk_builder::SdkBuilder,
         };
 
         const PAYMENT_ID: &str = "019b1f8e-5e0b-7b5c-9d43-2a1f3c4d5e6f";
-        const BOLT11: &str = "lnbc_replay";
 
         struct PaymentEvents(Arc<AtomicUsize>);
 
@@ -785,26 +881,7 @@ mod tests {
                     comment: Some("thanks".to_string()),
                     pay_request: pay_request_details(),
                     fee_sats: 30,
-                    invoice_details: Bolt11InvoiceDetails {
-                        amount_msat: Some(9_970_000),
-                        description: None,
-                        description_hash: None,
-                        expiry: 3_600,
-                        invoice: Bolt11Invoice {
-                            bolt11: BOLT11.to_string(),
-                            source: PaymentRequestSource {
-                                bip_21_uri: None,
-                                bip_353_address: None,
-                            },
-                        },
-                        min_final_cltv_expiry_delta: 18,
-                        network: BitcoinNetwork::Signet,
-                        payee_pubkey: "02aa".to_string(),
-                        payment_hash: "11".repeat(32),
-                        payment_secret: "33".repeat(32),
-                        routing_hints: Vec::new(),
-                        timestamp: 1_700_000_000,
-                    },
+                    invoice_details: invoice_details(),
                     success_action: None,
                     conversion_estimate: None,
                     fee_policy: FeePolicy::FeesIncluded,

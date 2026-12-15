@@ -177,23 +177,6 @@ pub(crate) fn check_lnurl_invoice_fee(
     Ok(())
 }
 
-/// The amount an LNURL send with a conversion hands to the send flow. When
-/// the conversion was quoted for a minimum output above the prepared amount,
-/// the send converts for that amount plus the fee, so it gets the invoice
-/// amount and the fee is added once. Otherwise the conversion runs on its
-/// input amount and the prepared amount stays.
-pub(crate) fn lnurl_conversion_send_amount(
-    prepared_amount_sats: u64,
-    receiver_amount_sats: u64,
-    conversion_amount_out: u128,
-) -> u64 {
-    if u128::from(prepared_amount_sats) < conversion_amount_out {
-        receiver_amount_sats
-    } else {
-        prepared_amount_sats
-    }
-}
-
 /// The amount a prepared LNURL payment delivers: the invoice amount in whole
 /// sats, rounded down, under `FeesIncluded`, otherwise the prepared amount.
 pub(crate) fn lnurl_receiver_amount_sats(
@@ -214,9 +197,8 @@ mod tests {
     use super::{
         bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
         check_conversion_covers_bolt11, check_lnurl_invoice_fee, check_lnurl_sendable_range,
-        fee_overpayment, fees_included_receiver_amount, lnurl_conversion_send_amount,
-        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
-        receiver_amount_with_overpayment,
+        fee_overpayment, fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
+        lnurl_receiver_amount_sats, receiver_amount_with_overpayment,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -713,35 +695,6 @@ mod tests {
                 case,
                 receiver_amount_with_overpayment(receiver, stored, current),
                 expected,
-            );
-        }
-    }
-
-    #[test_all]
-    fn test_lnurl_conversion_send_amount_table() {
-        // (case, prepared_amount_sats, receiver_amount_sats, conversion_amount_out, expected)
-        let cases = [
-            // Quoted for a minimum output with slack: the send adds the fee
-            // to the invoice amount, so 9_970 + 30 is converted, not 10_030.
-            ("min amount out with slack", 10_000, 9_970, 10_005, 9_970),
-            (
-                "min amount out, one sat of slack",
-                10_000,
-                9_970,
-                10_001,
-                9_970,
-            ),
-            // Quoted exactly, as a token amount always is: the conversion
-            // runs on its input and the send takes the fee out of what arrives.
-            ("output equals prepared", 10_000, 9_970, 10_000, 10_000),
-            // Send all: the prepared amount adds the sat balance.
-            ("send all", 12_000, 11_970, 10_000, 12_000),
-        ];
-        for (case, prepared, receiver, amount_out, expected) in cases {
-            assert_eq!(
-                lnurl_conversion_send_amount(prepared, receiver, amount_out),
-                expected,
-                "{case}"
             );
         }
     }
