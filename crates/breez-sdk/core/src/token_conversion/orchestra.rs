@@ -7,7 +7,7 @@
 //! as a conversion leg the moment sync sees it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, LazyLock, PoisonError, Weak};
 use std::time::Duration;
 
 use platform_utils::time::Instant;
@@ -30,7 +30,9 @@ use crate::{
         StoragePaymentDetailsFilter,
     },
     utils::{
-        payments::{insert_payment_with_metadata, resolve_and_insert_payment_metadata},
+        payments::{
+            insert_payment_with_metadata, resolve_and_insert_payment_metadata, resolve_payment_id,
+        },
         polling::{PollSchedule, poll_until},
         time::now_secs,
         token::get_tokens_metadata_cached_or_query,
@@ -40,6 +42,7 @@ use crate::{
 use super::legs::{
     adjust_to_min_limit, fetch_received_conversion_payment, link_legs, link_self_transfer,
     process_conversion_payments, resolve_max_slippage_bps, stamp_inbound_leg,
+    stamp_resolved_inbound_leg,
 };
 use super::{
     ConversionAmount, ConversionError, ConversionEstimate, ConversionInfo, ConversionOptions,
@@ -77,8 +80,28 @@ const ORDER_POLL_MAX_DELAY_MS: u64 = 2_000;
 
 /// Serialises writes of a delivery's conversion record between the converter
 /// and sync, so the pending record cached under the recipient invoice cannot
-/// land on a delivery after the converter has completed it.
-static DELIVERY_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// land on a delivery after the converter has completed it. One lock per
+/// invoice, so no other delivery, of this wallet or another, waits on it.
+static DELIVERY_WRITES: LazyLock<std::sync::Mutex<DeliveryLocks>> = LazyLock::new(Default::default);
+
+type DeliveryLocks = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+
+async fn lock_delivery(invoice: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let mut locks = DELIVERY_WRITES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(invoice).and_then(Weak::upgrade) {
+            lock
+        } else {
+            let lock = Arc::new(tokio::sync::Mutex::new(()));
+            locks.insert(invoice.to_string(), Arc::downgrade(&lock));
+            lock
+        }
+    };
+    lock.lock_owned().await
+}
 
 /// Serialises read-modify-writes of the in-flight conversion list.
 static IN_FLIGHT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -564,25 +587,29 @@ impl OrchestraTokenConverter {
     }
 
     /// Drops the pending record cached for a quote's delivery, so it cannot
-    /// replace the final one. Called under [`DELIVERY_WRITES`].
-    async fn drop_pending_delivery(&self, quote_id: &str) {
+    /// replace the final one. Returns the delivery's lock, for the caller to
+    /// hold while it writes the final record, or `None` when none is cached.
+    async fn drop_pending_delivery(
+        &self,
+        quote_id: &str,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
         let cache = ObjectCacheRepository::new(Arc::clone(&self.storage));
         let invoice = match cache.fetch_conversion_delivery_invoice(quote_id).await {
-            Ok(invoice) => invoice,
+            Ok(invoice) => invoice?,
             Err(e) => {
                 warn!("Could not read the delivery invoice of quote {quote_id}: {e}");
-                return;
+                return None;
             }
         };
-        if let Some(invoice) = invoice
-            && let Err(e) = cache.delete_conversion_delivery_metadata(&invoice).await
-        {
+        let writes = lock_delivery(&invoice).await;
+        if let Err(e) = cache.delete_conversion_delivery_metadata(&invoice).await {
             warn!("Could not drop the pending delivery record of quote {quote_id}: {e}");
-            return;
+            return Some(writes);
         }
         if let Err(e) = cache.delete_conversion_delivery_invoice(quote_id).await {
             warn!("Could not drop the delivery invoice of quote {quote_id}: {e}");
         }
+        Some(writes)
     }
 
     /// Polls the order until it ends or `timeout` passes.
@@ -710,12 +737,13 @@ impl OrchestraTokenConverter {
         } else {
             (None, fee)
         };
+        // Resolved before locking, as it can ask the operators.
+        let resolved = resolve_payment_id(delivery, &self.spark_wallet, &self.storage, false).await;
         let received_payment_id = {
-            let _writes = DELIVERY_WRITES.lock().await;
-            self.drop_pending_delivery(record.quote_id).await;
-            stamp_inbound_leg(
+            let _writes = self.drop_pending_delivery(record.quote_id).await;
+            stamp_resolved_inbound_leg(
                 &self.storage,
-                &self.spark_wallet,
+                resolved,
                 delivery,
                 record.metadata(ConversionStatus::Completed, received_fee, None),
             )
@@ -747,10 +775,7 @@ impl OrchestraTokenConverter {
         record: &ConversionRecord<'_>,
         order: &Order,
     ) -> Result<Settlement, ConversionError> {
-        {
-            let _writes = DELIVERY_WRITES.lock().await;
-            self.drop_pending_delivery(record.quote_id).await;
-        }
+        drop(self.drop_pending_delivery(record.quote_id).await);
         // Tagged so the returned funds are not converted again.
         let refund_payment_id = match order.refund_tx_hash.as_deref() {
             Some(refund) if !refund.is_empty() => {
@@ -1554,8 +1579,7 @@ impl TokenConverter for OrchestraTokenConverter {
         };
         let _held = self.hold(&quote.quote_id);
         if let Err(e) = self.track(in_flight.clone()).await {
-            let _writes = DELIVERY_WRITES.lock().await;
-            self.drop_pending_delivery(&quote.quote_id).await;
+            drop(self.drop_pending_delivery(&quote.quote_id).await);
             return Err(e);
         }
 
@@ -1571,10 +1595,7 @@ impl TokenConverter for OrchestraTokenConverter {
         let transfer = match transfer {
             Ok(transfer) => transfer,
             Err(e) => {
-                {
-                    let _writes = DELIVERY_WRITES.lock().await;
-                    self.drop_pending_delivery(&quote.quote_id).await;
-                }
+                drop(self.drop_pending_delivery(&quote.quote_id).await);
                 self.untrack(&quote.quote_id).await;
                 return Err(ConversionError::ConversionFailed(format!(
                     "Deposit failed: {e}"
@@ -1894,8 +1915,16 @@ pub(crate) async fn apply_cached_delivery_metadata(
         ) => &details.invoice,
         _ => return Ok(false),
     };
-    let _writes = DELIVERY_WRITES.lock().await;
     let cache = ObjectCacheRepository::new(Arc::clone(storage));
+    // Read once before locking, so a payment with no cached record never waits.
+    if cache
+        .fetch_conversion_delivery_metadata(invoice)
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let _writes = lock_delivery(invoice).await;
     let Some(metadata) = cache.fetch_conversion_delivery_metadata(invoice).await? else {
         return Ok(false);
     };
@@ -3103,6 +3132,48 @@ mod tests {
             .await
             .unwrap();
         assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    /// A delivery's lock holds back only that delivery: another one, or a
+    /// payment with no cached record, is applied without waiting.
+    #[tokio::test]
+    async fn a_held_delivery_lock_holds_back_no_other_payment() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(None, false, 6).await;
+        let pending = ConversionInfo::Amm {
+            pool_id: "orchestra:q_2".to_string(),
+            conversion_id: "conversion".to_string(),
+            status: ConversionStatus::Pending,
+            fee: None,
+            purpose: Some(ConversionPurpose::AutoConversion),
+            amount_adjustment: None,
+            degradation: None,
+        };
+        converter
+            .cache_pending_delivery("q_2", "other-invoice", pending)
+            .await
+            .unwrap();
+        let other = payment(DELIVERY, PaymentType::Receive, Some("other-invoice"));
+        storage.apply_payment_update(other.clone()).await.unwrap();
+        let uncached = payment(REFUND, PaymentType::Receive, Some("uncached-invoice"));
+
+        let held = lock_delivery("held-invoice").await;
+        let applied = tokio::time::timeout(Duration::from_secs(5), async {
+            (
+                apply_cached_delivery_metadata(&storage, &other)
+                    .await
+                    .unwrap(),
+                apply_cached_delivery_metadata(&storage, &uncached)
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await
+        .expect("waited on another delivery's lock");
+        drop(held);
+
+        assert_eq!(applied, (true, false));
     }
 
     /// The pending record cached under the recipient invoice tags a delivery

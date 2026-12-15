@@ -139,7 +139,19 @@ pub(super) async fn stamp_inbound_leg(
     identifier: &str,
     metadata: PaymentMetadata,
 ) -> Result<Option<String>, ConversionError> {
-    match resolve_payment_id(identifier, spark_wallet, storage, false).await {
+    let resolved = resolve_payment_id(identifier, spark_wallet, storage, false).await;
+    stamp_resolved_inbound_leg(storage, resolved, identifier, metadata).await
+}
+
+/// [`stamp_inbound_leg`] once the identifier has been resolved, so the lookup
+/// can run before the caller takes a lock.
+pub(super) async fn stamp_resolved_inbound_leg(
+    storage: &Arc<dyn Storage>,
+    resolved: Result<String, SdkError>,
+    identifier: &str,
+    metadata: PaymentMetadata,
+) -> Result<Option<String>, ConversionError> {
+    match resolved {
         Ok(payment_id) => {
             insert_payment_metadata_with_cache_fallback(
                 storage,
