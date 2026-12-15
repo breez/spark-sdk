@@ -722,7 +722,7 @@ async function handlePay(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerInterf
   if (prepareResponse.paymentMethod?.tag === SendPaymentMethod_Tags.CrossChainAddress) {
     const pm = prepareResponse.paymentMethod.inner
     const serviceFeeAsset = serviceFeeDenomination(pm.serviceFeeAsset, pm.serviceFeeAssetDecimals)
-    const denomination = tokenIdentifier ? 'token base units' : 'sats'
+    const denomination = tokenIdentifier || prepareResponse.tokenIdentifier ? 'token base units' : 'sats'
     lines.push(
       `Cross-chain send: ${pm.amountIn} ${denomination} (~${pm.assetAmountIn} ${pm.route.asset})` +
       ` -> ~${pm.estimatedOut} ${pm.route.asset} on ${pm.route.chain} to ${pm.recipientAddress}`

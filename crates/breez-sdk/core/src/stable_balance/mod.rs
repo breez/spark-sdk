@@ -498,6 +498,27 @@ impl StableBalanceCore {
             ),
             None => None,
         };
+        // A token the converter cannot route would leave every conversion
+        // failing. A check that cannot be made does not block the switch.
+        if let Some(token) = new_token {
+            match self
+                .token_converter
+                .supports_token(&token.token_identifier)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(SdkError::InvalidInput(format!(
+                        "Stable balance token '{}' ({}) cannot be converted",
+                        token.label, token.token_identifier
+                    )));
+                }
+                Err(e) => warn!(
+                    "Could not check that {} can be converted, activating it anyway: {e}",
+                    token.token_identifier
+                ),
+            }
+        }
 
         let cleared_payment_ids = self
             .queue
@@ -852,10 +873,14 @@ mod tests {
 
     /// Never converts. Reports the legs in `completed_legs` as a swap that
     /// already ran, when set, and fails every lookup when `lookup_fails`.
+    /// Routes no token when `unsupported`, and cannot tell when
+    /// `support_unknown`.
     #[derive(Default)]
     struct StubConverter {
         completed_legs: Option<(&'static str, &'static str)>,
         lookup_fails: bool,
+        unsupported: bool,
+        support_unknown: bool,
     }
 
     #[macros::async_trait]
@@ -923,12 +948,93 @@ mod tests {
             Ok(crate::RefundPendingConversionsResponse::default())
         }
 
-        async fn settle_stranded_input(
-            &self,
-            _: crate::token_conversion::StrandedInput,
-            _: &EventEmitter,
-        ) {
+        async fn supports_token(&self, _: &str) -> Result<bool, ConversionError> {
+            if self.support_unknown {
+                return Err(ConversionError::ConversionFailed(
+                    "routes could not be listed".to_string(),
+                ));
+            }
+            Ok(!self.unsupported)
         }
+    }
+
+    /// Activating a token the converter cannot route is refused before
+    /// anything changes, so conversions do not start failing.
+    #[tokio::test]
+    async fn activating_a_token_the_converter_cannot_route_is_refused() {
+        let storage = label_storage("unroutable");
+        let core = core_with(
+            Arc::clone(&storage),
+            StubConverter {
+                unsupported: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        *core.active_token.write().await = None;
+        core.queue.push_per_receive("payment-1".to_string()).await;
+
+        let result = core
+            .set_active_token(Some("USD".to_string()), &EventEmitter::new(false))
+            .await;
+
+        assert!(
+            matches!(result, Err(SdkError::InvalidInput(_))),
+            "{result:?}"
+        );
+        assert!(core.active_token.read().await.is_none());
+        assert!(
+            core.queue.next_task().await.is_some(),
+            "a refused change must not drain the queue"
+        );
+    }
+
+    /// A support check that cannot be made does not block activation.
+    #[tokio::test]
+    async fn activation_proceeds_when_support_cannot_be_checked() {
+        let storage = label_storage("support-unknown");
+        let core = core_with(
+            Arc::clone(&storage),
+            StubConverter {
+                support_unknown: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        *core.active_token.write().await = None;
+
+        core.set_active_token(Some("USD".to_string()), &EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            core.active_token
+                .read()
+                .await
+                .as_ref()
+                .map(|t| t.label.clone()),
+            Some("USD".to_string())
+        );
+    }
+
+    /// Deactivating never asks the converter, so it works for any token.
+    #[tokio::test]
+    async fn deactivating_is_never_blocked_by_token_support() {
+        let storage = label_storage("deactivate-unroutable");
+        let core = core_with(
+            Arc::clone(&storage),
+            StubConverter {
+                unsupported: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        core.set_active_token(None, &EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert!(core.active_token.read().await.is_none());
     }
 
     fn usd_config(default_active_label: Option<&str>) -> StableBalanceConfig {

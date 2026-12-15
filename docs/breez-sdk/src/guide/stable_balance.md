@@ -15,10 +15,10 @@ Your balance remains stable in value, denominated in USD.
 
 To enable stable balance, configure the [stable balance config](./config.md#stable-balance-configuration) when initializing the SDK:
 
-- **Tokens**: The stablecoin to use. Specify its bech32m token identifier for the network (`btkn1…` on mainnet) and a display label. Any other form is rejected when the SDK starts.
+- **Tokens**: The stablecoin to use. Specify its bech32m token identifier for the network (`btkn1…` on mainnet) and a display label. Any other form is rejected when the SDK starts. The label is only for display: the token identifier selects the token. On mainnet the token must be one the SDK can [convert](./token_conversion.md), which is USDB, and activating any other fails with {{#enum SdkError::InvalidInput}}.
 - **Default Active Label**: Optional label to activate by default. If unset, Stable Balance starts deactivated and can be activated at runtime via [user settings](./user_settings.md). A choice made through user settings, including turning Stable Balance off, is remembered and takes precedence over this default.
 - **Threshold Sats**: Optional minimum sats balance to trigger automatic conversion. We recommend omitting this to use the conversion limit minimum.
-- **Maximum Slippage**: Optional maximum slippage in basis points. We recommend omitting this to use the default of 10 bps (0.1%).
+- **Maximum Slippage**: Optional maximum slippage in basis points. We recommend omitting this to use the default of 10 bps (0.1%). On mainnet it must be at least 10 bps, and a lower value is rejected when the SDK starts.
 
 {{#tabs config:stable-balance-config}}
 
@@ -67,7 +67,7 @@ When you [prepare to send a payment](./send_payment.md#preparing-payments) witho
 
 For [bitcoin address](./send_payment.md#bitcoin) destinations the prepare response marks its fee quote {{#name is_estimate}} when your bitcoin balance is zero. Any balance at all still gets a real quote. An estimate is always replaced with a real one before the payment goes out.
 
-The same flow extends to [USDC/USDT](./send_payment.md#usdc-usdt): when paying a recipient on USDC or USDT, the SDK can spend the user's USDB balance directly (Orchestra routes that accept USDB as source) or auto-convert it through bitcoin if the chosen route only accepts sats.
+The same flow extends to [USDC/USDT](./send_payment.md#usdc-usdt): when paying a recipient on USDC or USDT, the SDK spends the user's USDB balance directly when the route accepts USDB as its source, even when the amount is given in sats, priced at the current BTC/USD rate. It converts USDB to bitcoin first only when the route accepts sats alone.
 
 <div class="warning">
 <h4>Developer note</h4>

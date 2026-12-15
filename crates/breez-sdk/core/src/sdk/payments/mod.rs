@@ -223,16 +223,11 @@ impl BreezSdk {
             .map_err(Into::into)
     }
 
-    /// Runs one full pass of the pending-conversion refunder and returns how
-    /// many conversions were refunded, skipped (held back by a safety window),
-    /// or failed.
+    /// Runs one pass over conversions that had not settled when their call
+    /// returned, recording each as delivered or refunded once the provider has
+    /// settled it, and returns how many were refunded, skipped or failed.
     ///
-    /// The pass has two parts: refunding locally-marked failed conversions, and
-    /// reconciling against Flashnet's clawback-eligible listing to catch
-    /// conversions with no local marker (e.g. a storage write that never
-    /// landed). The SDK's periodic background schedule runs only the local
-    /// part; the reconcile runs at SDK init and on each call to this method, so
-    /// this is the explicit entry point for driving a full pass on demand.
+    /// The SDK runs this in the background. In server mode the host calls it.
     pub async fn refund_pending_conversions(
         &self,
     ) -> Result<RefundPendingConversionsResponse, SdkError> {

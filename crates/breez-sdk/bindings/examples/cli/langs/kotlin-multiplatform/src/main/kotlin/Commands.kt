@@ -546,7 +546,7 @@ suspend fun handlePay(sdk: BreezSdk, reader: LineReader, args: List<String>) {
     val method = prepareResponse.paymentMethod
     if (method is SendPaymentMethod.CrossChainAddress) {
         val serviceFeeDenom = serviceFeeDenomination(method.serviceFeeAsset, method.serviceFeeAssetDecimals)
-        val denomination = if (tokenId != null) "token base units" else "sats"
+        val denomination = if (tokenId != null || prepareResponse.tokenIdentifier != null) "token base units" else "sats"
         println(
             "Cross-chain send: ${method.amountIn} $denomination " +
             "(~${method.assetAmountIn} ${method.route.asset}) " +

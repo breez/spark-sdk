@@ -423,9 +423,6 @@ impl From<crate::token_conversion::ConversionError> for SdkError {
     fn from(e: crate::token_conversion::ConversionError) -> Self {
         use crate::token_conversion::ConversionError;
         match e {
-            ConversionError::NoPoolsAvailable => {
-                SdkError::Generic("No conversion pools available".to_string())
-            }
             ConversionError::ConversionFailed(msg)
             | ConversionError::FailedAfterSwap { message: msg, .. }
             | ConversionError::ValidationFailed(msg)

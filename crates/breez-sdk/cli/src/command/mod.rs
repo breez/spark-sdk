@@ -1086,11 +1086,12 @@ pub(crate) async fn execute_command(
                     service_fee_asset.as_deref(),
                     service_fee_asset_decimals,
                 );
-                let denomination = if token_identifier.is_some() {
-                    "token base units"
-                } else {
-                    "sats"
-                };
+                let denomination =
+                    if token_identifier.is_some() || prepare_response.token_identifier.is_some() {
+                        "token base units"
+                    } else {
+                        "sats"
+                    };
                 println!(
                     "Cross-chain send: {amount_in} {denomination} (~{asset_amount_in} {}) \
                     → ~{estimated_out} {} on {} to {recipient_address}",

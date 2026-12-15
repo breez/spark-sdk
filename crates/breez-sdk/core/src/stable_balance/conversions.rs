@@ -140,9 +140,11 @@ impl StableBalanceCore {
             .get_payments_by_parent_ids(vec![parent_payment_id.to_string()])
             .await
             .is_ok_and(|children| {
+                // The sent leg is nested before converting, so only both legs
+                // show the conversion was linked.
                 children
                     .get(parent_payment_id)
-                    .is_some_and(|legs| !legs.is_empty())
+                    .is_some_and(|legs| legs.len() >= 2)
             });
         if linked {
             return;
@@ -282,6 +284,20 @@ impl StableBalance {
         info!(
             "Per-receive conversion triggered: converting {amount_sats} sats to {active_token_identifier} for payment {parent_payment_id}",
         );
+
+        // The deposit's id is known before it is made, so it is nested under
+        // the receive now rather than listing as a payment of its own while
+        // the conversion runs.
+        self.core
+            .storage
+            .insert_payment_metadata(
+                transfer_id.to_string(),
+                PaymentMetadata {
+                    parent_payment_id: Some(parent_payment_id.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await?;
 
         // Perform conversion with deterministic transfer_id for idempotency
         let options = ConversionOptions {

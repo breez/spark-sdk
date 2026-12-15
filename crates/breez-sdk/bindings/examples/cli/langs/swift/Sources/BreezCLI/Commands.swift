@@ -577,7 +577,7 @@ func handlePay(_ sdk: BreezSdk, _ args: [String]) async throws {
             asset: serviceFeeAsset,
             decimals: serviceFeeAssetDecimals
         )
-        let denomination = tokenIdentifier != nil ? "token base units" : "sats"
+        let denomination = tokenIdentifier != nil || prepareResponse.tokenIdentifier != nil ? "token base units" : "sats"
         print("Cross-chain send: \(amountIn) \(denomination) (~\(assetAmountIn) \(route.asset)) -> ~\(estimatedOut) \(route.asset) on \(route.chain) to \(recipientAddress)")
         print("Fee (total, in \(route.asset)): \(feeAmount)")
         print("Service fee: \(serviceFeeAmount) \(serviceFeeDenom)")

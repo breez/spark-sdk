@@ -4,8 +4,9 @@ use crate::{
     ConversionEstimate, ConversionOptions, ConversionType, CrossChainFeeMode, CrossChainRoutePair,
     FeePolicy, SendPaymentMethod,
     cross_chain::{
-        SparkAsset, convert_destination_amount_to_sats_rounded_up, fetch_btc_usd_rate,
-        inflate_target_amount, is_usd_stable_asset, rescale_decimals, resolve_target_overpay_bps,
+        SparkAsset, convert_destination_amount_to_sats_rounded_up,
+        convert_sats_to_destination_amount, fetch_btc_usd_rate, inflate_target_amount,
+        is_usd_stable_asset, rescale_decimals, resolve_target_overpay_bps,
     },
     error::SdkError,
     models::PrepareSendPaymentResponse,
@@ -214,14 +215,15 @@ pub(crate) async fn prepare(
     )?;
 
     // Source-selection decision tree → effective conversion options.
-    let effective_conversion_options = resolve_cross_chain_source(
+    let (token_identifier, amount, effective_conversion_options) = resolve_cross_chain_source(
         sdk,
         route,
         token_identifier.as_ref(),
         conversion_options.as_ref(),
         amount,
     )
-    .await?;
+    .await?
+    .apply(token_identifier, amount);
     validate_route_supports_effective_source(
         route,
         token_identifier.as_ref(),
@@ -780,16 +782,17 @@ fn build_response(
 /// accepts the user's `token_identifier`; then auto-inject `ToBitcoin` if the
 /// token is the stable-balance active token and the route accepts sats; then
 /// defer to the stable-balance sats-side auto-inject when no
-/// `token_identifier` was supplied — the inner
+/// `token_identifier` was supplied. The inner
 /// `stable_balance.get_conversion_options` checks `balance_sats >= amount` to
-/// decide whether a top-up conversion is needed.
+/// decide whether a top-up is needed, and a route that takes the stable token
+/// is paid in it directly instead.
 async fn resolve_cross_chain_source(
     sdk: &BreezSdk,
     route: &CrossChainRoutePair,
     token_identifier: Option<&String>,
     conversion_options: Option<&ConversionOptions>,
     amount: u128,
-) -> Result<Option<ConversionOptions>, SdkError> {
+) -> Result<CrossChainSource, SdkError> {
     let active_stable_token = match &sdk.stable_balance {
         Some(sb) => sb.get_active_token_identifier().await,
         None => None,
@@ -806,18 +809,98 @@ async fn resolve_cross_chain_source(
         active_stable_token.as_ref(),
         stable_max_slippage_bps,
     ) {
-        CrossChainSourceDecision::UseAsIs(opts) => Ok(opts),
+        CrossChainSourceDecision::UseAsIs(opts) => Ok(CrossChainSource::AsRequested(opts)),
         CrossChainSourceDecision::DeferToStableBalance => {
-            if let Some(stable_balance) = &sdk.stable_balance {
-                stable_balance
-                    .get_conversion_options(None, None, amount)
-                    .await
-                    .map_err(Into::into)
-            } else {
-                Ok(None)
+            let Some(stable_balance) = &sdk.stable_balance else {
+                return Ok(CrossChainSource::AsRequested(None));
+            };
+            let top_up = stable_balance
+                .get_conversion_options(None, None, amount)
+                .await?;
+            // Converting the stable token to sats would pay the provider
+            // twice, so a route that takes the token is paid in it directly.
+            if let Some(token_id) = direct_stable_token(route, top_up.as_ref())
+                && let Some(token_amount) = stable_token_amount(sdk, &token_id, amount).await
+            {
+                tracing::info!(
+                    "Cross-chain: paying {amount} sats worth in {token_id} directly instead of converting it"
+                );
+                return Ok(CrossChainSource::StableToken {
+                    token_identifier: token_id,
+                    amount: token_amount,
+                });
             }
+            Ok(CrossChainSource::AsRequested(top_up))
         }
     }
+}
+
+/// Where a cross-chain send's source funds come from.
+#[derive(Debug, PartialEq)]
+enum CrossChainSource {
+    /// The request's own source, converted first when options are set.
+    AsRequested(Option<ConversionOptions>),
+    /// The stable-balance token, spent directly in place of a sats top-up.
+    StableToken {
+        token_identifier: String,
+        amount: u128,
+    },
+}
+
+impl CrossChainSource {
+    /// The send's token, amount and conversion options with this source in
+    /// place of the request's.
+    fn apply(
+        self,
+        token_identifier: Option<String>,
+        amount: u128,
+    ) -> (Option<String>, u128, Option<ConversionOptions>) {
+        match self {
+            Self::AsRequested(options) => (token_identifier, amount, options),
+            Self::StableToken {
+                token_identifier,
+                amount,
+            } => (Some(token_identifier), amount, None),
+        }
+    }
+}
+
+/// The stable token a stable-balance top-up would convert from, when the
+/// route accepts that token as its source.
+fn direct_stable_token(
+    route: &CrossChainRoutePair,
+    top_up: Option<&ConversionOptions>,
+) -> Option<String> {
+    let ConversionType::ToBitcoin {
+        from_token_identifier,
+    } = &top_up?.conversion_type
+    else {
+        return None;
+    };
+    let accepted = route.accepted_assets.iter().any(|accepted| {
+        matches!(
+            &accepted.asset,
+            SparkAsset::Token { token_identifier } if token_identifier == from_token_identifier
+        )
+    });
+    accepted.then(|| from_token_identifier.clone())
+}
+
+/// `sats` priced in the stable token at the BTC/USD rate, when the token is
+/// USD-pegged and its balance covers it. `None` keeps the sats top-up.
+async fn stable_token_amount(sdk: &BreezSdk, token_id: &str, sats: u128) -> Option<u128> {
+    let balances = sdk.spark_wallet.get_token_balances().await.ok()?;
+    let balance = balances.get(token_id)?;
+    if !is_usd_stable_asset(&balance.token_metadata.ticker) {
+        return None;
+    }
+    let btc_usd = fetch_btc_usd_rate(sdk.cross_chain_context.fiat_service().as_ref())
+        .await
+        .inspect_err(|e| tracing::warn!("Cross-chain: keeping the sats top-up: {e}"))
+        .ok()?;
+    let amount =
+        convert_sats_to_destination_amount(sats, btc_usd, balance.token_metadata.decimals).ok()?;
+    (amount > 0 && amount <= balance.balance).then_some(amount)
 }
 
 #[derive(Debug, PartialEq)]
@@ -966,6 +1049,41 @@ mod tests {
             delivery_methods: vec![DeliveryMethod::Spark],
             requested_amount: None,
         }
+    }
+
+    fn to_bitcoin(token: &str) -> ConversionOptions {
+        ConversionOptions {
+            conversion_type: ConversionType::ToBitcoin {
+                from_token_identifier: token.to_string(),
+            },
+            max_slippage_bps: None,
+            completion_timeout_secs: None,
+        }
+    }
+
+    /// A top-up from a token the route takes is paid in that token instead.
+    #[test_all]
+    fn a_stable_top_up_pays_in_the_token_when_the_route_takes_it() {
+        let route = route_with_sources(vec![
+            SparkAsset::Bitcoin,
+            SparkAsset::Token {
+                token_identifier: "usdb".to_string(),
+            },
+        ]);
+
+        assert_eq!(
+            direct_stable_token(&route, Some(&to_bitcoin("usdb"))),
+            Some("usdb".to_string())
+        );
+    }
+
+    /// A route that takes only sats keeps the conversion step.
+    #[test_all]
+    fn a_stable_top_up_converts_when_the_route_takes_only_sats() {
+        let route = route_with_sources(vec![SparkAsset::Bitcoin]);
+
+        assert_eq!(direct_stable_token(&route, Some(&to_bitcoin("usdb"))), None);
+        assert_eq!(direct_stable_token(&route, None), None);
     }
 
     #[test_all]

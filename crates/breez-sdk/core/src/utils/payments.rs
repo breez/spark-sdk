@@ -430,13 +430,19 @@ pub(crate) fn build_conversions(
             .iter()
             .find(|p| p.payment_type == PaymentType::Receive);
 
+        // A lone child still running is a sent leg nested before its
+        // conversion delivered, so there is no other side to pair it with yet.
+        let settled = |child: &Payment| {
+            extract_conversion_info(child.details.clone())
+                .is_none_or(|info| *info.status() != ConversionStatus::Pending)
+        };
         let pair = match (send, recv) {
             (Some(s), Some(r)) => Some((s, r)),
             // Only send child exists: parent is the receive side (auto-conversion, self-transfer)
-            (Some(s), None) => Some((s, payment)),
+            (Some(s), None) if settled(s) => Some((s, payment)),
             // Only receive child exists: parent is the send side
-            (None, Some(r)) => Some((payment, r)),
-            (None, None) => None,
+            (None, Some(r)) if settled(r) => Some((payment, r)),
+            _ => None,
         };
 
         if let Some((s, r)) = pair {
@@ -473,7 +479,7 @@ pub(crate) fn build_conversions(
 /// transfers use the transfer ID as the payment ID). Otherwise we look up
 /// the token transaction by hash and extract the payment ID from it.
 ///
-/// Used by both `FlashnetTokenConverter` (AMM conversions) and
+/// Used by both `OrchestraTokenConverter` (conversions) and
 /// `OrchestraService` (cross-chain sends) when attaching metadata to the
 /// outgoing Spark payment.
 pub(crate) async fn resolve_payment_id(
@@ -885,6 +891,31 @@ mod tests {
 
         let conversions = build_conversions(&parent, None);
         assert!(conversions.is_empty());
+    }
+
+    /// A receive whose conversion is still running carries only its sent leg,
+    /// which describes no conversion until the delivery arrives.
+    #[test]
+    fn a_lone_sent_leg_still_running_builds_no_conversion() {
+        let parent = spark_child("received", PaymentType::Receive);
+        let mut deposit = spark_child("deposit", PaymentType::Send);
+        if let Some(PaymentDetails::Spark {
+            conversion_info, ..
+        }) = &mut deposit.details
+        {
+            *conversion_info = Some(with_status(amm_info(), ConversionStatus::Pending));
+        }
+
+        assert!(build_conversions(&parent, Some(&[deposit])).is_empty());
+    }
+
+    /// An auto-conversion's received token pairs with its settled sent leg.
+    #[test]
+    fn a_lone_settled_sent_leg_pairs_with_its_parent() {
+        let parent = token_child("received", PaymentType::Receive);
+        let children = vec![spark_child("deposit", PaymentType::Send)];
+
+        assert_eq!(build_conversions(&parent, Some(&children)).len(), 1);
     }
 
     // --- apply_conversion_details status roll-up tests ---

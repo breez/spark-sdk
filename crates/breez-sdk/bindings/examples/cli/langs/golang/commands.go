@@ -605,7 +605,7 @@ func handlePay(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []stri
 	if ccMethod, ok := prepareResponse.PaymentMethod.(breez_sdk_spark.SendPaymentMethodCrossChainAddress); ok {
 		serviceFeeDenom := serviceFeeDenomination(ccMethod.ServiceFeeAsset, ccMethod.ServiceFeeAssetDecimals)
 		denomination := "sats"
-		if *tokenId != "" {
+		if *tokenId != "" || prepareResponse.TokenIdentifier != nil {
 			denomination = "token base units"
 		}
 		fmt.Printf("Cross-chain send: %v %s (~%v %s) -> ~%v %s on %s to %s\n",

@@ -1,6 +1,12 @@
 # Converting tokens
 
-Token conversion enables payments to be made without holding the required asset by converting on-the-fly between Bitcoin and tokens using the Flashnet protocol.
+Token conversion enables payments to be made without holding the required asset by converting on-the-fly between Bitcoin and tokens through Flashnet Orchestra.
+
+Token conversion is available on mainnet only: on other networks, preparing a payment that converts fails with {{#enum SdkError::InvalidInput}}.
+
+On mainnet, the token that can be converted is <a href="https://sparkscan.io/token/3206c93b24a4d18ea19d0a9a213204af2c7e74a6d16c7535cc5d33eca4ad1eca?network=mainnet" target="_blank">USDB</a>. Preparing a payment that converts any other token fails with {{#enum SdkError::InvalidInput}}, naming the tokens that can be converted.
+
+Each conversion has a minimum of about USD 0.80, and its fee has a fixed minimum, so small conversions cost proportionally more. Token amounts are delivered in whole cents. Conversions also carry your [partner fee](./cross_chain_partner_fees.md) when you have set one.
 
 ## Fetching conversion limits
 
@@ -28,7 +34,7 @@ To do so, when preparing to send a payment, set the conversion options. The conv
 
 <div class="warning">
 <h4>Developer note</h4>
-When a conversion fails due to exceeding the maximum slippage, the conversion will be refunded automatically.
+When the price moves past the maximum slippage, Flashnet refunds the conversion automatically. The maximum slippage must be at least 10 bps (0.1%), the default.
 </div>
 
 <div class="warning">
@@ -48,7 +54,7 @@ To do so, when preparing to send a payment, set the conversion options. The conv
 
 <div class="warning">
 <h4>Developer note</h4>
-When a conversion fails due to exceeding the maximum slippage, the conversion will be refunded automatically.
+When the price moves past the maximum slippage, Flashnet refunds the conversion automatically. The maximum slippage must be at least 10 bps (0.1%), the default.
 </div>
 
 <div class="warning">

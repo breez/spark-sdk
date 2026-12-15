@@ -15,8 +15,8 @@ use crate::faucet::FaucetConfig;
 // ============================================================================
 // Mainnet conversion tests
 //
-// The token-conversion / stable-balance tests need real Flashnet pool liquidity,
-// which regtest lacks. They run against mainnet, gated on env credentials, and
+// The token-conversion / stable-balance tests need Flashnet Orchestra, which is
+// mainnet only. They run against mainnet, gated on env credentials, and
 // the dedicated `mainnet_teardown` test drains funds back to the test account.
 // See the module docs on `tests/mainnet_token_conversion.rs`,
 // `tests/mainnet_stable_balance.rs`, and `tests/mainnet_teardown.rs`.

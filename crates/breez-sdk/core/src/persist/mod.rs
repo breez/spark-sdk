@@ -46,6 +46,8 @@ const TX_CACHE_KEY: &str = "tx_cache";
 // Versioned: entries under the unversioned "token_metadata_" prefix lack `extra_metadata`.
 const TOKEN_METADATA_KEY_PREFIX: &str = "token_metadata_v2_";
 const PAYMENT_METADATA_KEY_PREFIX: &str = "payment_metadata";
+const CONVERSION_DELIVERY_INVOICE_KEY_PREFIX: &str = "conversion_delivery_invoice";
+const CONVERSIONS_IN_FLIGHT_KEY: &str = "conversions_in_flight";
 const PUBLISHED_PACKAGE_KEY_PREFIX: &str = "published_package_";
 const SPARK_PRIVATE_MODE_INITIALIZED_KEY: &str = "spark_private_mode_initialized";
 const FLASHNET_REWARDS_DELEGATION_KEY: &str = "flashnet_rewards_delegation";
@@ -985,6 +987,57 @@ impl ObjectCacheRepository {
             .delete_cached_item(format!("{PAYMENT_METADATA_KEY_PREFIX}-{identifier}"))
             .await?;
         Ok(())
+    }
+
+    /// The Spark invoice a conversion quote delivers to, kept until the
+    /// delivery's record is final.
+    pub(crate) async fn save_conversion_delivery_invoice(
+        &self,
+        quote_id: &str,
+        invoice: &str,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .set_cached_item(
+                format!("{CONVERSION_DELIVERY_INVOICE_KEY_PREFIX}-{quote_id}"),
+                invoice.to_string(),
+            )
+            .await
+    }
+
+    pub(crate) async fn fetch_conversion_delivery_invoice(
+        &self,
+        quote_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.storage
+            .get_cached_item(format!(
+                "{CONVERSION_DELIVERY_INVOICE_KEY_PREFIX}-{quote_id}"
+            ))
+            .await
+    }
+
+    pub(crate) async fn delete_conversion_delivery_invoice(
+        &self,
+        quote_id: &str,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .delete_cached_item(format!(
+                "{CONVERSION_DELIVERY_INVOICE_KEY_PREFIX}-{quote_id}"
+            ))
+            .await
+    }
+
+    /// The conversions this device placed whose orders have not settled, as
+    /// the converter's JSON.
+    pub(crate) async fn save_conversions_in_flight(&self, json: &str) -> Result<(), StorageError> {
+        self.storage
+            .set_cached_item(CONVERSIONS_IN_FLIGHT_KEY.to_string(), json.to_string())
+            .await
+    }
+
+    pub(crate) async fn fetch_conversions_in_flight(&self) -> Result<Option<String>, StorageError> {
+        self.storage
+            .get_cached_item(CONVERSIONS_IN_FLIGHT_KEY.to_string())
+            .await
     }
 
     pub(crate) async fn save_spark_private_mode_initialized(&self) -> Result<(), StorageError> {

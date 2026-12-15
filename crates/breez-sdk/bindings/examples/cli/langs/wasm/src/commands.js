@@ -432,7 +432,7 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
       if (prepareResponse.paymentMethod && prepareResponse.paymentMethod.type === 'crossChainAddress') {
         const pm = prepareResponse.paymentMethod
         const serviceFeeDenom = serviceFeeDenomination(pm.serviceFeeAsset, pm.serviceFeeAssetDecimals)
-        const denomination = options.tokenIdentifier ? 'token base units' : 'sats'
+        const denomination = options.tokenIdentifier || prepareResponse.tokenIdentifier ? 'token base units' : 'sats'
         console.log(
           `Cross-chain send: ${pm.amountIn} ${denomination} (~${pm.assetAmountIn} ${pm.route.asset})` +
           ` -> ~${pm.estimatedOut} ${pm.route.asset} on ${pm.route.chain} to ${pm.recipientAddress}`

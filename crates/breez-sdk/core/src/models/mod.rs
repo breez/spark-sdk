@@ -320,7 +320,8 @@ pub struct ConversionDetails {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ConversionProvider {
-    /// AMM (Flashnet pool) conversion between token and BTC on Spark
+    /// AMM conversion between a token and BTC on Spark, on Flashnet's pools
+    /// directly or through Flashnet Orchestra
     Amm,
     /// Orchestra cross-chain conversion
     Orchestra,
@@ -1051,7 +1052,8 @@ pub struct StableBalanceConfig {
 
     /// Maximum slippage in basis points (1/100 of a percent).
     ///
-    /// Defaults to 10 bps (0.1%) if not set.
+    /// Defaults to 10 bps (0.1%) if not set. On mainnet it must be at least
+    /// 10 bps.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub max_slippage_bps: Option<u32>,
 }
@@ -1218,6 +1220,18 @@ impl Config {
                 return Err(SdkError::InvalidInput(
                     "max_slippage_bps must be <= 10000".to_string(),
                 ));
+            }
+
+            // Mainnet converts through Orchestra, which refuses a tighter
+            // tolerance, so every conversion would fail.
+            if let Some(bps) = sb.max_slippage_bps
+                && matches!(self.network, Network::Mainnet)
+                && bps < crate::token_conversion::MIN_SLIPPAGE_BPS
+            {
+                return Err(SdkError::InvalidInput(format!(
+                    "max_slippage_bps must be at least {} on mainnet",
+                    crate::token_conversion::MIN_SLIPPAGE_BPS
+                )));
             }
 
             if let Some(default_label) = &sb.default_active_label
@@ -1799,13 +1813,13 @@ pub struct BuyBitcoinResponse {
 #[derive(Debug, Clone, Serialize, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RefundPendingConversionsResponse {
-    /// Conversions successfully refunded this pass.
+    /// Conversions recorded as refunded this pass.
     pub refunded: u32,
-    /// Conversions not clawed back this pass: held back by a safety window, or
-    /// found to have executed after all. Only the former are retried.
+    /// Conversions not refunded this pass: found delivered, still in progress,
+    /// or held back by a safety window. Only the last two are retried.
     pub skipped: u32,
-    /// Conversions whose clawback did not complete this pass (rejected or
-    /// errored; funds not returned). The next pass will retry them.
+    /// Conversions that failed without their funds coming back, or whose pass
+    /// errored. The next pass retries them.
     pub failed: u32,
 }
 
@@ -2349,11 +2363,10 @@ pub enum SendPaymentMethod {
         route: CrossChainRoutePair,
         /// Raw destination address (e.g. `0xabc...`).
         recipient_address: String,
-        /// Amount routed to the provider, in the route's source-asset units
-        /// (Boltz invoice sats; Orchestra deposit sats/token). On the
-        /// token-conversion path (both `FeesIncluded` and `FeesExcluded`)
-        /// the dispatcher overrides this with the wallet-side token debit
-        /// when the source token and destination asset form a USD-stable pair.
+        /// Amount routed to the provider. It is in token base units when the
+        /// request named a token (the wallet-side token debit, also when a
+        /// conversion to sats funds the send) or when the response's
+        /// `token_identifier` is set, and in sats otherwise.
         amount_in: u128,
         /// `amount_in` expressed in the cross-chain (destination) asset's
         /// base units, via the same rate the SDK used at prepare time. When
