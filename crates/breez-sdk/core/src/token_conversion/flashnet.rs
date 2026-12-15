@@ -5,7 +5,7 @@ use flashnet::{
     AssetTransfer, BTC_ASSET_ADDRESS, CacheStore, ClawbackRequest, ClawbackTransfer,
     ExecuteSwapRequest, ExecuteSwapResponse, FlashnetClient, FlashnetConfig, FlashnetError,
     GetMinAmountsRequest, ListClawbackTransfersRequest, ListPoolsRequest, ListUserSwapsRequest,
-    PoolSortOrder, SimulateSwapRequest, Swap, SwapOutcome, SwapSortOrder,
+    PoolSortOrder, SimulateSwapRequest, SimulateSwapResponse, Swap, SwapOutcome, SwapSortOrder,
 };
 use spark_wallet::{SparkWallet, TransferId};
 use tokio::sync::broadcast;
@@ -400,6 +400,48 @@ fn check_simulated_output(
     }
 
     Ok(())
+}
+
+/// The input that brings a simulation short of `min_amount_out` up to the
+/// slippage-padded target, at the rate the simulation returned.
+///
+/// The input was derived from the pool's listed price and the simulation runs
+/// against the live pool, so the two differ by a few bps either way. A gap
+/// within `max_slippage_bps` of `min_amount_out` is topped up, rounded up as the
+/// ceiling is. `None` when the simulation is not short or the gap is larger.
+fn topped_up_input(
+    amount_in: u128,
+    simulated: u128,
+    min_amount_out: u128,
+    target_out: u128,
+    max_slippage_bps: u32,
+) -> Option<u128> {
+    let shortfall = min_amount_out
+        .checked_sub(simulated)
+        .filter(|shortfall| *shortfall > 0)?;
+    if simulated == 0 {
+        return None;
+    }
+    let tolerance = min_amount_out
+        .checked_mul(u128::from(max_slippage_bps))?
+        .div_ceil(10_000);
+    if shortfall > tolerance {
+        return None;
+    }
+    let padded_target = target_out
+        .checked_mul(u128::from(max_slippage_bps).saturating_add(10_000))?
+        .div_ceil(10_000);
+    Some(amount_in.checked_mul(padded_target)?.div_ceil(simulated))
+}
+
+/// An input simulated against the live pool, with the floor it must clear.
+struct SimulatedInput {
+    amount_in: u128,
+    /// The input before the minimum and dust rules raised it.
+    derived_in: u128,
+    amount_adjustment: Option<AmountAdjustmentReason>,
+    min_amount_out: u128,
+    response: SimulateSwapResponse,
 }
 
 /// Flashnet-based implementation of the `TokenConverter` trait.
@@ -934,11 +976,14 @@ impl FlashnetTokenConverter {
     }
 
     /// Gets the best conversion pool for the given conversion options and amount.
+    ///
+    /// `fresh` reads the pool listings from the API rather than the cache.
     async fn get_conversion_pool(
         &self,
         conversion_options: &ConversionOptions,
         token_identifier: Option<&String>,
         amount_out: u128,
+        fresh: bool,
     ) -> Result<TokenConversionPool, ConversionError> {
         let conversion_type = &conversion_options.conversion_type;
         let (asset_in_address, asset_out_address) =
@@ -947,19 +992,30 @@ impl FlashnetTokenConverter {
         let max_slippage_bps = resolve_max_slippage_bps(conversion_options)?;
 
         // List available pools for the asset pair in both directions
-        let a_in_pools_fut = self.flashnet_client.list_pools(ListPoolsRequest {
+        let a_in_request = ListPoolsRequest {
             asset_a_address: Some(asset_in_address.clone()),
             asset_b_address: Some(asset_out_address.clone()),
             sort: Some(PoolSortOrder::Volume24hDesc),
             ..Default::default()
-        });
-        let b_in_pools_fut = self.flashnet_client.list_pools(ListPoolsRequest {
+        };
+        let b_in_request = ListPoolsRequest {
             asset_a_address: Some(asset_out_address.clone()),
             asset_b_address: Some(asset_in_address.clone()),
             sort: Some(PoolSortOrder::Volume24hDesc),
             ..Default::default()
-        });
-        let (a_in_pools_res, b_in_pools_res) = tokio::join!(a_in_pools_fut, b_in_pools_fut);
+        };
+        let client = &self.flashnet_client;
+        let (a_in_pools_res, b_in_pools_res) = if fresh {
+            tokio::join!(
+                client.list_pools_fresh(a_in_request),
+                client.list_pools_fresh(b_in_request)
+            )
+        } else {
+            tokio::join!(
+                client.list_pools(a_in_request),
+                client.list_pools(b_in_request)
+            )
+        };
 
         // Merge pools by pool_id to avoid duplicates. A failed listing is
         // logged rather than read as an empty one.
@@ -1008,8 +1064,8 @@ impl FlashnetTokenConverter {
     ) -> Result<(ConversionEstimate, u128), ConversionError> {
         let TokenConversionPool {
             asset_in_address,
-            asset_out_address,
             pool,
+            ..
         } = conversion_pool;
         let max_slippage_bps = resolve_max_slippage_bps(conversion_options)?;
 
@@ -1022,52 +1078,86 @@ impl FlashnetTokenConverter {
             self.network.into(),
         )?;
 
-        // Apply min conversion limit floor and token dust check
-        let (amount_in, amount_adjustment) = self
-            .maybe_adjust_to_min_limit(conversion_options, token_identifier, calculated_amount_in)
-            .await?;
-
-        // Simulate the swap to validate the conversion
-        let response = self
-            .flashnet_client
-            .simulate_swap(SimulateSwapRequest {
-                asset_in_address: asset_in_address.clone(),
-                asset_out_address: asset_out_address.clone(),
-                pool_id: pool.lp_public_key,
-                amount_in,
-                integrator_bps: if self.integrator_fee_bps > 0 {
-                    Some(self.integrator_fee_bps)
-                } else {
-                    None
-                },
-            })
-            .await?;
-
         // The signed floor bounds what is received, not what is sent. An
         // output far above the request means the derived input was overstated.
         let target_out =
             pool.effective_amount_out(asset_in_address, amount_out, self.network.into())?;
-        let min_amount_out = scaled_min_amount_out(amount_out, amount_in, calculated_amount_in);
         let ceiling_bps = 10_000u128
             .saturating_add(u128::from(max_slippage_bps))
             .saturating_add(u128::from(self.integrator_fee_bps))
             .saturating_add(OUTPUT_CEILING_MARGIN_BPS);
-        debug!(
-            "Conversion estimate: requested {amount_out} (target {target_out}), \
-             floor {min_amount_out}, input {amount_in} (derived {calculated_amount_in}), \
-             simulated {}",
-            response.amount_out
-        );
-        check_simulated_output(
-            response.amount_out,
-            min_amount_out,
-            target_out,
-            amount_in,
-            calculated_amount_in,
-            ceiling_bps,
-        )
-        .map_err(|reason| ConversionError::ValidationFailed(format!("Validation {reason}")))?;
+        let check = |simulated: &SimulatedInput| {
+            debug!(
+                "Conversion estimate: requested {amount_out} (target {target_out}), \
+                 floor {}, input {} (derived {}), simulated {}",
+                simulated.min_amount_out,
+                simulated.amount_in,
+                simulated.derived_in,
+                simulated.response.amount_out
+            );
+            check_simulated_output(
+                simulated.response.amount_out,
+                simulated.min_amount_out,
+                target_out,
+                simulated.amount_in,
+                simulated.derived_in,
+                ceiling_bps,
+            )
+            .map_err(|reason| ConversionError::ValidationFailed(format!("Validation {reason}")))
+        };
 
+        let mut simulated = self
+            .simulate_input(
+                conversion_pool,
+                conversion_options,
+                token_identifier,
+                amount_out,
+                calculated_amount_in,
+            )
+            .await?;
+        if let Err(err) = check(&simulated) {
+            // Only an input the listed price derived is topped up. A raised one
+            // was set by the minimum or dust rule, and its scaled floor bounds it.
+            let retry_in = if simulated.amount_in == simulated.derived_in {
+                topped_up_input(
+                    simulated.amount_in,
+                    simulated.response.amount_out,
+                    simulated.min_amount_out,
+                    target_out,
+                    max_slippage_bps,
+                )
+            } else {
+                None
+            };
+            let Some(retry_in) = retry_in else {
+                return Err(err);
+            };
+            debug!(
+                "Conversion estimate short by {}, topping up input {} to {retry_in}",
+                simulated
+                    .min_amount_out
+                    .saturating_sub(simulated.response.amount_out),
+                simulated.amount_in
+            );
+            simulated = self
+                .simulate_input(
+                    conversion_pool,
+                    conversion_options,
+                    token_identifier,
+                    amount_out,
+                    retry_in,
+                )
+                .await?;
+            check(&simulated)?;
+        }
+
+        let SimulatedInput {
+            amount_in,
+            amount_adjustment,
+            response,
+            min_amount_out,
+            ..
+        } = simulated;
         Ok((
             ConversionEstimate {
                 options: conversion_options.clone(),
@@ -1078,6 +1168,42 @@ impl FlashnetTokenConverter {
             },
             min_amount_out,
         ))
+    }
+
+    /// Applies the minimum and dust rules to `derived_in` and simulates the
+    /// resulting input against the live pool.
+    async fn simulate_input(
+        &self,
+        conversion_pool: &TokenConversionPool,
+        conversion_options: &ConversionOptions,
+        token_identifier: Option<&String>,
+        amount_out: u128,
+        derived_in: u128,
+    ) -> Result<SimulatedInput, ConversionError> {
+        let (amount_in, amount_adjustment) = self
+            .maybe_adjust_to_min_limit(conversion_options, token_identifier, derived_in)
+            .await?;
+        let response = self
+            .flashnet_client
+            .simulate_swap(SimulateSwapRequest {
+                asset_in_address: conversion_pool.asset_in_address.clone(),
+                asset_out_address: conversion_pool.asset_out_address.clone(),
+                pool_id: conversion_pool.pool.lp_public_key,
+                amount_in,
+                integrator_bps: if self.integrator_fee_bps > 0 {
+                    Some(self.integrator_fee_bps)
+                } else {
+                    None
+                },
+            })
+            .await?;
+        Ok(SimulatedInput {
+            amount_in,
+            derived_in,
+            amount_adjustment,
+            min_amount_out: scaled_min_amount_out(amount_out, amount_in, derived_in),
+            response,
+        })
     }
 
     /// [`Self::list_executed_swap`], reading a listing failure as no swap.
@@ -1526,11 +1652,33 @@ impl FlashnetTokenConverter {
         match amount {
             ConversionAmount::MinAmountOut(amount_out) => {
                 let conversion_pool = self
-                    .get_conversion_pool(options, token_identifier, *amount_out)
+                    .get_conversion_pool(options, token_identifier, *amount_out, false)
                     .await?;
-                let (estimate, min_amount_out) = self
+                let (conversion_pool, (estimate, min_amount_out)) = match self
                     .estimate_internal(&conversion_pool, options, token_identifier, *amount_out)
-                    .await?;
+                    .await
+                {
+                    Ok(priced) => (conversion_pool, priced),
+                    // The input is derived from a cached listed price, which
+                    // lags the pool as it moves, so a refused price is tried
+                    // once more against a fresh listing.
+                    Err(ConversionError::ValidationFailed(reason)) => {
+                        debug!("Conversion refused ({reason}), pricing against a fresh listing");
+                        let conversion_pool = self
+                            .get_conversion_pool(options, token_identifier, *amount_out, true)
+                            .await?;
+                        let priced = self
+                            .estimate_internal(
+                                &conversion_pool,
+                                options,
+                                token_identifier,
+                                *amount_out,
+                            )
+                            .await?;
+                        (conversion_pool, priced)
+                    }
+                    Err(e) => return Err(e),
+                };
                 Ok(ResolvedConversion {
                     conversion_pool,
                     min_amount_out,
@@ -1542,7 +1690,7 @@ impl FlashnetTokenConverter {
                 // zero derives an input of zero for every pool, tying them on
                 // the term that carries half the score.
                 let probe = self
-                    .get_conversion_pool(options, token_identifier, 0)
+                    .get_conversion_pool(options, token_identifier, 0, false)
                     .await?;
                 let response = self
                     .flashnet_client
@@ -1565,7 +1713,7 @@ impl FlashnetTokenConverter {
                     .saturating_mul(10_000u128.saturating_sub(u128::from(max_slippage)))
                     .saturating_div(10_000);
                 let conversion_pool = self
-                    .get_conversion_pool(options, token_identifier, estimated_out)
+                    .get_conversion_pool(options, token_identifier, estimated_out, false)
                     .await?;
 
                 // The probe is selected on an output of zero, where every pool
@@ -3285,6 +3433,54 @@ mod tests {
         // rejected for the extra buffer it asked for.
         assert!(check_simulated_output(1_050, 1_000, 1_000, 1, 1, 10_500).is_ok());
         assert!(check_simulated_output(1_050, 1_000, 1_000, 1, 1, 10_115).is_err());
+    }
+
+    #[test]
+    fn a_short_simulation_is_topped_up_to_the_padded_target() {
+        // Mainnet, 2026-12-09: a 3,000 sat stable balance send derived 1,495,381
+        // token units from the listed price, and the live pool returned 2,998.
+        let topped = topped_up_input(1_495_381, 2_998, 3_000, 3_000, 10).unwrap();
+        assert_eq!(topped, 1_497_875);
+        assert!(topped * 2_998 / 1_495_381 >= 3_003);
+    }
+
+    #[test]
+    fn a_btc_output_is_topped_up_to_its_rounded_target() {
+        // The input was derived for 5,056, the request rounded up to 64 sats.
+        let topped = topped_up_input(1_000_000, 4_998, 5_000, 5_056, 10).unwrap();
+        assert!(topped * 4_998 / 1_000_000 >= 5_062);
+    }
+
+    #[test]
+    fn a_shortfall_past_the_slippage_is_not_topped_up() {
+        // 10 bps of 3,000 is 3.
+        assert!(topped_up_input(1_000_000, 2_997, 3_000, 3_000, 10).is_some());
+        assert!(topped_up_input(1_000_000, 2_996, 3_000, 3_000, 10).is_none());
+    }
+
+    #[test]
+    fn a_small_request_keeps_one_unit_of_top_up_tolerance() {
+        // 10 bps of 100 is a tenth of a unit, which truncates to none.
+        assert!(topped_up_input(1_000, 99, 100, 100, 10).is_some());
+        assert!(topped_up_input(1_000, 98, 100, 100, 10).is_none());
+    }
+
+    #[test]
+    fn zero_slippage_never_tops_up() {
+        assert!(topped_up_input(1_000_000, 2_999, 3_000, 3_000, 0).is_none());
+    }
+
+    #[test]
+    fn a_simulation_meeting_the_floor_is_not_topped_up() {
+        assert!(topped_up_input(1_000_000, 3_000, 3_000, 3_000, 10).is_none());
+        assert!(topped_up_input(1_000_000, 3_010, 3_000, 3_000, 10).is_none());
+    }
+
+    #[test]
+    fn a_top_up_without_a_rate_or_past_overflow_is_refused() {
+        assert!(topped_up_input(1_000, 0, 1, 1, 10).is_none());
+        assert!(topped_up_input(u128::MAX, 2_998, 3_000, 3_000, 10).is_none());
+        assert!(topped_up_input(1_000, u128::MAX - 1, u128::MAX, u128::MAX, 10).is_none());
     }
 
     #[test]

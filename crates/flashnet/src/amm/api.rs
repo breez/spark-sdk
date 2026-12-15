@@ -29,7 +29,7 @@ const LIST_POOLS_CACHE_KEY: &str = "list_pools";
 const MIN_AMOUNTS_CACHE_KEY: &str = "min_amounts";
 const PING_CACHE_KEY: &str = "ping";
 const FEATURE_STATUSES_TTL_MS: u32 = 5_000;
-const LIST_POOLS_TTL_MS: u32 = 60_000;
+const LIST_POOLS_TTL_MS: u32 = 30_000;
 const MIN_AMOUNTS_TTL_MS: u32 = 5_000;
 const PING_TTL_MS: u32 = 2_000;
 /// An integrator fee above this would exceed the principal being swapped.
@@ -137,8 +137,25 @@ impl FlashnetClient {
         &self,
         request: ListPoolsRequest,
     ) -> Result<ListPoolsResponse, FlashnetError> {
+        self.list_pools_with_cache(request, true).await
+    }
+
+    /// [`Self::list_pools`] read from the API rather than the cache. The
+    /// listing it returns replaces the cached one for later calls.
+    pub async fn list_pools_fresh(
+        &self,
+        request: ListPoolsRequest,
+    ) -> Result<ListPoolsResponse, FlashnetError> {
+        self.list_pools_with_cache(request, false).await
+    }
+
+    async fn list_pools_with_cache(
+        &self,
+        request: ListPoolsRequest,
+        read_cache: bool,
+    ) -> Result<ListPoolsResponse, FlashnetError> {
         let request = request.decode_token_identifiers(self.config.network)?;
-        debug!("List pools request: {request:?}");
+        debug!("List pools request: {request:?}, read cache {read_cache}");
         // Check cache first for a matching request
         let request_json = serde_json::to_string(&request).map_err(|e| {
             FlashnetError::Generic(format!("Failed to serialize list pools request: {e}"))
@@ -148,10 +165,11 @@ impl FlashnetClient {
             LIST_POOLS_CACHE_KEY,
             sha256::Hash::hash(request_json.as_bytes())
         );
-        if let Some(list_pools_cache) = self
-            .cache_store
-            .get::<ListPoolsResponse>(&cache_key)
-            .await?
+        if read_cache
+            && let Some(list_pools_cache) = self
+                .cache_store
+                .get::<ListPoolsResponse>(&cache_key)
+                .await?
         {
             return Ok(list_pools_cache);
         }

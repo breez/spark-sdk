@@ -56,6 +56,12 @@ When a conversion fails due to exceeding the maximum slippage, the conversion wi
 The conversion may result in some Bitcoin remaining in the wallet after the payment is sent. This remaining Bitcoin is to account for slippage in the conversion.
 </div>
 
+<h2 id="price-movement">
+    <a class="header" href="#price-movement">Price movement</a>
+</h2>
+
+The SDK prices a conversion against the pool when preparing the payment, and again when sending it. Price movement within {{#name max_slippage_bps}} is absorbed by converting a little more. If the price moves further, preparing or sending fails before anything is converted, and preparing again picks up the new price. A larger {{#name max_slippage_bps}} absorbs more movement, and can convert more.
+
 <h2 id="converting-your-own-balance">
     <a class="header" href="#converting-your-own-balance">Converting your own balance</a>
 </h2>
