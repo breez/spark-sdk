@@ -605,10 +605,14 @@ pub(super) fn is_token_denominated(
 ///
 /// At prepare time the `AmountIn` path derives `amount` from `estimate.amount_out`
 /// (plus any existing sat balance), so `amount >= amount_out`. The `MinAmountOut`
-/// path guarantees `amount_out >= amount` (strictly greater when there's slack).
-/// With no estimate the send isn't a conversion.
+/// path guarantees `amount_out >= amount`. Only a `ToBitcoin` estimate can be
+/// `AmountIn`: a `FromBitcoin` one is rounded to the token's cent, so its
+/// `amount_out` can equal `amount`. With no estimate the send isn't a conversion.
 fn uses_amount_in(amount: u128, conversion_estimate: Option<&ConversionEstimate>) -> bool {
-    conversion_estimate.is_some_and(|e| amount >= e.amount_out)
+    conversion_estimate.is_some_and(|e| {
+        matches!(e.options.conversion_type, ConversionType::ToBitcoin { .. })
+            && amount >= e.amount_out
+    })
 }
 
 /// Computes the amount override for the actual send after a token conversion.
@@ -796,6 +800,17 @@ mod tests {
         // amount < amount_out → MinAmountOut path.
         let estimate = estimate_with_amount_out(800);
         assert!(!uses_amount_in(799, Some(&estimate)));
+    }
+
+    #[test_all]
+    fn test_uses_amount_in_whole_cent_from_bitcoin_send() {
+        // A 1 USDB send whose estimate rounds to exactly 1 USDB still has to
+        // deliver at least the amount.
+        let estimate = ConversionEstimate {
+            amount_out: 1_000_000,
+            ..from_bitcoin_estimate()
+        };
+        assert!(!uses_amount_in(1_000_000, Some(&estimate)));
     }
 
     // ============ compute_amount_override ============
