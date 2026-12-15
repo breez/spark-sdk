@@ -55,6 +55,43 @@ pub(crate) fn fit_raised_amount(
     receiver_amount.saturating_add(stored_fee.saturating_sub(raised_fee))
 }
 
+/// The amount and fee a client-signed Lightning package shows, given what its
+/// leaves spend. Under `FeesIncluded` they add up to the leaves, and a
+/// fixed-amount invoice keeps its amount: what is sent above it goes to the
+/// SSP as fee, not to the receiver.
+pub(crate) fn lightning_package_amounts(
+    fee_policy: FeePolicy,
+    fixed_amount_invoice: bool,
+    receiver_sat: u64,
+    send_sat: u64,
+    spent_sat: u64,
+    lightning_fee_sats: u64,
+) -> (u64, u64) {
+    if fee_policy != FeePolicy::FeesIncluded {
+        return (send_sat, lightning_fee_sats);
+    }
+    let amount = if fixed_amount_invoice {
+        receiver_sat
+    } else {
+        send_sat
+    };
+    (amount, spent_sat.saturating_sub(amount))
+}
+
+/// The amount a Lightning send records as delivered. A fixed-amount invoice
+/// delivers its amount whatever is sent above it.
+pub(crate) fn lightning_displayed_amount(
+    fixed_amount_invoice: bool,
+    amount_sat: u64,
+    amount_to_send: u64,
+) -> u64 {
+    if fixed_amount_invoice {
+        amount_sat
+    } else {
+        amount_to_send
+    }
+}
+
 /// The fee a Bolt11 send pays: the Spark transfer fee when Spark is preferred
 /// and the invoice carries a Spark address, otherwise the Lightning fee.
 /// Returns whether the Spark route is taken, and the fee.
@@ -215,8 +252,8 @@ mod tests {
         bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
         check_conversion_covers_bolt11, check_lnurl_invoice_fee, check_lnurl_sendable_range,
         fee_overpayment, fees_included_receiver_amount, fit_raised_amount,
-        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
-        receiver_amount_with_overpayment,
+        lightning_displayed_amount, lightning_package_amounts, lnurl_fees_included_invoice_amount,
+        lnurl_receiver_amount_sats, receiver_amount_with_overpayment,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -438,6 +475,97 @@ mod tests {
         for (case, receiver, stored, raised, raised_fee, expected) in cases {
             assert_eq!(
                 fit_raised_amount(receiver, stored, raised, raised_fee),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_lightning_package_amounts_table() {
+        // (case, fee_policy, fixed_amount_invoice, receiver_sat, send_sat, spent_sat,
+        //  lightning_fee_sats, expected)
+        let cases = [
+            // Draining 10_000 with a 20 sat prepare fee and 12 at build: the
+            // drop is paid to the receiver and the leaves cover all 10_000.
+            (
+                "included, amountless, fee dropped",
+                FeesIncluded,
+                false,
+                9_980,
+                9_988,
+                10_000,
+                20,
+                (9_988, 12),
+            ),
+            (
+                "included, amountless, fee unchanged",
+                FeesIncluded,
+                false,
+                9_980,
+                9_980,
+                10_000,
+                20,
+                (9_980, 20),
+            ),
+            // An LNURL invoice for 9_980: the drop is sent but kept as fee.
+            (
+                "included, fixed amount, fee dropped",
+                FeesIncluded,
+                true,
+                9_980,
+                9_988,
+                10_000,
+                20,
+                (9_980, 20),
+            ),
+            (
+                "excluded, fixed amount",
+                FeesExcluded,
+                true,
+                9_980,
+                9_980,
+                10_050,
+                20,
+                (9_980, 20),
+            ),
+            (
+                "excluded, amountless",
+                FeesExcluded,
+                false,
+                5_000,
+                5_000,
+                6_000,
+                20,
+                (5_000, 20),
+            ),
+        ];
+        for (case, fee_policy, fixed, receiver, send, spent, fee, expected) in cases {
+            let (amount, fee_sat) =
+                lightning_package_amounts(fee_policy, fixed, receiver, send, spent, fee);
+            assert_eq!((amount, fee_sat), expected, "{case}");
+            if fee_policy == FeesIncluded {
+                assert_eq!(
+                    amount.saturating_add(fee_sat),
+                    spent,
+                    "{case}: the leaves add up"
+                );
+            }
+        }
+    }
+
+    #[test_all]
+    fn test_lightning_displayed_amount_table() {
+        // (case, fixed_amount_invoice, amount_sat, amount_to_send, expected)
+        let cases = [
+            ("fixed amount, overpaid", true, 9_980, 9_988, 9_980),
+            ("fixed amount, exact", true, 9_980, 9_980, 9_980),
+            ("amountless, overpaid", false, 9_980, 9_988, 9_988),
+            ("amountless, exact", false, 9_980, 9_980, 9_980),
+        ];
+        for (case, fixed, amount_sat, amount_to_send, expected) in cases {
+            assert_eq!(
+                lightning_displayed_amount(fixed, amount_sat, amount_to_send),
                 expected,
                 "{case}"
             );

@@ -1,5 +1,7 @@
 use std::str::FromStr;
 
+use breez_sdk_common::input;
+
 use spark_wallet::TransferId;
 use tracing::info;
 
@@ -137,6 +139,13 @@ pub(super) async fn send_signed(
     } else {
         amount_sat
     };
+    let fixed_amount_invoice =
+        input::parse_invoice(bolt11).is_some_and(|details| details.amount_msat.is_some());
+    let displayed_amount = u128::from(fees::lightning_displayed_amount(
+        fixed_amount_invoice,
+        amount_sat,
+        amount_to_send,
+    ));
 
     let transfer_id = prepare_transfer.transfer_id()?;
     let _in_flight = sdk
@@ -145,7 +154,7 @@ pub(super) async fn send_signed(
             transfer_id: transfer_id.to_string(),
             invoice: bolt11.to_string(),
             amount_sats: Some(amount_to_send),
-            displayed_amount: u128::from(amount_to_send),
+            displayed_amount,
         })
         .await;
 
@@ -165,7 +174,7 @@ pub(super) async fn send_signed(
         .lightning_sender
         .payment_from_pay_result(
             result,
-            u128::from(amount_to_send),
+            displayed_amount,
             completion_timeout_secs.unwrap_or(0).into(),
         )
         .await?;

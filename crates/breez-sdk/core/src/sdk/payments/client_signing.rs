@@ -202,9 +202,9 @@ async fn build_lightning_package(
     } else {
         amount_sat
     };
-    // As the server send does: a fee that dropped since prepare goes to the
-    // receiver, or the leaves selected below cover less than the amount.
-    let receiver_sat = if fee_policy == FeePolicy::FeesIncluded {
+    // As the server send does: a fee that dropped since prepare is paid out,
+    // or the leaves selected below cover less than the amount.
+    let send_sat = if fee_policy == FeePolicy::FeesIncluded {
         send::bolt11::receiver_amount_with_overpayment(
             sdk,
             &invoice_details.invoice.bolt11,
@@ -221,30 +221,31 @@ async fn build_lightning_package(
         .prepare_lightning_send_package(
             &invoice_details.invoice.bolt11,
             LightningSendAmounts {
-                amount_sat: Some(receiver_sat),
+                amount_sat: Some(send_sat),
                 max_fee_sat: Some(lightning_fee_sats),
             },
             None,
         )
         .await?;
 
-    let fee_sat = if fee_policy == FeePolicy::FeesIncluded {
-        match &prep {
-            SendPackagePreparation::Ready(pt) => pt
-                .leaves
-                .iter()
-                .map(|l| l.node.value)
-                .sum::<u64>()
-                .saturating_sub(receiver_sat),
-            SendPackagePreparation::SwapRequired { .. } => lightning_fee_sats,
+    let spent_sat = match &prep {
+        SendPackagePreparation::Ready(pt) => pt.leaves.iter().map(|l| l.node.value).sum::<u64>(),
+        SendPackagePreparation::SwapRequired { target_amounts, .. } => {
+            target_amounts.iter().sum::<u64>()
         }
-    } else {
-        lightning_fee_sats
     };
+    let (amount_sat, fee_sat) = fees::lightning_package_amounts(
+        fee_policy,
+        invoice_details.amount_msat.is_some(),
+        receiver_sat,
+        send_sat,
+        spent_sat,
+        lightning_fee_sats,
+    );
 
     to_unsigned_package(
         prep,
-        receiver_sat,
+        amount_sat,
         fee_sat,
         TransferTarget::Lightning {
             bolt11: invoice_details.invoice.bolt11.clone(),
