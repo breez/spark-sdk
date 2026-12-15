@@ -123,10 +123,9 @@ impl Judge {
         if failures.iter().any(|f| f.lint) {
             summary.push_str(&format!(
                 "\n  {} fail only on lines added in shipped code. \
-                 Where one is right, allow it on the item with a reason: \
-                 #[allow(clippy::<lint>, reason = \"...\")]. Not `expect`: a plain `cargo \
-                 clippy` runs without these lints and would warn that the expectation is \
-                 unfulfilled.",
+                 Where one is right, put #[expect(clippy::<lint>, reason = \"...\")] on the \
+                 narrowest statement that holds the line, and for wildcard_enum_match_arm on \
+                 the `match`.",
                 LINTS.join(", ")
             ));
         }
