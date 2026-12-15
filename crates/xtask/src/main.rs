@@ -156,6 +156,10 @@ enum Commands {
         /// the merge base with it
         #[arg(long, default_value = "origin/main")]
         base: String,
+        /// Run only the workspace passes, not the passes for feature sets they leave
+        /// off, which take most of the time
+        #[arg(long)]
+        no_feature_passes: bool,
         /// Additional args to pass to clippy after `--`
         #[arg(last = true)]
         rest: Vec<String>,
@@ -278,7 +282,12 @@ fn main() -> Result<()> {
             node,
             rest,
         } => wasm_test_cmd(package, browser, node, rest),
-        Commands::Clippy { fix, base, rest } => clippy_cmd(fix, &base, rest),
+        Commands::Clippy {
+            fix,
+            base,
+            no_feature_passes,
+            rest,
+        } => clippy_cmd(fix, &base, no_feature_passes, rest),
         Commands::WasmClippy { fix, base, rest } => wasm_clippy_cmd(fix, &base, rest),
         Commands::Fmt { check } => fmt_cmd(check),
         Commands::Build {
@@ -977,7 +986,7 @@ fn enter_workspace_root() -> Result<()> {
         .with_context(|| format!("cannot enter the workspace root {}", root.display()))
 }
 
-fn clippy_cmd(fix: bool, base: &str, rest: Vec<String>) -> Result<()> {
+fn clippy_cmd(fix: bool, base: &str, no_feature_passes: bool, rest: Vec<String>) -> Result<()> {
     enter_workspace_root()?;
     check_feature_clippy_coverage()?;
     let mut judge = if fix { None } else { Some(Judge::new(base)?) };
@@ -991,7 +1000,12 @@ fn clippy_cmd(fix: bool, base: &str, rest: Vec<String>) -> Result<()> {
         run_clippy(c, &rest, judge.as_mut(), target_type)?;
     }
 
-    for (package, features) in FEATURE_CLIPPY_PASSES {
+    let feature_passes = if no_feature_passes {
+        &[][..]
+    } else {
+        FEATURE_CLIPPY_PASSES
+    };
+    for (package, features) in feature_passes {
         let selection = match features {
             ClippyFeatures::All => vec!["--all-features".to_string()],
             ClippyFeatures::Only(list) => vec![format!("--features={}", list.join(","))],
