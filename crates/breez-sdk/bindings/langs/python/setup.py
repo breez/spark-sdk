@@ -26,5 +26,6 @@ setup(
     url="https://github.com/breez/spark-sdk",
     author="Breez <contact@breez.technology>",
     license="MIT",
+    python_requires=">=3.10",
     has_ext_modules=lambda: True,
 )
