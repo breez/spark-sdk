@@ -596,11 +596,11 @@ mod tests {
         assert_eq!(anchorless, stripped);
     }
 
-    mod expected_bytes {
+    mod expected_tx_bytes {
         use bitcoin::{Address, Amount, Sequence, Transaction};
 
         use super::super::*;
-        use crate::utils::expected_bytes::{
+        use crate::utils::tx_test_fixtures::{
             assert_script_bytes, assert_tx_bytes, connector_outpoint, parent_tx, receiving_pubkey,
         };
 

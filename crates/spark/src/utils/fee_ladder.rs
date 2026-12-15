@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn ladder_rungs_are_fixed_transactions() {
-        use crate::utils::expected_bytes::{assert_tx_bytes, leaf_script};
+        use crate::utils::tx_test_fixtures::{assert_tx_bytes, leaf_script};
 
         let refund = anchorless_refund(100_000);
         assert_tx_bytes("refund_ladder_rung", &refund_rung_tx(&refund, 99_778));

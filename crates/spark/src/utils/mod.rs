@@ -1,6 +1,4 @@
 pub mod byte_padding;
-#[cfg(test)]
-pub(crate) mod expected_bytes;
 pub mod fee_ladder;
 pub mod frost;
 pub mod htlc_transactions;
@@ -13,6 +11,8 @@ pub(crate) mod signing_job;
 pub(crate) mod tagged_hasher;
 pub(crate) mod time;
 pub mod transactions;
+#[cfg(test)]
+pub(crate) mod tx_test_fixtures;
 pub mod verify_signature;
 
 /// A position among a transaction's inputs or outputs, as the wire encodes it.

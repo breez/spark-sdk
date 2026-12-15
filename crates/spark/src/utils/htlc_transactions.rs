@@ -318,11 +318,11 @@ mod tests {
 
     use super::*;
     use crate::utils::{
-        expected_bytes::{
+        transactions::{create_initial_timelock_node_txs, ephemeral_anchor_output},
+        tx_test_fixtures::{
             assert_script_bytes, assert_tx_bytes, hash_lock_pubkey, parent_tx, payment_hash,
             sequence_lock_pubkey,
         },
-        transactions::{create_initial_timelock_node_txs, ephemeral_anchor_output},
     };
 
     #[test]
