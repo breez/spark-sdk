@@ -363,8 +363,8 @@ mod tests {
         let refunds = create_lightning_htlc_refund_txs(CreateLightningHtlcRefundTxsParams {
             node_tx: &node.cpfp_tx,
             direct_tx: Some(&node.direct_tx),
-            cpfp_sequence: Sequence::from_height(2000),
-            direct_sequence: Sequence::from_height(2050),
+            cpfp_sequence: Sequence::from_height(1970),
+            direct_sequence: Sequence::from_height(1985),
             hash: &payment_hash(),
             hash_lock_pubkey: &hash_lock_pubkey(),
             sequence_lock_pubkey: &sequence_lock_pubkey(),

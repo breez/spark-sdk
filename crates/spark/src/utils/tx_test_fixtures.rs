@@ -78,6 +78,18 @@ pub(crate) fn leaf_script() -> ScriptBuf {
 /// A parent with two outputs of different values, so a builder that spends the
 /// wrong one, or takes the wrong value, produces other bytes.
 pub(crate) fn parent_tx() -> Transaction {
+    parent_paying(leaf_script())
+}
+
+/// A deposit at output 1, paying another script than output 0, so a root node
+/// that reads its script or value off the wrong output produces other bytes.
+pub(crate) fn deposit_tx() -> Transaction {
+    let mut bytes = vec![0x51, 0x20];
+    bytes.extend_from_slice(&[5; 32]);
+    parent_paying(ScriptBuf::from_bytes(bytes))
+}
+
+fn parent_paying(second_script: ScriptBuf) -> Transaction {
     Transaction {
         version: Version::non_standard(3),
         lock_time: LockTime::ZERO,
@@ -96,7 +108,7 @@ pub(crate) fn parent_tx() -> Transaction {
             },
             TxOut {
                 value: Amount::from_sat(70_000),
-                script_pubkey: leaf_script(),
+                script_pubkey: second_script,
             },
         ],
     }

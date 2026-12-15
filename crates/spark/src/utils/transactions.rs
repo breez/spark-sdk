@@ -601,7 +601,8 @@ mod tests {
 
         use super::super::*;
         use crate::utils::tx_test_fixtures::{
-            assert_script_bytes, assert_tx_bytes, connector_outpoint, parent_tx, receiving_pubkey,
+            assert_script_bytes, assert_tx_bytes, connector_outpoint, deposit_tx, parent_tx,
+            receiving_pubkey,
         };
 
         fn assert_node_txs(name: &str, txs: &NodeTransactions) {
@@ -629,7 +630,10 @@ mod tests {
 
         #[test]
         fn root_node_txs_spend_the_given_output() {
-            assert_node_txs("root_node", &create_root_node_txs(&parent_tx(), 1).unwrap());
+            assert_node_txs(
+                "root_node",
+                &create_root_node_txs(&deposit_tx(), 1).unwrap(),
+            );
         }
 
         #[test]
@@ -654,9 +658,12 @@ mod tests {
             );
         }
 
+        /// Refunds a node whose own sequences differ from the refund's, as a
+        /// deposit's first refund (2000) spends a root node (0), so a refund
+        /// that copies its node's sequence produces other bytes.
         #[test]
         fn initial_timelock_refund_txs() {
-            let node = initial_node_txs();
+            let node = create_zero_timelock_node_txs(&parent_tx()).unwrap();
             let refunds = create_initial_timelock_refund_txs(
                 &node.cpfp_tx,
                 Some(&node.direct_tx),
@@ -682,10 +689,9 @@ mod tests {
         #[test]
         fn connector_refund_txs() {
             let node = initial_node_txs();
-            let (cpfp_sequence, direct_sequence) = crate::core::initial_timelock_sequence();
             let refunds = create_connector_refund_txs(ConnectorRefundTxsParams {
-                cpfp_sequence,
-                direct_sequence,
+                cpfp_sequence: Sequence::from_height(1900),
+                direct_sequence: Sequence::from_height(1950),
                 node_tx: &node.cpfp_tx,
                 direct_tx: Some(&node.direct_tx),
                 connector_outpoint: connector_outpoint(),
