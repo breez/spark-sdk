@@ -630,7 +630,10 @@ pub(super) fn is_token_denominated(
 /// path guarantees `amount_out >= amount`. Only a `ToBitcoin` estimate can be
 /// `AmountIn`: a `FromBitcoin` one is rounded to the token's cent, so its
 /// `amount_out` can equal `amount`. With no estimate the send isn't a conversion.
-fn uses_amount_in(amount: u128, conversion_estimate: Option<&ConversionEstimate>) -> bool {
+pub(in crate::sdk) fn uses_amount_in(
+    amount: u128,
+    conversion_estimate: Option<&ConversionEstimate>,
+) -> bool {
     conversion_estimate.is_some_and(|e| {
         matches!(e.options.conversion_type, ConversionType::ToBitcoin { .. })
             && amount >= e.amount_out
