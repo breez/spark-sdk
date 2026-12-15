@@ -969,7 +969,16 @@ fn run_clippy(
     Ok(())
 }
 
+/// Moves to the workspace root, where the judge reads the changed files and the
+/// paths in clippy's messages start. `cargo xtask` keeps the caller's directory.
+fn enter_workspace_root() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::set_current_dir(&root)
+        .with_context(|| format!("cannot enter the workspace root {}", root.display()))
+}
+
 fn clippy_cmd(fix: bool, base: &str, rest: Vec<String>) -> Result<()> {
+    enter_workspace_root()?;
     check_feature_clippy_coverage()?;
     let mut judge = if fix { None } else { Some(Judge::new(base)?) };
     for target_type in ["--all-targets", "--tests"] {
@@ -1200,6 +1209,7 @@ fn run_wasm_clippy_for_package(
 }
 
 fn wasm_clippy_cmd(fix: bool, base: &str, rest: Vec<String>) -> Result<()> {
+    enter_workspace_root()?;
     let sh = Shell::new()?;
     // Ensure wasm target exists
     let target = "wasm32-unknown-unknown".to_string();
