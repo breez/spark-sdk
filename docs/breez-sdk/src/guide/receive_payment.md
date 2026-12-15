@@ -16,6 +16,10 @@ To create the invoice with your own preimage, set {{#name preimage}}. Each invoi
 
 {{#tabs receive_payment:receive-payment-lightning-bolt11}}
 
+If you serve your own LNURL-pay endpoint ([LUD-06](https://github.com/lnurl/luds/blob/luds/06.md)), the invoice you return must commit to the metadata you sent the payer. Set {{#name description}} to {{#enum Bolt11InvoiceDescription::Hash}} with the hex-encoded SHA-256 of that exact metadata string. The invoice then carries the hash instead of a text description.
+
+{{#tabs receive_payment:receive-payment-lightning-bolt11-description-hash}}
+
 ### LNURL-Pay & Lightning address
 
 To receive via LNURL-Pay and/or a Lightning address, follow [these instructions](/guide/receive_lnurl_pay.md).

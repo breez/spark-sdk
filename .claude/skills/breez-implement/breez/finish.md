@@ -3,12 +3,12 @@
 Run these steps in order when the final review is clean. `<base>` is
 `git merge-base origin/main HEAD`.
 
-1. For every crate the branch changed since `<base>`, run three commands. The
+1. For every crate the branch changed since `<base>`, run two commands. The
    crate is the package of the nearest `Cargo.toml` above each changed file.
    - `cargo fmt --check -p <crate>`
-   - `cargo clippy -p <crate> --all-targets -- -D warnings`
    - `cargo test -p <crate> -- --skip postgres --skip mysql`
-   Then run `cargo xtask check-rules --base <base>` and `make deps-check docs-lint`
+   Then run `cargo xtask clippy --base <base> --no-feature-passes`,
+   `cargo xtask check-rules --base <base>` and `make deps-check docs-lint`
    once for the branch.
 2. Show the developer these results, the "Rulings I made" list,
    `git diff --stat <base>`, and the commit messages since `<base>`.

@@ -19,7 +19,9 @@ use crate::fixtures::spark_so::{MIN_SIGNERS, NUM_OPERATORS};
 
 pub const MOUNT_PATH: &str = "/snapshot";
 
-const POSTGRES_IMAGE: &str = "postgres:11-alpine";
+/// The tag of the `postgres` image every database of a cluster runs, and the
+/// snapshot's dump and restore client. The operators' migrations need 13 or later.
+pub const POSTGRES_TAG: &str = "16-alpine";
 
 /// Bumped by hand when a change the rest of the manifest does not show makes
 /// earlier snapshots wrong: to what the daemon stores, or to how a snapshot is
@@ -46,7 +48,7 @@ impl SnapshotManifest {
             operator_version: pinned_operator_version()?,
             num_operators: NUM_OPERATORS,
             min_signers: MIN_SIGNERS,
-            postgres_image: POSTGRES_IMAGE.to_string(),
+            postgres_image: format!("postgres:{POSTGRES_TAG}"),
             sspd_migrations: sspd_migrations_digest()?,
             pool_leaves_per_denomination: crate::fixtures::sspd::LEAVES_PER_DENOMINATION,
             pool_max_denomination_power: crate::fixtures::sspd::MAX_DENOMINATION_POWER,
@@ -152,6 +154,7 @@ pub async fn verify(identity_public_key: bitcoin::secp256k1::PublicKey) -> Resul
     let network = format!("bootstrap-verify-{}", std::process::id());
     let host = format!("bootstrap-verify-postgres-{}", std::process::id());
     let postgres = Postgres::default()
+        .with_tag(POSTGRES_TAG)
         .with_network(&network)
         .with_container_name(&host)
         .with_mount(mount())
@@ -287,7 +290,7 @@ pub async fn restore_database(network: &str, host: &str, name: &str) -> Result<(
 /// testcontainers' exec future is not `Send`, so it cannot be awaited in a
 /// spawned task.
 async fn run_client(network: &str, container_name: &str, argv: &[&str]) -> Result<()> {
-    GenericImage::new("postgres", "11-alpine")
+    GenericImage::new("postgres", POSTGRES_TAG)
         .with_wait_for(WaitFor::Exit(ExitWaitStrategy::new().with_exit_code(0)))
         .with_network(network)
         .with_container_name(container_name)

@@ -52,13 +52,15 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
-def plan(job, files, source):
-    """The commands for a job, and what they leave out."""
+def plan(job, files, source, base):
+    """The commands for a job, and what they leave out. Clippy counts new code from
+    `base`, so the stricter lints judge only the fixer's lines."""
     everything = any(EVERYTHING.search(f) for f in files)
     if job == "lint":
+        clippy = f"cargo xtask clippy --base {base}"
         if everything or FEATURE.search(source):
-            return ["make fmt-check", "make cargo-clippy-check"], []
-        return (["make fmt-check", f"cargo clippy {WORKSPACE} --all-targets -- -D warnings"],
+            return ["make fmt-check", clippy], []
+        return (["make fmt-check", f"{clippy} --no-feature-passes"],
                 ["clippy on feature combinations"])
     if everything:
         return ["make cargo-test"], []
@@ -103,7 +105,7 @@ def check(base, tip, job):
         return {"status": "unchecked", "files": unchecked}
     # The changed functions in full, so a feature gate on one of them is seen.
     source = git("diff", "--no-renames", "--function-context", base, tip, "--", "*.rs")
-    checks, skipped = plan(job, files, source)
+    checks, skipped = plan(job, files, source, base)
     already = []
     for c in checks:
         ok, log = run(tip, c)

@@ -6,7 +6,7 @@ mod test_run;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
@@ -16,6 +16,7 @@ use xshell::{Shell, cmd};
 use crate::docs::{DocSnippetsPackage, check_doc_snippets_cmd};
 use crate::package::{TargetPackage, package_cmd};
 use crate::rules::check_rules_cmd;
+use crate::rules::ratchet::{self, Judge};
 
 /// Which features a package's extra clippy pass turns on.
 enum ClippyFeatures {
@@ -151,6 +152,14 @@ enum Commands {
         /// Apply fixes
         #[arg(long)]
         fix: bool,
+        /// Where new code starts: the stricter lints fail only on lines added since
+        /// the merge base with it
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+        /// Run only the workspace passes, not the passes for feature sets they leave
+        /// off, which take most of the time
+        #[arg(long)]
+        no_feature_passes: bool,
         /// Additional args to pass to clippy after `--`
         #[arg(last = true)]
         rest: Vec<String>,
@@ -161,6 +170,10 @@ enum Commands {
         /// Apply fixes
         #[arg(long)]
         fix: bool,
+        /// Where new code starts: the stricter lints fail only on lines added since
+        /// the merge base with it
+        #[arg(long, default_value = "origin/main")]
+        base: String,
         /// Additional args to pass to clippy after `--`
         #[arg(last = true)]
         rest: Vec<String>,
@@ -269,8 +282,13 @@ fn main() -> Result<()> {
             node,
             rest,
         } => wasm_test_cmd(package, browser, node, rest),
-        Commands::Clippy { fix, rest } => clippy_cmd(fix, rest),
-        Commands::WasmClippy { fix, rest } => wasm_clippy_cmd(fix, rest),
+        Commands::Clippy {
+            fix,
+            base,
+            no_feature_passes,
+            rest,
+        } => clippy_cmd(fix, &base, no_feature_passes, rest),
+        Commands::WasmClippy { fix, base, rest } => wasm_clippy_cmd(fix, &base, rest),
         Commands::Fmt { check } => fmt_cmd(check),
         Commands::Build {
             release,
@@ -926,38 +944,68 @@ fn expand_features(pkg: &Package, seeds: Vec<String>) -> HashSet<String> {
     enabled
 }
 
-fn clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
-    check_feature_clippy_coverage()?;
-    let exclude_args = workspace_exclude_wasm();
+/// Runs one clippy pass. With a judge, clippy also runs the stricter lints and reports
+/// in JSON, and the judge decides what fails. `--fix` runs without one.
+fn run_clippy(
+    mut c: Command,
+    rest: &[String],
+    judge: Option<&mut Judge>,
+    what: &str,
+) -> Result<()> {
+    let Some(judge) = judge else {
+        c.arg("--").arg("-D").arg("warnings").args(rest);
+        let status = c
+            .status()
+            .with_context(|| format!("failed to run cargo clippy {what}"))?;
+        if !status.success() {
+            bail!("clippy {what} failed");
+        }
+        return Ok(());
+    };
+    c.arg("--message-format=json")
+        .arg("--")
+        .args(ratchet::lint_args())
+        .args(rest)
+        .stderr(Stdio::inherit());
+    let out = c
+        .output()
+        .with_context(|| format!("failed to run cargo clippy {what}"))?;
+    judge.read(what, &String::from_utf8_lossy(&out.stdout));
+    if !out.status.success() {
+        judge.finish()?;
+        bail!("clippy {what} failed");
+    }
+    Ok(())
+}
 
-    // Helper function to run clippy with specific target type
-    let run_clippy = |target_type: &str, args: &[String]| -> Result<()> {
+/// Moves to the workspace root, where the judge reads the changed files and the
+/// paths in clippy's messages start. `cargo xtask` keeps the caller's directory.
+fn enter_workspace_root() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::set_current_dir(&root)
+        .with_context(|| format!("cannot enter the workspace root {}", root.display()))
+}
+
+fn clippy_cmd(fix: bool, base: &str, no_feature_passes: bool, rest: Vec<String>) -> Result<()> {
+    enter_workspace_root()?;
+    check_feature_clippy_coverage()?;
+    let mut judge = if fix { None } else { Some(Judge::new(base)?) };
+    for target_type in ["--all-targets", "--tests"] {
         let mut c = Command::new("cargo");
-        c.arg("clippy");
-        c.arg("--workspace");
-        c.arg(target_type);
+        c.args(["clippy", "--workspace", target_type]);
         if fix {
             c.arg("--fix");
         }
-        c.args(&exclude_args);
-        c.arg("--");
-        c.arg("-D").arg("warnings");
-        c.args(args);
-        let status = c
-            .status()
-            .with_context(|| format!("failed to run cargo clippy {target_type}"))?;
-        if !status.success() {
-            bail!("clippy {target_type} failed");
-        }
-        Ok(())
+        c.args(workspace_exclude_wasm());
+        run_clippy(c, &rest, judge.as_mut(), target_type)?;
+    }
+
+    let feature_passes = if no_feature_passes {
+        &[][..]
+    } else {
+        FEATURE_CLIPPY_PASSES
     };
-
-    // Run clippy for all targets
-    run_clippy("--all-targets", &rest)?;
-    // Run clippy for tests
-    run_clippy("--tests", &rest)?;
-
-    for (package, features) in FEATURE_CLIPPY_PASSES {
+    for (package, features) in feature_passes {
         let selection = match features {
             ClippyFeatures::All => vec!["--all-features".to_string()],
             ClippyFeatures::Only(list) => vec![format!("--features={}", list.join(","))],
@@ -977,15 +1025,14 @@ fn clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
         if fix {
             c.arg("--fix");
         }
-        c.arg("--").arg("-D").arg("warnings").args(&rest);
-        let status = c
-            .status()
-            .with_context(|| format!("failed to run cargo clippy -p {package} {selection_desc}"))?;
-        if !status.success() {
-            bail!("clippy {package} {selection_desc} failed");
-        }
+        run_clippy(
+            c,
+            &rest,
+            judge.as_mut(),
+            &format!("-p {package} {selection_desc}"),
+        )?;
     }
-    Ok(())
+    judge.map_or(Ok(()), |mut judge| judge.finish())
 }
 
 fn fmt_cmd(check: bool) -> Result<()> {
@@ -1154,6 +1201,7 @@ fn run_wasm_clippy_for_package(
     conf_dir: &Path,
     fix: bool,
     rest: &[String],
+    judge: Option<&mut Judge>,
 ) -> Result<()> {
     let mut c = Command::new("cargo");
     c.env("CLIPPY_CONF_DIR", conf_dir);
@@ -1165,29 +1213,17 @@ fn run_wasm_clippy_for_package(
     if fix {
         c.arg("--fix");
     }
-    c.arg("--");
-    c.arg("-D").arg("warnings");
-    if !rest.is_empty() {
-        for r in rest {
-            c.arg(r);
-        }
-    }
     if cfg!(target_os = "macos")
         && let Some((clang_path, llvm_ar_path)) = detect_brew_llvm_paths(sh)
     {
         c.env("CC_wasm32_unknown_unknown", &clang_path);
         c.env("AR_wasm32_unknown_unknown", &llvm_ar_path);
     }
-    let status = c
-        .status()
-        .with_context(|| format!("failed to run cargo clippy for wasm target on {pkg_name}"))?;
-    if !status.success() {
-        bail!("wasm clippy failed for {pkg_name}");
-    }
-    Ok(())
+    run_clippy(c, rest, judge, &format!("for wasm target on {pkg_name}"))
 }
 
-fn wasm_clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
+fn wasm_clippy_cmd(fix: bool, base: &str, rest: Vec<String>) -> Result<()> {
+    enter_workspace_root()?;
     let sh = Shell::new()?;
     // Ensure wasm target exists
     let target = "wasm32-unknown-unknown".to_string();
@@ -1200,10 +1236,19 @@ fn wasm_clippy_cmd(fix: bool, rest: Vec<String>) -> Result<()> {
         bail!("No wasm-capable packages detected in workspace");
     }
     let conf_dir = wasm_clippy_conf_dir(&meta)?;
+    let mut judge = if fix { None } else { Some(Judge::new(base)?) };
     for pkg in wasm_packages.iter() {
-        run_wasm_clippy_for_package(&sh, &pkg.name, &target, &conf_dir, fix, &rest)?;
+        run_wasm_clippy_for_package(
+            &sh,
+            &pkg.name,
+            &target,
+            &conf_dir,
+            fix,
+            &rest,
+            judge.as_mut(),
+        )?;
     }
-    Ok(())
+    judge.map_or(Ok(()), |mut judge| judge.finish())
 }
 
 /// A part of `make itest` that CI runs on a runner of its own. Each breez-itest
@@ -1346,8 +1391,8 @@ fn capture_itest_state(sh: &Shell) -> Result<()> {
 }
 
 fn compat_itest_cmd() -> Result<()> {
-    // The tests start no daemon: its image is for `ensure_itest_state`, which
-    // rebuilds a stale snapshot.
+    // Some tests swap leaves with the daemon, and `ensure_itest_state` runs it
+    // to rebuild a stale snapshot.
     let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
     ensure_itest_state(&sh)?;
 
@@ -1387,9 +1432,9 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
     )?;
 
     // Pull base images used by tests
-    if let Err(e) = cmd!(sh, "docker image pull postgres:11-alpine").run() {
+    if let Err(e) = cmd!(sh, "docker image pull postgres:16-alpine").run() {
         println!(
-            "Failed to pull postgres:11-alpine, continuing anyway, it might exist locally already: {e}"
+            "Failed to pull postgres:16-alpine, continuing anyway, it might exist locally already: {e}"
         );
     }
     // The regtest node runs the official Bitcoin Core image (see the bitcoind

@@ -17,12 +17,14 @@ use spark::services::TransferId;
 use spark::tree::{LeafPedigree, SigningKeyshare, TreeNode, TreeNodeId, TreeNodeStatus};
 use uuid::Uuid;
 
-use super::{Dispute, LeafStoreError, PostgresLeafStore, RenewalCursor, Reported, exit_chain};
+use super::{
+    Dispute, LeafStoreError, PostgresLeafStore, RenewalCursor, Reported, exit_chain, refund_txid,
+};
 use crate::chain::ConfirmedOutput;
 use crate::chain::TransactionConfirmations;
 use crate::chain::{BlockHeader, ChainRepository as _, OutputSpend, Spender, SpentTxo};
 use crate::postgresql::testing::TestDatabase;
-use crate::postgresql::{ChainRepository, execute, query_one};
+use crate::postgresql::{ChainRepository, execute, query, query_one};
 
 struct Fixture {
     store: Arc<PostgresLeafStore>,
@@ -87,6 +89,22 @@ impl Fixture {
         let db = client.transaction().await.unwrap();
         self.store.insert_leaves(&db, pedigrees).await.unwrap();
         db.commit().await.unwrap();
+    }
+
+    async fn claim_externally_created(
+        &self,
+        leaves: &[LeafPedigree],
+    ) -> Result<bool, LeafStoreError> {
+        let transfer = TransferId::generate();
+        let claimed = self.store.claimed(&transfer, &[], leaves, Utc::now());
+        claimed.await
+    }
+
+    async fn externally_created_refunds(&self) -> Vec<String> {
+        let client = self.pool.get().await.unwrap();
+        let sql = "SELECT refund_tx_id FROM brz_ssp_spark_externally_created_leaves ORDER BY refund_tx_id";
+        let rows = query(&client, sql, &[]).await.unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
     }
 
     async fn unspent(&self) {
@@ -1000,13 +1018,262 @@ async fn a_claimed_transfer_is_stored_once() {
     let store = &fixture.store;
 
     let (claimed_leaves, later_leaves) = ([alone(&claimed)], [alone(&later)]);
-    let first = store.claimed(&transfer, &claimed_leaves, Utc::now());
+    let first = store.claimed(&transfer, &claimed_leaves, &[], Utc::now());
     assert!(first.await.unwrap());
-    let again = store.claimed(&transfer, &later_leaves, Utc::now());
+    let again = store.claimed(&transfer, &later_leaves, &[], Utc::now());
     assert!(!again.await.unwrap());
 
     fixture.unspent().await;
     assert_eq!(fixture.available().await, [claimed.id]);
+}
+
+#[tokio::test]
+async fn an_externally_created_leaf_is_not_in_the_pool() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let pooled = root_leaf(1000);
+    let needs_renewal = leaf(&tree_id(), None, funding(), 1000, 100);
+    let externally_created = [alone(&root_leaf(1000)), alone(&needs_renewal)];
+
+    let (transfer, claimed) = (TransferId::generate(), [alone(&pooled)]);
+    let first = store.claimed(&transfer, &claimed, &externally_created, Utc::now());
+    assert!(first.await.unwrap());
+    fixture.unspent().await;
+
+    let mut refunds = externally_created.map(|pedigree| refund_txid(&pedigree.leaf));
+    refunds.sort();
+    assert_eq!(fixture.externally_created_refunds().await, refunds);
+    assert_eq!(fixture.available().await, std::slice::from_ref(&pooled.id));
+    assert_eq!(
+        store.node_ids(None, usize::MAX).await.unwrap(),
+        std::slice::from_ref(&pooled.id),
+        "the SSP queries the operators for the pool's leaves only"
+    );
+    let (renewable, _) = store
+        .leaves_needing_renewal(RenewalCursor::default(), 10)
+        .await
+        .unwrap();
+    assert!(renewable.is_empty());
+    let reserved = reserve(store, &[1000]).await.unwrap();
+    assert_eq!(reserved.leaves, [pooled]);
+    assert!(reserve(store, &[1000]).await.is_none());
+}
+
+#[tokio::test]
+async fn pool_leaves_are_not_in_the_externally_created_leaf_counts() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    assert!(
+        store
+            .externally_created_leaf_counts()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    fixture.own(&[root_leaf(2000)]).await.unwrap();
+    let externally_created = [
+        alone(&root_leaf(1000)),
+        alone(&root_leaf(1000)),
+        alone(&root_leaf(4000)),
+    ];
+    assert!(
+        fixture
+            .claim_externally_created(&externally_created)
+            .await
+            .unwrap()
+    );
+
+    let counts = store.externally_created_leaf_counts().await.unwrap();
+    assert_eq!(counts, [(1000, 2), (4000, 1)].into_iter().collect());
+}
+
+#[tokio::test]
+async fn an_exiting_leaf_is_not_in_the_externally_created_leaf_counts() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let exiting = root_leaf(1000);
+    assert!(
+        fixture
+            .claim_externally_created(&[alone(&exiting), alone(&root_leaf(4000))])
+            .await
+            .unwrap()
+    );
+    fixture.unspent().await;
+    let counts = store.externally_created_leaf_counts().await.unwrap();
+    assert_eq!(counts, [(1000, 1), (4000, 1)].into_iter().collect());
+
+    let funding = exiting.node_tx.input[0].previous_output;
+    fixture
+        .confirm_spend(funding, exiting.node_tx.compute_txid())
+        .await;
+
+    let counts = store.externally_created_leaf_counts().await.unwrap();
+    assert_eq!(counts, [(4000, 1)].into_iter().collect());
+}
+
+#[tokio::test]
+async fn the_transaction_below_a_confirmed_one_is_mature_for_an_externally_created_leaf() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let tree = tree_id();
+    let funding = funding();
+    let root = node(&tree, None, funding, &[1000, 1000]);
+    let below = leaf(&tree, Some(&root), output(&root.node_tx, 0), 1000, 1900);
+    let refund = below.refund_tx.clone().unwrap();
+    let externally_created = [LeafPedigree {
+        leaf: below.clone(),
+        ancestors: vec![root.clone()],
+    }];
+    assert!(
+        fixture
+            .claim_externally_created(&externally_created)
+            .await
+            .unwrap()
+    );
+    fixture.unspent().await;
+
+    let root_block = fixture
+        .confirm_spend(funding, root.node_tx.compute_txid())
+        .await;
+    let height = fixture.height(root_block).await;
+    let unspent = fixture.unspent_outputs().await;
+    let mature = store.mature_transactions(&unspent, height).await.unwrap();
+    assert_eq!(mature.len(), 1);
+    assert_eq!(mature[0].transaction, below.node_tx);
+    assert_eq!(mature[0].leaves, std::slice::from_ref(&below.id));
+    assert_eq!(mature[0].value, 1000);
+    assert_eq!(mature[0].remaining, [below.node_tx.clone(), refund.clone()]);
+
+    let node_block = fixture
+        .confirm_spend(output(&root.node_tx, 0), below.node_tx.compute_txid())
+        .await;
+    let height = fixture.height(node_block).await;
+    let unspent = fixture.unspent_outputs().await;
+    let mature = store
+        .mature_transactions(&unspent, height + 1899)
+        .await
+        .unwrap();
+    assert_eq!(mature.len(), 1);
+    assert_eq!(mature[0].transaction, refund);
+    assert_eq!(mature[0].leaves, [below.id]);
+}
+
+#[tokio::test]
+async fn the_output_of_a_confirmed_refund_of_an_externally_created_leaf_is_listed() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let exited = root_leaf(1000);
+    let by_watchtower = root_leaf(2000);
+    let externally_created = [alone(&exited), alone(&by_watchtower)];
+    assert!(
+        fixture
+            .claim_externally_created(&externally_created)
+            .await
+            .unwrap()
+    );
+    fixture.unspent().await;
+
+    let refund = exited.refund_tx.as_ref().unwrap();
+    let direct = by_watchtower.direct_from_cpfp_refund_tx.as_ref().unwrap();
+    for (leaf, refund) in [(&exited, refund), (&by_watchtower, direct)] {
+        fixture
+            .confirm_spends(&[
+                (
+                    leaf.node_tx.input[0].previous_output,
+                    leaf.node_tx.compute_txid(),
+                ),
+                (output(&leaf.node_tx, 0), refund.compute_txid()),
+            ])
+            .await;
+    }
+
+    let unspent = fixture.unspent_outputs().await;
+    let outputs = store.refund_outputs(&unspent).await.unwrap();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0].node_id, exited.id);
+    assert_eq!(outputs[0].outpoint, output(refund, 0));
+    assert_eq!(outputs[1].node_id, by_watchtower.id);
+    assert_eq!(outputs[1].outpoint, output(direct, 0));
+}
+
+#[tokio::test]
+async fn the_store_does_not_overwrite_its_record_of_an_externally_created_leaf() {
+    let fixture = Fixture::new().await;
+    let externally_created = root_leaf(1000);
+    assert!(
+        fixture
+            .claim_externally_created(&[alone(&externally_created)])
+            .await
+            .unwrap()
+    );
+    let mut newer = externally_created.clone();
+    newer.refund_tx = Some(spend(output(&externally_created.node_tx, 0), 1900, &[1000]));
+
+    let stored = fixture.claim_externally_created(&[alone(&newer)]).await;
+
+    assert!(
+        matches!(stored, Err(LeafStoreError::DifferentRecord(id)) if id == externally_created.id)
+    );
+    assert_eq!(
+        fixture.externally_created_refunds().await,
+        [refund_txid(&externally_created)]
+    );
+}
+
+#[tokio::test]
+async fn a_leaf_is_never_in_both_the_pool_and_the_externally_created_leaves() {
+    let fixture = Fixture::new().await;
+    let (pooled, externally_created) = (root_leaf(1000), root_leaf(1000));
+    fixture.own(std::slice::from_ref(&pooled)).await.unwrap();
+    assert!(
+        fixture
+            .claim_externally_created(&[alone(&externally_created)])
+            .await
+            .unwrap()
+    );
+    let newer = |leaf: &TreeNode| {
+        let mut newer = leaf.clone();
+        newer.refund_tx = Some(spend(output(&leaf.node_tx, 0), 1900, &[1000]));
+        newer
+    };
+
+    let stored = fixture
+        .claim_externally_created(&[alone(&newer(&pooled))])
+        .await;
+    assert!(matches!(stored, Err(LeafStoreError::DifferentRecord(id)) if id == pooled.id));
+    let stored = fixture.own_unchecked(&[newer(&externally_created)]).await;
+    assert!(
+        matches!(stored, Err(LeafStoreError::DifferentRecord(id)) if id == externally_created.id)
+    );
+
+    assert_eq!(fixture.available().await, [pooled.id]);
+    assert_eq!(
+        fixture.externally_created_refunds().await,
+        [refund_txid(&externally_created)]
+    );
+}
+
+#[tokio::test]
+async fn an_externally_created_leaf_whose_parent_is_not_stored_is_listed() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let tree = tree_id();
+    let root = node(&tree, None, funding(), &[1000, 1000]);
+    let below = leaf(&tree, Some(&root), output(&root.node_tx, 0), 1000, 2000);
+
+    let externally_created = [alone(&below), alone(&root_leaf(1000))];
+    assert!(
+        fixture
+            .claim_externally_created(&externally_created)
+            .await
+            .unwrap()
+    );
+
+    assert_eq!(
+        store.leaves_missing_exit_chains().await.unwrap(),
+        [below.id]
+    );
 }
 
 #[tokio::test]

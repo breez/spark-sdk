@@ -1,9 +1,9 @@
 use breez_sdk_common::lnurl::{self, error::LnurlError};
 
 use crate::{
-    BuildUnsignedLnurlPayPackageRequest, LnurlAuthRequestDetails, LnurlCallbackStatus,
-    LnurlPayRequest, LnurlPayResponse, LnurlWithdrawInfo, LnurlWithdrawRequest,
-    LnurlWithdrawResponse, PrepareLnurlPayRequest, PrepareLnurlPayResponse,
+    Bolt11InvoiceDescription, BuildUnsignedLnurlPayPackageRequest, LnurlAuthRequestDetails,
+    LnurlCallbackStatus, LnurlPayRequest, LnurlPayResponse, LnurlWithdrawInfo,
+    LnurlWithdrawRequest, LnurlWithdrawResponse, PrepareLnurlPayRequest, PrepareLnurlPayResponse,
     PublishSignedLnurlPayPackageRequest, PublishSignedLnurlPayResponse, UnsignedTransferPackage,
     WaitForPaymentIdentifier,
     error::SdkError,
@@ -100,7 +100,9 @@ impl BreezSdk {
         // receive id for the targeted wait below.
         let receive = self
             .receive_bolt11_invoice_inner(
-                withdraw_request.default_description.clone(),
+                Bolt11InvoiceDescription::Memo {
+                    memo: withdraw_request.default_description.clone(),
+                },
                 Some(amount_sats),
                 None,
                 None,

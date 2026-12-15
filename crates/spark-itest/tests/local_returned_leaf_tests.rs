@@ -3,8 +3,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use bitcoin::hashes::{Hash as _, sha256};
 use rstest::*;
+use spark_itest::fixtures::sspd::MAX_DENOMINATION_POWER;
 use spark_itest::helpers::{
-    WalletsFixture, deposit_to_wallet, refund_timelock, wait_for_event, wallets,
+    WalletsFixture, deposit_through_ssp, refund_timelock, ssp_wallets, wait_for_event,
 };
 use spark_wallet::{SparkWallet, WalletEvent};
 use tracing::info;
@@ -72,13 +73,13 @@ async fn send_all(from: &SparkWallet, to: &SparkWallet) -> Result<()> {
 #[tokio::test]
 #[test_log::test]
 async fn an_expired_htlc_returns_its_leaves_renewed(
-    #[future] wallets: WalletsFixture,
+    #[future] ssp_wallets: WalletsFixture,
 ) -> Result<()> {
-    let fixture = wallets.await;
+    let fixture = ssp_wallets.await;
     let alice = fixture.alice_wallet;
     let bob = fixture.bob_wallet;
 
-    deposit_to_wallet(&alice, &fixture.fixtures.bitcoind).await?;
+    deposit_through_ssp(&alice, &fixture.fixtures.bitcoind, 100_000).await?;
     let sent = alice.list_leaves().await?.available;
 
     send_htlc_and_let_it_expire(&alice, &bob).await?;
@@ -101,13 +102,15 @@ async fn an_expired_htlc_returns_its_leaves_renewed(
 #[tokio::test]
 #[test_log::test]
 async fn a_returned_leaf_at_the_threshold_renews_through_a_reset(
-    #[future] wallets: WalletsFixture,
+    #[future] ssp_wallets: WalletsFixture,
 ) -> Result<()> {
-    let fixture = wallets.await;
+    let fixture = ssp_wallets.await;
     let alice = fixture.alice_wallet;
     let bob = fixture.bob_wallet;
 
-    deposit_to_wallet(&alice, &fixture.fixtures.bitcoind).await?;
+    // The largest leaf the SSP holds, so the balance is a single leaf.
+    let single_leaf_sats = 1 << MAX_DENOMINATION_POWER;
+    deposit_through_ssp(&alice, &fixture.fixtures.bitcoind, single_leaf_sats).await?;
     let balance = alice.get_balance().await?;
 
     // Each transfer lowers the leaf's refund timelock by one interval.

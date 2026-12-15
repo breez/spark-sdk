@@ -316,7 +316,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         transfer_service: Arc::clone(&ssp_wallet.spark.transfer_service),
         operator_pool: Arc::clone(&ssp_wallet.spark.operator_pool),
         network: ssp_wallet.spark.network,
-        signing_keys: Arc::clone(&pool_repo) as Arc<dyn leaves::LeafSigningKeys>,
+        pool_repo: Arc::clone(&pool_repo),
         leaf_store: Arc::clone(&ssp_wallet.spark.leaf_store),
         renewal: renewal.clone(),
     });

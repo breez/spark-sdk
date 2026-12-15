@@ -90,7 +90,7 @@ func ReceiveHodlInvoicePayment(sdk *breez_sdk_spark.BreezSdk) error {
 	amountSats := uint64(50_000)
 	response, err := sdk.ReceivePayment(breez_sdk_spark.ReceivePaymentRequest{
 		PaymentMethod: breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
-			Description: "HODL invoice",
+			Description: breez_sdk_spark.Bolt11InvoiceDescriptionMemo{Memo: "HODL invoice"},
 			AmountSats:  &amountSats,
 			ExpirySecs:  nil,
 			PaymentHash: &paymentHash,

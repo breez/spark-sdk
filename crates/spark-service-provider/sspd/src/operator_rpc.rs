@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use spark::operator::rpc::spark::{
-    AdaptorPublicKeyPackage, FinalizeNodeSignaturesResponse, GetUtxosForAddressRequest,
-    GetUtxosForAddressResponse, PrepareTreeAddressRequest, PrepareTreeAddressResponse,
-    QueryNodesRequest, QueryNodesResponse, TreeNodeIds, query_nodes_request::Source,
+    AdaptorPublicKeyPackage, FinalizeNodeSignaturesResponse, PrepareTreeAddressRequest,
+    PrepareTreeAddressResponse, QueryNodesRequest, QueryNodesResponse,
+    QueryStaticDepositAddressesRequest, QueryStaticDepositAddressesResponse, TreeNodeIds,
+    query_nodes_request::Source,
 };
 use spark::operator::rpc::{HeaderInterceptor, SparkRpcClient};
 use spark::tree::{TreeNode, TreeNodeId};
@@ -171,6 +172,20 @@ pub async fn query_nodes_internal(
     .await
 }
 
+/// Unlike the public query, returns a user's static deposit addresses to a caller
+/// without read access to the user's wallet.
+pub async fn query_static_deposit_addresses_internal(
+    client: &SparkRpcClient,
+    req: QueryStaticDepositAddressesRequest,
+) -> Result<QueryStaticDepositAddressesResponse> {
+    with_auth_retry(client, |interceptor| {
+        let mut c = ssp_client(client, interceptor);
+        let req = req.clone();
+        async move { c.query_static_deposit_addresses(req).await }
+    })
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn counter_transfer(
     transfer_service: &spark::services::TransferService,
@@ -221,19 +236,6 @@ pub async fn counter_transfer(
     })?;
 
     transfer.try_into()
-}
-
-pub async fn get_utxos_for_address(
-    client: &SparkRpcClient,
-    req: GetUtxosForAddressRequest,
-) -> Result<GetUtxosForAddressResponse> {
-    use spark::operator::rpc::spark::spark_service_client::SparkServiceClient;
-    with_auth_retry(client, |interceptor| {
-        let mut c = SparkServiceClient::with_interceptor(client.transport().clone(), interceptor);
-        let req = req.clone();
-        async move { c.get_utxos_for_address(req).await }
-    })
-    .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

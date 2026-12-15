@@ -36,13 +36,14 @@ impl From<spark_mysql::MysqlForeignKeyMode> for MysqlForeignKeyMode {
 }
 
 /// Configuration for `MySQL` storage connection pool.
-#[derive(Clone, Debug)]
+#[derive(Clone, macros::RedactedDebug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MysqlStorageConfig {
     /// `MySQL` connection string (URL form).
     ///
     /// Supported format:
     /// - URL: `mysql://user:password@host:3306/dbname?ssl-mode=required`
+    #[redact]
     pub connection_string: String,
 
     /// Maximum number of connections in the pool.

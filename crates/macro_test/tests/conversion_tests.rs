@@ -22,6 +22,10 @@ mod source {
         pub field2: i32,
     }
 
+    pub struct GenericStruct<T> {
+        pub value: T,
+    }
+
     pub struct TupleStruct(pub String, pub i32);
 
     pub struct UnitStruct;
@@ -96,6 +100,11 @@ mod target_from {
     pub struct StructWithOptionVec {
         pub field1: Option<Vec<String>>,
         pub field2: i32,
+    }
+
+    #[macros::derive_from(source::GenericStruct<i32>)]
+    pub struct GenericStruct {
+        pub value: i64,
     }
 
     #[macros::derive_from(source::TupleStruct)]
@@ -315,6 +324,13 @@ mod tests {
         let target: target_from::StructWithOptionVec = source.into();
         assert_eq!(target.field1, Some(vec!["a".to_string(), "b".to_string()]));
         assert_eq!(target.field2, 42);
+    }
+
+    #[test]
+    fn test_derive_from_generic_struct() {
+        let source = source::GenericStruct { value: 42 };
+        let target: target_from::GenericStruct = source.into();
+        assert_eq!(target.value, 42);
     }
 
     #[test]

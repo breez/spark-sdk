@@ -558,6 +558,7 @@ public static class Commands
         var senderPubKey = GetFlag(args, "-s", "--sender-public-key");
         var hodl = HasFlag(args, "--hodl");
         var preimage = GetFlag(args, "--preimage");
+        var descriptionHash = GetFlag(args, "--description-hash");
         var newAddress = HasFlag(args, "--new-address");
         var crossChainMaxSlippageStr = GetFlag(args, "--cross-chain-max-slippage-bps");
         var crossChainFeesIncluded = HasFlag(args, "--cross-chain-fees-included");
@@ -607,6 +608,11 @@ public static class Commands
                     Console.Error.WriteLine("--hodl and --preimage cannot be used together");
                     return;
                 }
+                if (description != null && descriptionHash != null)
+                {
+                    Console.Error.WriteLine("--description and --description-hash cannot be used together");
+                    return;
+                }
 
                 ulong? amountSats = null;
                 if (amountStr != null)
@@ -627,8 +633,12 @@ public static class Commands
                     Console.WriteLine("Save the preimage! Use `claim-htlc-payment` with it to settle.");
                 }
 
+                Bolt11InvoiceDescription invoiceDescription = descriptionHash != null
+                    ? new Bolt11InvoiceDescription.Hash(hash: descriptionHash)
+                    : new Bolt11InvoiceDescription.Memo(memo: description ?? "");
+
                 paymentMethod = new ReceivePaymentMethod.Bolt11Invoice(
-                    description: description ?? "",
+                    description: invoiceDescription,
                     amountSats: amountSats,
                     expirySecs: ParseOptionalUint(expirySecsStr),
                     paymentHash: paymentHash,

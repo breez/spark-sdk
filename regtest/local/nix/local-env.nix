@@ -63,7 +63,6 @@ let
     pkgs.nginx
     pkgs.process-compose
     packages.spark-operator
-    packages.spark-frost-signer
     packages.ldk-server
     packages.sspd
     packages.lnurl

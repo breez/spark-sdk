@@ -484,7 +484,7 @@ fn resolved_by_record(
 /// That timelock has to be in blocks and at most the initial timelock: with a
 /// higher one, the SSP would wait longer than the initial timelock before it
 /// could exit the leaf unilaterally. A refund that needs renewal is no reason
-/// to refuse the leaf: the SSP renews the leaf after it claims the transfer.
+/// to refuse the leaf: the SSP renews the leaves of its pool.
 fn check_refund(leaf: &TreeNode) -> Result<(), IncomingLeafError> {
     let refund = leaf
         .refund_tx

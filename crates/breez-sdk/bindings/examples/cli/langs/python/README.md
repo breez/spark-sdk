@@ -6,7 +6,7 @@ Interactive CLI client for the [Breez SDK](../../../../../../../README.md) with 
 
 ## Prerequisites
 
-- Python >= 3.9
+- Python >= 3.10
 
 ## Quick Start
 

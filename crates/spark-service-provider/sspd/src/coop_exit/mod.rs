@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::graphql::types::RequestCoopExitInput;
 use crate::incoming_leaves::{IncomingLeafCheck, IncomingLeafError};
-use crate::leaves::{ClaimDeps, IncomingTransfer, claim_into_pool};
+use crate::leaves::{ClaimDeps, IncomingTransfer, claim_leaves};
 use crate::wakeup::Wakeup;
 
 use self::repository::{CoopExitPrevout, CoopExitRecord, CoopExitStore};
@@ -963,7 +963,7 @@ pub async fn claim_user_transfer(
     if !is_claimable(transfer.status) {
         return Ok(false);
     }
-    claim_into_pool(claim, &transfer).await?;
+    claim_leaves(claim, &transfer).await?;
     Ok(true)
 }
 

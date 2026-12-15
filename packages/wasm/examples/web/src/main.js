@@ -355,7 +355,7 @@ async function receive() {
       }
       paymentMethod = {
         type: "bolt11Invoice",
-        description: description,
+        description: { type: "memo", memo: description },
         amountSats: amountSats,
       };
     } else if (paymentMethodType === "sparkInvoice") {

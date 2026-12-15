@@ -6,7 +6,7 @@ use spark::tree::TreeNodeId;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::rows::{invalid, node_id, transaction};
+use super::rows::{OWNED, invalid, node_id, transaction};
 use super::{LeafStoreError, PostgresLeafStore};
 use crate::chain::ConfirmedOutput;
 use crate::postgresql::query;
@@ -68,7 +68,9 @@ struct Below {
 /// transaction with a timelock, because every leaf below the candidate is then
 /// exiting. The operators' watchtower does not broadcast a direct transaction
 /// without a timelock.
-const MATURE_ON_UNSPENT: &str = r"WITH RECURSIVE unspent (tx_id, output_index, height) AS (
+fn mature_on_unspent() -> String {
+    format!(
+        r"WITH RECURSIVE unspent (tx_id, output_index, height) AS (
            SELECT * FROM UNNEST($1::text[], $2::int[], $3::bigint[])
        ), lowest AS (
            SELECT DISTINCT ON (unspent.tx_id, unspent.output_index)
@@ -121,8 +123,10 @@ const MATURE_ON_UNSPENT: &str = r"WITH RECURSIVE unspent (tx_id, output_index, h
        FROM below
        JOIN candidate ON candidate.tx_id = below.candidate
        JOIN brz_ssp_spark_txs t ON t.tx_id = below.tx_id
-       LEFT JOIN brz_ssp_spark_leaves l ON l.refund_tx_id = below.tx_id
-       ORDER BY below.candidate, below.depth, below.tx_id";
+       LEFT JOIN {OWNED} l ON l.refund_tx_id = below.tx_id
+       ORDER BY below.candidate, below.depth, below.tx_id"
+    )
+}
 
 fn candidates(rows: &[Row]) -> Result<Vec<MatureTransaction>, LeafStoreError> {
     let mut candidates = Vec::new();
@@ -181,7 +185,7 @@ impl PostgresLeafStore {
         let (tx_ids, indices, heights) = arrays(unspent);
         let rows = query(
             &self.pool.get().await?,
-            MATURE_ON_UNSPENT,
+            &mature_on_unspent(),
             &[&tx_ids, &indices, &heights, &tip_height.cast_signed()],
         )
         .await?;
@@ -221,8 +225,7 @@ impl PostgresLeafStore {
         if tx_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows = query(
-            &self.pool.get().await?,
+        let sql = format!(
             r"WITH RECURSIVE conflicting AS (
                    SELECT t.tx_id AS conflicted_for, other.tx_id
                    FROM brz_ssp_spark_txs t
@@ -239,11 +242,10 @@ impl PostgresLeafStore {
                )
                SELECT conflicting.conflicted_for, l.node_id, l.value
                FROM conflicting
-               JOIN brz_ssp_spark_leaves l ON l.refund_tx_id = conflicting.tx_id
-               ORDER BY conflicting.conflicted_for, l.node_id",
-            &[&tx_ids],
-        )
-        .await?;
+               JOIN {OWNED} l ON l.refund_tx_id = conflicting.tx_id
+               ORDER BY conflicting.conflicted_for, l.node_id"
+        );
+        let rows = query(&self.pool.get().await?, &sql, &[&tx_ids]).await?;
         let mut conflicted: HashMap<String, Vec<(Uuid, u64)>> = HashMap::new();
         for row in &rows {
             let value: i64 = row.try_get(2)?;
@@ -270,8 +272,7 @@ impl PostgresLeafStore {
         // In the last branch, an old refund is a stored cpfp transaction that
         // is neither the refund of one of the SSP's leaves nor the refund of a
         // leaf it transferred, and that is the parent of no stored transaction.
-        let rows = query(
-            &self.pool.get().await?,
+        let sql = format!(
             r"WITH unspent (tx_id, height) AS (
                    SELECT tx_id, height
                    FROM UNNEST($1::text[], $2::int[], $3::bigint[])
@@ -280,23 +281,27 @@ impl PostgresLeafStore {
                )
                SELECT l.node_id, refund.raw, unspent.height, NULL AS old_refund_tx_id
                FROM unspent
-               JOIN brz_ssp_spark_leaves l ON l.refund_tx_id = unspent.tx_id
+               JOIN {OWNED} l ON l.refund_tx_id = unspent.tx_id
                JOIN brz_ssp_spark_txs refund ON refund.tx_id = unspent.tx_id
              UNION ALL
                SELECT l.node_id, direct.raw, unspent.height, NULL
                FROM unspent
                JOIN brz_ssp_spark_direct_txs direct ON direct.tx_id = unspent.tx_id
-               JOIN brz_ssp_spark_leaves l ON l.refund_tx_id = direct.cpfp_tx_id
+               JOIN {OWNED} l ON l.refund_tx_id = direct.cpfp_tx_id
              UNION ALL
                SELECT NULL, old_refund.raw, unspent.height, old_refund.tx_id
                FROM unspent
                JOIN brz_ssp_spark_txs old_refund ON old_refund.tx_id = unspent.tx_id
-               WHERE NOT EXISTS (SELECT 1 FROM brz_ssp_spark_leaves l
+               WHERE NOT EXISTS (SELECT 1 FROM {OWNED} l
                                  WHERE l.refund_tx_id = old_refund.tx_id)
                  AND NOT EXISTS (SELECT 1 FROM brz_ssp_spark_transferred_leaves transferred
                                  WHERE transferred.refund_tx_id = old_refund.tx_id)
                  AND NOT EXISTS (SELECT 1 FROM brz_ssp_spark_txs child
-                                 WHERE child.previous_tx_id = old_refund.tx_id)",
+                                 WHERE child.previous_tx_id = old_refund.tx_id)"
+        );
+        let rows = query(
+            &self.pool.get().await?,
+            &sql,
             &[&tx_ids, &indices, &heights],
         )
         .await?;

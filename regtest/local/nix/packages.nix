@@ -15,7 +15,7 @@ let
   # to the private mirror.
   sparkSrc = builtins.fetchGit {
     url = "ssh://git@github.com/breez/spark-breez.git";
-    ref = "breez";
+    ref = "breez-2026-12-03-73c1a62";
     rev = pinnedVersion (dockerDir + "/spark-so-private.dockerfile");
   };
 
@@ -43,21 +43,24 @@ rec {
     src = sparkSrc;
     modRoot = "spark";
     subPackages = [ "bin/operator" ];
+    # Docker builds the operator's image with this tag too.
+    tags = [ "frostffi" ];
     # Moves with the operator pin in spark-so-private.dockerfile.
-    vendorHash = "sha256-bPkZpVth1LHDAgvydOKH9oGWk+5KxnjQN1Rccjl9NOQ=";
+    vendorHash = "sha256-tAMwe237rH3I4jAMDSMv+kC6N3230LhpCR722O/3VME=";
     nativeBuildInputs = [ pkgs.pkg-config ];
-    buildInputs = [ pkgs.zeromq ];
+    buildInputs = [ pkgs.zeromq spark-frost-ffi ];
     doCheck = false;
   };
 
-  spark-frost-signer = pkgs.rustPlatform.buildRustPackage {
-    pname = "spark-frost-signer";
+  # The FROST signer as a static library, which Go links into the operator.
+  spark-frost-ffi = pkgs.rustPlatform.buildRustPackage {
+    pname = "spark-frost-ffi";
     version = builtins.substring 0 9 sparkSrc.rev;
     src = sparkSrc;
     cargoRoot = "signer";
-    buildAndTestSubdir = "signer/spark-frost-signer";
+    buildAndTestSubdir = "signer/spark-frost-ffi";
     # Moves with the operator pin in spark-so-private.dockerfile.
-    cargoHash = "sha256-b27kZif+G+IteD2H1oYHL58M8Wng/V1PvsHCKJYKHdA=";
+    cargoHash = "sha256-sE7wxVICigKpqc/1HvjPxOVg/M3ml8tgZlTwZ4RuM5M=";
     nativeBuildInputs = [ pkgs.protobuf ];
     doCheck = false;
   };

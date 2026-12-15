@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "breez-sdk-spark-cli"
 version = "0.1.0"
 description = "CLI client for Breez SDK with Spark"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "breez-sdk-spark",
     "asyncclick>=8.1.8",

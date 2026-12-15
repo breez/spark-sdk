@@ -456,8 +456,9 @@ pub fn derive_idempotency_key(scope: &str, key_input: &str) -> String {
 ///
 /// The amount-rejection codes become [`FlashnetError::AmountOutOfRange`], the
 /// route refusals [`FlashnetError::RouteUnavailable`], `invalid_request`
-/// [`FlashnetError::InvalidRequest`] and the affiliate codes
-/// [`FlashnetError::AffiliateRejected`], so callers can react to them without
+/// [`FlashnetError::InvalidRequest`], the affiliate codes
+/// [`FlashnetError::AffiliateRejected`] and `idempotency_in_progress`
+/// [`FlashnetError::RequestInProgress`], so callers can react to them without
 /// matching on prose. Orchestra does not include the bound it applied, so the
 /// amount error carries the direction only. Anything else keeps its message
 /// and the HTTP status.
@@ -502,6 +503,7 @@ fn error_from_body(body: &str, status: u16) -> FlashnetError {
             reason,
             code: status,
         },
+        Some("idempotency_in_progress") => FlashnetError::RequestInProgress { reason },
         _ => FlashnetError::Network {
             reason,
             code: Some(status),
@@ -607,6 +609,30 @@ mod error_body_tests {
                 FlashnetError::InvalidRequest { code: 400, ref reason } if reason == message
             ));
         }
+    }
+
+    #[test]
+    fn a_request_still_in_progress_becomes_a_typed_error() {
+        let err = error_from_body(
+            r#"{"error":{"code":"idempotency_in_progress","message":"Request in progress"}}"#,
+            409,
+        );
+        assert!(matches!(
+            err,
+            FlashnetError::RequestInProgress { ref reason } if reason == "Request in progress"
+        ));
+    }
+
+    #[test]
+    fn another_conflict_keeps_the_message_and_status() {
+        let err = error_from_body(
+            r#"{"error":{"code":"idempotency_key_reused","message":"Key reused"}}"#,
+            409,
+        );
+        assert!(matches!(
+            err,
+            FlashnetError::Network { code: Some(409), ref reason } if reason == "Key reused"
+        ));
     }
 
     #[test]

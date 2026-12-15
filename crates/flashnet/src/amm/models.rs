@@ -1037,9 +1037,10 @@ pub(crate) struct VerifyRequest {
     pub signature: String,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, macros::RedactedDebug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VerifyResponse {
+    #[redact]
     pub access_token: String,
 }
 

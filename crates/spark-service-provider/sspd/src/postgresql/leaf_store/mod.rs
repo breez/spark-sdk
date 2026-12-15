@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::{ChainRepository, DatabaseError, execute, query, transfer_uuid};
 use crate::chain::{ChainRepositoryError, OutputStates, Spender};
 
-use rows::{Compare, Compared, Rows, Selected, Wanted, Which, node_uuid};
+use rows::{Compare, Compared, OWNED, Rows, Selected, Wanted, Which, node_uuid};
 pub use rows::{Dispute, ExitChainStep, Reported};
 pub use unilateral_exit::MatureTransaction;
 pub use unilateral_exit::RefundOutput;
@@ -300,12 +300,26 @@ impl PostgresLeafStore {
         db: &impl GenericClient,
         pedigrees: &[LeafPedigree],
     ) -> Result<(), LeafStoreError> {
+        self.insert(db, pedigrees, &[]).await
+    }
+
+    async fn insert(
+        &self,
+        db: &impl GenericClient,
+        pooled: &[LeafPedigree],
+        externally_created: &[LeafPedigree],
+    ) -> Result<(), LeafStoreError> {
         let mut rows = Rows::default();
-        for pedigree in pedigrees {
+        for pedigree in pooled.iter().chain(externally_created) {
             for ancestor in &pedigree.ancestors {
                 rows.node(ancestor)?;
             }
+        }
+        for pedigree in pooled {
             rows.leaf(&pedigree.leaf)?;
+        }
+        for pedigree in externally_created {
+            rows.externally_created_leaf(&pedigree.leaf)?;
         }
         rows.write(db, &self.chain).await
     }
@@ -381,10 +395,13 @@ impl PostgresLeafStore {
             .collect()
     }
 
+    /// Adds the `pooled` leaves to the pool. The SSP sends the `externally_created` leaves
+    /// to no one, and stores them so that it can exit them unilaterally.
     pub async fn claimed(
         &self,
         transfer_id: &TransferId,
-        leaves: &[LeafPedigree],
+        pooled: &[LeafPedigree],
+        externally_created: &[LeafPedigree],
         queried_at: DateTime<Utc>,
     ) -> Result<bool, LeafStoreError> {
         let mut client = self.pool.get().await?;
@@ -399,13 +416,16 @@ impl PostgresLeafStore {
         if first == 0 {
             return Ok(false);
         }
-        self.insert_leaves(&db, leaves).await?;
-        let reported: Vec<TreeNode> = leaves.iter().map(|p| p.leaf.clone()).collect();
+        self.insert(&db, pooled, externally_created).await?;
+        let reported: Vec<TreeNode> = pooled.iter().map(|p| p.leaf.clone()).collect();
         rows::observe(&db, &reported, &[], queried_at, true).await?;
         db.commit().await?;
         self.wake_spend_check();
         for leaf in &reported {
             info!(leaf_id = %leaf.id, %transfer_id, refund_txid = %refund_txid(leaf), "added a claimed leaf to the pool");
+        }
+        for LeafPedigree { leaf, .. } in externally_created {
+            info!(leaf_id = %leaf.id, %transfer_id, refund_txid = %refund_txid(leaf), "stored a claimed leaf outside the pool, as the SSP did not create its tree");
         }
         Ok(true)
     }
@@ -871,6 +891,34 @@ impl PostgresLeafStore {
         Ok(counts)
     }
 
+    /// How many externally created leaves of each value the SSP has, without the
+    /// exiting ones.
+    pub async fn externally_created_leaf_counts(
+        &self,
+    ) -> Result<HashMap<u64, u32>, LeafStoreError> {
+        let (spent, _) = self.chain.spent_and_unchecked_outputs().await?;
+        let (spent_ids, spent_indices) = ids(&spent);
+        let sql = format!(
+            r"WITH spent_outputs (tx_id, output_index) AS (
+                   SELECT * FROM UNNEST($1::text[], $2::int[])
+               )
+               SELECT e.value, COUNT(*)
+               FROM brz_ssp_spark_externally_created_leaves e
+               WHERE NOT EXISTS (SELECT 1 FROM ({exiting}) exiting
+                                 WHERE exiting.refund_tx_id = e.refund_tx_id)
+               GROUP BY e.value",
+            exiting = refunds_spending("spent_outputs"),
+        );
+        let rows = query(&self.pool.get().await?, &sql, &[&spent_ids, &spent_indices]).await?;
+        let mut counts = HashMap::new();
+        for row in &rows {
+            let value = row.try_get::<_, i64>(0)?.cast_unsigned();
+            let count = u32::try_from(row.try_get::<_, i64>(1)?).unwrap_or(u32::MAX);
+            counts.insert(value, count);
+        }
+        Ok(counts)
+    }
+
     pub async fn leaves(&self) -> Result<Vec<TreeNode>, LeafStoreError> {
         let db = self.pool.get().await?;
         rows::leaves(&db, &self.identity, Which::All).await
@@ -932,11 +980,10 @@ impl PostgresLeafStore {
         // To go through each node only once, however many leaves share it,
         // Postgres goes up from all the leaves together, and then back down
         // from each node whose parent the store does not have.
-        let ids = query(
-            &self.pool.get().await?,
+        let sql = format!(
             r"WITH RECURSIVE above AS (
                    SELECT node.node_id, node.parent_node_id, node.node_tx_id
-                   FROM brz_ssp_spark_leaves l
+                   FROM {OWNED} l
                    JOIN brz_ssp_spark_nodes node ON node.node_id = l.node_id
                  UNION
                    SELECT parent.node_id, parent.parent_node_id, parent.node_tx_id
@@ -963,11 +1010,10 @@ impl PostgresLeafStore {
                      ON child.node_tx_id = spending.tx_id
                )
                SELECT l.node_id
-               FROM brz_ssp_spark_leaves l
-               JOIN below ON below.node_id = l.node_id",
-            &[],
-        )
-        .await?;
+               FROM {OWNED} l
+               JOIN below ON below.node_id = l.node_id"
+        );
+        let ids = query(&self.pool.get().await?, &sql, &[]).await?;
         ids.iter()
             .map(|row| rows::node_id(row.try_get(0)?))
             .collect()

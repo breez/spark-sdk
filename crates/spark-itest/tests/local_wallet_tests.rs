@@ -2,7 +2,8 @@ use anyhow::Result;
 use bitcoin::Amount;
 use rstest::*;
 use spark_itest::helpers::{
-    WalletsFixture, deposit_to_wallet, deposit_with_amount, sync_until_available, wait_for, wallets,
+    WalletsFixture, deposit_through_ssp, deposit_to_wallet, deposit_with_amount, ssp_wallets,
+    sync_until_available, wait_for, wallets,
 };
 use spark_wallet::TransferId;
 use tracing::info;
@@ -41,8 +42,8 @@ async fn test_claim_unconfirmed_deposit(#[future] wallets: WalletsFixture) -> Re
 #[rstest]
 #[tokio::test]
 #[test_log::test]
-async fn test_claim_confirmed_deposit(#[future] wallets: WalletsFixture) -> Result<()> {
-    let fixture = wallets.await;
+async fn test_claim_confirmed_deposit(#[future] ssp_wallets: WalletsFixture) -> Result<()> {
+    let fixture = ssp_wallets.await;
     let alice = &fixture.alice_wallet;
     let bob = &fixture.bob_wallet;
     let bitcoind = &fixture.fixtures.bitcoind;
@@ -104,6 +105,11 @@ async fn test_claim_confirmed_deposit(#[future] wallets: WalletsFixture) -> Resu
 
     sync_until_available(alice, &leaves).await?;
 
+    // The operators let a deposit's leaf go only to the SSP, so Alice swaps it
+    // before she pays Bob.
+    let deposited: Vec<_> = leaves.into_iter().map(|leaf| leaf.id).collect();
+    alice.swap_leaves(&deposited, None).await?;
+
     // Spend the entire balance via a Spark transfer to Bob
     let bob_address = bob.get_spark_address()?;
     info!("Transferring entire balance to Bob at {:?}", bob_address);
@@ -145,18 +151,19 @@ async fn test_claim_confirmed_deposit(#[future] wallets: WalletsFixture) -> Resu
 #[tokio::test]
 #[test_log::test]
 async fn test_transfer_with_odd_leaf_greedy_succeeds(
-    #[future] wallets: WalletsFixture,
+    #[future] ssp_wallets: WalletsFixture,
 ) -> Result<()> {
-    let fixture = wallets.await;
+    let fixture = ssp_wallets.await;
     let alice = &fixture.alice_wallet;
     let bob = &fixture.bob_wallet;
     let bitcoind = &fixture.fixtures.bitcoind;
 
-    // Deposit leaves: [3000, 2048, 1024]
+    // Leaves: [3000, 2048, 1024]
     // Total: 6072 sats
+    // Only the 2048 and 1024 leaves go to Bob, so only they come from the SSP.
     deposit_with_amount(alice, bitcoind, 3000).await?;
-    deposit_with_amount(alice, bitcoind, 2048).await?;
-    deposit_with_amount(alice, bitcoind, 1024).await?;
+    deposit_through_ssp(alice, bitcoind, 2048).await?;
+    deposit_through_ssp(alice, bitcoind, 1024).await?;
 
     let alice_balance = alice.get_balance().await?;
     info!("Alice balance after deposits: {}", alice_balance);
@@ -169,6 +176,8 @@ async fn test_transfer_with_odd_leaf_greedy_succeeds(
     let bob_address = bob.get_spark_address()?;
     info!("Bob's Spark address: {:?}", bob_address);
 
+    let sspd = fixture.fixtures.sspd().await?;
+    let swaps_before = sspd.swaps().await?.len();
     alice.transfer(3072, &bob_address, None).await?;
     info!("Transfer completed");
 
@@ -187,6 +196,12 @@ async fn test_transfer_with_odd_leaf_greedy_succeeds(
     let alice_balance_after = alice.get_balance().await?;
     info!("Alice balance after transfer: {}", alice_balance_after);
     assert_eq!(alice_balance_after, 3000); // Only the odd leaf remains
+    // Alice's SSP is real, so a swap would let the transfer succeed too.
+    assert_eq!(
+        sspd.swaps().await?.len(),
+        swaps_before,
+        "the transfer needed no swap"
+    );
 
     Ok(())
 }
@@ -201,17 +216,17 @@ async fn test_transfer_with_odd_leaf_greedy_succeeds(
 #[tokio::test]
 #[test_log::test]
 async fn test_transfer_duplicate_transfer_id_recovers(
-    #[future] wallets: WalletsFixture,
+    #[future] ssp_wallets: WalletsFixture,
 ) -> Result<()> {
-    let fixture = wallets.await;
+    let fixture = ssp_wallets.await;
     let alice = &fixture.alice_wallet;
     let bob = &fixture.bob_wallet;
     let bitcoind = &fixture.fixtures.bitcoind;
 
-    // Deposit two separate leaves so Alice has funds available for the second
-    // transfer attempt (the first transfer locks/spends one leaf).
-    deposit_with_amount(alice, bitcoind, 5000).await?;
-    deposit_with_amount(alice, bitcoind, 5000).await?;
+    // Deposit twice so Alice has funds available for the second transfer
+    // attempt (the first transfer locks/spends one deposit's leaves).
+    deposit_through_ssp(alice, bitcoind, 5000).await?;
+    deposit_through_ssp(alice, bitcoind, 5000).await?;
 
     let alice_balance = alice.get_balance().await?;
     info!("Alice balance: {} sats", alice_balance);

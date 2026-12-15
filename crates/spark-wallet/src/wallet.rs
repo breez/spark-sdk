@@ -207,10 +207,12 @@ fn is_missing_entity_error(error: &OperatorRpcError) -> bool {
     operator_error_reason(error).as_deref() == Some(MISSING_ENTITY_REASON)
 }
 
-/// Retry window for a static deposit refund rejected with `MISSING_ENTITY`,
-/// matching the SDK's claim-transfer lookup: 3 attempts, 500ms base, exponential.
-const REFUND_MISSING_ENTITY_MAX_ATTEMPTS: u32 = 3;
+/// Retry window for a static deposit refund rejected with `MISSING_ENTITY`: about
+/// 15 seconds over 8 attempts, as the operators' chain watcher can trail the
+/// coordinator by several seconds.
+const REFUND_MISSING_ENTITY_MAX_ATTEMPTS: u32 = 8;
 const REFUND_MISSING_ENTITY_BASE_DELAY_MS: u64 = 500;
+const REFUND_MISSING_ENTITY_MAX_DELAY_MS: u64 = 3000;
 
 /// Checks if an error is a transient operator condition that clears on its own
 /// and should be retried after a backoff delay.
@@ -1001,8 +1003,11 @@ impl SparkWallet {
                     if is_missing_entity_error(&e)
                         && attempt.saturating_add(1) < REFUND_MISSING_ENTITY_MAX_ATTEMPTS =>
                 {
-                    let delay_ms = REFUND_MISSING_ENTITY_BASE_DELAY_MS
-                        .saturating_mul(2u64.saturating_pow(attempt));
+                    let delay_ms = spark::utils::backoff_delay_ms(
+                        REFUND_MISSING_ENTITY_BASE_DELAY_MS,
+                        attempt.saturating_add(1),
+                        REFUND_MISSING_ENTITY_MAX_DELAY_MS,
+                    );
                     info!(
                         "Static deposit refund UTXO not indexed yet (attempt {}/{}), backing off {delay_ms}ms",
                         attempt.saturating_add(1),
@@ -2557,6 +2562,39 @@ impl SparkWallet {
             .await?;
 
         Ok(response.nodes.values().map(|node| node.value).sum())
+    }
+
+    /// Swaps the leaves `leaf_ids` with the SSP for leaves of `target_amounts`,
+    /// or of the SSP's choice when unset.
+    #[cfg(feature = "test-utils")]
+    pub async fn swap_leaves(
+        &self,
+        leaf_ids: &[TreeNodeId],
+        target_amounts: Option<Vec<u64>>,
+    ) -> Result<Vec<WalletLeaf>, SparkWalletError> {
+        let reservation = self
+            .tree_service
+            .reserve_leaves_by_ids(leaf_ids, ReservationPurpose::Swap)
+            .await?;
+        let claimed = match self
+            .swap_service
+            .swap_leaves(
+                &with_node_id_keys(reservation.leaves.clone()),
+                target_amounts,
+            )
+            .await
+        {
+            Ok(claimed) => claimed,
+            Err(e) => {
+                let _ = self.tree_service.cancel_reservation(reservation).await;
+                return Err(e.into());
+            }
+        };
+        self.tree_service
+            .finalize_reservation(reservation.id, Some(&claimed))
+            .await?;
+        self.on_leaves_changed();
+        Ok(claimed.into_iter().map(WalletLeaf::from).collect())
     }
 
     /// Manually drives leaf optimization, blocking until the requested work

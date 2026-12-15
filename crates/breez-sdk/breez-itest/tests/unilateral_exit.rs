@@ -41,7 +41,7 @@ use rstest::*;
 use rstest_reuse::{apply, template};
 use spark_itest::fixtures::setup::TestFixtures;
 use spark_itest::helpers::{
-    FundedUtxo, deposit_with_amount, fund_p2tr_utxo, fund_p2tr_utxo_unmined,
+    FundedUtxo, deposit_through_ssp, deposit_with_amount, fund_p2tr_utxo, fund_p2tr_utxo_unmined,
     fund_p2tr_utxo_with_key, fund_p2wpkh_utxo, fund_p2wpkh_utxo_with_key, sign_cpfp_psbt_p2tr,
     submit_package_with_csv_retry, wait_for_event,
 };
@@ -54,6 +54,8 @@ const FEE_RATE: u64 = 1;
 // weight-based math and direct spark-wallet calls (which take sat/kW) expect.
 const FEE_RATE_KW: u64 = FEE_RATE * 250;
 const LEAF_SATS: u64 = 200_000;
+/// The largest leaf the SSP holds, for a test that passes a balance on as one leaf.
+const SSP_LEAF_SATS: u64 = 1 << spark_itest::fixtures::sspd::MAX_DENOMINATION_POWER;
 const CPFP_SATS: u64 = 200_000;
 
 // The Turnkey case needs the `turnkey` feature and TURNKEY_* credentials;
@@ -79,7 +81,22 @@ async fn new_local_sdk(backend: SignerBackend) -> Result<LocalSdk> {
 /// Through the side-channel `SparkWallet`, whose deposit claim needs only the
 /// operators, not the SSP.
 async fn deposit_and_claim(sdk: &LocalSdk, amount: Amount) -> Result<()> {
-    deposit_with_amount(&sdk.spark_wallet, &sdk.fixtures.bitcoind, amount.to_sat()).await
+    deposit_with_amount(&sdk.spark_wallet, &sdk.fixtures.bitcoind, amount.to_sat()).await?;
+    Ok(())
+}
+
+/// Like [`deposit_and_claim`], then swaps the deposit's leaf with the SSP once its
+/// pool holds a leaf of every denomination. The operators let a single-use
+/// deposit's leaf go to no one but the SSP, so only the swapped leaves can be
+/// passed on to another user.
+async fn deposit_and_swap(sdk: &LocalSdk, amount: Amount) -> Result<()> {
+    let fixtures = &sdk.fixtures;
+    fixtures
+        .sspd()
+        .await?
+        .wait_for_pool(&fixtures.bitcoind, 1, Duration::from_secs(600))
+        .await?;
+    deposit_through_ssp(&sdk.spark_wallet, &fixtures.bitcoind, amount.to_sat()).await
 }
 
 /// Every leaf in an exit state, mapped to its chain as node ids root first. The
@@ -749,12 +766,12 @@ async fn test_full_exit_and_sweep(#[case] backend: SignerBackend) -> Result<()> 
 async fn test_exit_of_a_leaf_received_with_a_fee_ladder() -> Result<()> {
     let sender = new_local_sdk(SignerBackend::Seed).await?;
     let sdk = build_local_sdk(Arc::clone(&sender.fixtures), SignerBackend::Seed, None).await?;
-    deposit_and_claim(&sender, Amount::from_sat(LEAF_SATS)).await?;
+    deposit_and_swap(&sender, Amount::from_sat(SSP_LEAF_SATS)).await?;
     let address = sdk.spark_wallet.get_spark_address()?;
     let mut events = sdk.spark_wallet.subscribe_events();
     sender
         .spark_wallet
-        .transfer(LEAF_SATS, &address, None)
+        .transfer(SSP_LEAF_SATS, &address, None)
         .await?;
     wait_for_event(&mut events, 30, "TransferClaimed", |event| match &event {
         spark_wallet::WalletEvent::TransferClaimed(_) => Ok(Some(event)),
@@ -4234,19 +4251,25 @@ async fn test_an_exit_is_recoverable_until_swept(#[case] backend: SignerBackend)
 #[test_log::test(tokio::test)]
 async fn test_watchtower_exited_funds_are_recovered() -> Result<()> {
     let mut sdk = new_local_sdk(SignerBackend::Seed).await?;
-    deposit_and_claim(&sdk, Amount::from_sat(LEAF_SATS)).await?;
+    deposit_and_swap(&sdk, Amount::from_sat(SSP_LEAF_SATS)).await?;
     let destination = p2tr_address(&fixed_key(0x40));
 
-    // Twice: the watchtower leaves the first split node alone, at the top of the
-    // tree it has no parent to time it against. The second hangs off the first.
+    // Twice: a zero-timelock renewal gives the split node it adds the leaf's
+    // direct tx, and a leaf of the SSP's tree has none. The second split node
+    // takes the direct tx the first renewal gave the leaf, and hangs off the
+    // first split node.
     let partner = build_local_sdk(Arc::clone(&sdk.fixtures), SignerBackend::Seed, None).await?;
     transfer_until_renewed(&sdk, &partner).await?;
     transfer_until_renewed(&sdk, &partner).await?;
     let leaf_id = single_leaf_id(&sdk).await?.to_string();
     let leaf_value = sdk.spark_wallet.get_balance().await?;
+    let chain = single_chain(&sdk).await?;
+    let [.., first_split_node, _second_split_node, _leaf] = chain.as_slice() else {
+        anyhow::bail!("expected the leaf below two split nodes, got {chain:?}");
+    };
 
-    // Start the exit and stop after its first transaction: that confirmation is
-    // what starts the watchtower's clock on the split node below it.
+    // Start the exit and stop once the first split node confirms: that
+    // confirmation is what starts the watchtower's clock on the split node below it.
     let funding = fund_p2tr_utxo(&sdk.fixtures.bitcoind, Amount::from_sat(CPFP_SATS)).await?;
     let started = sdk
         .sdk
@@ -4259,23 +4282,7 @@ async fn test_watchtower_exited_funds_are_recovered() -> Result<()> {
             Some(signer_for(&funding.secret_key.secret_bytes())?),
         )
         .await?;
-    let first_node = started
-        .transactions
-        .iter()
-        .find(|t| t.kind == RecoveryTxKind::Node)
-        .expect("the exit broadcasts at least one node");
-    submit_package_with_csv_retry(
-        &sdk.fixtures.bitcoind,
-        &decode_tx(&first_node.tx_hex)?,
-        &decode_tx(
-            first_node
-                .cpfp_tx_hex
-                .as_deref()
-                .expect("a node has a CPFP child"),
-        )?,
-    )
-    .await?;
-    sdk.fixtures.bitcoind.generate_blocks(1).await?;
+    confirm_nodes_through(&sdk, &started, first_split_node).await?;
     wait_for_recoverable_funds_event(&mut sdk, leaf_value).await?;
     let info = get_info(&sdk).await?;
     assert_eq!(
@@ -4606,16 +4613,21 @@ async fn test_watchtower_exited_funds_are_recovered() -> Result<()> {
 #[test_log::test(tokio::test)]
 async fn test_a_zero_timelock_leafs_own_watchtower_exit_is_recovered() -> Result<()> {
     let mut sdk = new_local_sdk(SignerBackend::Seed).await?;
-    deposit_and_claim(&sdk, Amount::from_sat(LEAF_SATS)).await?;
+    deposit_and_swap(&sdk, Amount::from_sat(SSP_LEAF_SATS)).await?;
     let destination = p2tr_address(&fixed_key(0x42));
 
     let partner = build_local_sdk(Arc::clone(&sdk.fixtures), SignerBackend::Seed, None).await?;
     transfer_until_renewed(&sdk, &partner).await?;
     let leaf_id = single_leaf_id(&sdk).await?.to_string();
     let leaf_value = sdk.spark_wallet.get_balance().await?;
+    let chain = single_chain(&sdk).await?;
+    let [.., split_node, _leaf] = chain.as_slice() else {
+        anyhow::bail!("expected the leaf below a split node, got {chain:?}");
+    };
 
-    // Confirm the split node above the leaf and stop: the leaf's own node tx
-    // never goes out, so its direct tx is the one the watchtower can send.
+    // Confirm the exit through the split node above the leaf and stop: the
+    // leaf's own node tx never goes out, so its direct tx is the one the
+    // watchtower can send.
     let funding = fund_p2tr_utxo(&sdk.fixtures.bitcoind, Amount::from_sat(CPFP_SATS)).await?;
     let started = sdk
         .sdk
@@ -4628,23 +4640,7 @@ async fn test_a_zero_timelock_leafs_own_watchtower_exit_is_recovered() -> Result
             Some(signer_for(&funding.secret_key.secret_bytes())?),
         )
         .await?;
-    let split_node = started
-        .transactions
-        .iter()
-        .find(|t| t.kind == RecoveryTxKind::Node)
-        .expect("the exit broadcasts the split node");
-    submit_package_with_csv_retry(
-        &sdk.fixtures.bitcoind,
-        &decode_tx(&split_node.tx_hex)?,
-        &decode_tx(
-            split_node
-                .cpfp_tx_hex
-                .as_deref()
-                .expect("a node has a CPFP child"),
-        )?,
-    )
-    .await?;
-    sdk.fixtures.bitcoind.generate_blocks(1).await?;
+    confirm_nodes_through(&sdk, &started, split_node).await?;
     wait_for_recoverable_funds_event(&mut sdk, leaf_value).await?;
 
     // Past the 50-block timelock, with room for the operators to see the blocks.
@@ -4910,26 +4906,32 @@ async fn wait_for_cooperative_funds(
     sdk: &LocalSdk,
     destination: &Address,
 ) -> Result<PrepareRecoverFundsResponse> {
+    let mut prepared = None;
     for _ in 0..30 {
         sdk.sdk.sync_wallet(SyncWalletRequest {}).await?;
-        let prepared = prepare_recovery(
+        let quote = prepare_recovery(
             sdk,
             destination,
             FEE_RATE,
             ExitLeafSelection::RecoverableOnly,
         )
         .await?;
-        if prepared
+        if quote
             .leaves
             .iter()
             .any(|leaf| leaf.method == RecoveryMethod::Cooperative)
         {
-            return Ok(prepared);
+            return Ok(quote);
         }
+        prepared = Some(quote);
         sdk.fixtures.bitcoind.generate_blocks(1).await?;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
-    anyhow::bail!("no watchtower-exited funds were reported")
+    let (leaves, skipped) = prepared.map(|p| (p.leaves, p.skipped)).unzip();
+    anyhow::bail!(
+        "no watchtower-exited funds were reported; the last quote had {leaves:?}, \
+         skipping {skipped:?}"
+    )
 }
 
 /// Waits until a transaction in bitcoind's mempool spends `outpoint`.
@@ -4961,7 +4963,7 @@ async fn wait_for_mempool_spend(sdk: &LocalSdk, outpoint: OutPoint) -> Result<()
 /// SDK's own copy can trail it by several transfers, and transferring until
 /// that catches up can renew the leaf a second time.
 async fn transfer_until_renewed(sdk: &LocalSdk, partner: &LocalSdk) -> Result<()> {
-    let before = chain_len(sdk).await?;
+    let before = single_chain(sdk).await?.len();
     let mut timelock = held_refund_timelock(sdk).await?;
     for hop in 0..MAX_TRANSFERS_PER_RENEWAL {
         let (from, to) = if hop % 2 == 0 {
@@ -5024,7 +5026,7 @@ async fn held_refund_timelock(sdk: &LocalSdk) -> Result<Option<u32>> {
 async fn renewed(sdk: &LocalSdk, before: usize) -> Result<bool> {
     let deadline = Instant::now() + Duration::from_secs(40);
     while Instant::now() < deadline {
-        if chain_len(sdk).await? > before {
+        if single_chain(sdk).await?.len() > before {
             return Ok(true);
         }
         sdk.sdk.sync_wallet(SyncWalletRequest {}).await?;
@@ -5046,22 +5048,99 @@ async fn refund_sequence(sdk: &LocalSdk) -> Result<Option<u32>> {
         .map(|input| input.sequence.to_consensus_u32()))
 }
 
-/// The length of the one leaf's exit chain in the SDK's export. Waits for the
-/// leaf: `sdk.spark_wallet` often claims a transfer before the SDK's own wallet,
-/// which then takes the finished claim from the operators a moment later.
-async fn chain_len(sdk: &LocalSdk) -> Result<usize> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+/// The node ids of the one leaf `sdk` exports, root first. Just after a swap or
+/// a transfer the SDK's store can still hold the leaf that left, or not yet the
+/// one that arrived, and the wallet fetches a new leaf's ancestors in the
+/// background. This syncs until the export holds the leaf the side-channel
+/// wallet holds, alone, and every node up to its tree's root.
+async fn single_chain(sdk: &LocalSdk) -> Result<Vec<String>> {
+    let deadline = Instant::now() + Duration::from_secs(40);
     loop {
+        let held: Vec<String> = sdk
+            .spark_wallet
+            .list_leaves()
+            .await?
+            .available
+            .iter()
+            .map(|leaf| leaf.id.to_string())
+            .collect();
         let exported = sdk.sdk.export_unilateral_exit_state().await?;
-        let chains = exit_state_chains(&exported.exit_state)?;
-        if let (1, Some(chain)) = (chains.len(), chains.values().next()) {
-            return Ok(chain.len());
+        let envelope: serde_json::Value = serde_json::from_str(&exported.exit_state)?;
+        let pedigrees = envelope["pedigrees"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        if let ([pedigree], [held]) = (pedigrees, held.as_slice())
+            && pedigree["leaf"]["id"].as_str() == Some(held.as_str())
+            && reaches_root(pedigree)
+            && let Some(chain) = exit_state_chains(&exported.exit_state)?
+                .into_values()
+                .next()
+        {
+            return Ok(chain);
         }
         if Instant::now() >= deadline {
-            anyhow::bail!("expected one exported chain, got {}", chains.len());
+            anyhow::bail!(
+                "expected the leaf the wallet holds ({held:?}) alone in the export with its \
+                 chain up to the root, got {} leaves",
+                pedigrees.len()
+            );
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        sdk.sdk.sync_wallet(SyncWalletRequest {}).await?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// Whether an exported `pedigree` holds every ancestor of its leaf, up to the
+/// tree's root.
+fn reaches_root(pedigree: &serde_json::Value) -> bool {
+    let ancestors = pedigree["ancestors"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let parents: HashMap<&str, Option<&str>> = ancestors
+        .iter()
+        .filter_map(|node| Some((node["id"].as_str()?, node["parent_node_id"].as_str())))
+        .collect();
+    let mut next = pedigree["leaf"]["parent_node_id"].as_str();
+    for _ in 0..=parents.len() {
+        let Some(id) = next else {
+            return true;
+        };
+        let Some(parent) = parents.get(id) else {
+            return false;
+        };
+        next = *parent;
+    }
+    false
+}
+
+/// Broadcasts and confirms `recovery`'s node transactions, root first, through
+/// the one for `last`, and leaves the rest of the exit unbroadcast.
+async fn confirm_nodes_through(
+    sdk: &LocalSdk,
+    recovery: &RecoverFundsResponse,
+    last: &str,
+) -> Result<()> {
+    let nodes = recovery
+        .transactions
+        .iter()
+        .filter(|t| t.kind == RecoveryTxKind::Node);
+    for node in nodes {
+        let child = node
+            .cpfp_tx_hex
+            .as_deref()
+            .context("a node has a CPFP child")?;
+        submit_package_with_csv_retry(
+            &sdk.fixtures.bitcoind,
+            &decode_tx(&node.tx_hex)?,
+            &decode_tx(child)?,
+        )
+        .await?;
+        sdk.fixtures.bitcoind.generate_blocks(1).await?;
+        if node.node_id.as_deref() == Some(last) {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("the exit has no node transaction for {last}")
 }
 
 async fn single_leaf_id(sdk: &LocalSdk) -> Result<spark_wallet::TreeNodeId> {

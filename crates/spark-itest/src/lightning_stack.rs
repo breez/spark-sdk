@@ -4,9 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use spark::signer::{Signer, SparkSigner, SparkSignerAdapter};
 use spark::ssp::ServiceProvider;
-use spark_wallet::{
-    RetryConfig, ServiceProviderConfig, SparkWallet, SparkWalletConfig, WalletEvent,
-};
+use spark_wallet::{ServiceProviderConfig, SparkWallet, SparkWalletConfig, WalletEvent};
 use sspd_lib::lightning::ldk::LdkServerNode;
 use sspd_lib::wakeup::Wakeup;
 
@@ -74,13 +72,7 @@ impl LightningStack {
             .await
             .context("waiting for the daemon to stock its pool")?;
 
-        let ssp_config = ServiceProviderConfig {
-            base_url: sspd.base_url.clone(),
-            schema_endpoint: Some("graphql/spark/rc".to_string()),
-            identity_public_key: sspd.identity_public_key,
-            user_agent: Some("spark-itest/0.1.0".to_string()),
-            retry_config: RetryConfig::default(),
-        };
+        let ssp_config = sspd.service_provider_config();
         let alice_config = fixtures
             .create_wallet_config_with_ssp(Some(ssp_config.clone()))
             .await?;

@@ -112,6 +112,7 @@ pub(super) struct Rows {
     direct: BTreeMap<String, (String, StoredTransaction)>,
     nodes: BTreeMap<Uuid, NodeRow>,
     leaves: BTreeMap<Uuid, LeafRow>,
+    externally_created: BTreeMap<Uuid, LeafRow>,
     refunds: BTreeSet<String>,
 }
 
@@ -162,6 +163,21 @@ impl Rows {
     }
 
     pub(super) fn leaf(&mut self, leaf: &TreeNode) -> Result<(), LeafStoreError> {
+        let row = self.leaf_row(leaf)?;
+        self.leaves.insert(node_uuid(&leaf.id)?, row);
+        Ok(())
+    }
+
+    pub(super) fn externally_created_leaf(
+        &mut self,
+        leaf: &TreeNode,
+    ) -> Result<(), LeafStoreError> {
+        let row = self.leaf_row(leaf)?;
+        self.externally_created.insert(node_uuid(&leaf.id)?, row);
+        Ok(())
+    }
+
+    fn leaf_row(&mut self, leaf: &TreeNode) -> Result<LeafRow, LeafStoreError> {
         let node_tx_id = self.node(leaf)?;
         let refund = leaf
             .refund_tx
@@ -187,16 +203,12 @@ impl Rows {
             let direct_refund = self.direct(direct.as_ref(), &refund_tx_id)?;
             self.refunds.extend(direct_refund);
         }
-        self.leaves.insert(
-            node_uuid(&leaf.id)?,
-            LeafRow {
-                node_id: leaf.id.clone(),
-                refund_tx_id,
-                value,
-                refund_timelock,
-            },
-        );
-        Ok(())
+        Ok(LeafRow {
+            node_id: leaf.id.clone(),
+            refund_tx_id,
+            value,
+            refund_timelock,
+        })
     }
 
     pub(super) async fn write(
@@ -205,7 +217,7 @@ impl Rows {
         chain: &ChainRepository,
     ) -> Result<(), LeafStoreError> {
         insert(db, &self).await?;
-        check_leaves(db, &self.leaves).await?;
+        check_leaves(db, &self).await?;
         let watched = self.watched(db).await?;
         chain.watch_outputs(db, &watched).await?;
         Ok(())
@@ -252,6 +264,13 @@ impl Rows {
     }
 }
 
+/// Every leaf the SSP owns.
+pub(super) const OWNED: &str = r"(SELECT refund_tx_id, node_id, value
+                                  FROM brz_ssp_spark_leaves
+                                UNION ALL
+                                  SELECT refund_tx_id, node_id, value
+                                  FROM brz_ssp_spark_externally_created_leaves)";
+
 pub(super) const STORED: &str = r"(SELECT tx_id, previous_tx_id, previous_output_index
                                    FROM brz_ssp_spark_txs
                                  UNION ALL
@@ -296,6 +315,10 @@ const INSERT_ROWS: &str = r"WITH transactions AS (
                keyshare_key = EXCLUDED.keyshare_key,
                keyshare_threshold = EXCLUDED.keyshare_threshold,
                keyshare_owners = EXCLUDED.keyshare_owners
+       ), externally_created AS (
+           INSERT INTO brz_ssp_spark_externally_created_leaves (refund_tx_id, node_id, value)
+           SELECT * FROM UNNEST($24::text[], $25::uuid[], $26::bigint[])
+           ON CONFLICT DO NOTHING
        )
        INSERT INTO brz_ssp_spark_leaves (refund_tx_id, node_id, value, refund_timelock)
        SELECT * FROM UNNEST($20::text[], $21::uuid[], $22::bigint[], $23::int[])
@@ -354,6 +377,15 @@ async fn insert(db: &impl GenericClient, write: &Rows) -> Result<(), LeafStoreEr
     let values: Vec<i64> = leaves.values().map(|l| l.value).collect();
     let refund_timelocks: Vec<i32> = leaves.values().map(|l| l.refund_timelock).collect();
 
+    let externally_created = &write.externally_created;
+    let externally_created_ids: Vec<Uuid> = externally_created.keys().copied().collect();
+    let externally_created_refunds: Vec<&str> = externally_created
+        .values()
+        .map(|l| l.refund_tx_id.as_str())
+        .collect();
+    let externally_created_values: Vec<i64> =
+        externally_created.values().map(|l| l.value).collect();
+
     execute(
         db,
         INSERT_ROWS,
@@ -381,34 +413,37 @@ async fn insert(db: &impl GenericClient, write: &Rows) -> Result<(), LeafStoreEr
             &leaf_ids,
             &values,
             &refund_timelocks,
+            &externally_created_refunds,
+            &externally_created_ids,
+            &externally_created_values,
         ],
     )
     .await?;
     Ok(())
 }
 
-/// The store calls this after it inserts the leaves. Postgres makes that insert
-/// wait for any caller that is marking one of the leaves transferred, so that
-/// caller has committed before this function reads the transferred leaves.
-async fn check_leaves(
-    db: &impl GenericClient,
-    leaves: &BTreeMap<Uuid, LeafRow>,
-) -> Result<(), LeafStoreError> {
+/// The store calls this after it inserts the leaves. Postgres makes the insert
+/// of a pool leaf wait for any caller that is marking that leaf transferred, so
+/// that caller has committed before this function reads the transferred leaves.
+async fn check_leaves(db: &impl GenericClient, write: &Rows) -> Result<(), LeafStoreError> {
+    let leaves: BTreeMap<&Uuid, &LeafRow> = write
+        .leaves
+        .iter()
+        .chain(&write.externally_created)
+        .collect();
     if leaves.is_empty() {
         return Ok(());
     }
-    let ids: Vec<Uuid> = leaves.keys().copied().collect();
+    let ids: Vec<Uuid> = leaves.keys().map(|id| **id).collect();
     let refunds: Vec<&str> = leaves.values().map(|l| l.refund_tx_id.as_str()).collect();
-    let stored = query(
-        db,
-        r"SELECT node_id, refund_tx_id, FALSE FROM brz_ssp_spark_leaves WHERE node_id = ANY($1)
+    let sql = format!(
+        r"SELECT l.node_id, l.refund_tx_id, FALSE FROM {OWNED} l WHERE l.node_id = ANY($1)
          UNION ALL
            SELECT node_id, refund_tx_id, TRUE FROM brz_ssp_spark_transferred_leaves
            WHERE refund_tx_id = ANY($2)
-           ORDER BY 3",
-        &[&ids, &refunds],
-    )
-    .await?;
+           ORDER BY 3"
+    );
+    let stored = query(db, &sql, &[&ids, &refunds]).await?;
     for row in &stored {
         let id: Uuid = row.try_get(0)?;
         let refund: &str = row.try_get(1)?;
@@ -780,7 +815,7 @@ pub enum Reported {
     Available,
 }
 
-/// An unreserved leaf that only one of the SSP and the operators would use.
+/// An unreserved pool leaf that only one of the SSP and the operators would use.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dispute {
     pub node_id: TreeNodeId,

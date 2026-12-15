@@ -121,7 +121,9 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "resume an orphaned send".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "resume an orphaned send".to_string(),
+                },
                 amount_sats: Some(SEND_SATS),
                 expiry_secs: None,
                 payment_hash: None,
@@ -241,7 +243,9 @@ async fn test_repeated_send_requests_resolve_to_one() -> Result<()> {
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "repeat a send request".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "repeat a send request".to_string(),
+                },
                 amount_sats: Some(SEND_SATS),
                 expiry_secs: None,
                 payment_hash: None,

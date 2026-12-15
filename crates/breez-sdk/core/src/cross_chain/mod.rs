@@ -8,9 +8,9 @@ mod orchestra;
 
 pub(crate) use cached_fiat::{CachedFiatService, DEFAULT_FIAT_CACHE_TTL};
 pub(crate) use orchestra::{
-    BreezServerOrchestraConfigResolver, DepositDestination, OrchestraQuoter, OrchestraService,
-    delivery_method_from_wire, delivery_method_to_wire, parse_rfc3339_to_unix_seconds,
-    to_route_limits,
+    BreezServerOrchestraConfigResolver, DepositDestination, LIGHTNING_RECHECK_SECS,
+    OrchestraQuoter, OrchestraService, delivery_method_from_wire, delivery_method_to_wire,
+    parse_rfc3339_to_unix_seconds, to_route_limits,
 };
 
 use std::collections::HashMap;
@@ -557,12 +557,13 @@ pub enum CrossChainProviderContext {
 /// Prepared cross-chain receive: the payment request to hand to the sender
 /// and the receive-quote details. For a receive into this wallet, the provider
 /// row is already persisted by the time this returns.
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 pub(crate) struct CrossChainReceivePrepared {
     /// Canonical cross-chain URI the sender can paste or scan to pay.
     pub payment_request: String,
     pub info: CrossChainReceiveInfo,
     /// Provider token for reading the quote's status, when it issued one.
+    #[redact]
     pub quote_read_token: Option<String>,
 }
 
@@ -612,7 +613,7 @@ pub struct CrossChainReceiveInfo {
 
 /// Data stashed on the prepared send payment so the provider can resume
 /// the send stage without re-quoting.
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 pub(crate) struct CrossChainSendPrepared {
     pub amount_in: u128,
     /// `amount_in` expressed in the cross-chain (destination) asset's base
@@ -656,6 +657,7 @@ pub(crate) struct CrossChainSendPrepared {
     /// Provider-internal state carried between `prepare` and `send`.
     pub provider_context: CrossChainProviderContext,
     /// Provider token for reading the quote's status, when it issued one.
+    #[redact]
     pub quote_read_token: Option<String>,
 }
 

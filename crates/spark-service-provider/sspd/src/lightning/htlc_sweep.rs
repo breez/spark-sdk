@@ -41,7 +41,7 @@ const SWEEP_BACKUP_INTERVAL: Duration = Duration::from_mins(10);
 const UNSPENDABLE_INTERNAL_KEY: &str =
     "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
 
-const HASH_LOCK_SCRIPT_LEN: usize = 69;
+const HASH_LOCK_SCRIPT_LEN: usize = 73;
 
 /// The witness elements are a signature, the preimage, the hash lock script and the
 /// control block.
@@ -230,11 +230,24 @@ fn identity_path() -> bitcoin::bip32::DerivationPath {
 
 #[cfg(test)]
 mod tests {
-    use bitcoin::OutPoint;
     use bitcoin::secp256k1::{Secp256k1, SecretKey};
+    use bitcoin::{FeeRate, Network, OutPoint};
     use spark::services::Preimage;
+    use spark::signer::DefaultSigner;
 
     use super::*;
+    use crate::bitcoind::testing::TestBitcoind;
+    use crate::postgresql::PostgresLightningStore;
+    use crate::postgresql::testing::TestDatabase;
+
+    struct FixedFeeRate(FeeRate);
+
+    #[async_trait::async_trait]
+    impl FeeRateSource for FixedFeeRate {
+        async fn fee_rate(&self) -> Result<FeeRate, BoxError> {
+            Ok(self.0)
+        }
+    }
 
     fn pubkey(byte: u8) -> PublicKey {
         PublicKey::from_secret_key(
@@ -269,5 +282,81 @@ mod tests {
             &pubkey(1),
         );
         assert_eq!(script.len(), HASH_LOCK_SCRIPT_LEN);
+    }
+
+    /// bitcoind accepts the sweep only if each input's script, witness and signature
+    /// are valid.
+    #[tokio::test]
+    async fn bitcoind_accepts_the_sweep_of_htlc_outputs() {
+        let database = TestDatabase::new().await;
+        let bitcoind = TestBitcoind::new().await;
+        let signer: Arc<dyn Signer> =
+            Arc::new(DefaultSigner::new(&[7u8; 32], spark::Network::Regtest).expect("signer"));
+        let ssp = spark::signer::derive_identity_public_key(signer.as_ref())
+            .await
+            .unwrap();
+        let user = pubkey(2);
+        let preimage = Preimage::try_from(vec![5u8; 32]).unwrap();
+        let htlc = create_htlc_taproot_address(
+            &preimage.compute_hash(),
+            &ssp,
+            Sequence::from_height(EXPECTED_HTLC_TIMELOCK_BLOCKS),
+            &user,
+            spark::Network::Regtest,
+        )
+        .unwrap();
+        let htlc_address = Address::from_script(&htlc, Network::Regtest).unwrap();
+        let sweep_address = Address::p2tr(
+            &Secp256k1::new(),
+            pubkey(3).x_only_public_key().0,
+            None,
+            Network::Regtest,
+        );
+
+        // Two leaves of the send went on chain. A coinbase is spendable after 100 blocks.
+        let coinbases = bitcoind.mine_to(2, &htlc_address).await.unwrap();
+        bitcoind.mine_to(100, &sweep_address).await.unwrap();
+        let outputs: Vec<HtlcOutput> = coinbases
+            .iter()
+            .map(|coinbase| HtlcOutput {
+                send_id: "s1".to_string(),
+                user_identity_public_key: user,
+                preimage: preimage.clone(),
+                sweep_address: Some(sweep_address.to_string()),
+                outpoint: OutPoint::new(coinbase.compute_txid(), 0),
+                value_sats: coinbase.output[0].value.to_sat(),
+            })
+            .collect();
+
+        let deps = HtlcSweepDeps {
+            store: Arc::new(PostgresLightningStore::new(Arc::clone(&database.pool))),
+            chain_client: Arc::clone(&bitcoind.client) as Arc<dyn ChainClient + Send + Sync>,
+            fee_rates: Arc::new(FixedFeeRate(fees::MIN_FEE_RATE)),
+            signer,
+            onchain: Arc::new(
+                OnchainWallet::new(
+                    &[8u8; 32],
+                    Network::Regtest,
+                    Arc::new(crate::postgresql::ChainRepository::new(
+                        Arc::clone(&database.pool),
+                        Network::Regtest,
+                    )),
+                    Arc::clone(&database.pool),
+                )
+                .unwrap(),
+            ),
+            network: spark::Network::Regtest,
+            blocks: Wakeup::new(),
+        };
+        sweep(&deps, &outputs).await.unwrap();
+
+        for output in &outputs {
+            let unspent = bitcoind.client.unspent_output(&output.outpoint).await;
+            assert!(
+                unspent.unwrap().is_none(),
+                "{} is not spent",
+                output.outpoint
+            );
+        }
     }
 }

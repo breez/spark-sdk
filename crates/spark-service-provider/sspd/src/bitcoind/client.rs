@@ -84,7 +84,7 @@ impl BitcoindClient {
         })
     }
 
-    async fn call<TParams, TResponse>(
+    pub(super) async fn call<TParams, TResponse>(
         &self,
         method: &str,
         params: TParams,

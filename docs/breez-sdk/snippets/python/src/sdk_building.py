@@ -1,6 +1,7 @@
 import logging
 import typing
 from breez_sdk_spark import (
+    Bolt11InvoiceDescription,
     BreezSdk,
     Config,
     default_config,
@@ -278,7 +279,7 @@ async def server_mode_request_handler(sdk: BreezSdk):
     # need a defensive sync. Call sync_wallet only from webhook handlers or
     # reconciliation jobs that need to observe an external state change.
     payment_method = ReceivePaymentMethod.BOLT11_INVOICE(
-        description="<invoice description>",
+        description=Bolt11InvoiceDescription.MEMO(memo="<invoice description>"),
         amount_sats=5_000,
         expiry_secs=3600,
         payment_hash=None,

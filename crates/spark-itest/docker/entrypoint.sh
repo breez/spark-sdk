@@ -5,7 +5,7 @@ set -e
 # Wait for postgres to be ready
 until PGPASSWORD="$POSTGRES_PASSWORD" psql -h "$POSTGRES_HOST" -U "$POSTGRES_USER" -c '\q'; do
   echo "Postgres is unavailable - sleeping"
-  sleep 1
+  sleep 0.1
 done
 
 echo "Postgres is up - preparing configuration"
@@ -59,11 +59,6 @@ echo $SPARK_OPERATOR_KEY > /data/key.txt
 
 echo "Configuration updated, waiting for the operators.json file to be ready"
 
-# Start the frost signer in the background
-echo "Starting spark-frost-signer..."
-spark-frost-signer -u /tmp/frost.sock 2>&1 | sed "s/^/[Signer] /" &
-SIGNER_PID=$!
-
 OPERATORS_JSON="${OPERATORS_JSON:-/config/operators.json}"
 SERVER_CERT="${SERVER_CERT:-/data/server.crt}"
 SERVER_KEY="${SERVER_KEY:-/data/server.key}"
@@ -72,13 +67,9 @@ SERVER_KEY="${SERVER_KEY:-/data/server.key}"
 # known once every operator container runs.
 echo "Waiting for updated operators.json file..."
 until grep -q identity_public_key "$OPERATORS_JSON" 2>/dev/null; do
-  sleep 1
+  sleep 0.05
 done
 echo "operators.json lists the operators, proceeding with startup"
-
-# Give the signer a moment to start up
-sleep 1
-
 
 echo "Starting spark operator..."
 operator \
@@ -89,7 +80,6 @@ operator \
     -server-key "$SERVER_KEY" \
     -operators "$OPERATORS_JSON" \
     -threshold ${SPARK_THRESHOLD} \
-    -signer "unix:///tmp/frost.sock" \
     -grpc-port 8535 \
     -http-port 8536 \
     -internal-grpc-port 8537 \
@@ -101,17 +91,8 @@ OPERATOR_PID=$!
 # Monitor processes and exit if any of them fails
 monitor_processes() {
   while true; do
-    # Check if signer is still running
-    if ! kill -0 $SIGNER_PID 2>/dev/null; then
-      echo "Signer process died, shutting down container"
-      [ -n "$OPERATOR_PID" ] && kill $OPERATOR_PID 2>/dev/null || true
-      exit 1
-    fi
-    
-    # Check if operator is still running
     if ! kill -0 $OPERATOR_PID 2>/dev/null; then
       echo "Operator process died, shutting down container"
-      [ -n "$SIGNER_PID" ] && kill $SIGNER_PID 2>/dev/null || true
       exit 1
     fi
     

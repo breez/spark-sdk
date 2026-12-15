@@ -1,7 +1,7 @@
 //! The operators do not transfer a leaf once it is exiting, so the SSP can only
-//! exit such a pool leaf unilaterally. When the leaf is worth more than the fees
-//! of its unilateral exit, the SSP broadcasts each transaction still to confirm
-//! for it, down to the leaf's refund transaction, once that transaction is mature.
+//! exit such a leaf unilaterally. When the leaf is worth more than the fees of its
+//! unilateral exit, the SSP broadcasts each transaction still to confirm for it,
+//! down to the leaf's refund transaction, once that transaction is mature.
 //!
 //! These transactions have no fee, so the SSP pays for each of them with a CPFP
 //! child.
@@ -49,7 +49,7 @@ pub struct UnilateralExitDeps {
 pub async fn run_unilateral_exit_loop(deps: UnilateralExitDeps, token: CancellationToken) {
     loop {
         if let Err(e) = broadcast_mature(&deps).await {
-            error!("could not broadcast the exit transactions of pool leaves: {e}");
+            error!("could not broadcast the exit transactions of the SSP's leaves: {e}");
         }
         tokio::select! {
             () = token.cancelled() => return,
@@ -184,7 +184,7 @@ async fn broadcast_mature(deps: &UnilateralExitDeps) -> Result<(), BoxError> {
         // Not every error is a fault: bitcoind can refuse the package when it
         // already has the transaction with another CPFP child.
         if let Err(e) = broadcast(deps, mature, *deadline, stored, &mut estimates).await {
-            warn!(leaves = ?mature.leaves, "could not broadcast an exit transaction of a pool leaf: {e}");
+            warn!(leaves = ?mature.leaves, "could not broadcast an exit transaction of a leaf: {e}");
         }
     }
     Ok(())
@@ -280,13 +280,13 @@ async fn broadcast(
             Ok(Some(child)) => child,
             Ok(None) => stored.clone(),
             Err(e) => {
-                warn!(%txid, "could not raise the fee of an exit transaction of a pool leaf: {e}");
+                warn!(%txid, "could not raise the fee of an exit transaction of a leaf: {e}");
                 stored.clone()
             }
         }
     } else {
         if !worth_unilateral_exit(mature.value, &mature.remaining, rate) {
-            debug!(leaves = ?mature.leaves, value = mature.value, %rate, "pool leaves are not worth exiting unilaterally at the current fee rate");
+            debug!(leaves = ?mature.leaves, value = mature.value, %rate, "leaves are not worth exiting unilaterally at the current fee rate");
             return Ok(());
         }
         let (child, held) = fund_cpfp_child(deps, &mature.transaction, rate).await?;
@@ -294,7 +294,7 @@ async fn broadcast(
             .set_cpfp_child(&txid, &child)
             .await?;
         drop(held);
-        info!(leaves = ?mature.leaves, %txid, child_txid = %child.compute_txid(), %rate, ?deadline, "broadcasting an exit transaction of a pool leaf");
+        info!(leaves = ?mature.leaves, %txid, child_txid = %child.compute_txid(), %rate, ?deadline, "broadcasting an exit transaction of a leaf");
         child
     };
     let child_txid = child.compute_txid();
@@ -387,7 +387,7 @@ async fn replacement(
         .replace_cpfp_child(&parent_txid, &stored.compute_txid(), &child)
         .await?;
     drop(held);
-    info!(leaves = ?mature.leaves, txid = %parent_txid, child_txid = %child.compute_txid(), %paid_rate, %rate, ?deadline, "raised the fee of an exit transaction of a pool leaf");
+    info!(leaves = ?mature.leaves, txid = %parent_txid, child_txid = %child.compute_txid(), %paid_rate, %rate, ?deadline, "raised the fee of an exit transaction of a leaf");
     Ok(Some(child))
 }
 

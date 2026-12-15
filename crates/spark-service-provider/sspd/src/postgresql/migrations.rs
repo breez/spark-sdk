@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/20261016120000_pool_leaf_store.up.sql"),
     include_str!("migrations/20261016130000_unilateral_exit_cpfp_children.up.sql"),
     include_str!("migrations/20261016140000_static_deposit_addresses.up.sql"),
+    include_str!("migrations/20261123090000_externally_created_leaves.up.sql"),
 ];
 
 /// Applies the schema changes that the database has no record of, in one

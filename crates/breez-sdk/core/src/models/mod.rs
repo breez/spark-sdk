@@ -643,7 +643,7 @@ impl FromStr for Network {
 /// Not supported on WASM, where the browser owns connection setup and exposes
 /// no proxy control. In Node, route the SDK by installing a proxy dispatcher
 /// on the global `fetch` instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(macros::RedactedDebug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ProxyConfig {
     /// Proxy host. An IP address, or a name resolvable locally: reaching the
@@ -655,6 +655,7 @@ pub struct ProxyConfig {
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub username: Option<String>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    #[redact]
     pub password: Option<String>,
 }
 
@@ -738,10 +739,11 @@ impl ProxyConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Config {
+    #[redact]
     pub api_key: Option<String>,
     pub network: Network,
     pub sync_interval_secs: u32,
@@ -2036,10 +2038,11 @@ impl std::fmt::Display for MaxFee {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Credentials {
     pub username: String,
+    #[redact]
     pub password: String,
 }
 
@@ -2167,6 +2170,18 @@ pub struct SyncWalletResponse {
     pub last_synced_at: Option<u64>,
 }
 
+/// What a BOLT11 invoice carries as its description.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Bolt11InvoiceDescription {
+    /// A text description, shown to the payer.
+    Memo { memo: String },
+    /// The hex-encoded SHA-256 (32 bytes) of a description the payer gets
+    /// elsewhere. For an LNURL-pay (LUD-06) invoice, the SHA-256 of the
+    /// metadata sent to the payer.
+    Hash { hash: String },
+}
+
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ReceivePaymentMethod {
@@ -2191,7 +2206,7 @@ pub enum ReceivePaymentMethod {
         new_address: Option<bool>,
     },
     Bolt11Invoice {
-        description: String,
+        description: Bolt11InvoiceDescription,
         amount_sats: Option<u64>,
         /// The expiry of the invoice as a duration in seconds
         expiry_secs: Option<u32>,
@@ -3527,12 +3542,13 @@ pub struct Webhook {
 }
 
 /// Request to register a new webhook.
-#[derive(Debug, Clone)]
+#[derive(macros::RedactedDebug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RegisterWebhookRequest {
     /// The URL that will receive webhook notifications.
     pub url: String,
     /// A secret used for HMAC-SHA256 signature verification of webhook payloads.
+    #[redact]
     pub secret: String,
     /// The event types to subscribe to.
     pub event_types: Vec<WebhookEventType>,
@@ -4101,7 +4117,9 @@ mod tests {
     fn debug_fmt_redacts_the_preimage_of_a_bolt11_receive() {
         let preimage = "ab".repeat(32);
         let method = ReceivePaymentMethod::Bolt11Invoice {
-            description: "test".to_string(),
+            description: Bolt11InvoiceDescription::Memo {
+                memo: "test".to_string(),
+            },
             amount_sats: Some(1_000),
             expiry_secs: None,
             payment_hash: None,
