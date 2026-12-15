@@ -1033,7 +1033,8 @@ impl OrchestraTokenConverter {
     /// Settles a conversion no call is waiting on. Its caller would have
     /// nested the sent leg under the payment it funded, so a delivered
     /// conversion nests it under the delivery instead, and lists as one
-    /// receive. A self-transfer is already nested that way.
+    /// receive. A self-transfer is already nested that way. The delivery is
+    /// announced, since no caller is left to.
     async fn settle_unclaimed(
         &self,
         event_emitter: &EventEmitter,
@@ -1062,15 +1063,16 @@ impl OrchestraTokenConverter {
             received_payment_id,
             resolved: true,
         } = &settlement
-            && !self_transfer
         {
-            link_legs(
-                &self.storage,
-                sent_payment_id,
-                received_payment_id,
-                ConversionStatus::Completed,
-            )
-            .await;
+            if !self_transfer {
+                link_legs(
+                    &self.storage,
+                    sent_payment_id,
+                    received_payment_id,
+                    ConversionStatus::Completed,
+                )
+                .await;
+            }
             crate::utils::payments::emit_payment_metadata_updated(
                 &self.storage,
                 event_emitter,
@@ -2797,6 +2799,77 @@ mod tests {
             converter.in_flight().await.is_empty(),
             "released to the refunder"
         );
+    }
+
+    struct Recorder(Arc<std::sync::Mutex<Vec<crate::SdkEvent>>>);
+
+    #[macros::async_trait]
+    impl crate::EventListener for Recorder {
+        async fn on_event(&self, event: crate::SdkEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_self_transfer_finished_in_the_background_is_announced() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("completed", Some(DELIVERY), None)), false, 6).await;
+        let info = ConversionInfo::Amm {
+            pool_id: "orchestra:q_1".to_string(),
+            conversion_id: "conversion".to_string(),
+            status: ConversionStatus::Pending,
+            fee: None,
+            purpose: Some(ConversionPurpose::SelfTransfer),
+            amount_adjustment: None,
+            degradation: None,
+        };
+        storage
+            .apply_payment_update(payment(SENT, PaymentType::Send, None))
+            .await
+            .unwrap();
+        storage
+            .insert_payment_metadata(
+                SENT.to_string(),
+                PaymentMetadata {
+                    conversion_info: Some(info.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .apply_payment_update(payment(DELIVERY, PaymentType::Receive, None))
+            .await
+            .unwrap();
+        converter
+            .track(InFlightConversion {
+                quote_id: "q_1".to_string(),
+                from_bitcoin: true,
+                info,
+                deposit_id: Some(SENT.to_string()),
+                sent_payment_id: Some(SENT.to_string()),
+                created_at: now_secs(),
+            })
+            .await;
+        let emitter = EventEmitter::new(false);
+        emitter
+            .add_middleware(Box::new(super::super::TokenConversionMiddleware))
+            .await;
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        emitter
+            .add_external_listener(Box::new(Recorder(Arc::clone(&events))))
+            .await;
+
+        converter.refund_local_pending(&emitter).await.unwrap();
+
+        let announced = events.lock().unwrap().iter().any(|event| {
+            matches!(
+                event,
+                crate::SdkEvent::PaymentMetadataUpdated { payment } if payment.id == DELIVERY
+            )
+        });
+        assert!(announced, "the received leg reaches listeners");
     }
 
     #[tokio::test]
