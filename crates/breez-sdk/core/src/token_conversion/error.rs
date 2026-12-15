@@ -5,19 +5,10 @@ use crate::SdkError;
 pub enum ConversionError {
     #[error("Conversion failed: {0}")]
     ConversionFailed(String),
-    /// The swap ran and delivered, but the conversion failed afterwards.
-    #[error("Conversion failed: {message}")]
-    FailedAfterSwap {
-        message: String,
-        /// The payment id of the sats sent to the pool. Unset when it could
-        /// not be recorded.
-        sent_payment_id: Option<String>,
-        /// The payment id of what the pool delivered. Unset when it did not
-        /// resolve to a payment id.
-        received_payment_id: Option<String>,
-    },
-    #[error("Duplicate transfer: conversion already handled")]
-    DuplicateTransfer,
+    /// The funds were sent but the order has not settled. It settles in the
+    /// background, so this is not a failure.
+    #[error("Conversion pending: {0}")]
+    Pending(String),
     #[error("Validation failed: {0}")]
     ValidationFailed(String),
     #[error("Refund failed: {0}")]
@@ -31,9 +22,8 @@ pub enum ConversionError {
 }
 
 impl ConversionError {
-    /// Returns `true` if this error indicates the transfer was already handled
-    /// by another instance (duplicate deterministic transfer ID).
-    pub fn is_duplicate_transfer(&self) -> bool {
-        matches!(self, ConversionError::DuplicateTransfer)
+    /// Whether the conversion is still settling rather than failed.
+    pub fn is_pending(&self) -> bool {
+        matches!(self, ConversionError::Pending(_))
     }
 }

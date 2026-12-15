@@ -1239,7 +1239,7 @@ fn validate_accepts_stable_balance_slippage_at_the_mainnet_minimum() {
     assert!(config.validate().is_ok());
 }
 
-/// Other networks convert through the AMM, which fills a tighter tolerance.
+/// The Orchestra floor applies on mainnet only. Other networks do not convert.
 #[test]
 fn validate_accepts_low_stable_balance_slippage_off_mainnet() {
     let mut config = crate::default_config(Network::Regtest);

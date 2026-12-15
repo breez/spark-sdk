@@ -6,8 +6,8 @@
 //! receives the output on a Spark invoice of our own, which tags the delivery
 //! as a conversion leg the moment sync sees it.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use platform_utils::time::Instant;
@@ -65,6 +65,9 @@ const MAX_SIZING_STEPS: usize = 4;
 pub(crate) const MIN_SLIPPAGE_BPS: u32 = 10;
 const BTC_PROBE_SATS: u128 = 100_000;
 const TOKEN_PROBE_USD: u128 = 50;
+/// The start of the error for a conversion under the minimum. Apps match on
+/// it, so it stays fixed.
+const BELOW_MINIMUM: &str = "Conversion amount is below the minimum";
 
 /// How long a route's rate probe stays fresh.
 const PROBE_TTL: Duration = Duration::from_secs(30);
@@ -181,6 +184,24 @@ pub(crate) struct OrchestraTokenConverter {
     refund_trigger: broadcast::Sender<RefundRequest>,
     /// Each route's latest rate probe, keyed by direction and token.
     probes: std::sync::Mutex<HashMap<(bool, String), (Instant, Estimated)>>,
+    /// Quotes a live `convert` call is still finishing. The refunder leaves
+    /// them to it, so the two never record the same order.
+    held: std::sync::Mutex<HashSet<String>>,
+}
+
+/// Holds a quote for a live `convert` call until dropped.
+struct HeldQuote<'a> {
+    held: &'a std::sync::Mutex<HashSet<String>>,
+    quote_id: String,
+}
+
+impl Drop for HeldQuote<'_> {
+    fn drop(&mut self) {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.quote_id);
+    }
 }
 
 impl OrchestraTokenConverter {
@@ -198,7 +219,26 @@ impl OrchestraTokenConverter {
             network,
             refund_trigger,
             probes: std::sync::Mutex::new(HashMap::new()),
+            held: std::sync::Mutex::new(HashSet::new()),
         }
+    }
+
+    fn hold(&self, quote_id: &str) -> HeldQuote<'_> {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(quote_id.to_string());
+        HeldQuote {
+            held: &self.held,
+            quote_id: quote_id.to_string(),
+        }
+    }
+
+    fn is_held(&self, quote_id: &str) -> bool {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(quote_id)
     }
 
     /// An estimate of the route's probe amount, which prices sizing and
@@ -445,7 +485,8 @@ impl OrchestraTokenConverter {
     }
 
     /// For a token input, raises the amount to the minimum and to the whole
-    /// balance where the remainder could never be converted.
+    /// balance where the remainder could never be converted. Fails when the
+    /// balance can't cover the minimum.
     async fn adjust_token_input(
         &self,
         route: &SparkRoute,
@@ -471,6 +512,13 @@ impl OrchestraTokenConverter {
             .get(&route.token_identifier)
             .map_or(0, |b| b.balance);
         let adjustment = adjust_to_min_limit(amount_in, min_from_amount, token_balance);
+        if adjustment.1 == Some(AmountAdjustmentReason::FlooredToMinLimit)
+            && adjustment.0 > token_balance
+        {
+            return Err(ConversionError::Sdk(SdkError::InvalidInput(format!(
+                "{BELOW_MINIMUM}: balance {token_balance} is under {min_from_amount}"
+            ))));
+        }
         if let (adjusted, Some(reason)) = &adjustment {
             info!("Adjusted conversion input from {amount_in} to {adjusted}: {reason:?}");
         }
@@ -532,7 +580,9 @@ impl OrchestraTokenConverter {
             warn!("Could not drop the pending delivery record of quote {quote_id}: {e}");
             return;
         }
-        let _ = cache.delete_conversion_delivery_invoice(quote_id).await;
+        if let Err(e) = cache.delete_conversion_delivery_invoice(quote_id).await {
+            warn!("Could not drop the delivery invoice of quote {quote_id}: {e}");
+        }
     }
 
     /// Polls the order until it ends or `timeout` passes.
@@ -600,7 +650,17 @@ impl OrchestraTokenConverter {
                     .await?;
                 return Ok(Settlement::Failed);
             }
-            _ => return Ok(Settlement::Unsettled),
+            OrderStatus::Processing
+            | OrderStatus::Confirming
+            | OrderStatus::Bridging
+            | OrderStatus::Swapping
+            | OrderStatus::AwaitingApproval
+            | OrderStatus::Refunding
+            | OrderStatus::Delivering
+            | OrderStatus::FallbackDelivered
+            | OrderStatus::Expired
+            | OrderStatus::Unfulfilled
+            | OrderStatus::Unknown => return Ok(Settlement::Unsettled),
         };
         if matches!(
             settlement,
@@ -634,16 +694,21 @@ impl OrchestraTokenConverter {
             );
             return Ok(Settlement::Unsettled);
         };
-        // Orchestra charges in the token, so the fee belongs to the token leg.
+        // Orchestra charges in the token, so the fee belongs to the token leg
+        // unless the order says it charged in BTC.
         let fee = order
             .total_fee_amount
             .as_deref()
             .or(order.fee_amount.as_deref())
             .and_then(|f| f.parse::<u128>().ok());
-        let (sent_fee, received_fee) = if from_bitcoin {
-            (None, fee)
-        } else {
+        let fee_in_btc = order
+            .fee_asset
+            .as_deref()
+            .is_some_and(|asset| asset.eq_ignore_ascii_case(BTC_ASSET));
+        let (sent_fee, received_fee) = if from_bitcoin == fee_in_btc {
             (fee, None)
+        } else {
+            (None, fee)
         };
         let received_payment_id = {
             let _writes = DELIVERY_WRITES.lock().await;
@@ -932,25 +997,27 @@ impl OrchestraTokenConverter {
         }))
     }
 
-    /// Settles one sent leg the refunder found in flight.
+    /// Settles one sent leg the refunder found in flight. `None` for an AMM
+    /// conversion from before Orchestra, which this SDK cannot refund and so
+    /// never counts as pending.
     async fn settle_pending_payment(
         &self,
         event_emitter: &EventEmitter,
         payment: &Payment,
-    ) -> Result<Settlement, ConversionError> {
+    ) -> Result<Option<Settlement>, ConversionError> {
         let Some(pending) = self.pending_from_payment(payment).await? else {
-            warn!(
-                "Skipping {}: an AMM conversion from before Orchestra, which this SDK cannot refund",
+            debug!(
+                "Skipping {}: an AMM conversion from before Orchestra",
                 payment.id
             );
-            return Ok(Settlement::Unsettled);
+            return Ok(None);
         };
         let Some(order) = &pending.order else {
             debug!(
                 "Orchestra conversion quote {} for {} has not settled",
                 pending.quote_id, payment.id
             );
-            return Ok(Settlement::Unsettled);
+            return Ok(Some(Settlement::Unsettled));
         };
         self.settle_unclaimed(
             event_emitter,
@@ -960,6 +1027,7 @@ impl OrchestraTokenConverter {
             order,
         )
         .await
+        .map(Some)
     }
 
     /// Settles a conversion no call is waiting on. Its caller would have
@@ -1112,9 +1180,11 @@ impl OrchestraTokenConverter {
                 )))
             }
             Settlement::Unsettled => {
-                let _ = self.refund_trigger.send(RefundRequest::Pass);
-                Err(ConversionError::ConversionFailed(format!(
-                    "Conversion pending: Orchestra quote {} has not settled",
+                if self.refund_trigger.send(RefundRequest::Pass).is_err() {
+                    debug!("No refunder is listening for the pending conversion");
+                }
+                Err(ConversionError::Pending(format!(
+                    "Orchestra quote {} has not settled",
                     pending.quote_id
                 )))
             }
@@ -1321,7 +1391,10 @@ impl<'a> ConversionRecord<'a> {
 
 #[macros::async_trait]
 impl TokenConverter for OrchestraTokenConverter {
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the steps of one conversion read best in order"
+    )]
     async fn convert(
         &self,
         event_emitter: Arc<EventEmitter>,
@@ -1345,6 +1418,7 @@ impl TokenConverter for OrchestraTokenConverter {
                 .await?
         {
             info!("Resuming the conversion that deposited {transfer_id}");
+            let _held = self.hold(&earlier.quote_id);
             return Box::pin(self.finish_conversion(
                 &event_emitter,
                 earlier,
@@ -1450,6 +1524,7 @@ impl TokenConverter for OrchestraTokenConverter {
             sent_payment_id: None,
             created_at: now_secs(),
         };
+        let _held = self.hold(&quote.quote_id);
         self.track(in_flight.clone()).await;
 
         let deposit_token = (!route.from_bitcoin).then_some(route.token_identifier.as_str());
@@ -1573,7 +1648,7 @@ impl TokenConverter for OrchestraTokenConverter {
                 sent_payment_id: found.sent_payment_id,
                 received_payment_id,
             })),
-            _ => Ok(None),
+            Settlement::Refunded | Settlement::Failed | Settlement::Unsettled => Ok(None),
         }
     }
 
@@ -1685,6 +1760,10 @@ impl TokenConverter for OrchestraTokenConverter {
 
         let mut report = RefundPendingConversionsResponse::default();
         for entry in self.in_flight().await {
+            if self.is_held(&entry.quote_id) {
+                report.skipped = report.skipped.saturating_add(1);
+                continue;
+            }
             match self.settle_in_flight(event_emitter, &entry).await {
                 Ok(Settlement::Refunded) => report.refunded = report.refunded.saturating_add(1),
                 Ok(Settlement::Delivered { .. } | Settlement::Unsettled) => {
@@ -1701,14 +1780,17 @@ impl TokenConverter for OrchestraTokenConverter {
             }
         }
         // Orders that failed with nothing returned, which Orchestra may still
-        // refund, and AMM conversions from before Orchestra.
+        // refund. AMM conversions from before Orchestra are passed over.
         for payment in payments {
             match self.settle_pending_payment(event_emitter, &payment).await {
-                Ok(Settlement::Refunded) => report.refunded = report.refunded.saturating_add(1),
-                Ok(Settlement::Delivered { .. } | Settlement::Unsettled) => {
+                Ok(Some(Settlement::Refunded)) => {
+                    report.refunded = report.refunded.saturating_add(1);
+                }
+                Ok(Some(Settlement::Delivered { .. } | Settlement::Unsettled)) => {
                     report.skipped = report.skipped.saturating_add(1);
                 }
-                Ok(Settlement::Failed) => report.failed = report.failed.saturating_add(1),
+                Ok(None) => {}
+                Ok(Some(Settlement::Failed)) => report.failed = report.failed.saturating_add(1),
                 Err(e) => {
                     warn!("Could not settle the conversion of {}: {e}", payment.id);
                     report.failed = report.failed.saturating_add(1);
@@ -1797,7 +1879,7 @@ fn orchestra_error(e: FlashnetError) -> ConversionError {
     match e {
         FlashnetError::AmountOutOfRange { reason, too_small } => {
             ConversionError::Sdk(SdkError::InvalidInput(if too_small {
-                format!("Conversion amount is below the minimum: {reason}")
+                format!("{BELOW_MINIMUM}: {reason}")
             } else {
                 format!("Conversion amount is above the maximum: {reason}")
             }))
@@ -1817,7 +1899,11 @@ fn orchestra_error(e: FlashnetError) -> ConversionError {
         FlashnetError::InvalidRequest { reason, .. } => ConversionError::Sdk(
             SdkError::InvalidInput(format!("Orchestra refused the conversion: {reason}")),
         ),
-        other => ConversionError::Sdk(other.into()),
+        other @ (FlashnetError::Network { .. }
+        | FlashnetError::AffiliateRejected { .. }
+        | FlashnetError::RequestInProgress { .. }
+        | FlashnetError::Wallet(_)
+        | FlashnetError::Generic(_)) => ConversionError::Sdk(other.into()),
     }
 }
 
@@ -1872,8 +1958,12 @@ fn max_opt(a: Option<u128>, b: Option<u128>) -> Option<u128> {
 
 #[cfg(test)]
 #[cfg(feature = "sqlite")]
-#[allow(clippy::arithmetic_side_effects)]
 mod tests {
+    #![allow(
+        clippy::arithmetic_side_effects,
+        reason = "test amounts are small fixed values"
+    )]
+
     use std::collections::HashMap;
 
     use breez_sdk_common::error::ServiceConnectivityError;
@@ -2120,12 +2210,9 @@ mod tests {
             routes_down,
             requests: std::sync::Mutex::new(Vec::new()),
         });
-        let quoter = OrchestraQuoter::new(
-            Arc::new(FixedConfig),
-            None,
-            Arc::new(NoFiat),
-            Arc::clone(&http) as Arc<dyn platform_utils::HttpClient>,
-        );
+        let http_client: Arc<dyn platform_utils::HttpClient> = Arc::<FakeOrchestra>::clone(&http);
+        let quoter =
+            OrchestraQuoter::new(Arc::new(FixedConfig), None, Arc::new(NoFiat), http_client);
         Fixture {
             converter: OrchestraTokenConverter::new(
                 Arc::new(quoter),
@@ -2306,6 +2393,27 @@ mod tests {
             "{result:?}"
         );
         assert!(!http.requested("/v1/orchestration/estimate"));
+    }
+
+    /// A token input raised to the minimum is refused when the balance can't
+    /// cover it, rather than estimated past what the wallet holds.
+    #[tokio::test]
+    async fn a_token_input_raised_past_the_balance_is_below_the_minimum() {
+        let Fixture { converter, .. } = fixture(None, false, 6).await;
+
+        let result = converter
+            .validate(
+                Some(&options(to_bitcoin(USDB))),
+                None,
+                ConversionAmount::MinAmountOut(100),
+            )
+            .await;
+
+        let Err(ConversionError::Sdk(SdkError::InvalidInput(message))) = &result else {
+            panic!("{result:?}");
+        };
+        assert!(message.starts_with(BELOW_MINIMUM), "{message}");
+        assert_eq!(BELOW_MINIMUM, "Conversion amount is below the minimum");
     }
 
     /// Orchestra rounds USDB output down to the cent, so an exact-out
@@ -2506,7 +2614,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!((report.refunded, report.skipped, report.failed), (0, 1, 0));
+        assert_eq!((report.refunded, report.skipped, report.failed), (0, 0, 0));
         assert!(http.requests.lock().unwrap().is_empty());
         assert_eq!(
             status_of(&storage, SENT).await,
@@ -2630,6 +2738,38 @@ mod tests {
             listed,
             vec![DELIVERY.to_string()],
             "the send nests under its delivery"
+        );
+    }
+
+    /// A conversion a live call is still finishing is left to that call.
+    #[tokio::test]
+    async fn a_conversion_held_by_a_live_call_is_left_to_it() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("completed", Some(DELIVERY), None)), false, 6).await;
+        store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+
+        let held = converter.hold("q_1");
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (0, 1, 0));
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::Pending)
+        );
+        assert_eq!(converter.in_flight().await.len(), 1);
+
+        drop(held);
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+        assert!(
+            converter.in_flight().await.is_empty(),
+            "released to the refunder"
         );
     }
 

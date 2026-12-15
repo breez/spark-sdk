@@ -1815,8 +1815,8 @@ pub struct BuyBitcoinResponse {
 pub struct RefundPendingConversionsResponse {
     /// Conversions recorded as refunded this pass.
     pub refunded: u32,
-    /// Conversions not refunded this pass: found delivered, still in progress,
-    /// or held back by a safety window. Only the last two are retried.
+    /// Conversions not refunded this pass: found delivered, or still in
+    /// progress. Those still in progress are retried.
     pub skipped: u32,
     /// Conversions that failed without their funds coming back, or whose pass
     /// errored. The next pass retries them.

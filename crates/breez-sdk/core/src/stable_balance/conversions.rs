@@ -53,31 +53,6 @@ impl PerReceiveOutcome {
     }
 }
 
-/// A swap that ran and then failed delivered the conversion, so it settles as
-/// converted rather than as a failure. Returns its legs when both were
-/// recorded, and `None` when the swap ran but they were not.
-fn settle_swap_that_ran(
-    result: Result<TokenConversionResponse, ConversionError>,
-) -> Result<Option<TokenConversionResponse>, ConversionError> {
-    match result {
-        Ok(response) => Ok(Some(response)),
-        Err(ConversionError::FailedAfterSwap {
-            message,
-            sent_payment_id,
-            received_payment_id,
-        }) => {
-            warn!("Conversion ran, then failed: {message}");
-            Ok(sent_payment_id.zip(received_payment_id).map(
-                |(sent_payment_id, received_payment_id)| TokenConversionResponse {
-                    sent_payment_id,
-                    received_payment_id,
-                },
-            ))
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// How a swap ended, from the conversion info on one of its legs.
 fn classify_per_receive_outcome(leg: &Payment) -> PerReceiveOutcome {
     let status = extract_conversion_info(leg.details.clone()).map(|info| info.status().clone());
@@ -317,9 +292,7 @@ impl StableBalance {
                 Some(transfer_id),
             )
             .await;
-        let Some(response) = settle_swap_that_ran(converted)? else {
-            return Ok(PerReceiveOutcome::Converted);
-        };
+        let response = converted?;
         self.core.link_legs(parent_payment_id, &response).await?;
 
         info!(
@@ -406,9 +379,7 @@ impl StableBalance {
                 None,
             )
             .await;
-        let Some(response) = settle_swap_that_ran(converted)? else {
-            return Ok(true);
-        };
+        let response = converted?;
 
         // Link sent payment as child of received payment
         self.core
@@ -514,9 +485,7 @@ impl StableBalance {
                 None,
             )
             .await;
-        let Some(response) = settle_swap_that_ran(converted)? else {
-            return Ok(true);
-        };
+        let response = converted?;
 
         // Link sent payment as child of received payment (same pattern as auto_convert)
         self.core
@@ -698,44 +667,5 @@ mod tests {
             assert_eq!(outcome.terminal_status(), status, "{outcome:?}");
             assert_eq!(outcome.converted(), converted, "{outcome:?}");
         }
-    }
-
-    fn failed_after_swap(sent: Option<&str>, received: Option<&str>) -> ConversionError {
-        ConversionError::FailedAfterSwap {
-            message: "failed after the swap".to_string(),
-            sent_payment_id: sent.map(str::to_string),
-            received_payment_id: received.map(str::to_string),
-        }
-    }
-
-    /// A swap that ran counts as converted, and its legs are returned only when
-    /// both ids resolved.
-    #[test]
-    fn a_swap_that_ran_settles_with_its_legs() {
-        let legs = settle_swap_that_ran(Err(failed_after_swap(Some("sent"), Some("received"))))
-            .unwrap()
-            .unwrap();
-        assert_eq!(legs.sent_payment_id, "sent");
-        assert_eq!(legs.received_payment_id, "received");
-
-        for (sent, received) in [(Some("sent"), None), (None, Some("received")), (None, None)] {
-            assert!(
-                settle_swap_that_ran(Err(failed_after_swap(sent, received)))
-                    .unwrap()
-                    .is_none(),
-                "{sent:?} {received:?}"
-            );
-        }
-
-        let failed = settle_swap_that_ran(Err(ConversionError::ConversionFailed("x".to_string())));
-        assert!(matches!(failed, Err(ConversionError::ConversionFailed(_))));
-
-        let converted = settle_swap_that_ran(Ok(TokenConversionResponse {
-            sent_payment_id: "sent".to_string(),
-            received_payment_id: "received".to_string(),
-        }))
-        .unwrap()
-        .unwrap();
-        assert_eq!(converted.received_payment_id, "received");
     }
 }

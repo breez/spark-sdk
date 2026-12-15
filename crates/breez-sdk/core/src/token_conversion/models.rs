@@ -78,7 +78,8 @@ pub enum SwapDegradation {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum AmountAdjustmentReason {
-    /// The amount was increased to meet the minimum conversion limit.
+    /// The amount was increased to meet the minimum conversion limit. When the
+    /// balance is under that limit, the conversion fails instead.
     FlooredToMinLimit,
     /// The amount was increased to convert the full token balance,
     /// avoiding a remaining balance below the minimum conversion limit (token dust).

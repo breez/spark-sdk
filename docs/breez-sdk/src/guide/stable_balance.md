@@ -15,7 +15,7 @@ Your balance remains stable in value, denominated in USD.
 
 To enable stable balance, configure the [stable balance config](./config.md#stable-balance-configuration) when initializing the SDK:
 
-- **Tokens**: The stablecoin to use. Specify its bech32m token identifier for the network (`btkn1…` on mainnet) and a display label. Any other form is rejected when the SDK starts. The label is only for display: the token identifier selects the token. On mainnet the token must be one the SDK can [convert](./token_conversion.md), which is USDB, and activating any other fails with {{#enum SdkError::InvalidInput}}.
+- **Tokens**: The stablecoin to use. Specify its bech32m token identifier for the network (`btkn1…` on mainnet) and a display label. Any other form is rejected when the SDK starts. The label is only for display: the token identifier selects the token. On mainnet the token must be one the SDK can [convert](./token_conversion.md), which is USDB. Activating any other at runtime fails with {{#enum SdkError::InvalidInput}}. A token already active when the SDK starts, from the default label or an earlier choice, is not checked, and its conversions fail.
 - **Default Active Label**: Optional label to activate by default. If unset, Stable Balance starts deactivated and can be activated at runtime via [user settings](./user_settings.md). A choice made through user settings, including turning Stable Balance off, is remembered and takes precedence over this default.
 - **Threshold Sats**: Optional minimum sats balance to trigger automatic conversion. We recommend omitting this to use the conversion limit minimum.
 - **Maximum Slippage**: Optional maximum slippage in basis points. We recommend omitting this to use the default of 10 bps (0.1%). On mainnet it must be at least 10 bps, and a lower value is rejected when the SDK starts.
@@ -156,7 +156,7 @@ The {{#name amount_adjustment}} field is present when the conversion amount was 
 
 | Reason | Description |
 |--------|-------------|
-| {{#enum AmountAdjustmentReason::FlooredToMinLimit}} | Amount was increased to meet the minimum conversion limit |
+| {{#enum AmountAdjustmentReason::FlooredToMinLimit}} | Amount was increased to meet the minimum conversion limit. With a balance under that limit, preparing the payment fails instead |
 | {{#enum AmountAdjustmentReason::IncreasedToAvoidDust}} | Amount was increased to convert the entire remaining balance, avoiding a leftover too small to convert back |
 
 ## Related pages
