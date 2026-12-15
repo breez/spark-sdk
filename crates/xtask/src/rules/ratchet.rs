@@ -83,7 +83,14 @@ impl Judge {
             return false;
         };
         let file = span["file_name"].as_str().unwrap_or_default();
-        let line = span["line_start"].as_u64().unwrap_or_default();
+        // A cast's span starts with the expression it casts, which can begin lines
+        // above the `as`. The other lints start their span where the problem is.
+        let at = if code == "clippy::as_conversions" {
+            "line_end"
+        } else {
+            "line_start"
+        };
+        let line = span[at].as_u64().unwrap_or_default();
         usize::try_from(line).is_ok_and(|line| {
             self.new_code
                 .get(file)
@@ -116,15 +123,19 @@ mod tests {
     use super::*;
 
     fn message(level: &str, code: &str, file: &str, line: u64) -> String {
+        spanning(level, code, file, line, line)
+    }
+
+    fn spanning(level: &str, code: &str, file: &str, start: u64, end: u64) -> String {
         serde_json::json!({
             "reason": "compiler-message",
             "message": {
                 "level": level,
                 "code": { "code": code },
-                "rendered": format!("{level}: {code} at {file}:{line}"),
+                "rendered": format!("{level}: {code} at {file}:{start}"),
                 "spans": [
-                    { "file_name": "other.rs", "line_start": 1, "is_primary": false },
-                    { "file_name": file, "line_start": line, "is_primary": true },
+                    { "file_name": "other.rs", "line_start": 1, "line_end": 1, "is_primary": false },
+                    { "file_name": file, "line_start": start, "line_end": end, "is_primary": true },
                 ],
             },
         })
@@ -162,6 +173,26 @@ mod tests {
         assert_eq!(
             judge.failures,
             vec!["warning: clippy::as_conversions at crates/a/src/lib.rs:10"]
+        );
+    }
+
+    #[test]
+    fn a_cast_counts_on_the_line_of_its_as() {
+        let mut judge = judge();
+        let cast = |start, end| {
+            spanning(
+                "warning",
+                "clippy::as_conversions",
+                "crates/a/src/lib.rs",
+                start,
+                end,
+            )
+        };
+        judge.read(&cast(8, 10));
+        judge.read(&cast(10, 12));
+        assert_eq!(
+            judge.failures,
+            vec!["warning: clippy::as_conversions at crates/a/src/lib.rs:8"]
         );
     }
 
