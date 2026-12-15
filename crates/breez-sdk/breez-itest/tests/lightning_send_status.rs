@@ -88,7 +88,9 @@ async fn create_invoice(sdk: &BreezSdk, description: &str) -> Result<String> {
     Ok(sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: description.to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: description.to_string(),
+                },
                 amount_sats: Some(5_000),
                 expiry_secs: None,
                 payment_hash: None,

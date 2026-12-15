@@ -399,6 +399,7 @@ func handleReceive(_ sdk: BreezSdk, _ args: [String]) async throws {
     let senderPublicKey = fp.get("s", "sender-public-key")
     let hodl = fp.has("hodl")
     let callerPreimage = fp.get("preimage")
+    let descriptionHash = fp.get("description-hash")
     let newAddress = fp.has("new-address")
     let crossChainMaxSlippageBps = fp.get("cross-chain-max-slippage-bps").flatMap { UInt32($0) }
     let crossChainFeesIncluded = fp.has("cross-chain-fees-included")
@@ -433,6 +434,10 @@ func handleReceive(_ sdk: BreezSdk, _ args: [String]) async throws {
             print("--hodl and --preimage are mutually exclusive")
             return
         }
+        if description != nil && descriptionHash != nil {
+            print("--description and --description-hash are mutually exclusive")
+            return
+        }
         var paymentHash: String? = nil
         if hodl {
             let (preimage, hash) = generatePreimageAndHash()
@@ -442,8 +447,10 @@ func handleReceive(_ sdk: BreezSdk, _ args: [String]) async throws {
             paymentHash = hash
         }
         let amountSats: UInt64? = amountStr.flatMap { UInt64($0) }
+        let invoiceDescription: Bolt11InvoiceDescription = descriptionHash.map { .hash(hash: $0) }
+            ?? .memo(memo: description ?? "")
         paymentMethod = .bolt11Invoice(
-            description: description ?? "",
+            description: invoiceDescription,
             amountSats: amountSats,
             expirySecs: expirySecs,
             paymentHash: paymentHash,

@@ -255,7 +255,9 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: "Server-mode Token→Bitcoin test".to_string(),
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "Server-mode Token→Bitcoin test".to_string(),
+                },
                 amount_sats: Some(invoice_sats),
                 expiry_secs: None,
                 payment_hash: None,
