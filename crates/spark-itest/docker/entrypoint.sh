@@ -5,7 +5,7 @@ set -e
 # Wait for postgres to be ready
 until PGPASSWORD="$POSTGRES_PASSWORD" psql -h "$POSTGRES_HOST" -U "$POSTGRES_USER" -c '\q'; do
   echo "Postgres is unavailable - sleeping"
-  sleep 1
+  sleep 0.1
 done
 
 echo "Postgres is up - preparing configuration"
@@ -67,7 +67,7 @@ SERVER_KEY="${SERVER_KEY:-/data/server.key}"
 # known once every operator container runs.
 echo "Waiting for updated operators.json file..."
 until grep -q identity_public_key "$OPERATORS_JSON" 2>/dev/null; do
-  sleep 1
+  sleep 0.05
 done
 echo "operators.json lists the operators, proceeding with startup"
 

@@ -10,7 +10,7 @@ that points into these pages.
 | [architecture.md](dev/architecture.md) | Crates, key traits, data flow, workspace and MSRV settings |
 | [build-and-test.md](dev/build-and-test.md) | System dependencies, build, test and code quality commands |
 | [storage.md](dev/storage.md) | The `Storage` implementations, the shared test suite, `brz_` naming |
-| [sdk-interface.md](dev/sdk-interface.md) | Changing the public interface, adding `SdkError` variants |
+| [sdk-interface.md](dev/sdk-interface.md) | Changing the public interface, adding `SdkError` variants, `derive_from` types, secrets in `Debug` |
 | [guide-docs.md](dev/guide-docs.md) | Identifier macros in the guide, snippet line length |
 | [generated-code-and-clis.md](dev/generated-code-and-clis.md) | Generated files, the language CLIs |
 | [regtest.md](dev/regtest.md) | The private itest operator, the local regtest environment |

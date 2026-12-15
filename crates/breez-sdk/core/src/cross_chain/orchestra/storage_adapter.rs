@@ -38,7 +38,7 @@ pub(crate) const PROVIDER_TAG_ORCHESTRA: &str = "orchestra";
 ///
 /// Live status / `sparkTxHash` / `amountOut` are read off the poll response.
 /// Only the outcome of a failed or refunded order is kept, in `failure`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(macros::RedactedDebug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrchestraSwapData {
     pub quote_id: String,
@@ -49,11 +49,13 @@ pub(crate) struct OrchestraSwapData {
     /// `X-Read-Token` for `/status?id=`, issued by `/submit` and bound to
     /// `order_id`.
     #[serde(default)]
+    #[redact]
     pub read_token: Option<String>,
     /// `X-Read-Token` for `/status?quoteId=`, issued by `/quote` and bound to
     /// `quote_id` for 24h from quote creation. Absent on rows written before
     /// quote tokens were stored.
     #[serde(default)]
+    #[redact]
     pub quote_read_token: Option<String>,
     /// Wallet's Spark address (the receive destination).
     pub recipient_address: String,

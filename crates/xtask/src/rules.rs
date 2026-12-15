@@ -16,6 +16,7 @@ use regex_lite::Regex;
 mod amounts;
 mod layers;
 mod parity;
+mod secret_debug;
 
 /// A shared test suite, and the test module of every implementation that runs it.
 struct SharedSuite {
@@ -140,6 +141,7 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     failures.extend(layers::crate_layers()?);
     failures.extend(parity::ts_interfaces()?);
     failures.extend(parity::sdk_methods()?);
+    failures.extend(secret_debug::secret_debug()?);
     failures.extend(shared_db_prefix(&added)?);
     failures.extend(snippet_line_length(&added)?);
     failures.extend(no_dashes(&added));
