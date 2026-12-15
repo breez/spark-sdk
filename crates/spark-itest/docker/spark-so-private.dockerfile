@@ -3,9 +3,9 @@
 # (github.com/breez/spark-breez). The mirror builds and publishes it as a
 # private image, see its breez/README.md.
 ARG USER=so
-# A commit on the mirror's breez branch. migrations-private.dockerfile must pin
-# the same commit.
-ARG VERSION=729d4e711647d47e72f822754be1b0be10314e58
+# A commit on one of the mirror's dated breez branches.
+# migrations-private.dockerfile must pin the same commit.
+ARG VERSION=39a2f31878ff455d56a97b9f6f3374366b24cb65
 
 FROM ghcr.io/breez/spark-operator:${VERSION} AS operator
 
@@ -41,6 +41,5 @@ EXPOSE 8535
 
 COPY so.config.yaml /config/
 COPY --from=operator /usr/local/bin/spark-operator /bin/operator
-COPY --from=operator /usr/local/bin/spark-frost-signer /bin/
 
 ENTRYPOINT ["/entrypoint.sh"]

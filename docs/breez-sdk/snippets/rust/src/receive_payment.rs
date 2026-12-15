@@ -15,7 +15,7 @@ async fn receive_lightning_bolt11(sdk: &BreezSdk) -> Result<()> {
     let response = sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description,
+                description: Bolt11InvoiceDescription::Memo { memo: description },
                 amount_sats: optional_amount_sats,
                 expiry_secs: optional_expiry_secs,
                 payment_hash: None,
@@ -30,6 +30,30 @@ async fn receive_lightning_bolt11(sdk: &BreezSdk) -> Result<()> {
     let receive_fee_sats = response.fee;
     info!("Fees: {receive_fee_sats} sats");
     // ANCHOR_END: receive-payment-lightning-bolt11
+    Ok(())
+}
+
+async fn receive_lightning_bolt11_description_hash(sdk: &BreezSdk) -> Result<()> {
+    // ANCHOR: receive-payment-lightning-bolt11-description-hash
+    // The hex SHA-256 of the exact metadata your LNURL-pay endpoint sent
+    let hash = "<hex sha256 of the lnurl-pay metadata>".to_string();
+
+    let response = sdk
+        .receive_payment(ReceivePaymentRequest {
+            payment_method: ReceivePaymentMethod::Bolt11Invoice {
+                description: Bolt11InvoiceDescription::Hash { hash },
+                amount_sats: Some(5_000),
+                expiry_secs: None,
+                payment_hash: None,
+                receiver_identity_public_key: None,
+                preimage: None,
+            },
+        })
+        .await?;
+
+    let payment_request = response.payment_request;
+    info!("Payment request: {payment_request}");
+    // ANCHOR_END: receive-payment-lightning-bolt11-description-hash
     Ok(())
 }
 

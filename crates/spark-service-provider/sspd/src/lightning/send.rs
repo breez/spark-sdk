@@ -17,7 +17,7 @@ use tracing::{error, info, warn};
 
 use crate::handover::is_refusal;
 use crate::incoming_leaves::{IncomingLeafCheck, IncomingLeafError};
-use crate::leaves::{ClaimDeps, IncomingTransfer, claim_into_pool};
+use crate::leaves::{ClaimDeps, IncomingTransfer, claim_leaves};
 use crate::wakeup::Wakeup;
 
 use super::node::{LightningNode, LightningNodeError, LightningPaymentId, PaymentState};
@@ -643,7 +643,7 @@ async fn settle_send(
         .htlc_service
         .provide_preimage(preimage, Some(&record.user_transfer_id))
         .await?;
-    let claimed = claim_into_pool(&deps.claim, &claimed_transfer).await?;
+    let claimed = claim_leaves(&deps.claim, &claimed_transfer).await?;
     deps.store.set_send_leaves_claimed(&record.id).await?;
     info!(send_id = %record.id, count = claimed.len(), "lightning send: claimed user leaves");
     Ok(true)

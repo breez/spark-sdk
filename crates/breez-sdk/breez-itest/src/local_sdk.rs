@@ -146,9 +146,10 @@ async fn build_local_sdk_inner(
     server_mode: bool,
     configure: Option<Box<dyn FnOnce(&mut Config) + Send>>,
 ) -> Result<LocalSdk> {
-    let wallet_config = fixtures.create_wallet_config().await?;
-
     let sspd = fixtures.sspd().await?;
+    let wallet_config = fixtures
+        .create_wallet_config_with_ssp(Some(sspd.service_provider_config()))
+        .await?;
 
     // Server mode runs no background sync, so the store only ever holds what
     // something wrote to it explicitly.

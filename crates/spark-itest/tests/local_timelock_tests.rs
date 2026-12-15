@@ -1,19 +1,19 @@
 use anyhow::Result;
 use rstest::*;
-use spark_itest::helpers::{WalletsFixture, deposit_to_wallet, wait_for_event, wallets};
+use spark_itest::helpers::{WalletsFixture, deposit_through_ssp, ssp_wallets, wait_for_event};
 use spark_wallet::{SparkWallet, WalletEvent};
 use tracing::info;
 
 #[rstest]
 #[tokio::test]
 #[test_log::test]
-async fn test_renew_timelocks(#[future] wallets: WalletsFixture) -> Result<()> {
-    let fixture = wallets.await;
+async fn test_renew_timelocks(#[future] ssp_wallets: WalletsFixture) -> Result<()> {
+    let fixture = ssp_wallets.await;
 
     let mut alice = fixture.alice_wallet;
     let mut bob = fixture.bob_wallet;
 
-    deposit_to_wallet(&alice, &fixture.fixtures.bitcoind).await?;
+    deposit_through_ssp(&alice, &fixture.fixtures.bitcoind, 100_000).await?;
 
     // Get the total balance that will be sent back and forth
     let total_balance = alice.get_balance().await?;

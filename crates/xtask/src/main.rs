@@ -1346,8 +1346,8 @@ fn capture_itest_state(sh: &Shell) -> Result<()> {
 }
 
 fn compat_itest_cmd() -> Result<()> {
-    // The tests start no daemon: its image is for `ensure_itest_state`, which
-    // rebuilds a stale snapshot.
+    // Some tests swap leaves with the daemon, and `ensure_itest_state` runs it
+    // to rebuild a stale snapshot.
     let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
     ensure_itest_state(&sh)?;
 
@@ -1387,9 +1387,9 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
     )?;
 
     // Pull base images used by tests
-    if let Err(e) = cmd!(sh, "docker image pull postgres:11-alpine").run() {
+    if let Err(e) = cmd!(sh, "docker image pull postgres:16-alpine").run() {
         println!(
-            "Failed to pull postgres:11-alpine, continuing anyway, it might exist locally already: {e}"
+            "Failed to pull postgres:16-alpine, continuing anyway, it might exist locally already: {e}"
         );
     }
     // The regtest node runs the official Bitcoin Core image (see the bitcoind

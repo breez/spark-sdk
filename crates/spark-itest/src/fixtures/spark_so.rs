@@ -185,6 +185,7 @@ impl SparkSoFixture {
                 // Each operator gets their own postgres container for simplicity.
                 let postgres_container_name = format!("postgres-{i}-{fixture_id}");
                 let postgres = Postgres::default()
+                    .with_tag(state_snapshot::POSTGRES_TAG)
                     .with_network(fixture_id.to_network())
                     .with_container_name(&postgres_container_name)
                     .with_mount(state_snapshot::mount())

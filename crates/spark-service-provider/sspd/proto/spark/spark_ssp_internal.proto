@@ -21,6 +21,7 @@ service SparkSspInternalService {
     rpc create_tree(CreateTreeRequest) returns (spark.FinalizeNodeSignaturesResponse) {}
     rpc finalize_node_signatures(spark.FinalizeNodeSignaturesRequest) returns (spark.FinalizeNodeSignaturesResponse) {}
     rpc query_nodes(spark.QueryNodesRequest) returns (spark.QueryNodesResponse) {}
+    rpc query_static_deposit_addresses(spark.QueryStaticDepositAddressesRequest) returns (spark.QueryStaticDepositAddressesResponse) {}
     rpc initiate_counter_transfer(CounterTransferRequest) returns (spark.StartTransferResponse) {}
     rpc return_stuck_transfer(ReturnStuckTransferRequest) returns (ReturnStuckTransferResponse) {}
     rpc initiate_static_deposit_utxo_swap(InitiateStaticDepositUtxoSwapRequest) returns (InitiateStaticDepositUtxoSwapResponse) {}

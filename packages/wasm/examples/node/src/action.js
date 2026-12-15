@@ -127,7 +127,7 @@ const receivePayment = async (options) => {
 
         paymentMethod = {
             type: 'bolt11Invoice',
-            description: description,
+            description: { type: 'memo', memo: description },
             amountSats: amountSats || null
         }
     } else {

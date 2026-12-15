@@ -22,9 +22,9 @@ use breez_sdk_itest::{
     PostgresTreeStore, RegtestFaucet, build_sdk_with_tree_store_config, drop_postgres_database,
 };
 use breez_sdk_spark::{
-    BreezSdk, GetInfoRequest, Network, OptimizeLeavesRequest, PaymentRequest,
-    PrepareSendPaymentRequest, ReceivePaymentMethod, ReceivePaymentRequest, SdkEvent,
-    SendPaymentRequest, SyncWalletRequest, default_config,
+    Bolt11InvoiceDescription, BreezSdk, GetInfoRequest, Network, OptimizeLeavesRequest,
+    PaymentRequest, PrepareSendPaymentRequest, ReceivePaymentMethod, ReceivePaymentRequest,
+    SdkEvent, SendPaymentRequest, SyncWalletRequest, default_config,
 };
 
 use breez_bench::events::{wait_for_claimed_event, wait_for_synced_event};
@@ -253,7 +253,9 @@ async fn main() -> Result<()> {
             .sdk
             .receive_payment(ReceivePaymentRequest {
                 payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                    description: "parallel-perf test".to_string(),
+                    description: Bolt11InvoiceDescription::Memo {
+                        memo: "parallel-perf test".to_string(),
+                    },
                     amount_sats: Some(amount),
                     expiry_secs: Some(3600),
                     payment_hash: None,

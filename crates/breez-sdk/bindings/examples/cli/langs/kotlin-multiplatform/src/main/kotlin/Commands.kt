@@ -313,6 +313,7 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
     val senderPublicKey = fp.getString("s", "sender-public-key")
     val hodl = fp.hasFlag("hodl")
     val preimage = fp.getString("preimage")
+    val descriptionHash = fp.getString("description-hash")
     val newAddress = fp.hasFlag("new-address")
     val crossChainMaxSlippageBps = fp.getUInt("cross-chain-max-slippage-bps")
     val crossChainFeesIncluded = fp.hasFlag("cross-chain-fees-included")
@@ -331,6 +332,7 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
         println("  -s, --sender-public-key <key>              Sender public key (spark invoice only)")
         println("  --hodl                                     Create a HODL invoice (bolt11 only)")
         println("  --preimage <hex>                           Preimage (hex) for bolt11 invoice (conflicts with --hodl)")
+        println("  --description-hash <hex>                   Description hash (hex SHA-256) for bolt11 invoice (conflicts with -d)")
         println("  --new-address                              Get a new bitcoin deposit address")
         println("  --cross-chain-max-slippage-bps <bps>       Max slippage in basis points (10..500, cross-chain only)")
         println("  --cross-chain-fees-included                Deduct fees from amount (cross-chain only)")
@@ -374,6 +376,10 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
                 println("Error: --hodl and --preimage are mutually exclusive")
                 return
             }
+            if (description != null && descriptionHash != null) {
+                println("Error: --description and --description-hash are mutually exclusive")
+                return
+            }
             var paymentHash: String? = null
             if (hodl) {
                 val random = java.security.SecureRandom()
@@ -399,8 +405,14 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
                 }
             } else null
 
+            val invoiceDescription = if (descriptionHash != null) {
+                Bolt11InvoiceDescription.Hash(descriptionHash)
+            } else {
+                Bolt11InvoiceDescription.Memo(description ?: "")
+            }
+
             ReceivePaymentMethod.Bolt11Invoice(
-                description = description ?: "",
+                description = invoiceDescription,
                 amountSats = amountSats,
                 expirySecs = expirySecs,
                 paymentHash = paymentHash,

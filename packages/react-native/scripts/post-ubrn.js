@@ -29,6 +29,14 @@
  *          an ObjC module from the umbrella header, and the generated C++
  *          and ObjC++ headers cannot be parsed as ObjC
  *
+ *   4. cpp/generated/*.cpp (checked, never patched)
+ *        - fail if the generated code comes from templates older than the
+ *          pinned uniffi-bindgen-react-native: each file must contain the
+ *          `OwnedBuffer` code and no raw `new uint8_t[]` copy. The pinned
+ *          templates free the native copy of each string and RustBuffer
+ *          passed over JSI when the JS engine garbage-collects its
+ *          ArrayBuffer, which keeps memory use flat over many calls
+ *
  * The PasskeyProvider class is exposed via a subpath export
  * (`@breeztech/breez-sdk-spark-react-native/passkey-prf-provider`) declared
  * in package.json `exports`, so no edit to the generated `src/index.tsx`
@@ -267,9 +275,57 @@ patchFile(
   }
 );
 
+// ---------------------------------------------------------------------------
+// 4. cpp/generated/*.cpp
+// ---------------------------------------------------------------------------
+
+const GENERATED_CPP_DIR = 'cpp/generated';
+// Every generated .cpp includes both RustBufferHelper.cpp, which defines
+// OwnedBuffer, and StringHelper.cpp, the only template that emits
+// OwnedBuffer::clear(.
+const REQUIRED_TEMPLATE_CODE = ['class OwnedBuffer', 'OwnedBuffer::clear('];
+const OLD_TEMPLATE_CODE = ['new uint8_t['];
+
+function checkGeneratedTemplateVersion() {
+  const label = 'generated C++ template version';
+  const dir = path.join(repoRoot, GENERATED_CPP_DIR);
+  const files = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((f) => f.endsWith('.cpp'))
+    : [];
+  if (files.length === 0) {
+    console.log(`[post-ubrn] ${label}: skipping, not yet generated (${GENERATED_CPP_DIR})`);
+    return;
+  }
+  for (const file of files) {
+    const relPath = `${GENERATED_CPP_DIR}/${file}`;
+    const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+    const problems = [
+      ...REQUIRED_TEMPLATE_CODE.filter((code) => !content.includes(code)).map(
+        (code) => `lacks ${code}`
+      ),
+      ...OLD_TEMPLATE_CODE.filter((code) => content.includes(code)).map(
+        (code) => `has ${code}`
+      ),
+    ];
+    if (problems.length > 0) {
+      errors.push({
+        label,
+        relPath,
+        message:
+          `${problems.join(' and ')}, so it comes from older ` +
+          `uniffi-bindgen-react-native templates.`,
+      });
+    } else {
+      console.log(`[post-ubrn] ${label}: ok (${relPath})`);
+    }
+  }
+}
+
+checkGeneratedTemplateVersion();
+
 if (errors.length > 0) {
   console.error('');
-  console.error(`[post-ubrn] ${errors.length} patch(es) failed:`);
+  console.error(`[post-ubrn] ${errors.length} step(s) failed:`);
   for (const { label, relPath, message } of errors) {
     console.error(`  - ${label} (${relPath})`);
     console.error(`    ${message.split('\n').join('\n    ')}`);

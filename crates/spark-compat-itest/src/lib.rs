@@ -18,15 +18,24 @@ pub use spark_itest::fixtures::bitcoind::BitcoindFixture;
 pub use spark_itest::fixtures::setup::TestFixtures;
 pub use spark_itest::helpers::wait_for;
 
-/// Amount used for every deposit and transfer. Local fixtures run without an
-/// SSP, so partial sends (which need a leaf swap for change) are not possible;
-/// flows always move the full balance as a single leaf.
+/// Amount used for every deposit and transfer. Most test wallets have no SSP to
+/// swap leaves with for change, so the tests always send the full balance.
 pub const FUND_SATS: u64 = 100_000;
 
 pub fn random_seed() -> [u8; 32] {
     let mut seed = [0u8; 32];
     rand::Rng::fill(&mut rand::thread_rng(), &mut seed);
     seed
+}
+
+/// Sends `FUND_SATS` to the Spark address `to` from a new-build wallet that
+/// deposits it and swaps the deposit's leaf with the cluster's sspd: the
+/// operators let a single-use deposit's leaf go to no one but the SSP.
+async fn send_from_funder(fx: &TestFixtures, to: &str) -> Result<()> {
+    let funder = vnew::wallet_with_ssp(fx, &random_seed()).await?;
+    vnew::fund(&funder, &fx.bitcoind).await?;
+    vnew::swap_all(&funder).await?;
+    vnew::send_all(&funder, to).await
 }
 
 /// Finds the output index paying `address` in `tx`.
@@ -44,10 +53,11 @@ fn find_vout(tx: &bitcoin::Transaction, address: &bitcoin::Address) -> Result<u3
 
 /// Generates the version-specific test API. Both modules expose the same
 /// functions over their own `spark-wallet` build; the crate path, the signer
-/// wiring, and the wallet construction (`$wallet`) are passed per version,
-/// since the builder API differs between releases.
+/// wiring, and the wallet construction (`$wallet`, plus the SSP helpers only
+/// the current build has) are passed per version, since the builder API
+/// differs between releases.
 macro_rules! version_module {
-    ($name:ident, $krate:ident, $build_signer:item, $wallet:item) => {
+    ($name:ident, $krate:ident, $build_signer:item, $($wallet:item),+ $(,)?) => {
         pub mod $name {
             use std::str::FromStr;
             use std::sync::Arc;
@@ -108,7 +118,7 @@ macro_rules! version_module {
                 Ok(config)
             }
 
-            $wallet
+            $($wallet)+
 
             pub fn address_string(wallet: &SparkWallet) -> Result<String> {
                 Ok(wallet.get_spark_address()?.to_address_string()?)
@@ -149,6 +159,14 @@ macro_rules! version_module {
             pub async fn fund(wallet: &SparkWallet, bitcoind: &BitcoindFixture) -> Result<()> {
                 let (tx, vout) = unclaimed_deposit(wallet, bitcoind).await?;
                 claim_deposit(wallet, bitcoind, tx, vout).await
+            }
+
+            /// Funds the wallet with a transfer from a new-build wallet that
+            /// swapped its deposit with the cluster's sspd, so that the wallet
+            /// can pay another user.
+            pub async fn fund_by_transfer(fx: &TestFixtures, wallet: &SparkWallet) -> Result<()> {
+                crate::send_from_funder(fx, &address_string(wallet)?).await?;
+                await_balance(wallet, crate::FUND_SATS).await
             }
 
             /// Sends the full balance to a bech32m Spark address string.
@@ -235,5 +253,29 @@ version_module!(
         Ok(WalletBuilder::new(config(fx)?, spark_signer)
             .build()
             .await?)
+    },
+    /// Like `wallet`, with the cluster's sspd as the wallet's SSP once sspd's
+    /// pool holds a leaf of every denomination.
+    pub async fn wallet_with_ssp(fx: &TestFixtures, seed: &[u8; 32]) -> Result<SparkWallet> {
+        let sspd = fx.sspd().await?;
+        sspd.wait_for_pool(&fx.bitcoind, 1, std::time::Duration::from_secs(600))
+            .await?;
+        let mut config = config(fx)?;
+        config.service_provider_config = sspd.service_provider_config();
+        let spark_signer = build_signer(seed)?;
+        Ok(WalletBuilder::new(config, spark_signer).build().await?)
+    },
+    /// Swaps every available leaf with the wallet's SSP, through this build's
+    /// test-only swap, which the released build lacks.
+    pub async fn swap_all(wallet: &SparkWallet) -> Result<()> {
+        let leaf_ids: Vec<_> = wallet
+            .list_leaves()
+            .await?
+            .available
+            .into_iter()
+            .map(|leaf| leaf.id)
+            .collect();
+        wallet.swap_leaves(&leaf_ids, None).await?;
+        Ok(())
     }
 );

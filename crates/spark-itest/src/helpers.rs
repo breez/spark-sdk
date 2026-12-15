@@ -213,6 +213,26 @@ pub async fn wallets(#[future] test_fixtures: TestFixtures) -> WalletsFixture {
         .create_wallet_config()
         .await
         .expect("failed to create wallet config");
+    connect_wallets(fixtures, config).await
+}
+
+/// Alice and Bob with the cluster's sspd as their SSP, once its pool holds a
+/// leaf of every denomination.
+#[fixture]
+pub async fn ssp_wallets(#[future] test_fixtures: TestFixtures) -> WalletsFixture {
+    let fixtures = test_fixtures.await;
+    let sspd = fixtures.sspd().await.expect("failed to start sspd");
+    sspd.wait_for_pool(&fixtures.bitcoind, 1, Duration::from_secs(600))
+        .await
+        .expect("sspd did not stock its pool");
+    let config = fixtures
+        .create_wallet_config_with_ssp(Some(sspd.service_provider_config()))
+        .await
+        .expect("failed to create wallet config");
+    connect_wallets(fixtures, config).await
+}
+
+async fn connect_wallets(fixtures: TestFixtures, config: SparkWalletConfig) -> WalletsFixture {
     let signer = create_test_signer_alice();
 
     let alice_backend = crate::backend::resolve_backend()
@@ -340,7 +360,7 @@ pub async fn deposit_with_amount(
     wallet: &SparkWallet,
     bitcoind: &BitcoindFixture,
     amount_sats: u64,
-) -> Result<()> {
+) -> Result<Vec<WalletLeaf>> {
     // Generate a deposit address
     let deposit_address = wallet.generate_deposit_address().await?.address;
     info!("Generated deposit address: {}", deposit_address);
@@ -398,7 +418,26 @@ pub async fn deposit_with_amount(
         }
     }
 
-    sync_until_available(wallet, &leaves).await
+    sync_until_available(wallet, &leaves).await?;
+    Ok(leaves)
+}
+
+/// Deposits `amount_sats` to `wallet` and swaps the deposit's leaf with the
+/// wallet's SSP, which has to be the cluster's sspd. The operators let a
+/// single-use deposit's leaf go to no one but the SSP, so a wallet can send
+/// another user only the leaves it swapped the deposit for.
+pub async fn deposit_through_ssp(
+    wallet: &SparkWallet,
+    bitcoind: &BitcoindFixture,
+    amount_sats: u64,
+) -> Result<()> {
+    let deposited: Vec<_> = deposit_with_amount(wallet, bitcoind, amount_sats)
+        .await?
+        .into_iter()
+        .map(|leaf| leaf.id)
+        .collect();
+    wallet.swap_leaves(&deposited, None).await?;
+    Ok(())
 }
 
 /// Syncs `wallet` until it lists each of `leaves` as available. The other

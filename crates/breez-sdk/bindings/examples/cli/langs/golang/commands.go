@@ -309,6 +309,7 @@ func handleReceive(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []
 	fs.StringVar(senderPublicKey, "sender-public-key", "", "Optional sender public key")
 	hodl := fs.Bool("hodl", false, "Create a HODL invoice (bolt11 only)")
 	callerPreimage := fs.String("preimage", "", "Preimage (hex) to create the bolt11 invoice for, instead of one the SDK generates")
+	descriptionHash := fs.String("description-hash", "", "Description hash (hex SHA-256) for the bolt11 invoice, instead of a description")
 	newAddress := fs.Bool("new-address", false, "Get a new bitcoin deposit address (bitcoin only)")
 	crossChainMaxSlippageStr := fs.String("cross-chain-max-slippage-bps", "", "Max slippage in basis points for cross-chain receives (10..500)")
 	crossChainFeesIncluded := fs.Bool("cross-chain-fees-included", false, "Deduct fees from amount instead of padding onto deposit")
@@ -365,8 +366,17 @@ func handleReceive(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []
 		if *hodl && *callerPreimage != "" {
 			return fmt.Errorf("--hodl and --preimage are mutually exclusive")
 		}
+		if *descriptionHash != "" && *description != "" {
+			return fmt.Errorf("--description and --description-hash are mutually exclusive")
+		}
+		var invoiceDescription breez_sdk_spark.Bolt11InvoiceDescription = breez_sdk_spark.Bolt11InvoiceDescriptionMemo{
+			Memo: stringOrDefault(description, ""),
+		}
+		if *descriptionHash != "" {
+			invoiceDescription = breez_sdk_spark.Bolt11InvoiceDescriptionHash{Hash: *descriptionHash}
+		}
 		pm := breez_sdk_spark.ReceivePaymentMethodBolt11Invoice{
-			Description: stringOrDefault(description, ""),
+			Description: invoiceDescription,
 		}
 		if *amountStr != "" {
 			amountVal, err := strconv.ParseUint(*amountStr, 10, 64)

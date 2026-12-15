@@ -5,11 +5,11 @@ use clap::{Parser, Subcommand};
 use ssp_internal_api::ListDisputesRequest;
 use ssp_internal_api::ListReservationsRequest;
 use ssp_internal_api::{
-    BalanceRequest, GetInfoRequest, GetLightningRequestRequest, ListPendingLightningRequest,
-    ListRefundOutputsRequest, NewAddressRequest, PoolStatusRequest, RequestRestockRequest,
-    RestockDenomination, StopRequest, SubscribePoolEventsRequest, SweepRefundOutputsRequest,
-    UtxosRequest, onchain_wallet_client::OnchainWalletClient, pool_client::PoolClient, pool_event,
-    ssp_manager_client::SspManagerClient,
+    BalanceRequest, GetInfoRequest, GetLightningRequestRequest, LeafCounts,
+    ListPendingLightningRequest, ListRefundOutputsRequest, NewAddressRequest, PoolStatusRequest,
+    RequestRestockRequest, RestockDenomination, StopRequest, SubscribePoolEventsRequest,
+    SweepRefundOutputsRequest, UtxosRequest, onchain_wallet_client::OnchainWalletClient,
+    pool_client::PoolClient, pool_event, ssp_manager_client::SspManagerClient,
 };
 use tonic::{
     Request,
@@ -82,7 +82,7 @@ enum PoolCommand {
         #[arg(long)]
         replace: bool,
     },
-    /// List the unreserved leaves that only one of the SSP and the operators
+    /// List the unreserved pool leaves that only one of the SSP and the operators
     /// would use, with what each side has for them
     Disputes,
     /// List the transfers the SSP has pool leaves reserved for
@@ -142,25 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Pool { command } => {
             let mut client = PoolClient::connect(args.grpc_uri).await?;
             match command {
-                PoolCommand::Status => {
-                    let status = client
-                        .pool_status(Request::new(PoolStatusRequest {}))
-                        .await?
-                        .into_inner();
-                    println!("available: {} sats", status.available_sats);
-                    for leaves in status.available {
-                        println!("  {:>8} sats x {}", leaves.denomination_sats, leaves.count);
-                    }
-                    if !status.pending_restock.is_empty() {
-                        println!("requested, not yet planned:");
-                        for request in status.pending_restock {
-                            println!(
-                                "  {:>8} sats x {}",
-                                request.denomination_sats, request.count
-                            );
-                        }
-                    }
-                }
+                PoolCommand::Status => pool_status(&mut client).await?,
                 PoolCommand::Restock {
                     denomination_sats,
                     count,
@@ -214,6 +196,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+async fn pool_status(client: &mut PoolClient<Channel>) -> Result<(), Box<dyn std::error::Error>> {
+    let status = client
+        .pool_status(Request::new(PoolStatusRequest {}))
+        .await?
+        .into_inner();
+    print_leaf_counts("available", status.available.unwrap_or_default());
+    if !status.pending_restock.is_empty() {
+        println!("requested, not yet planned:");
+        for request in status.pending_restock {
+            println!(
+                "  {:>8} sats x {}",
+                request.denomination_sats, request.count
+            );
+        }
+    }
+    print_leaf_counts(
+        "externally created leaves (trees the SSP did not create), without exiting ones",
+        status.externally_created.unwrap_or_default(),
+    );
+    Ok(())
+}
+
+fn print_leaf_counts(label: &str, counts: LeafCounts) {
+    println!("{label}: {} sats", counts.total_sats);
+    for leaves in counts.by_value {
+        println!("  {:>8} sats x {}", leaves.value_sats, leaves.count);
+    }
 }
 
 async fn list_disputes(client: &mut PoolClient<Channel>) -> Result<(), Box<dyn std::error::Error>> {

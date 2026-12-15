@@ -1230,6 +1230,8 @@ message TransferLeaf {
     string transfer_receiver_id = 8;
     // The sender edge this leaf came from.
     string transfer_sender_id = 9;
+    // The leaf's owner key once its staged tweaks apply. Set only for the leaf's receiver.
+    bytes pending_owner_signing_public_key = 11;
 }
 
 

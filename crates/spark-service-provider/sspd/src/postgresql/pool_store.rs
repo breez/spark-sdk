@@ -1,6 +1,6 @@
 #![allow(clippy::needless_raw_string_hashes)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -324,6 +324,40 @@ impl PoolRepository {
         Ok(Some(TreeNodes { leaves, branches }))
     }
 
+    /// Returns the leaves of the trees the SSP created, and then the leaves of
+    /// the other trees.
+    pub async fn partition_by_creator(
+        &self,
+        leaves: Vec<LeafPedigree>,
+    ) -> Result<(Vec<LeafPedigree>, Vec<LeafPedigree>), BoxError> {
+        let funding: Vec<OutPoint> = leaves.iter().filter_map(funding_output).collect();
+        let created = self.trees_among(&funding).await?;
+        Ok(leaves
+            .into_iter()
+            .partition(|leaf| funding_output(leaf).is_some_and(|output| created.contains(&output))))
+    }
+
+    async fn trees_among(&self, outputs: &[OutPoint]) -> Result<HashSet<OutPoint>, BoxError> {
+        let txids: Vec<String> = outputs.iter().map(|o| o.txid.to_string()).collect();
+        let vouts: Vec<i32> = outputs.iter().map(|o| o.vout.cast_signed()).collect();
+        let rows = query(
+            &self.pool.get().await?,
+            r#"SELECT tree.txid, tree.vout
+               FROM brz_ssp_spark_pool_deposit_trees tree
+               JOIN UNNEST($1::text[], $2::int[]) AS output (txid, vout)
+                 ON output.txid = tree.txid AND output.vout = tree.vout"#,
+            &[&txids, &vouts],
+        )
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let txid: &str = row.try_get(0)?;
+                let vout: i32 = row.try_get(1)?;
+                Ok(OutPoint::new(Txid::from_str(txid)?, vout.cast_unsigned()))
+            })
+            .collect()
+    }
+
     /// Returns `false`, and changes nothing, for a tree that is pooled already.
     pub async fn pool_tree(
         &self,
@@ -351,6 +385,15 @@ impl PoolRepository {
         leaf_store.wake_spend_check();
         Ok(true)
     }
+}
+
+/// The output that the node transaction of the tree's root spends.
+fn funding_output(leaf: &LeafPedigree) -> Option<OutPoint> {
+    let root = leaf.ancestors.last().unwrap_or(&leaf.leaf);
+    root.node_tx
+        .input
+        .first()
+        .map(|input| input.previous_output)
 }
 
 #[async_trait::async_trait]
@@ -652,6 +695,10 @@ mod tests {
         OutPoint::new(Txid::from_byte_array([byte; 32]), 0)
     }
 
+    fn ids(leaves: &[LeafPedigree]) -> Vec<TreeNodeId> {
+        leaves.iter().map(|leaf| leaf.leaf.id.clone()).collect()
+    }
+
     fn txids(deposits: &[DepositTx]) -> Vec<Txid> {
         deposits
             .iter()
@@ -892,6 +939,73 @@ mod tests {
         assert!(!fixture.pool_tree(&funding, 0).await);
 
         assert!(fixture.leaf_ids().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn leaves_are_partitioned_by_whether_the_ssp_created_their_tree() {
+        let fixture = Fixture::new().await;
+        let created = Funding::new(&[outpoint(1)], &[(1000, 2), (2000, 1)]);
+        fixture.insert(&created).await;
+        assert!(fixture.pool_tree(&created, 0).await);
+        let other = Funding::new(&[outpoint(2)], &[(1000, 2)]);
+        // The SSP's funding transaction has no tree on this output.
+        let change = OutPoint::new(created.txid(), 2);
+        let deposit = leaf(&Uuid::now_v7().to_string(), None, change, 1000, 2000);
+
+        let mut own = created.pedigrees(0);
+        own.extend(created.pedigrees(1));
+        let mut others = other.pedigrees(0);
+        others.push(LeafPedigree {
+            leaf: deposit,
+            ancestors: Vec::new(),
+        });
+        let (pooled, externally_created) = fixture
+            .store
+            .partition_by_creator([others.clone(), own.clone()].concat())
+            .await
+            .unwrap();
+
+        assert_eq!(ids(&pooled), ids(&own));
+        assert_eq!(ids(&externally_created), ids(&others));
+    }
+
+    #[tokio::test]
+    async fn a_leaf_stays_in_the_ssps_own_tree_when_its_owner_renews_it() {
+        let fixture = Fixture::new().await;
+        let funding = Funding::new(&[outpoint(1)], &[(1000, 2)]);
+        fixture.insert(&funding).await;
+        let LeafPedigree { leaf, ancestors } = funding.pedigrees(0).remove(0);
+        // In the renewal the operators put a node above the leaf.
+        let root = &ancestors[0];
+        let spent = OutPoint::new(root.node_tx.compute_txid(), 0);
+        let split_node = node(&leaf.tree_id, Some(root), spent, &[1000]);
+        let renewed = LeafPedigree {
+            leaf,
+            ancestors: vec![split_node, root.clone()],
+        };
+
+        let (pooled, externally_created) = fixture
+            .store
+            .partition_by_creator(vec![renewed.clone()])
+            .await
+            .unwrap();
+
+        assert_eq!(ids(&pooled), [renewed.leaf.id]);
+        assert!(externally_created.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_leaves_are_partitioned_into_none() {
+        let fixture = Fixture::new().await;
+
+        let (pooled, externally_created) = fixture
+            .store
+            .partition_by_creator(Vec::new())
+            .await
+            .unwrap();
+
+        assert!(pooled.is_empty());
+        assert!(externally_created.is_empty());
     }
 
     #[tokio::test]

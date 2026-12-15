@@ -224,22 +224,6 @@ impl PendingCreditSettler for StaticDepositService {
                 info!(claim_id = %record.id, "static deposit: the operators rolled the credit back; its leaves are back in the pool");
             }
             HandoverOutcome::Undetermined { held: false } => {
-                if self.claimed_by_another_swap(record).await? {
-                    // Had the swap claiming the deposit been this credit's, the
-                    // coordinator would now hold its transfer.
-                    let outcome = observe_handover(
-                        &self.operator_pool,
-                        &sender,
-                        record.network,
-                        &credit.transfer_id,
-                    )
-                    .await?;
-                    if matches!(outcome, HandoverOutcome::Undetermined { held: false }) {
-                        self.forget(record, credit).await?;
-                        info!(claim_id = %record.id, "static deposit: another swap claimed the deposit; the credit's leaves are back in the pool");
-                    }
-                    return Ok(());
-                }
                 // The service may have stored the claim without having reserved
                 // its leaves.
                 let Some(leaves) = self.reserved_leaves(record, credit).await? else {
@@ -474,14 +458,6 @@ impl StaticDepositService {
             network,
         )
         .await?;
-        if !self
-            .operators_list(&deposit_address, network, &txid, vout, true)
-            .await?
-        {
-            return Err(StaticDepositError::InvalidInput(
-                "the operators do not list the deposit as claimable".to_string(),
-            ));
-        }
         let spend_tx = self.spend_tx(&txid, vout, deposit_value, fee_sats).await?;
 
         let credit = PendingCredit {
@@ -545,7 +521,9 @@ impl StaticDepositService {
         .await
         {
             Ok(response) => response,
-            Err(e) if is_refusal(&e) => return Err(self.refused(record, credit, e).await),
+            Err(e) if is_refusal(&e) || is_already_claimed(&e) => {
+                return Err(self.refused(record, credit, e).await);
+            }
             Err(e) => return Err(e.into()),
         };
         // The service marks the leaves transferred before it records the result.
@@ -831,7 +809,9 @@ impl StaticDepositService {
         .await
         {
             Ok(response) => response,
-            Err(e) if is_refusal(&e) => return Err(self.refused(record, credit, e).await),
+            Err(e) if is_refusal(&e) || is_already_claimed(&e) => {
+                return Err(self.refused(record, credit, e).await);
+            }
             Err(e) => return Err(e.into()),
         };
         // The service marks the leaves transferred before it records the result.
@@ -927,62 +907,6 @@ impl StaticDepositService {
             package.direct_from_cpfp_leaves_to_send.clear();
         }
         Ok(prepared.transfer_request)
-    }
-
-    /// The operators list only UTXOs with the confirmations they require of a deposit.
-    async fn operators_list(
-        &self,
-        deposit_address: &str,
-        network: spark::Network,
-        txid: &Txid,
-        vout: u32,
-        exclude_claimed: bool,
-    ) -> Result<bool, StaticDepositError> {
-        const PAGE: u64 = 100;
-        let wanted = hex::decode(txid.to_string())
-            .map_err(|e| StaticDepositError::InvalidInput(format!("invalid txid hex: {e}")))?;
-        let mut offset = 0;
-        loop {
-            let page = crate::operator_rpc::get_utxos_for_address(
-                &self.operator_pool.get_coordinator().client,
-                pb::GetUtxosForAddressRequest {
-                    address: deposit_address.to_string(),
-                    offset,
-                    limit: PAGE,
-                    network: network.to_proto_network() as i32,
-                    exclude_claimed,
-                },
-            )
-            .await?;
-            if page
-                .utxos
-                .iter()
-                .any(|utxo| utxo.txid == wanted && utxo.vout == vout)
-            {
-                return Ok(true);
-            }
-            if (page.utxos.len() as u64) < PAGE {
-                return Ok(false);
-            }
-            offset = offset.saturating_add(PAGE);
-        }
-    }
-
-    async fn claimed_by_another_swap(
-        &self,
-        record: &StaticDepositClaimRecord,
-    ) -> Result<bool, StaticDepositError> {
-        let txid = claim_txid(record)?;
-        let listed = |exclude_claimed| {
-            self.operators_list(
-                &record.deposit_address,
-                record.network,
-                &txid,
-                record.vout,
-                exclude_claimed,
-            )
-        };
-        Ok(listed(false).await? && !listed(true).await?)
     }
 
     async fn resolve_encrypted_deposit_key(
@@ -1280,17 +1204,17 @@ async fn query_deposit_address(
     deposit_address: &str,
     network: spark::Network,
 ) -> Result<pb::DepositAddressQueryResult, StaticDepositError> {
-    let addresses = operator_pool
-        .get_coordinator()
-        .client
-        .query_static_deposit_addresses(pb::QueryStaticDepositAddressesRequest {
+    let addresses = crate::operator_rpc::query_static_deposit_addresses_internal(
+        &operator_pool.get_coordinator().client,
+        pb::QueryStaticDepositAddressesRequest {
             identity_public_key: user.serialize().to_vec(),
             network: network.to_proto_network() as i32,
             limit: 1,
             deposit_address: Some(deposit_address.to_string()),
             ..Default::default()
-        })
-        .await?;
+        },
+    )
+    .await?;
     addresses
         .deposit_addresses
         .into_iter()

@@ -31,8 +31,8 @@ struct PrepareResponseOverrides {
     fee_amount: Option<u128>,
 }
 
-/// Source-token ticker + decimals from the wallet's balances. Ticker drives
-/// the USD-stable check; decimals drive the par-rescale.
+/// Source-token ticker + decimals from the wallet's balances. The ticker
+/// drives the USD-stable checks, the decimals the pricing and the par-rescale.
 struct SrcTokenMetadata {
     ticker: String,
     decimals: u32,
@@ -467,11 +467,10 @@ async fn prepare_token_denominated_fees_included(
         )
         .await?;
 
-    // USD-stable pairs: surface the token-side debit. Non-stable: provider
-    // values flow through.
     let overrides = compute_conversion_overrides(
         conversion_estimate.as_ref(),
         &src_meta,
+        &route.asset,
         route.decimals.into(),
         prepared.estimated_out,
     )?;
@@ -490,15 +489,12 @@ async fn prepare_token_denominated_fees_included(
     ))
 }
 
-/// Conversion + `FeesExcluded` ("fees on top"): `amount` is the user's
-/// source-token budget (USDB base units). USD-stable parity is what lets
-/// the same magnitude double as the destination delivery target — the
-/// math below assumes that, and the non-USD gate enforces it.
+/// Conversion + `FeesExcluded` ("fees on top"): `amount` is in source-token
+/// base units, and the recipient gets its USD value in the destination asset.
 ///
-/// Pipeline: fiat-invert the (parity-equivalent) destination target to a
-/// sats target (no AMM spread), get the inflated invoice sats from the
-/// provider, then reverse-estimate the AMM to find the wallet token debit.
-/// Non-USD pairs downgrade to `FeesIncluded`.
+/// Pipeline: price the padded amount in sats at the fiat rate (no AMM
+/// spread), get the provider invoice that delivers those sats, then
+/// reverse-estimate the AMM to find the wallet token debit.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 async fn prepare_token_denominated_fees_excluded(
     sdk: &BreezSdk,
@@ -532,26 +528,23 @@ async fn prepare_token_denominated_fees_excluded(
             "Cross-chain conversion path requires ToBitcoin options".to_string(),
         ));
     };
+    // `amount` is read in the converted token's units.
+    if token_identifier != Some(from_token_identifier) {
+        return Err(SdkError::InvalidInput(
+            "Request token identifier must match the conversion's source token".to_string(),
+        ));
+    }
     let src_meta = src_token_metadata(sdk, from_token_identifier).await?;
-
-    // Pad the user's target upward so provider slippage doesn't land delivery
-    // below the requested amount. Quoted against the inflated value; provider
-    // returns the recipient as `prepared.estimated_out` (which therefore sits
-    // slightly above the user's `amount`).
-    let target_amount = inflate_target_amount(amount, overpay_bps);
 
     // Read through the cross-chain-scoped cache so this fetch shares the TTL
     // window with the providers' own rate lookups.
     let btc_usd = fetch_btc_usd_rate(sdk.cross_chain_context.fiat_service().as_ref()).await?;
-    // `target_amount` is in the source token's base units, whose decimals can
-    // differ from the route's (BNB Chain has 18, USDB 6).
-    let sats_for_provider =
-        convert_destination_amount_to_sats_rounded_up(target_amount, btc_usd, src_meta.decimals)?;
+    let sats_for_provider = fees_excluded_provider_sats(&src_meta, amount, overpay_bps, btc_usd)?;
     tracing::debug!(
         btc_usd,
-        target_amount,
+        src_decimals = src_meta.decimals,
         sats_for_provider,
-        "Cross-chain dispatcher: fiat-inverted to sats_for_provider"
+        "Cross-chain dispatcher: priced amount as sats_for_provider"
     );
 
     let service = sdk.cross_chain_context.get(route.provider)?;
@@ -597,10 +590,10 @@ async fn prepare_token_denominated_fees_excluded(
 
     ensure_token_balance_covers(sdk, conversion_estimate.as_ref()).await?;
 
-    // Reuse `src_meta` from the stable-pair gate above (avoids a second wallet hit).
     let overrides = compute_conversion_overrides(
         conversion_estimate.as_ref(),
         &src_meta,
+        &route.asset,
         route.decimals.into(),
         prepared.estimated_out,
     )?;
@@ -707,13 +700,36 @@ async fn src_token_metadata(sdk: &BreezSdk, token_id: &str) -> Result<SrcTokenMe
     })
 }
 
-/// Surfaces the token-side debit on the response. Routes are filtered to
-/// USD-pegged destinations at `get_cross_chain_routes`, so the par-rescale
-/// always holds. Missing estimate (no AMM step) defers to provider values.
-/// `fee_amount = asset_amount_in - provider_estimated_out`.
+/// Sats the provider leg carries so the recipient gets the USD value of
+/// `amount` (source-token base units), padded by `overpay_bps` against
+/// provider slippage. Errors unless the source token is USD-stable, so one
+/// unit is worth $1.
+fn fees_excluded_provider_sats(
+    src_meta: &SrcTokenMetadata,
+    amount: u128,
+    overpay_bps: u32,
+    btc_usd: f64,
+) -> Result<u128, SdkError> {
+    if !is_usd_stable_asset(&src_meta.ticker) {
+        return Err(SdkError::InvalidInput(
+            "Cross-chain sends with fees excluded need a USD-stable source token. \
+             Send with fees included instead."
+                .to_string(),
+        ));
+    }
+    let target = inflate_target_amount(amount, overpay_bps);
+    convert_destination_amount_to_sats_rounded_up(target, btc_usd, src_meta.decimals)
+}
+
+/// Surfaces the token debit as `amount_in`. When source and destination are
+/// both USD-stable, also restates it at par in destination units as
+/// `asset_amount_in`, with `fee_amount = asset_amount_in - provider_estimated_out`.
+/// Other pairs have no par, so those two stay the provider's. Missing estimate
+/// (no AMM step) defers to provider values.
 fn compute_conversion_overrides(
     estimate: Option<&ConversionEstimate>,
     src_meta: &SrcTokenMetadata,
+    dest_asset: &str,
     dest_decimals: u32,
     provider_estimated_out: u128,
 ) -> Result<PrepareResponseOverrides, SdkError> {
@@ -721,6 +737,18 @@ fn compute_conversion_overrides(
         tracing::debug!("Cross-chain dispatcher: no AMM estimate; deferring to provider amounts");
         return Ok(PrepareResponseOverrides::default());
     };
+    if !(is_usd_stable_asset(&src_meta.ticker) && is_usd_stable_asset(dest_asset)) {
+        tracing::debug!(
+            src_ticker = %src_meta.ticker,
+            dest_asset,
+            user_token_amount_in = estimate.amount_in,
+            "Cross-chain dispatcher: pair not USD-stable, keeping provider asset amounts"
+        );
+        return Ok(PrepareResponseOverrides {
+            amount_in: Some(estimate.amount_in),
+            ..PrepareResponseOverrides::default()
+        });
+    }
     let asset_amount_in = rescale_decimals(estimate.amount_in, src_meta.decimals, dest_decimals)?;
     let fee_amount = asset_amount_in.saturating_sub(provider_estimated_out);
     tracing::debug!(
@@ -1257,8 +1285,8 @@ mod tests {
             ticker: "USDB".to_string(),
             decimals: 6,
         };
-        let overrides =
-            compute_conversion_overrides(None, &src_meta, 6, 1_000_000).expect("pure helper");
+        let overrides = compute_conversion_overrides(None, &src_meta, "USDC", 6, 1_000_000)
+            .expect("pure helper");
         assert!(overrides.amount_in.is_none());
         assert!(overrides.asset_amount_in.is_none());
         assert!(overrides.fee_amount.is_none());
@@ -1271,7 +1299,8 @@ mod tests {
             ticker: "USDB".to_string(),
             decimals: 6,
         };
-        let overrides = compute_conversion_overrides(Some(&est), &src_meta, 6, 1_000_000).unwrap();
+        let overrides =
+            compute_conversion_overrides(Some(&est), &src_meta, "USDC", 6, 1_000_000).unwrap();
         assert_eq!(overrides.amount_in, Some(1_020_434));
         // src/dest both 6 decimals → rescale is identity.
         assert_eq!(overrides.asset_amount_in, Some(1_020_434));
@@ -1287,7 +1316,8 @@ mod tests {
             ticker: "USDB".to_string(),
             decimals: 8,
         };
-        let overrides = compute_conversion_overrides(Some(&est), &src_meta, 6, 1_000_000).unwrap();
+        let overrides =
+            compute_conversion_overrides(Some(&est), &src_meta, "USDC", 6, 1_000_000).unwrap();
         // 102_043_400 / 10^2 = 1_020_434
         assert_eq!(overrides.asset_amount_in, Some(1_020_434));
         assert_eq!(overrides.fee_amount, Some(20_434));
@@ -1301,12 +1331,85 @@ mod tests {
             ticker: "USDB".to_string(),
             decimals: 6,
         };
-        let overrides = compute_conversion_overrides(Some(&est), &src_meta, 6, 2_000_000).unwrap();
+        let overrides =
+            compute_conversion_overrides(Some(&est), &src_meta, "USDC", 6, 2_000_000).unwrap();
         assert_eq!(
             overrides.fee_amount,
             Some(0),
             "saturating_sub must clamp at 0 instead of underflowing"
         );
+    }
+
+    #[test_all]
+    fn compute_overrides_non_stable_source_keeps_only_token_debit() {
+        let est = estimate_with_amount_in(1_020_434, 1_002_502);
+        let src_meta = SrcTokenMetadata {
+            ticker: "ACME".to_string(),
+            decimals: 6,
+        };
+        let overrides =
+            compute_conversion_overrides(Some(&est), &src_meta, "USDC", 6, 1_000_000).unwrap();
+        assert_eq!(overrides.amount_in, Some(1_020_434));
+        assert!(overrides.asset_amount_in.is_none());
+        assert!(overrides.fee_amount.is_none());
+    }
+
+    #[test_all]
+    fn compute_overrides_native_destination_keeps_only_token_debit() {
+        // USDB has no par with ETH: restating 1.02 USDB as 18dp ETH units
+        // would claim 1.02 ETH.
+        let est = estimate_with_amount_in(1_020_434, 1_002_502);
+        let src_meta = SrcTokenMetadata {
+            ticker: "USDB".to_string(),
+            decimals: 6,
+        };
+        let overrides =
+            compute_conversion_overrides(Some(&est), &src_meta, "ETH", 18, 400_000_000_000_000)
+                .unwrap();
+        assert_eq!(overrides.amount_in, Some(1_020_434));
+        assert!(overrides.asset_amount_in.is_none());
+        assert!(overrides.fee_amount.is_none());
+    }
+
+    // ---- fees_excluded_provider_sats ----
+
+    fn usdb_meta(decimals: u32) -> SrcTokenMetadata {
+        SrcTokenMetadata {
+            ticker: "USDB".to_string(),
+            decimals,
+        }
+    }
+
+    #[test_all]
+    fn provider_sats_read_amount_in_source_decimals() {
+        // $1,000 of 6dp USDB, padded 15 bps, at $100,000/BTC: $1,001.50.
+        let sats =
+            fees_excluded_provider_sats(&usdb_meta(6), 1_000_000_000, 15, 100_000.0).unwrap();
+        assert_eq!(sats, 1_001_500);
+    }
+
+    #[test_all]
+    fn provider_sats_follow_a_higher_decimal_source() {
+        // $10 of an 8dp USD token, padded 15 bps: $10.015.
+        let sats =
+            fees_excluded_provider_sats(&usdb_meta(8), 1_000_000_000, 15, 100_000.0).unwrap();
+        assert_eq!(sats, 10_015);
+    }
+
+    #[test_all]
+    fn provider_sats_without_overpay_price_the_amount_itself() {
+        let sats = fees_excluded_provider_sats(&usdb_meta(6), 1_000_000, 0, 100_000.0).unwrap();
+        assert_eq!(sats, 1000);
+    }
+
+    #[test_all]
+    fn provider_sats_reject_non_stable_source() {
+        let src_meta = SrcTokenMetadata {
+            ticker: "ACME".to_string(),
+            decimals: 6,
+        };
+        let err = fees_excluded_provider_sats(&src_meta, 1_000_000, 15, 100_000.0).unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)), "{err:?}");
     }
 
     // ---- build_response: ToBitcoin convention ----
@@ -1392,7 +1495,7 @@ mod tests {
             decimals: 6,
         };
         let overrides =
-            compute_conversion_overrides(Some(&est), &src_meta, 6, prepared.estimated_out)
+            compute_conversion_overrides(Some(&est), &src_meta, "USDC", 6, prepared.estimated_out)
                 .expect("pure helper");
         let response_token_identifier =
             conversion::response_token_identifier(Some(&est), Some("USDB".to_string()));
@@ -1428,7 +1531,7 @@ mod tests {
             decimals: 6,
         };
         let overrides =
-            compute_conversion_overrides(Some(&est), &src_meta, 6, prepared.estimated_out)
+            compute_conversion_overrides(Some(&est), &src_meta, "USDC", 6, prepared.estimated_out)
                 .expect("pure helper");
         let response_token_identifier =
             conversion::response_token_identifier(Some(&est), Some("USDB".to_string()));
@@ -1464,7 +1567,7 @@ mod tests {
             decimals: 6,
         };
         let overrides =
-            compute_conversion_overrides(Some(&est), &src_meta, 6, prepared.estimated_out)
+            compute_conversion_overrides(Some(&est), &src_meta, "USDC", 6, prepared.estimated_out)
                 .expect("pure helper");
         let response_token_identifier =
             conversion::response_token_identifier(Some(&est), Some("USDB".to_string()));
