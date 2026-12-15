@@ -151,21 +151,43 @@ async fn ensure_token_balance_covers(
         return Ok(());
     };
 
+    ensure_token_balance(sdk, from_token_identifier, estimate.amount_in).await
+}
+
+/// Rejects a send paid in the stable token when its balance can't cover what
+/// the quote debits: the provider takes its fees on top of the priced amount.
+async fn ensure_quote_debit_covered(
+    sdk: &BreezSdk,
+    pays_stable_token: bool,
+    response: &PrepareSendPaymentResponse,
+) -> Result<(), SdkError> {
+    if pays_stable_token
+        && let (Some(token_id), SendPaymentMethod::CrossChainAddress { amount_in, .. }) =
+            (&response.token_identifier, &response.payment_method)
+    {
+        ensure_token_balance(sdk, token_id, *amount_in).await?;
+    }
+    Ok(())
+}
+
+/// Rejects a send whose `token_identifier` balance can't cover `need`.
+async fn ensure_token_balance(
+    sdk: &BreezSdk,
+    token_identifier: &str,
+    need: u128,
+) -> Result<(), SdkError> {
     let balances = sdk.spark_wallet.get_token_balances().await?;
-    let have = balances
-        .get(from_token_identifier)
-        .map_or(0u128, |b| b.balance);
-    if have < estimate.amount_in {
+    let have = balances.get(token_identifier).map_or(0u128, |b| b.balance);
+    if have < need {
         tracing::warn!(
-            token = %from_token_identifier,
+            token = %token_identifier,
             have,
-            need = estimate.amount_in,
-            "Cross-chain: insufficient token balance for conversion"
+            need,
+            "Cross-chain: insufficient token balance"
         );
         return Err(SdkError::InvalidInput(format!(
-            "Insufficient {from_token_identifier} balance for cross-chain conversion: \
-             have {have}, need {} (includes conversion and bridge fees).",
-            estimate.amount_in
+            "Insufficient {token_identifier} balance for cross-chain send: \
+             have {have}, need {need} (includes conversion and bridge fees)."
         )));
     }
     Ok(())
@@ -215,15 +237,17 @@ pub(crate) async fn prepare(
     )?;
 
     // Source-selection decision tree → effective conversion options.
-    let (token_identifier, amount, effective_conversion_options) = resolve_cross_chain_source(
+    let source = resolve_cross_chain_source(
         sdk,
         route,
         token_identifier.as_ref(),
         conversion_options.as_ref(),
         amount,
     )
-    .await?
-    .apply(token_identifier, amount);
+    .await?;
+    let pays_stable_token = matches!(source, CrossChainSource::StableToken { .. });
+    let (token_identifier, amount, effective_conversion_options) =
+        source.apply(token_identifier, amount);
     validate_route_supports_effective_source(
         route,
         token_identifier.as_ref(),
@@ -232,7 +256,7 @@ pub(crate) async fn prepare(
 
     match (effective_conversion_options.as_ref(), fee_policy) {
         (None, _) => {
-            prepare_sats_denominated(
+            let response = prepare_sats_denominated(
                 sdk,
                 address,
                 route,
@@ -242,7 +266,9 @@ pub(crate) async fn prepare(
                 overpay_bps,
                 fee_policy,
             )
-            .await
+            .await?;
+            ensure_quote_debit_covered(sdk, pays_stable_token, &response).await?;
+            Ok(response)
         }
         // Conversion options are injected with sats denominated amount given.
         (Some(opts), _) if token_identifier.is_none() => {
