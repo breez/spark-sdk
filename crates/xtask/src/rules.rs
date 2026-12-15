@@ -171,8 +171,9 @@ fn added_since(base: &str) -> Result<BTreeMap<String, BTreeSet<usize>>> {
     added_lines(merge_base.trim(), &untracked_files()?)
 }
 
-/// Lines added in the working tree since `merge_base`, by file. `git diff` leaves out
-/// files git does not track, so each of those counts as added whole.
+/// Lines added in the working tree since `merge_base`, by file. A moved file adds only
+/// its edits. `git diff` leaves out files git does not track, so each of those counts
+/// as added whole.
 fn added_lines(
     merge_base: &str,
     untracked: &[String],
@@ -181,7 +182,7 @@ fn added_lines(
         "diff",
         "--unified=0",
         "--no-color",
-        "--no-renames",
+        "--find-renames",
         merge_base,
     ])?;
     let mut added = parse_added_lines(&diff);
