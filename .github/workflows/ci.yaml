@@ -17,12 +17,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# Where new code starts for the line rules and the lints that hold new code only.
+# A PR's merge commit or a push has it as its first parent. A dispatched run checks
+# out a branch tip, whose new code is everything since main.
+env:
+  NEW_CODE_BASE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || 'HEAD^1' }}
+  NEW_CODE_DEPTH: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+
 jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ env.NEW_CODE_DEPTH }}
 
       - name: Setup build environment
         uses: ./.github/actions/setup-build
@@ -35,7 +44,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libudev-dev
 
       - name: Run Clippy
-        run: make cargo-clippy-check
+        run: cargo xtask clippy --base "$NEW_CODE_BASE"
 
   # The checks that take under a minute each, in one job: as jobs of their own
   # they held a runner each, from a pool every job of the run waits on. Each
@@ -44,11 +53,9 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      # Depth 2 gives the first parent: the base branch for a PR's merge commit,
-      # the previous commit on a push. Line rules check only what HEAD adds to it.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ env.NEW_CODE_DEPTH }}
 
       - name: Setup build environment
         uses: ./.github/actions/setup-build
@@ -84,7 +91,7 @@ jobs:
         env:
           IS_PR: ${{ github.event_name == 'pull_request' }}
         run: |
-          args=(--base HEAD^1)
+          args=(--base "$NEW_CODE_BASE")
           if [ "$IS_PR" = true ]; then
             jq -r '.title + "\n\n" + (.body // "")' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr.txt"
             args+=(--pr-text "$RUNNER_TEMP/pr.txt")
@@ -529,6 +536,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ env.NEW_CODE_DEPTH }}
 
       - name: Setup build environment
         uses: ./.github/actions/setup-build
@@ -536,7 +545,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run Clippy
-        run: make wasm-clippy-check
+        run: cargo xtask wasm-clippy --base "$NEW_CODE_BASE"
 
   wasm-test:
     name: Wasm test

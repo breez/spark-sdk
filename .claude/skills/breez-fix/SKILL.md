@@ -63,9 +63,10 @@ Write `fix-results.json`, one entry per target:
 ```
 
 - **CI:** stop there. The workflow pushes the commits and posts a reply on each thread.
-- **Local:** for the crates you changed, run `cargo fmt --check -p <crate>`,
-  `cargo clippy -p <crate> --all-targets -- -D warnings` and
-  `cargo test -p <crate> -- --skip postgres --skip mysql`. Leave the rest to the PR's CI,
+- **Local:** for the crates you changed, run `cargo fmt --check -p <crate>` and
+  `cargo test -p <crate> -- --skip postgres --skip mysql`, and once
+  `cargo xtask clippy --base <PR head> --no-feature-passes`, which also judges your
+  lines with the lints that hold new code only. Leave the rest to the PR's CI,
   which the developer's push starts. Then run
   `python3 .github/scripts/review_threads.py to-verify --targets fix-targets.json --results fix-results.json --out verify-targets.json`.
   Show the result of the checks and a table of what was fixed and skipped. Tell the
