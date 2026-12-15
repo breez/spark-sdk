@@ -7,6 +7,7 @@
 //! as a conversion leg the moment sync sees it.
 
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 use std::sync::{Arc, LazyLock, PoisonError, Weak};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use flashnet::orchestra::{
     AmountMode, EstimateRequest, Order, OrderStatus, QuoteRequest, RouteLimits,
 };
 use flashnet::{AssetTransfer, FlashnetError};
-use spark_wallet::{SparkWallet, TransferId, bech32m_decode_token_id};
+use spark_wallet::{PublicKey, SparkAddress, SparkWallet, TransferId, bech32m_decode_token_id};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
@@ -68,9 +69,6 @@ const MAX_SIZING_STEPS: usize = 4;
 pub(crate) const MIN_SLIPPAGE_BPS: u32 = 10;
 const BTC_PROBE_SATS: u128 = 100_000;
 const TOKEN_PROBE_USD: u128 = 50;
-/// The start of the error for a conversion under the minimum. Apps match on
-/// it, so it stays fixed.
-const BELOW_MINIMUM: &str = "Conversion amount is below the minimum";
 
 /// How long a route's rate probe stays fresh.
 const PROBE_TTL: Duration = Duration::from_secs(30);
@@ -106,9 +104,13 @@ async fn lock_delivery(invoice: &str) -> tokio::sync::OwnedMutexGuard<()> {
 /// Serialises read-modify-writes of the in-flight conversion list.
 static IN_FLIGHT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// How long a tracked quote may go without an order before it counts as never
-/// funded, and how long a failed order is checked for a late refund.
+/// How long a conversion stays tracked. A quote still without an order counts
+/// as never funded, and an order that failed or never settled is given up.
 const IN_FLIGHT_ABANDONED_SECS: u64 = 24 * 60 * 60;
+
+/// How long a stored conversion leg is left to the device that placed it,
+/// whose call may still be waiting on its order.
+const STORED_LEG_GRACE_SECS: u64 = 10 * 60;
 
 /// A Spark-to-Spark Orchestra route between BTC and one token.
 #[derive(Debug)]
@@ -538,9 +540,13 @@ impl OrchestraTokenConverter {
         if adjustment.1 == Some(AmountAdjustmentReason::FlooredToMinLimit)
             && adjustment.0 > token_balance
         {
-            return Err(ConversionError::Sdk(SdkError::InvalidInput(format!(
-                "{BELOW_MINIMUM}: balance {token_balance} is under {min_from_amount}"
-            ))));
+            return Err(ConversionError::Sdk(
+                SdkError::conversion_amount_out_of_range(
+                    format!("balance {token_balance} is under {min_from_amount}"),
+                    true,
+                    Some(min_from_amount),
+                ),
+            ));
         }
         if let (adjusted, Some(reason)) = &adjustment {
             info!("Adjusted conversion input from {amount_in} to {adjusted}: {reason:?}");
@@ -657,24 +663,32 @@ impl OrchestraTokenConverter {
     ) -> Result<Settlement, ConversionError> {
         let record = ConversionRecord::from_sent_leg(sent_payment_id, sent_info)?;
         let settlement = match order.status {
-            OrderStatus::Completed => self.settle_delivered(&record, from_bitcoin, order).await?,
+            OrderStatus::Completed | OrderStatus::FallbackDelivered => {
+                self.settle_delivered(&record, from_bitcoin, order).await?
+            }
             OrderStatus::Refunded => self.settle_refunded(&record, order).await?,
-            OrderStatus::Failed => {
-                warn!(
-                    "Orchestra order {} for {sent_payment_id} failed without a refund: {:?} {:?}",
-                    order.id, order.error_code, order.error_message
-                );
-                // Nothing came back, so the funds need attention.
-                self.storage
-                    .insert_payment_metadata(
-                        sent_payment_id.to_string(),
-                        record.metadata(
-                            ConversionStatus::RefundNeeded,
-                            None,
-                            record.amount_adjustment.clone(),
-                        ),
-                    )
-                    .await?;
+            OrderStatus::Failed | OrderStatus::Expired => {
+                // Nothing came back, so the funds need attention. A failed
+                // order is settled again until a refund or the cutoff, so the
+                // leg is written once.
+                if self.conversion_status(sent_payment_id).await
+                    != Some(ConversionStatus::RefundNeeded)
+                {
+                    warn!(
+                        "Orchestra order {} for {sent_payment_id} ended {:?} without a refund: {:?} {:?}",
+                        order.id, order.status, order.error_code, order.error_message
+                    );
+                    self.storage
+                        .insert_payment_metadata(
+                            sent_payment_id.to_string(),
+                            record.metadata(
+                                ConversionStatus::RefundNeeded,
+                                None,
+                                record.amount_adjustment.clone(),
+                            ),
+                        )
+                        .await?;
+                }
                 return Ok(Settlement::Failed);
             }
             OrderStatus::Processing
@@ -684,8 +698,6 @@ impl OrchestraTokenConverter {
             | OrderStatus::AwaitingApproval
             | OrderStatus::Refunding
             | OrderStatus::Delivering
-            | OrderStatus::FallbackDelivered
-            | OrderStatus::Expired
             | OrderStatus::Unfulfilled
             | OrderStatus::Unknown => return Ok(Settlement::Unsettled),
         };
@@ -1025,14 +1037,27 @@ impl OrchestraTokenConverter {
         }))
     }
 
-    /// Settles one sent leg the refunder found in flight. `None` for an AMM
-    /// conversion from before Orchestra, which this SDK cannot refund and so
-    /// never counts as pending.
+    /// Settles a stored sent leg that has not settled, placed by this device
+    /// or another. `None` for one this SDK leaves alone: an AMM conversion
+    /// from before Orchestra, or a refund needed for over
+    /// [`IN_FLIGHT_ABANDONED_SECS`]. A pending leg is left to the device that
+    /// placed it for [`STORED_LEG_GRACE_SECS`], then given up after
+    /// [`IN_FLIGHT_ABANDONED_SECS`] as needing a refund.
     async fn settle_pending_payment(
         &self,
         event_emitter: &EventEmitter,
         payment: &Payment,
     ) -> Result<Option<Settlement>, ConversionError> {
+        let age = now_secs().saturating_sub(payment.timestamp);
+        let pending_leg =
+            crate::utils::conversions::extract_conversion_info(payment.details.clone())
+                .is_some_and(|info| *info.status() == ConversionStatus::Pending);
+        if pending_leg && age < STORED_LEG_GRACE_SECS {
+            return Ok(Some(Settlement::Unsettled));
+        }
+        if !pending_leg && age > IN_FLIGHT_ABANDONED_SECS {
+            return Ok(None);
+        }
         let Some(pending) = self.pending_from_payment(payment).await? else {
             debug!(
                 "Skipping {}: an AMM conversion from before Orchestra",
@@ -1041,6 +1066,24 @@ impl OrchestraTokenConverter {
             return Ok(None);
         };
         let Some(order) = &pending.order else {
+            if pending_leg && age > IN_FLIGHT_ABANDONED_SECS {
+                warn!(
+                    "Orchestra conversion quote {} for {} has not settled after {IN_FLIGHT_ABANDONED_SECS} s, so its deposit needs a refund",
+                    pending.quote_id, payment.id
+                );
+                let record = ConversionRecord::from_sent_leg(&payment.id, &pending.sent_info)?;
+                self.storage
+                    .insert_payment_metadata(
+                        payment.id.clone(),
+                        record.metadata(
+                            ConversionStatus::RefundNeeded,
+                            None,
+                            record.amount_adjustment.clone(),
+                        ),
+                    )
+                    .await?;
+                return Ok(Some(Settlement::Failed));
+            }
             debug!(
                 "Orchestra conversion quote {} for {} has not settled",
                 pending.quote_id, payment.id
@@ -1303,8 +1346,8 @@ impl OrchestraTokenConverter {
 
     /// Records the outcome of a tracked conversion once its order settles,
     /// and stops tracking it. A failed order is kept, as Orchestra may still
-    /// refund it. A quote with no order, or a failed one, is dropped after
-    /// [`IN_FLIGHT_ABANDONED_SECS`].
+    /// refund it. Every entry is dropped after [`IN_FLIGHT_ABANDONED_SECS`],
+    /// its deposit marked as needing a refund if its order never settled.
     async fn settle_in_flight(
         &self,
         event_emitter: &EventEmitter,
@@ -1322,19 +1365,12 @@ impl OrchestraTokenConverter {
                 .map_err(ConversionError::Sdk)?,
         };
         let expired = now_secs().saturating_sub(entry.created_at) > IN_FLIGHT_ABANDONED_SECS;
-        let Some(order) = order else {
+        let Some(order) = order.as_ref().filter(|o| is_settled(o.status)) else {
             if expired {
-                info!(
-                    "Dropping Orchestra conversion quote {}: no order after {IN_FLIGHT_ABANDONED_SECS} s",
-                    entry.quote_id
-                );
-                self.untrack(&entry.quote_id).await;
+                return self.abandon(entry, order.as_ref()).await;
             }
             return Ok(Settlement::Unsettled);
         };
-        if !is_settled(order.status) {
-            return Ok(Settlement::Unsettled);
-        }
         let sent_payment_id = if let Some(id) = &entry.sent_payment_id {
             id.clone()
         } else {
@@ -1343,6 +1379,9 @@ impl OrchestraTokenConverter {
                 .clone()
                 .or_else(|| entry.deposit_id.clone())
             else {
+                if expired {
+                    return self.abandon(entry, None).await;
+                }
                 return Ok(Settlement::Unsettled);
             };
             resolve_and_insert_payment_metadata(
@@ -1364,7 +1403,7 @@ impl OrchestraTokenConverter {
                 &sent_payment_id,
                 &entry.info,
                 entry.from_bitcoin,
-                &order,
+                order,
             )
             .await?;
         let finished = match settlement {
@@ -1376,6 +1415,77 @@ impl OrchestraTokenConverter {
             self.untrack(&entry.quote_id).await;
         }
         Ok(settlement)
+    }
+}
+
+impl OrchestraTokenConverter {
+    /// Stops tracking a conversion whose order did not settle in time. A
+    /// deposit that went out, recorded or named by its order, is marked as
+    /// needing a refund. Without one the quote was never funded.
+    async fn abandon(
+        &self,
+        entry: &InFlightConversion,
+        order: Option<&Order>,
+    ) -> Result<Settlement, ConversionError> {
+        drop(self.drop_pending_delivery(&entry.quote_id).await);
+        let deposit = entry.sent_payment_id.clone().or_else(|| {
+            order.and_then(|o| {
+                o.source_tx_hash
+                    .clone()
+                    .or_else(|| entry.deposit_id.clone())
+            })
+        });
+        let Some(deposit) = deposit else {
+            info!(
+                "Dropping Orchestra conversion quote {}: never funded after {IN_FLIGHT_ABANDONED_SECS} s",
+                entry.quote_id
+            );
+            self.untrack(&entry.quote_id).await;
+            return Ok(Settlement::Unsettled);
+        };
+        warn!(
+            "Orchestra conversion quote {} has not settled after {IN_FLIGHT_ABANDONED_SECS} s, so its deposit needs a refund",
+            entry.quote_id
+        );
+        let record = ConversionRecord::from_sent_leg(&deposit, &entry.info)?;
+        let metadata = record.metadata(
+            ConversionStatus::RefundNeeded,
+            None,
+            record.amount_adjustment.clone(),
+        );
+        let marked = match &entry.sent_payment_id {
+            Some(sent_payment_id) => self
+                .storage
+                .insert_payment_metadata(sent_payment_id.clone(), metadata)
+                .await
+                .map_err(ConversionError::from),
+            None => resolve_and_insert_payment_metadata(
+                &deposit,
+                metadata,
+                &self.spark_wallet,
+                &self.storage,
+                true,
+            )
+            .await
+            .map(|_| ())
+            .map_err(ConversionError::Sdk),
+        };
+        if let Err(e) = marked {
+            warn!("Could not mark the deposit {deposit} as needing a refund: {e}");
+        }
+        self.untrack(&entry.quote_id).await;
+        Ok(Settlement::Failed)
+    }
+
+    /// The conversion status recorded on a payment, if any.
+    async fn conversion_status(&self, payment_id: &str) -> Option<ConversionStatus> {
+        let payment = self
+            .storage
+            .get_payment_by_id(payment_id.to_string())
+            .await
+            .ok()?;
+        crate::utils::conversions::extract_conversion_info(payment.details)
+            .map(|info| info.status().clone())
     }
 }
 
@@ -1592,16 +1702,34 @@ impl TokenConverter for OrchestraTokenConverter {
             transfer_id,
         )
         .await;
+        // A failed call can still have sent the deposit, so the quote stays
+        // tracked with its delivery record, for the refunder to settle or
+        // drop once it is known.
         let transfer = match transfer {
             Ok(transfer) => transfer,
             Err(e) => {
-                drop(self.drop_pending_delivery(&quote.quote_id).await);
-                self.untrack(&quote.quote_id).await;
                 return Err(ConversionError::ConversionFailed(format!(
                     "Deposit failed: {e}"
                 )));
             }
         };
+        // A send under a transfer id this wallet already used returns that
+        // transfer, so another instance's deposit to its own quote can come
+        // back. That order is resumed by the transfer id on a later attempt.
+        if let AssetTransfer::Spark(sent) = &transfer
+            && !paid_to(&sent.receiver_id, &quote.deposit_address)
+        {
+            warn!(
+                "Transfer {} went to another quote than {}: another instance of this wallet sent it",
+                sent.id, quote.quote_id
+            );
+            drop(self.drop_pending_delivery(&quote.quote_id).await);
+            self.untrack(&quote.quote_id).await;
+            return Err(ConversionError::Pending(format!(
+                "transfer {} was sent by another instance of this wallet",
+                sent.id
+            )));
+        }
         info!(
             "Orchestra conversion deposit {} sent for quote {}",
             transfer.id(),
@@ -1622,7 +1750,13 @@ impl TokenConverter for OrchestraTokenConverter {
                 true,
             )
             .await
-            .map_err(ConversionError::Sdk)?;
+            .map_err(|e| {
+                ConversionError::Pending(format!(
+                    "deposit {} for quote {} went out, but its record failed: {e}",
+                    transfer.id(),
+                    quote.quote_id
+                ))
+            })?;
         in_flight.deposit_id = Some(transfer.id());
         in_flight.sent_payment_id = Some(sent_payment_id.clone());
         if let Err(e) = self.track(in_flight).await {
@@ -1698,7 +1832,7 @@ impl TokenConverter for OrchestraTokenConverter {
                 order,
             )
             .await?;
-        if !matches!(settlement, Settlement::Unsettled) {
+        if let Settlement::Delivered { .. } | Settlement::Refunded = settlement {
             self.untrack(&found.quote_id).await;
         }
         match settlement {
@@ -1807,10 +1941,10 @@ impl TokenConverter for OrchestraTokenConverter {
                 payment_details_filter: Some(vec![
                     StoragePaymentDetailsFilter::Spark {
                         htlc_status: None,
-                        conversion_filter: Some(ConversionFilter::AmmRefundNeeded),
+                        conversion_filter: Some(ConversionFilter::AmmUnsettled),
                     },
                     StoragePaymentDetailsFilter::Token {
-                        conversion_filter: Some(ConversionFilter::AmmRefundNeeded),
+                        conversion_filter: Some(ConversionFilter::AmmUnsettled),
                         tx_hash: None,
                         tx_type: None,
                     },
@@ -1845,9 +1979,10 @@ impl TokenConverter for OrchestraTokenConverter {
                 }
             }
         }
-        // Orders that failed with nothing returned, which Orchestra may still
-        // refund. AMM conversions from before Orchestra are passed over, and
-        // so are those the pass above settled.
+        // Every other leg not settled: orders that failed with nothing
+        // returned, which Orchestra may still refund, and conversions this
+        // device no longer tracks, such as another device's or a restored
+        // wallet's. Those the pass above settled are passed over.
         for payment in payments {
             if tracked.contains(payment.id.as_str()) {
                 continue;
@@ -1946,22 +2081,29 @@ fn orchestra_slippage_bps(options: &ConversionOptions) -> Result<u32, Conversion
     Ok(max_slippage_bps)
 }
 
+/// Whether a transfer to `receiver` reached `deposit_address`. An address
+/// that does not parse is taken as reached, since the deposit already used it.
+fn paid_to(receiver: &PublicKey, deposit_address: &str) -> bool {
+    SparkAddress::from_str(deposit_address)
+        .map_or(true, |address| address.identity_public_key == *receiver)
+}
+
 fn is_settled(status: OrderStatus) -> bool {
     matches!(
         status,
-        OrderStatus::Completed | OrderStatus::Refunded | OrderStatus::Failed
+        OrderStatus::Completed
+            | OrderStatus::FallbackDelivered
+            | OrderStatus::Refunded
+            | OrderStatus::Failed
+            | OrderStatus::Expired
     )
 }
 
 fn orchestra_error(e: FlashnetError) -> ConversionError {
     match e {
-        FlashnetError::AmountOutOfRange { reason, too_small } => {
-            ConversionError::Sdk(SdkError::InvalidInput(if too_small {
-                format!("{BELOW_MINIMUM}: {reason}")
-            } else {
-                format!("Conversion amount is above the maximum: {reason}")
-            }))
-        }
+        FlashnetError::AmountOutOfRange { reason, too_small } => ConversionError::Sdk(
+            SdkError::conversion_amount_out_of_range(reason, too_small, None),
+        ),
         FlashnetError::RouteUnavailable {
             reason,
             temporary: true,
@@ -2147,11 +2289,16 @@ mod tests {
             } else if url.contains("/v1/orchestration/estimate") {
                 (200, Self::estimate(url))
             } else if url.contains("/v1/orchestration/submit") {
-                let order = order.as_ref().expect("no order to submit against");
-                (
-                    200,
-                    json!({ "orderId": order["id"], "status": order["status"], "readToken": "token" }),
-                )
+                match order.as_ref() {
+                    Some(order) => (
+                        200,
+                        json!({ "orderId": order["id"], "status": order["status"], "readToken": "token" }),
+                    ),
+                    None => (
+                        404,
+                        json!({ "error": { "code": "not_found", "message": "No deposit found" } }),
+                    ),
+                }
             } else if url.contains("/v1/orchestration/status") {
                 match &order {
                     Some(order) => (200, json!({ "order": order })),
@@ -2342,7 +2489,7 @@ mod tests {
             status: PaymentStatus::Completed,
             amount: 2269,
             fees: 0,
-            timestamp: 1,
+            timestamp: now_secs(),
             method: PaymentMethod::Spark,
             details: Some(PaymentDetails::Spark {
                 invoice_details: invoice.map(|invoice| SparkInvoicePaymentDetails {
@@ -2380,6 +2527,182 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    /// A sent leg this device does not track, as another device's or a
+    /// restored wallet's is, nested under a receive.
+    async fn store_untracked_leg(storage: &Arc<dyn Storage>, status: ConversionStatus, age: u64) {
+        storage
+            .apply_payment_update(payment(DELIVERY, PaymentType::Receive, None))
+            .await
+            .unwrap();
+        storage
+            .apply_payment_update(Payment {
+                timestamp: now_secs() - age,
+                ..payment(SENT, PaymentType::Send, None)
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_payment_metadata(
+                SENT.to_string(),
+                PaymentMetadata {
+                    parent_payment_id: Some(DELIVERY.to_string()),
+                    conversion_info: Some(ConversionInfo::Amm {
+                        pool_id: "orchestra:q_1".to_string(),
+                        conversion_id: "conversion".to_string(),
+                        status,
+                        fee: None,
+                        purpose: Some(ConversionPurpose::AutoConversion),
+                        amount_adjustment: None,
+                        degradation: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Another device's pending leg is settled once the device that placed
+    /// it has had time to, though this device never tracked it.
+    #[tokio::test]
+    async fn an_untracked_pending_leg_is_settled_after_the_grace() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("refunded", None, Some(REFUND))), false, 6).await;
+        store_untracked_leg(
+            &storage,
+            ConversionStatus::Pending,
+            STORED_LEG_GRACE_SECS + 1,
+        )
+        .await;
+        storage
+            .apply_payment_update(payment(REFUND, PaymentType::Receive, None))
+            .await
+            .unwrap();
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (1, 0, 0));
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::Refunded)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_untracked_pending_leg_within_the_grace_is_left_to_its_device() {
+        let Fixture {
+            converter,
+            storage,
+            http,
+            ..
+        } = fixture(Some(order("completed", Some(DELIVERY), None)), false, 6).await;
+        store_untracked_leg(&storage, ConversionStatus::Pending, 0).await;
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (0, 1, 0));
+        assert!(http.requests.lock().unwrap().is_empty());
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::Pending)
+        );
+    }
+
+    /// An untracked leg whose order never settles is given up after a day,
+    /// so it does not stay pending on every device for good.
+    #[tokio::test]
+    async fn an_untracked_pending_leg_unsettled_after_a_day_needs_a_refund() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("processing", None, None)), false, 6).await;
+        store_untracked_leg(
+            &storage,
+            ConversionStatus::Pending,
+            IN_FLIGHT_ABANDONED_SECS + 1,
+        )
+        .await;
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (0, 0, 1));
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::RefundNeeded)
+        );
+    }
+
+    /// A refund needed for over a day is no longer asked about.
+    #[tokio::test]
+    async fn a_refund_needed_for_over_a_day_is_left_alone() {
+        let Fixture {
+            converter,
+            storage,
+            http,
+            ..
+        } = fixture(Some(order("failed", None, None)), false, 6).await;
+        store_untracked_leg(
+            &storage,
+            ConversionStatus::RefundNeeded,
+            IN_FLIGHT_ABANDONED_SECS + 1,
+        )
+        .await;
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (0, 0, 0));
+        assert!(http.requests.lock().unwrap().is_empty());
+    }
+
+    /// A deposit whose call failed, and that no order ever named, is dropped
+    /// after a day with its delivery record.
+    #[tokio::test]
+    async fn a_deposit_never_funded_is_dropped_after_a_day() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(None, false, 6).await;
+        converter
+            .track(InFlightConversion {
+                quote_id: "q_1".to_string(),
+                from_bitcoin: true,
+                info: ConversionInfo::Amm {
+                    pool_id: "orchestra:q_1".to_string(),
+                    conversion_id: "conversion".to_string(),
+                    status: ConversionStatus::Pending,
+                    fee: None,
+                    purpose: Some(ConversionPurpose::AutoConversion),
+                    amount_adjustment: None,
+                    degradation: None,
+                },
+                deposit_id: Some(SENT.to_string()),
+                sent_payment_id: None,
+                created_at: now_secs() - IN_FLIGHT_ABANDONED_SECS - 1,
+            })
+            .await
+            .unwrap();
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!(report.failed, 0, "nothing to mark");
+        assert!(converter.in_flight().await.unwrap().is_empty());
+        assert!(storage.get_payment_by_id(SENT.to_string()).await.is_err());
     }
 
     async fn status_of(storage: &Arc<dyn Storage>, id: &str) -> Option<ConversionStatus> {
@@ -2491,11 +2814,22 @@ mod tests {
             )
             .await;
 
-        let Err(ConversionError::Sdk(SdkError::InvalidInput(message))) = &result else {
+        let Err(ConversionError::Sdk(
+            error @ SdkError::ConversionAmountOutOfRange {
+                too_small: true,
+                bound_amount: Some(_),
+                ..
+            },
+        )) = &result
+        else {
             panic!("{result:?}");
         };
-        assert!(message.starts_with(BELOW_MINIMUM), "{message}");
-        assert_eq!(BELOW_MINIMUM, "Conversion amount is below the minimum");
+        assert!(
+            error
+                .to_string()
+                .starts_with("Conversion amount is below the minimum"),
+            "{error}"
+        );
     }
 
     /// Orchestra rounds USDB output down to the cent, so an exact-out
@@ -2846,6 +3180,91 @@ mod tests {
             Some(DELIVERY.to_string())
         );
         assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_deposit_is_matched_to_its_quote_by_receiver() {
+        let key = |byte: u8| {
+            let secp = bitcoin::secp256k1::Secp256k1::new();
+            let secret = bitcoin::secp256k1::SecretKey::from_slice(&[byte; 32]).unwrap();
+            PublicKey::from_secret_key(&secp, &secret)
+        };
+        let address = SparkAddress::new(key(1), spark_wallet::Network::Mainnet, None)
+            .to_address_string()
+            .unwrap();
+
+        assert!(paid_to(&key(1), &address));
+        assert!(!paid_to(&key(2), &address), "another quote's deposit");
+    }
+
+    #[tokio::test]
+    async fn an_expired_order_with_a_deposit_needs_a_refund() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("expired", None, None)), false, 6).await;
+        store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (0, 0, 1));
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::RefundNeeded)
+        );
+        assert_eq!(
+            converter.in_flight().await.unwrap().len(),
+            1,
+            "kept for a late refund"
+        );
+    }
+
+    /// An order that never settles is given up after a day, its deposit
+    /// marked as needing a refund, rather than asked about forever.
+    #[tokio::test]
+    async fn an_order_unsettled_after_a_day_is_given_up() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("unfulfilled", None, None)), false, 6).await;
+        store_in_flight_leg(
+            &converter,
+            &storage,
+            now_secs() - IN_FLIGHT_ABANDONED_SECS - 1,
+            true,
+        )
+        .await;
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (0, 0, 1));
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::RefundNeeded)
+        );
+        assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    /// A failed order found by lookup stays tracked, like one found by a
+    /// pass, so a refund Orchestra makes later is still recorded.
+    #[tokio::test]
+    async fn a_failed_order_found_by_lookup_stays_tracked() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("failed", None, None)), false, 6).await;
+        store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+
+        let found = converter
+            .find_completed_conversion(&SENT.parse().unwrap(), &ConversionPurpose::AutoConversion)
+            .await
+            .unwrap();
+
+        assert!(found.is_none());
+        assert_eq!(converter.in_flight().await.unwrap().len(), 1);
     }
 
     /// A conversion a live call is still finishing is left to that call.

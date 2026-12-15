@@ -1833,6 +1833,7 @@ pub enum PaymentDetailsFilter {
 pub enum ConversionFilter {
     AmmRefundNeeded,
     OrchestraPending,
+    AmmUnsettled,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::StoragePaymentDetailsFilter)]

@@ -89,6 +89,28 @@ pub enum SdkError {
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 
+    /// A token conversion's amount is outside what the conversion provider
+    /// accepts, or the balance it converts from is below the minimum.
+    ///
+    /// The message starts with "Conversion amount is below the minimum" or
+    /// "Conversion amount is above the maximum", for bindings that only see
+    /// the text.
+    #[error(
+        "Conversion amount is {}: {reason}",
+        if *too_small { "below the minimum" } else { "above the maximum" }
+    )]
+    ConversionAmountOutOfRange {
+        reason: String,
+        /// `true` for an amount below the minimum, `false` for one above the
+        /// maximum.
+        too_small: bool,
+        /// The bound, in the base units of the asset converted from, when the
+        /// SDK knows it.
+        bound_amount: Option<u128>,
+        /// Guide section explaining conversion limits.
+        docs_url: String,
+    },
+
     /// A cross-chain provider rejected the amount as outside what it accepts
     /// for the route.
     ///
@@ -244,6 +266,8 @@ mod docs_url {
         };
     }
 
+    pub(super) const CONVERSION_AMOUNT_OUT_OF_RANGE: &str =
+        errors_page!("conversion-amount-out-of-range");
     pub(super) const CROSS_CHAIN_AMOUNT_OUT_OF_RANGE: &str =
         errors_page!("cross-chain-amount-out-of-range");
     pub(super) const CROSS_CHAIN_ROUTE_UNAVAILABLE: &str =
@@ -264,6 +288,19 @@ mod docs_url {
 }
 
 impl SdkError {
+    pub(crate) fn conversion_amount_out_of_range(
+        reason: String,
+        too_small: bool,
+        bound_amount: Option<u128>,
+    ) -> Self {
+        Self::ConversionAmountOutOfRange {
+            reason,
+            too_small,
+            bound_amount,
+            docs_url: docs_url::CONVERSION_AMOUNT_OUT_OF_RANGE.to_string(),
+        }
+    }
+
     pub(crate) fn cross_chain_amount_out_of_range(
         reason: String,
         too_small: bool,
@@ -353,7 +390,8 @@ impl SdkError {
     /// Link to the guide page that explains this error, when it has one.
     pub fn docs_url(&self) -> Option<&str> {
         match self {
-            Self::CrossChainAmountOutOfRange { docs_url, .. }
+            Self::ConversionAmountOutOfRange { docs_url, .. }
+            | Self::CrossChainAmountOutOfRange { docs_url, .. }
             | Self::CrossChainRouteUnavailable { docs_url, .. }
             | Self::CrossChainDisabled { docs_url }
             | Self::MaxDepositClaimFeeExceeded { docs_url, .. }
@@ -981,6 +1019,7 @@ mod docs_url_tests {
     /// One of each variant that links to the guide, from its constructor.
     fn linked_errors() -> Vec<SdkError> {
         vec![
+            SdkError::conversion_amount_out_of_range(String::new(), true, None),
             SdkError::cross_chain_amount_out_of_range(String::new(), true, None, None),
             SdkError::cross_chain_route_unavailable(String::new(), true),
             SdkError::cross_chain_disabled(),

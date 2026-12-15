@@ -3104,6 +3104,56 @@ pub async fn test_conversion_filtering(storage: Box<dyn Storage>) {
         .await
         .unwrap();
     assert_eq!(all_spark_with_orchestra.len(), 5);
+
+    // AmmUnsettled lists pending and refund-needed AMM legs, nested ones too
+    let nested_pending = Payment {
+        id: "amm_pending_child".to_string(),
+        payment_type: PaymentType::Send,
+        status: PaymentStatus::Completed,
+        amount: 5_000,
+        fees: 0,
+        timestamp: 4000,
+        method: PaymentMethod::Spark,
+        details: Some(PaymentDetails::Spark {
+            invoice_details: None,
+            htlc_details: None,
+            conversion_info: None,
+        }),
+        conversion_details: None,
+    };
+    storage.apply_payment_update(nested_pending).await.unwrap();
+    storage
+        .insert_payment_metadata(
+            "amm_pending_child".to_string(),
+            PaymentMetadata {
+                parent_payment_id: Some("successful_conversion".to_string()),
+                conversion_info: Some(crate::ConversionInfo::Amm {
+                    pool_id: "orchestra:q_1".to_string(),
+                    conversion_id: "pending_child".to_string(),
+                    status: crate::ConversionStatus::Pending,
+                    fee: None,
+                    purpose: None,
+                    amount_adjustment: None,
+                    degradation: None,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let unsettled = storage
+        .list_payments(StorageListPaymentsRequest {
+            payment_details_filter: Some(vec![crate::StoragePaymentDetailsFilter::Spark {
+                htlc_status: None,
+                conversion_filter: Some(crate::persist::ConversionFilter::AmmUnsettled),
+            }]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut unsettled_ids: Vec<&str> = unsettled.iter().map(|p| p.id.as_str()).collect();
+    unsettled_ids.sort_unstable();
+    assert_eq!(unsettled_ids, vec!["amm_pending_child", "without_refund"]);
 }
 
 #[allow(clippy::too_many_lines)]

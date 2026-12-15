@@ -980,8 +980,15 @@ class IndexedDBStorage {
     const metadataStore = transaction.objectStore("payment_metadata");
     const lnurlReceiveMetadataStore = transaction.objectStore("lnurl_receive_metadata");
 
-    // Build set of related payment IDs upfront for O(1) filtering
-    const relatedPaymentIds = await this._getRelatedPaymentIds(metadataStore);
+    // Build set of related payment IDs upfront for O(1) filtering. Nested
+    // payments are listed only for unsettled conversion legs, which usually
+    // sit under the payment they serve.
+    const includesNested = (request.paymentDetailsFilter || []).some(
+      (filter) => filter.conversionFilter === "ammUnsettled"
+    );
+    const relatedPaymentIds = includesNested
+      ? new Set()
+      : await this._getRelatedPaymentIds(metadataStore);
 
     return new Promise((resolve, reject) => {
       const payments = [];
@@ -2902,6 +2909,10 @@ class IndexedDBStorage {
             }
           } else if (paymentDetailsFilter.conversionFilter === "orchestraPending") {
             if (ci.type !== "orchestra" || ["completed", "failed", "refunded"].includes(ci.status)) {
+              continue;
+            }
+          } else if (paymentDetailsFilter.conversionFilter === "ammUnsettled") {
+            if (ci.type !== "amm" || !["pending", "refundNeeded"].includes(ci.status)) {
               continue;
             }
           }

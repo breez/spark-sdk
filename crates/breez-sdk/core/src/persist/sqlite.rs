@@ -813,6 +813,10 @@ impl Storage for SqliteStorage {
                             "json_extract(pm.conversion_info, '$.type') = 'amm' AND \
                              json_extract(pm.conversion_info, '$.status') = 'RefundNeeded'"
                         }
+                        crate::persist::ConversionFilter::AmmUnsettled => {
+                            "json_extract(pm.conversion_info, '$.type') = 'amm' AND \
+                             json_extract(pm.conversion_info, '$.status') IN ('Pending', 'RefundNeeded')"
+                        }
                         crate::persist::ConversionFilter::OrchestraPending => {
                             "json_extract(pm.conversion_info, '$.type') = 'orchestra' AND \
                              json_extract(pm.conversion_info, '$.status') NOT IN ('Completed', 'Failed', 'Refunded')"
@@ -855,7 +859,9 @@ impl Storage for SqliteStorage {
 
         // Exclude child payments (those with a parent_payment_id)
         // Child payments are accessed via the parent's related_payments field
-        where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        if !request.includes_nested() {
+            where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        }
 
         // Build the WHERE clause
         let where_sql = if where_clauses.is_empty() {

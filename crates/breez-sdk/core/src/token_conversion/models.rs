@@ -166,6 +166,8 @@ pub enum ConversionInfo {
         amount_adjustment: Option<AmountAdjustmentReason>,
         /// How the swap departed from the signed terms, if it did. Set on a
         /// conversion that completed without delivering what was signed for.
+        /// Only conversions through the Flashnet AMM set it: Orchestra fails
+        /// and refunds an order rather than deliver short.
         #[serde(default)]
         degradation: Option<SwapDegradation>,
     },

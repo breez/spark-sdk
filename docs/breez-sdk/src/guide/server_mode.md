@@ -76,7 +76,7 @@ If [{{#name stable_balance_config}}](./config.md#stable-balance-configuration) i
 
 **Only relevant if your deployment uses [token conversions](token_conversion.md).** If you don't issue or convert tokens, skip this section.
 
-The flashnet conversion refunder doesn't run in the background here. If you do use tokens, your host needs to drive {{#name refund_pending_conversions}} per affected wallet so conversions still in progress when a call returned get recorded as delivered or refunded. A practical pattern is to track which wallets have pending conversions (e.g. by recording them when a conversion fails) and to run the refund pass for just those wallets on a cadence you control, not to spin up an SDK per wallet every minute regardless.
+The flashnet conversion refunder doesn't run in the background here. If you do use tokens, your host needs to drive {{#name refund_pending_conversions}} per affected wallet so conversions still in progress when a call returned get recorded as delivered or refunded. One whose order has not settled after a day is marked {{#enum ConversionStatus::RefundNeeded}}. A practical pattern is to track which wallets have pending conversions (e.g. by recording them when a conversion fails) and to run the refund pass for just those wallets on a cadence you control, not to spin up an SDK per wallet every minute regardless.
 
 ### One-time setup: Spark private mode
 

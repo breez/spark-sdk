@@ -261,6 +261,39 @@ pub enum ConversionFilter {
     AmmRefundNeeded,
     /// Orchestra orders that have not yet reached a terminal state.
     OrchestraPending,
+    /// AMM conversion legs that have not settled: `Pending` or
+    /// `RefundNeeded`. Unlike the other filters it also lists nested
+    /// payments, since a conversion's legs usually sit under the payment
+    /// they serve.
+    AmmUnsettled,
+}
+
+#[cfg(any(
+    feature = "sqlite",
+    feature = "postgres",
+    feature = "mysql",
+    feature = "db-storage-api"
+))]
+impl StorageListPaymentsRequest {
+    /// Whether nested payments are listed too, which only the
+    /// [`ConversionFilter::AmmUnsettled`] filter asks for.
+    pub(crate) fn includes_nested(&self) -> bool {
+        self.payment_details_filter.iter().flatten().any(|filter| {
+            matches!(
+                filter,
+                StoragePaymentDetailsFilter::Spark {
+                    conversion_filter: Some(ConversionFilter::AmmUnsettled),
+                    ..
+                } | StoragePaymentDetailsFilter::Token {
+                    conversion_filter: Some(ConversionFilter::AmmUnsettled),
+                    ..
+                } | StoragePaymentDetailsFilter::Lightning {
+                    conversion_filter: Some(ConversionFilter::AmmUnsettled),
+                    ..
+                }
+            )
+        })
+    }
 }
 
 /// Storage-internal variant of [`PaymentDetailsFilter`].

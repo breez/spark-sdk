@@ -1155,6 +1155,10 @@ impl Storage for PostgresStorage {
                             "pm.conversion_info::jsonb->>'type' = 'amm' AND \
                              pm.conversion_info::jsonb->>'status' = 'RefundNeeded'"
                         }
+                        crate::persist::ConversionFilter::AmmUnsettled => {
+                            "pm.conversion_info::jsonb->>'type' = 'amm' AND \
+                             pm.conversion_info::jsonb->>'status' IN ('Pending', 'RefundNeeded')"
+                        }
                         crate::persist::ConversionFilter::OrchestraPending => {
                             "pm.conversion_info::jsonb->>'type' = 'orchestra' AND \
                              pm.conversion_info::jsonb->>'status' NOT IN ('Completed', 'Failed', 'Refunded')"
@@ -1197,7 +1201,9 @@ impl Storage for PostgresStorage {
         }
 
         // Exclude child payments
-        where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        if !request.includes_nested() {
+            where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        }
 
         // Build the WHERE clause (always non-empty: tenant scoping is the first clause)
         let where_sql = format!("WHERE {}", where_clauses.join(" AND "));
