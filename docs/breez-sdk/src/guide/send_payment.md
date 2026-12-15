@@ -78,6 +78,8 @@ After [parsing](./parse.md) the recipient address into {{#enum InputType::CrossC
 
 Build {{#enum PaymentRequest::CrossChain}} with the recipient address, the chosen route, and an optional {{#name max_slippage_bps}} (10 to 500 basis points). The amount on the prepare request is denominated in the source asset's base units: sats for a BTC source, USDB base units for a USDB source.
 
+When [stable balance](./stable_balance.md) is active and your sats balance can't cover a send requested in sats, the SDK pays it in USDB directly if the route accepts USDB. The prepare response's {{#name amount}} is then in USDB base units and its {{#name token_identifier}} names USDB, so read both before showing the amount.
+
 When the recipient's URI requests an amount, the route carries it in {{#name CrossChainRoutePair.requested_amount}}. List routes again for each URI, since a route's requested amount belongs to the URI it was listed for. Leave the amount on the prepare request unset to deliver it: the SDK converts it to the source asset, at the BTC/USD rate for sats and one to one for USDB, with fees on top. {{#enum FeePolicy::FeesIncluded}} is not compatible with a requested amount. Setting an amount sends that instead.
 
 The prepare response carries a quote {{#name expires_at}} timestamp. Re-prepare and pick a fresh route if it lapses before send.

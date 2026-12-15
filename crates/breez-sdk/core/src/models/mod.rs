@@ -2811,9 +2811,13 @@ pub struct PrepareSendPaymentResponse {
     /// (including token-to-Bitcoin conversions), or token base units for token payments.
     /// When a conversion is present, the input amount is in
     /// `conversion_estimate.amount_in`.
+    /// A USDC/USDT send requested in sats that the sats balance can't cover
+    /// is paid in the Stable Balance token when the route accepts it: the
+    /// amount is then in that token's base units, as `token_identifier` shows.
     pub amount: u128,
     /// Optional token identifier for token payments.
     /// Absence indicates that the payment is a Bitcoin payment.
+    /// Can name the Stable Balance token for a USDC/USDT send requested in sats.
     pub token_identifier: Option<String>,
     /// When set, the payment will include a conversion step before sending the payment
     pub conversion_estimate: Option<ConversionEstimate>,
