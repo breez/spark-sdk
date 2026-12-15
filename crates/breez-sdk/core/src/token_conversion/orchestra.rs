@@ -938,16 +938,19 @@ impl OrchestraTokenConverter {
         .await
         .map_err(ConversionError::Sdk)?;
         let order = Some(order).filter(|o| is_settled(o.status));
-        if order.is_none() {
-            self.track(InFlightConversion {
-                quote_id: quote_id.clone(),
-                from_bitcoin,
-                info: sent_info.clone(),
-                deposit_id: Some(deposit_id.to_string()),
-                sent_payment_id: Some(sent_payment_id.clone()),
-                created_at: now_secs(),
-            })
-            .await;
+        if order.is_none()
+            && let Err(e) = self
+                .track(InFlightConversion {
+                    quote_id: quote_id.clone(),
+                    from_bitcoin,
+                    info: sent_info.clone(),
+                    deposit_id: Some(deposit_id.to_string()),
+                    sent_payment_id: Some(sent_payment_id.clone()),
+                    created_at: now_secs(),
+                })
+                .await
+        {
+            warn!("Could not track Orchestra conversion quote {quote_id}: {e}");
         }
         Ok(Some(PendingConversion {
             quote_id,
@@ -1210,22 +1213,28 @@ struct InFlightConversion {
 }
 
 impl OrchestraTokenConverter {
-    async fn in_flight(&self) -> Vec<InFlightConversion> {
-        let cache = ObjectCacheRepository::new(Arc::clone(&self.storage));
-        match cache.fetch_conversions_in_flight().await {
-            Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_else(|e| {
-                warn!("Discarding an unreadable in-flight conversion list: {e}");
-                Vec::new()
-            }),
-            Ok(None) => Vec::new(),
-            Err(e) => {
-                warn!("Could not read the in-flight conversions: {e}");
-                Vec::new()
-            }
-        }
+    /// The tracked conversions. A list that no longer parses is discarded,
+    /// since nothing could finish its entries, but a failed read is an error
+    /// so the list is never rewritten without them.
+    async fn in_flight(&self) -> Result<Vec<InFlightConversion>, ConversionError> {
+        let json = ObjectCacheRepository::new(Arc::clone(&self.storage))
+            .fetch_conversions_in_flight()
+            .await
+            .map_err(|e| {
+                ConversionError::Sdk(SdkError::Generic(format!(
+                    "Could not read the in-flight conversions: {e}"
+                )))
+            })?;
+        let Some(json) = json else {
+            return Ok(Vec::new());
+        };
+        Ok(serde_json::from_str(&json).unwrap_or_else(|e| {
+            warn!("Discarding an unreadable in-flight conversion list: {e}");
+            Vec::new()
+        }))
     }
 
-    async fn save_in_flight(&self, entries: &[InFlightConversion]) {
+    async fn save_in_flight(&self, entries: &[InFlightConversion]) -> Result<(), ConversionError> {
         let saved = match serde_json::to_string(entries) {
             Ok(json) => ObjectCacheRepository::new(Arc::clone(&self.storage))
                 .save_conversions_in_flight(&json)
@@ -1233,27 +1242,36 @@ impl OrchestraTokenConverter {
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
-        if let Err(e) = saved {
-            warn!("Could not save the in-flight conversions: {e}");
-        }
+        saved.map_err(|e| {
+            ConversionError::Sdk(SdkError::Generic(format!(
+                "Could not save the in-flight conversions: {e}"
+            )))
+        })
     }
 
     /// Adds the conversion, or replaces the entry for its quote.
-    async fn track(&self, entry: InFlightConversion) {
+    async fn track(&self, entry: InFlightConversion) -> Result<(), ConversionError> {
         let _writes = IN_FLIGHT_WRITES.lock().await;
-        let mut entries = self.in_flight().await;
+        let mut entries = self.in_flight().await?;
         entries.retain(|e| e.quote_id != entry.quote_id);
         entries.push(entry);
-        self.save_in_flight(&entries).await;
+        self.save_in_flight(&entries).await
     }
 
+    /// Stops tracking the quote. A failure leaves it to be settled again.
     async fn untrack(&self, quote_id: &str) {
         let _writes = IN_FLIGHT_WRITES.lock().await;
-        let mut entries = self.in_flight().await;
-        let before = entries.len();
-        entries.retain(|e| e.quote_id != quote_id);
-        if entries.len() != before {
-            self.save_in_flight(&entries).await;
+        let untracked = async {
+            let mut entries = self.in_flight().await?;
+            let before = entries.len();
+            entries.retain(|e| e.quote_id != quote_id);
+            if entries.len() == before {
+                return Ok(());
+            }
+            self.save_in_flight(&entries).await
+        };
+        if let Err(e) = untracked.await {
+            warn!("Could not untrack Orchestra conversion quote {quote_id}: {e}");
         }
     }
 
@@ -1527,7 +1545,11 @@ impl TokenConverter for OrchestraTokenConverter {
             created_at: now_secs(),
         };
         let _held = self.hold(&quote.quote_id);
-        self.track(in_flight.clone()).await;
+        if let Err(e) = self.track(in_flight.clone()).await {
+            let _writes = DELIVERY_WRITES.lock().await;
+            self.drop_pending_delivery(&quote.quote_id).await;
+            return Err(e);
+        }
 
         let deposit_token = (!route.from_bitcoin).then_some(route.token_identifier.as_str());
         let transfer = flashnet::orchestra::transfer_to_deposit(
@@ -1574,7 +1596,12 @@ impl TokenConverter for OrchestraTokenConverter {
             .map_err(ConversionError::Sdk)?;
         in_flight.deposit_id = Some(transfer.id());
         in_flight.sent_payment_id = Some(sent_payment_id.clone());
-        self.track(in_flight).await;
+        if let Err(e) = self.track(in_flight).await {
+            warn!(
+                "Could not record the deposit of Orchestra conversion quote {}: {e}",
+                quote.quote_id
+            );
+        }
 
         let submitted = self
             .submit_deposit(&quote.quote_id, &transfer.id(), route.from_bitcoin)
@@ -1764,7 +1791,7 @@ impl TokenConverter for OrchestraTokenConverter {
             .await?;
 
         let mut report = RefundPendingConversionsResponse::default();
-        for entry in self.in_flight().await {
+        for entry in self.in_flight().await? {
             if self.is_held(&entry.quote_id) {
                 report.skipped = report.skipped.saturating_add(1);
                 continue;
@@ -2172,6 +2199,8 @@ mod tests {
         converter: OrchestraTokenConverter,
         storage: Arc<dyn Storage>,
         http: Arc<FakeOrchestra>,
+        /// The storage's database directory.
+        dir: std::path::PathBuf,
     }
 
     async fn fixture(order: Option<Value>, routes_down: bool, usdb_decimals: u32) -> Fixture {
@@ -2227,6 +2256,7 @@ mod tests {
             ),
             storage,
             http,
+            dir,
         }
     }
 
@@ -2607,6 +2637,7 @@ mod tests {
             converter,
             storage,
             http,
+            ..
         } = fixture(None, false, 6).await;
         store_sent_leg(
             &storage,
@@ -2669,7 +2700,8 @@ mod tests {
                 sent_payment_id: deposited.then(|| SENT.to_string()),
                 created_at,
             })
-            .await;
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2689,7 +2721,7 @@ mod tests {
             status_of(&storage, SENT).await,
             Some(ConversionStatus::Pending)
         );
-        assert_eq!(converter.in_flight().await.len(), 1);
+        assert_eq!(converter.in_flight().await.unwrap().len(), 1);
         let refund_needed = storage
             .list_payments(StorageListPaymentsRequest {
                 payment_details_filter: Some(vec![StoragePaymentDetailsFilter::Spark {
@@ -2731,7 +2763,7 @@ mod tests {
             status_of(&storage, DELIVERY).await,
             Some(ConversionStatus::Completed)
         );
-        assert!(converter.in_flight().await.is_empty());
+        assert!(converter.in_flight().await.unwrap().is_empty());
         let listed: Vec<String> = storage
             .list_payments(StorageListPaymentsRequest::default())
             .await
@@ -2766,7 +2798,7 @@ mod tests {
             found.map(|r| r.received_payment_id),
             Some(DELIVERY.to_string())
         );
-        assert!(converter.in_flight().await.is_empty());
+        assert!(converter.in_flight().await.unwrap().is_empty());
     }
 
     /// A conversion a live call is still finishing is left to that call.
@@ -2788,7 +2820,7 @@ mod tests {
             status_of(&storage, SENT).await,
             Some(ConversionStatus::Pending)
         );
-        assert_eq!(converter.in_flight().await.len(), 1);
+        assert_eq!(converter.in_flight().await.unwrap().len(), 1);
 
         drop(held);
         converter
@@ -2796,7 +2828,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            converter.in_flight().await.is_empty(),
+            converter.in_flight().await.unwrap().is_empty(),
             "released to the refunder"
         );
     }
@@ -2851,7 +2883,8 @@ mod tests {
                 sent_payment_id: Some(SENT.to_string()),
                 created_at: now_secs(),
             })
-            .await;
+            .await
+            .unwrap();
         let emitter = EventEmitter::new(false);
         emitter
             .add_middleware(Box::new(super::super::TokenConversionMiddleware))
@@ -2889,7 +2922,66 @@ mod tests {
             status_of(&storage, SENT).await,
             Some(ConversionStatus::RefundNeeded)
         );
-        assert!(converter.in_flight().await.is_empty());
+        assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    /// A failed read of the tracked list fails tracking, rather than saving
+    /// a list holding only the new entry.
+    #[tokio::test]
+    async fn a_failed_read_of_the_in_flight_list_fails_tracking() {
+        let Fixture {
+            converter,
+            storage,
+            dir,
+            ..
+        } = fixture(None, false, 6).await;
+        store_in_flight_leg(&converter, &storage, now_secs(), false).await;
+        // A blob where text is expected fails the read, and only the read.
+        let db = rusqlite::Connection::open(dir.join("storage.sql")).unwrap();
+        let set_type = |sql_type: &str| {
+            db.execute(
+                &format!(
+                    "UPDATE settings SET value = CAST(value AS {sql_type}) WHERE key = 'conversions_in_flight'"
+                ),
+                [],
+            )
+            .unwrap();
+        };
+        set_type("BLOB");
+
+        let tracked = converter
+            .track(InFlightConversion {
+                quote_id: "q_2".to_string(),
+                from_bitcoin: true,
+                info: ConversionInfo::Amm {
+                    pool_id: "orchestra:q_2".to_string(),
+                    conversion_id: "conversion".to_string(),
+                    status: ConversionStatus::Pending,
+                    fee: None,
+                    purpose: Some(ConversionPurpose::AutoConversion),
+                    amount_adjustment: None,
+                    degradation: None,
+                },
+                deposit_id: None,
+                sent_payment_id: None,
+                created_at: now_secs(),
+            })
+            .await;
+        let pass = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await;
+
+        set_type("TEXT");
+        assert!(tracked.is_err());
+        assert!(pass.is_err());
+        let kept: Vec<String> = converter
+            .in_flight()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.quote_id)
+            .collect();
+        assert_eq!(kept, vec!["q_1".to_string()]);
     }
 
     #[tokio::test]
@@ -2903,7 +2995,11 @@ mod tests {
             .refund_local_pending(&EventEmitter::new(false))
             .await
             .unwrap();
-        assert_eq!(converter.in_flight().await.len(), 1, "kept within the day");
+        assert_eq!(
+            converter.in_flight().await.unwrap().len(),
+            1,
+            "kept within the day"
+        );
 
         store_in_flight_leg(
             &converter,
@@ -2916,7 +3012,7 @@ mod tests {
             .refund_local_pending(&EventEmitter::new(false))
             .await
             .unwrap();
-        assert!(converter.in_flight().await.is_empty());
+        assert!(converter.in_flight().await.unwrap().is_empty());
     }
 
     /// The pending record cached under the recipient invoice tags a delivery
@@ -2927,6 +3023,7 @@ mod tests {
             converter,
             storage,
             http,
+            ..
         } = fixture(Some(order("completed", Some(DELIVERY), None)), false, 6).await;
         let pending = ConversionInfo::Amm {
             pool_id: "orchestra:q_1".to_string(),
