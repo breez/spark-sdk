@@ -961,7 +961,7 @@ fn run_clippy(
     let out = c
         .output()
         .with_context(|| format!("failed to run cargo clippy {what}"))?;
-    judge.read(&String::from_utf8_lossy(&out.stdout));
+    judge.read(what, &String::from_utf8_lossy(&out.stdout));
     if !out.status.success() {
         judge.finish()?;
         bail!("clippy {what} failed");

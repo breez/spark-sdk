@@ -30,8 +30,15 @@ pub fn lint_args() -> Vec<String> {
 /// Reads clippy's JSON messages over every pass and keeps what fails.
 pub struct Judge {
     new_code: BTreeMap<String, BTreeSet<usize>>,
-    failures: Vec<String>,
+    failures: Vec<Failure>,
     seen: BTreeSet<String>,
+}
+
+struct Failure {
+    /// The clippy pass that found it, since some passes build code others leave out.
+    pass: String,
+    rendered: String,
+    lint: bool,
 }
 
 impl Judge {
@@ -47,8 +54,8 @@ impl Judge {
         }
     }
 
-    /// Takes the stdout of `cargo clippy --message-format=json`.
-    pub fn read(&mut self, stdout: &str) {
+    /// Takes the stdout of `cargo clippy --message-format=json` for `pass`.
+    pub fn read(&mut self, pass: &str, stdout: &str) {
         for line in stdout.lines() {
             let Ok(message) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -61,7 +68,12 @@ impl Judge {
                 continue;
             };
             if self.fails(diagnostic) && self.seen.insert(rendered.to_string()) {
-                self.failures.push(rendered.to_string());
+                let code = diagnostic["code"]["code"].as_str().unwrap_or_default();
+                self.failures.push(Failure {
+                    pass: pass.to_string(),
+                    rendered: rendered.to_string(),
+                    lint: LINTS.contains(&code),
+                });
             }
         }
     }
@@ -105,16 +117,20 @@ impl Judge {
         }
         let failures = std::mem::take(&mut self.failures);
         for failure in &failures {
-            eprintln!("{failure}");
+            eprintln!("clippy {}:\n{}", failure.pass, failure.rendered);
         }
-        let lints = LINTS.join(", ");
-        bail!(
-            "clippy: {} failure(s).\n  {lints} fail only on lines added in shipped code. \
-             Where one is right, allow it on the item with a reason: \
-             #[allow(clippy::<lint>, reason = \"...\")]. Not `expect`: a plain `cargo clippy` \
-             runs without these lints and would warn that the expectation is unfulfilled.",
-            failures.len()
-        )
+        let mut summary = format!("clippy: {} failure(s).", failures.len());
+        if failures.iter().any(|f| f.lint) {
+            summary.push_str(&format!(
+                "\n  {} fail only on lines added in shipped code. \
+                 Where one is right, allow it on the item with a reason: \
+                 #[allow(clippy::<lint>, reason = \"...\")]. Not `expect`: a plain `cargo \
+                 clippy` runs without these lints and would warn that the expectation is \
+                 unfulfilled.",
+                LINTS.join(", ")
+            ));
+        }
+        bail!(summary)
     }
 }
 
@@ -142,6 +158,10 @@ mod tests {
         .to_string()
     }
 
+    fn rendered(judge: &Judge) -> Vec<&str> {
+        judge.failures.iter().map(|f| f.rendered.as_str()).collect()
+    }
+
     fn judge() -> Judge {
         Judge::over(BTreeMap::from([(
             "crates/a/src/lib.rs".to_string(),
@@ -152,28 +172,39 @@ mod tests {
     #[test]
     fn a_ratchet_lint_fails_only_on_new_shipped_code() {
         let mut judge = judge();
-        judge.read(&message(
-            "warning",
-            "clippy::as_conversions",
-            "crates/a/src/lib.rs",
-            10,
-        ));
-        judge.read(&message(
-            "warning",
-            "clippy::as_conversions",
-            "crates/a/src/lib.rs",
-            11,
-        ));
-        judge.read(&message(
-            "warning",
-            "clippy::wildcard_enum_match_arm",
-            "crates/b/src/lib.rs",
-            10,
-        ));
+        judge.read(
+            "--all-targets",
+            &message(
+                "warning",
+                "clippy::as_conversions",
+                "crates/a/src/lib.rs",
+                10,
+            ),
+        );
+        judge.read(
+            "--all-targets",
+            &message(
+                "warning",
+                "clippy::as_conversions",
+                "crates/a/src/lib.rs",
+                11,
+            ),
+        );
+        judge.read(
+            "--all-targets",
+            &message(
+                "warning",
+                "clippy::wildcard_enum_match_arm",
+                "crates/b/src/lib.rs",
+                10,
+            ),
+        );
         assert_eq!(
-            judge.failures,
+            rendered(&judge),
             vec!["warning: clippy::as_conversions at crates/a/src/lib.rs:10"]
         );
+        let summary = judge.finish().unwrap_err().to_string();
+        assert!(summary.contains("fail only on lines added"), "{summary}");
     }
 
     #[test]
@@ -188,10 +219,10 @@ mod tests {
                 end,
             )
         };
-        judge.read(&cast(8, 10));
-        judge.read(&cast(10, 12));
+        judge.read("--all-targets", &cast(8, 10));
+        judge.read("--all-targets", &cast(10, 12));
         assert_eq!(
-            judge.failures,
+            rendered(&judge),
             vec!["warning: clippy::as_conversions at crates/a/src/lib.rs:8"]
         );
     }
@@ -199,22 +230,31 @@ mod tests {
     #[test]
     fn other_warnings_and_errors_fail_anywhere() {
         let mut judge = judge();
-        judge.read(&message(
-            "warning",
-            "clippy::unwrap_used",
-            "crates/b/src/lib.rs",
-            3,
-        ));
-        judge.read(&message("error", "E0308", "crates/b/src/lib.rs", 4));
-        judge.read(&message("note", "", "crates/b/src/lib.rs", 5));
+        judge.read(
+            "--all-targets",
+            &message("warning", "clippy::unwrap_used", "crates/b/src/lib.rs", 3),
+        );
+        judge.read(
+            "--all-targets",
+            &message("error", "E0308", "crates/b/src/lib.rs", 4),
+        );
+        judge.read(
+            "--all-targets",
+            &message("note", "", "crates/b/src/lib.rs", 5),
+        );
         assert_eq!(judge.failures.len(), 2);
+        let summary = judge.finish().unwrap_err().to_string();
+        assert!(!summary.contains("allow"), "{summary}");
     }
 
     #[test]
     fn a_hit_seen_in_two_passes_is_reported_once() {
         let mut judge = judge();
         let hit = message("warning", "unused_variables", "crates/a/src/lib.rs", 2);
-        judge.read(&format!("{hit}\n{{\"reason\":\"build-finished\"}}\n{hit}"));
+        judge.read(
+            "--all-targets",
+            &format!("{hit}\n{{\"reason\":\"build-finished\"}}\n{hit}"),
+        );
         assert_eq!(judge.failures.len(), 1);
     }
 }
