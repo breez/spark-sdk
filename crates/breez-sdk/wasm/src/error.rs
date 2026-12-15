@@ -109,7 +109,10 @@ fn kind(err: &SdkError) -> &'static str {
 impl From<SdkError> for WasmError {
     fn from(err: SdkError) -> Self {
         let js_error: JsValue = JsError::new(&err.to_string()).into();
-        // Setting a property on a fresh `Error` object cannot fail.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "setting a property on a fresh `Error` object cannot fail"
+        )]
         let _ = js_sys::Reflect::set(
             &js_error,
             &JsValue::from_str("kind"),

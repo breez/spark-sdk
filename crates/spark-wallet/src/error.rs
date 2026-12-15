@@ -106,13 +106,14 @@ impl SparkWalletError {
     /// returned for the request itself, such as a 400, is not unavailability.
     pub fn is_service_provider_unavailable(&self) -> bool {
         use spark::ssp::ServiceProviderError;
-        match self {
+        matches!(
+            self,
             SparkWalletError::SspError(ServiceProviderError::Network { code, .. })
-            | SparkWalletError::ServiceError(ServiceError::ServiceProviderError(
-                ServiceProviderError::Network { code, .. },
-            )) => code.is_none_or(|code| matches!(code, 408 | 429 | 500..=599)),
-            _ => false,
-        }
+                | SparkWalletError::ServiceError(ServiceError::ServiceProviderError(
+                    ServiceProviderError::Network { code, .. },
+                ))
+                if code.is_none_or(|code| matches!(code, 408 | 429 | 500..=599))
+        )
     }
 }
 
