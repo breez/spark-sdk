@@ -436,10 +436,16 @@ pub(crate) fn build_conversions(
             extract_conversion_info(child.details.clone())
                 .is_none_or(|info| *info.status() != ConversionStatus::Pending)
         };
+        // A receive nests the sent leg of its own conversion before it runs,
+        // so only a parent carrying the swap is its other side.
+        let parent_is_amm_leg = matches!(
+            extract_conversion_info(payment.details.clone()),
+            Some(crate::ConversionInfo::Amm { .. })
+        );
         let pair = match (send, recv) {
             (Some(s), Some(r)) => Some((s, r)),
             // Only send child exists: parent is the receive side (auto-conversion, self-transfer)
-            (Some(s), None) if settled(s) => Some((s, payment)),
+            (Some(s), None) if settled(s) && parent_is_amm_leg => Some((s, payment)),
             // Only receive child exists: parent is the send side
             (None, Some(r)) if settled(r) => Some((payment, r)),
             _ => None,
@@ -904,6 +910,28 @@ mod tests {
         }) = &mut deposit.details
         {
             *conversion_info = Some(with_status(amm_info(), ConversionStatus::Pending));
+        }
+
+        assert!(build_conversions(&parent, Some(&[deposit])).is_empty());
+    }
+
+    /// A receive whose own conversion failed carries only its sent leg, which
+    /// is no conversion of the receive.
+    #[test]
+    fn a_lone_failed_sent_leg_under_a_plain_receive_builds_no_conversion() {
+        let mut parent = spark_child("received", PaymentType::Receive);
+        if let Some(PaymentDetails::Spark {
+            conversion_info, ..
+        }) = &mut parent.details
+        {
+            *conversion_info = None;
+        }
+        let mut deposit = spark_child("deposit", PaymentType::Send);
+        if let Some(PaymentDetails::Spark {
+            conversion_info, ..
+        }) = &mut deposit.details
+        {
+            *conversion_info = Some(with_status(amm_info(), ConversionStatus::RefundNeeded));
         }
 
         assert!(build_conversions(&parent, Some(&[deposit])).is_empty());

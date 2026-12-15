@@ -84,7 +84,7 @@ static DELIVERY_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 static IN_FLIGHT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How long a tracked quote may go without an order before it counts as never
-/// funded.
+/// funded, and how long a failed order is checked for a late refund.
 const IN_FLIGHT_ABANDONED_SECS: u64 = 24 * 60 * 60;
 
 /// A Spark-to-Spark Orchestra route between BTC and one token.
@@ -1125,7 +1125,8 @@ impl OrchestraTokenConverter {
             }
             None => Settlement::Unsettled,
         };
-        if !matches!(settlement, Settlement::Unsettled) {
+        // A failed order stays tracked: Orchestra may still refund it.
+        if let Settlement::Delivered { .. } | Settlement::Refunded = settlement {
             self.untrack(&pending.quote_id).await;
         }
         match settlement {
@@ -1197,8 +1198,8 @@ impl OrchestraTokenConverter {
     }
 }
 
-/// A conversion this device placed whose order has not settled, kept so the
-/// refunder can finish it. Local: another device sees its legs as Pending
+/// A conversion this device placed whose order has not settled, or failed
+/// and may still be refunded, kept so the refunder can finish it. Local: another device sees its legs as Pending
 /// until this one records the outcome.
 #[derive(Clone, Serialize, Deserialize)]
 struct InFlightConversion {
@@ -1276,8 +1277,9 @@ impl OrchestraTokenConverter {
     }
 
     /// Records the outcome of a tracked conversion once its order settles,
-    /// and stops tracking it. A quote with no order after
-    /// [`IN_FLIGHT_ABANDONED_SECS`] was never funded and is dropped.
+    /// and stops tracking it. A failed order is kept, as Orchestra may still
+    /// refund it. A quote with no order, or a failed one, is dropped after
+    /// [`IN_FLIGHT_ABANDONED_SECS`].
     async fn settle_in_flight(
         &self,
         event_emitter: &EventEmitter,
@@ -1294,8 +1296,9 @@ impl OrchestraTokenConverter {
                 .await
                 .map_err(ConversionError::Sdk)?,
         };
+        let expired = now_secs().saturating_sub(entry.created_at) > IN_FLIGHT_ABANDONED_SECS;
         let Some(order) = order else {
-            if now_secs().saturating_sub(entry.created_at) > IN_FLIGHT_ABANDONED_SECS {
+            if expired {
                 info!(
                     "Dropping Orchestra conversion quote {}: no order after {IN_FLIGHT_ABANDONED_SECS} s",
                     entry.quote_id
@@ -1339,7 +1342,12 @@ impl OrchestraTokenConverter {
                 &order,
             )
             .await?;
-        if !matches!(settlement, Settlement::Unsettled) {
+        let finished = match settlement {
+            Settlement::Delivered { .. } | Settlement::Refunded => true,
+            Settlement::Failed => expired,
+            Settlement::Unsettled => false,
+        };
+        if finished {
             self.untrack(&entry.quote_id).await;
         }
         Ok(settlement)
@@ -1791,12 +1799,17 @@ impl TokenConverter for OrchestraTokenConverter {
             .await?;
 
         let mut report = RefundPendingConversionsResponse::default();
-        for entry in self.in_flight().await? {
+        let in_flight = self.in_flight().await?;
+        let tracked: HashSet<&str> = in_flight
+            .iter()
+            .filter_map(|entry| entry.sent_payment_id.as_deref())
+            .collect();
+        for entry in &in_flight {
             if self.is_held(&entry.quote_id) {
                 report.skipped = report.skipped.saturating_add(1);
                 continue;
             }
-            match self.settle_in_flight(event_emitter, &entry).await {
+            match self.settle_in_flight(event_emitter, entry).await {
                 Ok(Settlement::Refunded) => report.refunded = report.refunded.saturating_add(1),
                 Ok(Settlement::Delivered { .. } | Settlement::Unsettled) => {
                     report.skipped = report.skipped.saturating_add(1);
@@ -1812,8 +1825,12 @@ impl TokenConverter for OrchestraTokenConverter {
             }
         }
         // Orders that failed with nothing returned, which Orchestra may still
-        // refund. AMM conversions from before Orchestra are passed over.
+        // refund. AMM conversions from before Orchestra are passed over, and
+        // so are those the pass above settled.
         for payment in payments {
+            if tracked.contains(payment.id.as_str()) {
+                continue;
+            }
             match self.settle_pending_payment(event_emitter, &payment).await {
                 Ok(Some(Settlement::Refunded)) => {
                     report.refunded = report.refunded.saturating_add(1);
@@ -2019,7 +2036,7 @@ mod tests {
     /// returns. Fees follow the live routes: a cent minimum, 10 bps of app
     /// fee, and USDB output rounded down to the cent.
     struct FakeOrchestra {
-        order: Option<Value>,
+        order: std::sync::Mutex<Option<Value>>,
         routes_down: bool,
         requests: std::sync::Mutex<Vec<String>>,
     }
@@ -2088,6 +2105,7 @@ mod tests {
 
         fn respond(&self, url: &str) -> platform_utils::HttpResponse {
             self.requests.lock().unwrap().push(url.to_string());
+            let order = self.order.lock().unwrap().clone();
             let (status, body) = if url.contains("/v1/orchestration/limits") {
                 if self.routes_down {
                     (
@@ -2100,13 +2118,13 @@ mod tests {
             } else if url.contains("/v1/orchestration/estimate") {
                 (200, Self::estimate(url))
             } else if url.contains("/v1/orchestration/submit") {
-                let order = self.order.as_ref().expect("no order to submit against");
+                let order = order.as_ref().expect("no order to submit against");
                 (
                     200,
                     json!({ "orderId": order["id"], "status": order["status"], "readToken": "token" }),
                 )
             } else if url.contains("/v1/orchestration/status") {
-                match &self.order {
+                match &order {
                     Some(order) => (200, json!({ "order": order })),
                     None => (
                         404,
@@ -2114,7 +2132,7 @@ mod tests {
                     ),
                 }
             } else if url.contains("/v1/explorer/operations") {
-                match &self.order {
+                match &order {
                     Some(order) => (200, json!({ "operations": [{ "operation": order }] })),
                     None => (
                         404,
@@ -2240,7 +2258,7 @@ mod tests {
             .unwrap(),
         );
         let http = Arc::new(FakeOrchestra {
-            order,
+            order: std::sync::Mutex::new(order),
             routes_down,
             requests: std::sync::Mutex::new(Vec::new()),
         });
@@ -2921,6 +2939,78 @@ mod tests {
         assert_eq!(
             status_of(&storage, SENT).await,
             Some(ConversionStatus::RefundNeeded)
+        );
+        assert_eq!(
+            converter.in_flight().await.unwrap().len(),
+            1,
+            "kept for a late refund"
+        );
+
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.refunded, report.skipped, report.failed),
+            (0, 0, 1),
+            "settled once a pass"
+        );
+
+        store_in_flight_leg(
+            &converter,
+            &storage,
+            now_secs() - IN_FLIGHT_ABANDONED_SECS - 1,
+            true,
+        )
+        .await;
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+        assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    /// A failed per-receive conversion nests its sent leg under the receive,
+    /// where the scan of top-level payments can't see it, so a refund
+    /// Orchestra makes later is found through the tracked list.
+    #[tokio::test]
+    async fn a_nested_failed_conversion_refunded_later_is_recorded() {
+        let Fixture {
+            converter,
+            storage,
+            http,
+            ..
+        } = fixture(Some(order("failed", None, None)), false, 6).await;
+        store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+        storage
+            .insert_payment_metadata(
+                SENT.to_string(),
+                PaymentMetadata {
+                    parent_payment_id: Some(DELIVERY.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        *http.order.lock().unwrap() = Some(order("refunded", None, Some(REFUND)));
+        storage
+            .apply_payment_update(payment(REFUND, PaymentType::Receive, None))
+            .await
+            .unwrap();
+        let report = converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!((report.refunded, report.skipped, report.failed), (1, 0, 0));
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::Refunded)
         );
         assert!(converter.in_flight().await.unwrap().is_empty());
     }
