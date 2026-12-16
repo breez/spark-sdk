@@ -198,8 +198,12 @@ class SdkBuilding {
             // infrastructure (DB pool, REST chain service, SSP/Connection
             // Manager) across instances. Pass the shared resources via the
             // builder.
+            //
+            // All wallets share one PostgreSQL (or MySQL) database.
+            val postgresConfig =
+                defaultPostgresStorageConfig("host=localhost user=postgres dbname=spark")
             val builder = SdkBuilder(config, seed)
-            builder.withDefaultStorage("./.data")
+            builder.withStorageBackend(postgresStorage(postgresConfig))
             val sdk = builder.build()
         } catch (e: Exception) {
             // handle error

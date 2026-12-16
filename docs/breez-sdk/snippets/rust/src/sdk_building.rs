@@ -227,8 +227,12 @@ pub(crate) async fn init_sdk_server() -> Result<BreezSdk> {
     // (DB pool, REST chain service, SSP/Connection Manager) across instances.
     // Pass the shared resources via the builder; see the "Customizing the SDK"
     // page for each component.
+    //
+    // All wallets share one PostgreSQL (or MySQL) database.
+    let postgres_config =
+        default_postgres_storage_config("host=localhost user=postgres dbname=spark".to_string());
     let sdk = SdkBuilder::new(config, seed)
-        .with_default_storage("./.data".to_string())
+        .with_storage_backend(postgres_storage(postgres_config)?)
         .build()
         .await?;
     // ANCHOR_END: init-sdk-server

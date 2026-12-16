@@ -9,9 +9,8 @@ use crate::{Network, SdkError, SqliteStorage};
 
 use super::{ResolvedStores, StorageBackend};
 
-/// `SQLite` backend. The database path is derived per-tenant from the network
-/// and identity public key, so one `storage_dir` can hold many tenants'
-/// databases.
+/// `SQLite` backend for apps with a single wallet. The database path is derived
+/// from the network and identity public key.
 pub(super) struct SqliteBackend {
     storage_dir: String,
 }

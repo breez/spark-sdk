@@ -12,6 +12,19 @@ If you're building a mobile or desktop wallet, stay on the [default configuratio
 
 When the server must not be able to send payments on its own, this configuration pairs with [Client signing](client_signing.md): the user reviews and signs each payment on their side, and the build and publish steps are stateless, so they fit the per-request lifecycle.
 
+## Storage
+
+Use the [PostgreSQL](customizing.md#with-postgres-backend) or [MySQL](customizing.md#with-mysql-backend) backend in this configuration. Both keep every user's wallet in one database and separate them by the wallet's identity public key.
+
+Creating a PostgreSQL or MySQL storage opens a connection pool. When you build an SDK per request, share one pool between them through a [Shared SDK Context](customizing.md#with-shared-context).
+
+<div class="warning">
+<h4>Developer note</h4>
+
+Do not use the default file-based storage ({{#name with_default_storage}}) to hold more than one user's wallet. It is meant for apps with a single wallet, such as a mobile or desktop wallet.
+
+</div>
+
 ## Selecting the configuration
 
 **Note:** React Native and Flutter build apps rather than services, so the examples on this page do not cover them.
@@ -157,8 +170,7 @@ When a wallet is first registered, run a one-time setup pass to apply the settin
 
 This configuration normally pairs with shared resources across every per-request SDK. Each of the following is documented in [Customizing the SDK](customizing.md):
 
-- [PostgreSQL Backend](customizing.md#with-postgres-backend): shared DB pool for storage, tree, and token stores.
-- [MySQL Backend](customizing.md#with-mysql-backend): same for MySQL.
+- [PostgreSQL Backend](customizing.md#with-postgres-backend) or [MySQL Backend](customizing.md#with-mysql-backend): [required](#storage) here, and shares one DB pool for storage, tree, and token stores.
 - [Shared REST Chain Service](customizing.md#with-shared-rest-chain-service): one pooled HTTP client instead of one per SDK.
 - [Shared SDK Context](customizing.md#with-shared-context): share the SSP HTTP client and the gRPC channels to the Spark operators across SDKs.
 

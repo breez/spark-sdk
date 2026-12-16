@@ -226,8 +226,15 @@ async def init_sdk_server():
         # Typically server-mode SDKs are built per request and share
         # infrastructure (DB pool, REST chain service, SSP/Connection Manager)
         # across instances. Pass the shared resources via the builder.
+        #
+        # All wallets share one PostgreSQL (or MySQL) database.
+        postgres_config = default_postgres_storage_config(
+            connection_string="host=localhost user=postgres dbname=spark"
+        )
         builder = SdkBuilder(config=config, seed=seed)
-        await builder.with_default_storage(storage_dir="./.data")
+        await builder.with_storage_backend(
+            storage=postgres_storage(config=postgres_config)
+        )
         sdk = await builder.build()
         return sdk
     except Exception as error:

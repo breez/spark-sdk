@@ -162,8 +162,11 @@ const exampleInitSdkServer = async () => {
   // (DB pool, REST chain service, SSP/Connection Manager) across instances.
   // Pass the shared resources via the builder; see the "Customizing the SDK"
   // page for each component.
+  //
+  // All wallets share one PostgreSQL (or MySQL) database.
+  const pgConfig = defaultPostgresStorageConfig('host=localhost user=postgres dbname=spark')
   let builder = SdkBuilder.new(config, seed)
-  builder = await builder.withDefaultStorage('./.data')
+  builder = builder.withStorageBackend(postgresStorage(pgConfig))
   const sdk = await builder.build()
   // ANCHOR_END: init-sdk-server
   return sdk

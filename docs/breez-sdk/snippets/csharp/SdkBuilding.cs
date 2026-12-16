@@ -228,8 +228,15 @@ namespace BreezSdkSnippets
             // infrastructure (DB pool, REST chain service, SSP/Connection
             // Manager) across instances. Pass the shared resources via the
             // builder.
+            //
+            // All wallets share one PostgreSQL (or MySQL) database.
+            var postgresConfig = BreezSdkSparkMethods.DefaultPostgresStorageConfig(
+                connectionString: "host=localhost user=postgres dbname=spark"
+            );
             var builder = new SdkBuilder(config: config, seed: seed);
-            await builder.WithDefaultStorage(storageDir: "./.data");
+            await builder.WithStorageBackend(
+                storage: BreezSdkSparkMethods.PostgresStorage(postgresConfig)
+            );
             var sdk = await builder.Build();
             // ANCHOR_END: init-sdk-server
         }

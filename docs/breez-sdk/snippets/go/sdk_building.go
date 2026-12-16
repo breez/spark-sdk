@@ -240,8 +240,18 @@ func InitSdkServer() (*breez_sdk_spark.BreezSdk, error) {
 	// Typically server-mode SDKs are built per request and share infrastructure
 	// (DB pool, REST chain service, SSP/Connection Manager) across instances.
 	// Pass the shared resources via the builder.
+	//
+	// All wallets share one PostgreSQL (or MySQL) database.
+	storageBackend, err := breez_sdk_spark.PostgresStorage(
+		breez_sdk_spark.DefaultPostgresStorageConfig(
+			"host=localhost user=postgres dbname=spark",
+		),
+	)
+	if err != nil {
+		return nil, err
+	}
 	builder := breez_sdk_spark.NewSdkBuilder(config, seed)
-	builder.WithDefaultStorage("./.data")
+	builder.WithStorageBackend(storageBackend)
 	sdk, err := builder.Build()
 	if err != nil {
 		return nil, err

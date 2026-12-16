@@ -196,8 +196,14 @@ func initSdkServer() async throws -> BreezSdk {
     // Typically server-mode SDKs are built per request and share infrastructure
     // (DB pool, REST chain service, SSP/Connection Manager) across instances.
     // Pass the shared resources via the builder.
+    //
+    // All wallets share one PostgreSQL (or MySQL) database.
+    let postgresConfig = defaultPostgresStorageConfig(
+        connectionString: "host=localhost user=postgres dbname=spark"
+    )
     let builder = SdkBuilder(config: config, seed: seed)
-    await builder.withDefaultStorage(storageDir: "./.data")
+    await builder.withStorageBackend(
+        storage: try postgresStorage(config: postgresConfig))
     let sdk = try await builder.build()
     // ANCHOR_END: init-sdk-server
 
