@@ -3143,18 +3143,14 @@ name = "flashnet"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
  "bitcoin",
  "getrandom 0.2.17",
  "hex",
  "macros",
  "platform-utils",
- "rand 0.8.6",
  "serde",
  "serde_json",
  "serde_urlencoded",
- "serde_with",
- "spark",
  "spark-wallet",
  "thiserror 2.0.18",
  "tokio",

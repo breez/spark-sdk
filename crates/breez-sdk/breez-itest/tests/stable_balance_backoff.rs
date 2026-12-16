@@ -1,8 +1,9 @@
 //! A stable balance conversion that cannot succeed must back off rather than
 //! retry on every sync.
 //!
-//! The failure is forced with a token no pool trades, funded past the
-//! conversion threshold so the attempt is made. The sats stay in the wallet.
+//! The failure is forced by converting off mainnet, where conversions are
+//! unavailable, with the wallet funded past the conversion threshold so the
+//! attempt is made. The sats stay in the wallet.
 
 use anyhow::Result;
 use breez_sdk_itest::helpers::count_events_during;

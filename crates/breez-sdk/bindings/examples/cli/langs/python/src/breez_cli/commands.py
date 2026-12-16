@@ -486,7 +486,7 @@ async def _handle_pay(sdk, _token_issuer, session, args):
     if isinstance(prepare_response.payment_method, SendPaymentMethod.CROSS_CHAIN_ADDRESS):
         m = prepare_response.payment_method
         service_fee_denom = _service_fee_denomination(m.service_fee_asset, m.service_fee_asset_decimals)
-        denomination = "token base units" if args.token_identifier else "sats"
+        denomination = "token base units" if args.token_identifier or prepare_response.token_identifier else "sats"
         print(
             f"Cross-chain send: {m.amount_in} {denomination} "
             f"(~{m.asset_amount_in} {m.route.asset}) "

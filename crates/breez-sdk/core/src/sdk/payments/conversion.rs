@@ -7,7 +7,7 @@ use crate::{
     sdk::BreezSdk,
     sdk::payments::send,
     token_conversion::{
-        ConversionAmount, ConversionError, DEFAULT_CONVERSION_TIMEOUT_SECS, TokenConversionResponse,
+        ConversionAmount, DEFAULT_CONVERSION_TIMEOUT_SECS, TokenConversionResponse,
     },
     utils::payments::get_payment_with_conversion_details,
 };
@@ -558,29 +558,6 @@ pub(super) fn conversion_purpose_for_identity(
     }
 }
 
-/// A self-transfer whose swap ran has delivered the conversion, so a failure
-/// after the swap settles as its legs rather than failing the send. Any other
-/// purpose, or a swap whose legs were not both recorded, keeps the error.
-pub(super) fn settle_self_transfer_that_ran(
-    result: Result<TokenConversionResponse, ConversionError>,
-    purpose: &ConversionPurpose,
-) -> Result<TokenConversionResponse, ConversionError> {
-    match result {
-        Err(ConversionError::FailedAfterSwap {
-            message,
-            sent_payment_id: Some(sent_payment_id),
-            received_payment_id: Some(received_payment_id),
-        }) if *purpose == ConversionPurpose::SelfTransfer => {
-            tracing::warn!("Conversion ran, then failed: {message}");
-            Ok(TokenConversionResponse {
-                sent_payment_id,
-                received_payment_id,
-            })
-        }
-        result => result,
-    }
-}
-
 /// Returns the `token_identifier` to surface on a prepare response.
 ///
 /// For `ToBitcoin` conversions the prepared output is sats, so the response
@@ -628,10 +605,14 @@ pub(super) fn is_token_denominated(
 ///
 /// At prepare time the `AmountIn` path derives `amount` from `estimate.amount_out`
 /// (plus any existing sat balance), so `amount >= amount_out`. The `MinAmountOut`
-/// path guarantees `amount_out >= amount` (strictly greater when there's slack).
-/// With no estimate the send isn't a conversion.
+/// path guarantees `amount_out >= amount`. Only a `ToBitcoin` estimate can be
+/// `AmountIn`: a `FromBitcoin` one is rounded to the token's cent, so its
+/// `amount_out` can equal `amount`. With no estimate the send isn't a conversion.
 fn uses_amount_in(amount: u128, conversion_estimate: Option<&ConversionEstimate>) -> bool {
-    conversion_estimate.is_some_and(|e| amount >= e.amount_out)
+    conversion_estimate.is_some_and(|e| {
+        matches!(e.options.conversion_type, ConversionType::ToBitcoin { .. })
+            && amount >= e.amount_out
+    })
 }
 
 /// Computes the amount override for the actual send after a token conversion.
@@ -667,10 +648,8 @@ fn compute_amount_override(
 mod tests {
     use super::{
         compute_amount_override, conversion_purpose_for_identity, is_to_bitcoin,
-        is_token_denominated, response_token_identifier, settle_self_transfer_that_ran,
-        uses_amount_in,
+        is_token_denominated, response_token_identifier, uses_amount_in,
     };
-    use crate::token_conversion::{ConversionError, TokenConversionResponse};
     use crate::{ConversionEstimate, ConversionOptions, ConversionPurpose, ConversionType};
     use macros::test_all;
 
@@ -823,6 +802,17 @@ mod tests {
         assert!(!uses_amount_in(799, Some(&estimate)));
     }
 
+    #[test_all]
+    fn test_uses_amount_in_whole_cent_from_bitcoin_send() {
+        // A 1 USDB send whose estimate rounds to exactly 1 USDB still has to
+        // deliver at least the amount.
+        let estimate = ConversionEstimate {
+            amount_out: 1_000_000,
+            ..from_bitcoin_estimate()
+        };
+        assert!(!uses_amount_in(1_000_000, Some(&estimate)));
+    }
+
     // ============ compute_amount_override ============
 
     // ---- Caller override takes precedence ----
@@ -946,54 +936,5 @@ mod tests {
             }
             _ => panic!("Expected OngoingPayment"),
         }
-    }
-
-    // ============ settle_self_transfer_that_ran ============
-
-    fn failed_after_swap(
-        received_payment_id: Option<&str>,
-    ) -> Result<TokenConversionResponse, ConversionError> {
-        Err(ConversionError::FailedAfterSwap {
-            message: "pool call failed".to_string(),
-            sent_payment_id: Some("sent".to_string()),
-            received_payment_id: received_payment_id.map(str::to_string),
-        })
-    }
-
-    #[test_all]
-    fn test_settle_self_transfer_with_both_legs() {
-        let response = settle_self_transfer_that_ran(
-            failed_after_swap(Some("received")),
-            &ConversionPurpose::SelfTransfer,
-        )
-        .expect("a self-transfer whose swap ran settles");
-        assert_eq!(response.sent_payment_id, "sent");
-        assert_eq!(response.received_payment_id, "received");
-    }
-
-    #[test_all]
-    fn test_settle_self_transfer_without_received_leg() {
-        let result = settle_self_transfer_that_ran(
-            failed_after_swap(None),
-            &ConversionPurpose::SelfTransfer,
-        );
-        assert!(matches!(
-            result,
-            Err(ConversionError::FailedAfterSwap { .. })
-        ));
-    }
-
-    #[test_all]
-    fn test_settle_ongoing_payment_keeps_error() {
-        let result = settle_self_transfer_that_ran(
-            failed_after_swap(Some("received")),
-            &ConversionPurpose::OngoingPayment {
-                payment_request: "destination".to_string(),
-            },
-        );
-        assert!(matches!(
-            result,
-            Err(ConversionError::FailedAfterSwap { .. })
-        ));
     }
 }

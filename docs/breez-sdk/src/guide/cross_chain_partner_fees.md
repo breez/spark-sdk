@@ -5,6 +5,7 @@ You can add your own fee to the [USDC/USDT payments](./cross_chain.md) your user
 - The fee applies to [sends](./send_payment.md#usdc-usdt), [receives](./receive_payment.md#usdc-usdt), [bridges](./bridging.md) and [Cash App bridges](./cash_app.md) made with your API key and Breez SDK - Spark 0.27 or later. It doesn't apply to [bridges to Bitcoin on-chain](./bridging.md#native-coins-and-bitcoin), where the provider takes no partner fee.
 - It is charged as a percentage of each payment after the provider's own fee. It is included in the {{#name service_fee_amount}} the SDK returns for each payment, so users see it in the fee your app already displays.
 - Flashnet, which processes cross-chain payments, keeps 20% of your fee, and you receive the remaining 80%. See [Flashnet's fee documentation](https://docs.flashnet.xyz/orchestra/fees) for how fees are calculated.
+- It also applies to [token conversions](./token_conversion.md), including the conversions [Stable Balance](./stable_balance.md) makes, which Flashnet also processes.
 - Until you set a fee, payments work as before.
 
 ## Setting your fee

@@ -232,6 +232,19 @@ class PostgresStorage {
         params.push(...request.statusFilter);
       }
 
+      if (
+        request.conversionStatusFilter &&
+        request.conversionStatusFilter.length > 0
+      ) {
+        const placeholders = request.conversionStatusFilter.map(
+          () => `$${paramIdx++}`
+        );
+        whereClauses.push(
+          `pm.conversion_status IN (${placeholders.join(", ")})`
+        );
+        params.push(...request.conversionStatusFilter);
+      }
+
       // Filter by timestamp range
       if (request.fromTimestamp != null) {
         whereClauses.push(`p.timestamp >= $${paramIdx++}`);
@@ -308,6 +321,8 @@ class PostgresStorage {
               statusClause = "pm.conversion_info::jsonb->>'type' = 'amm' AND pm.conversion_info::jsonb->>'status' = 'refundNeeded'";
             } else if (paymentDetailsFilter.conversionFilter === "orchestraPending") {
               statusClause = "pm.conversion_info::jsonb->>'type' = 'orchestra' AND pm.conversion_info::jsonb->>'status' NOT IN ('completed', 'failed', 'refunded')";
+            } else if (paymentDetailsFilter.conversionFilter === "ammUnsettled") {
+              statusClause = "pm.conversion_info::jsonb->>'type' = 'amm' AND pm.conversion_info::jsonb->>'status' IN ('pending', 'refundNeeded')";
             }
             if (statusClause) {
               const prefix = typeCheck ? `${typeCheck} AND ` : "";
@@ -366,7 +381,14 @@ class PostgresStorage {
       }
 
       // Exclude child payments
-      whereClauses.push("pm.parent_payment_id IS NULL");
+      // Nested payments are listed only for unsettled conversion legs, which
+      // usually sit under the payment they serve.
+      const includesNested = (request.paymentDetailsFilter || []).some(
+        (filter) => filter.conversionFilter === "ammUnsettled"
+      );
+      if (!includesNested) {
+        whereClauses.push("pm.parent_payment_id IS NULL");
+      }
 
       const whereSql =
         whereClauses.length > 0

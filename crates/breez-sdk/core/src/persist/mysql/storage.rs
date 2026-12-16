@@ -1193,6 +1193,16 @@ impl Storage for MysqlStorage {
             }
         }
 
+        if let Some(ref conversion_status_filter) = request.conversion_status_filter
+            && !conversion_status_filter.is_empty()
+        {
+            let placeholders = build_placeholders(conversion_status_filter.len());
+            where_clauses.push(format!("pm.conversion_status IN ({placeholders})"));
+            for status in conversion_status_filter {
+                params.push(Value::from(status.to_string()));
+            }
+        }
+
         if let Some(from_timestamp) = request.from_timestamp {
             where_clauses.push("p.timestamp >= ?".to_string());
             params.push(Value::from(i64::try_from(from_timestamp)?));
@@ -1285,6 +1295,11 @@ impl Storage for MysqlStorage {
                              AND JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.status')) \
                              = 'RefundNeeded'"
                         }
+                        crate::persist::ConversionFilter::AmmUnsettled => {
+                            "JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.type')) = 'amm' \
+                             AND JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.status')) \
+                             IN ('Pending', 'RefundNeeded')"
+                        }
                         crate::persist::ConversionFilter::OrchestraPending => {
                             "JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.type')) \
                              = 'orchestra' AND JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, \
@@ -1323,7 +1338,9 @@ impl Storage for MysqlStorage {
             }
         }
 
-        where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        if !request.includes_nested() {
+            where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        }
 
         // Build the WHERE clause (always non-empty: tenant scoping is the first clause).
         let where_sql = format!("WHERE {}", where_clauses.join(" AND "));

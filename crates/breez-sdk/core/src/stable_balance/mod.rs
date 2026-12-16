@@ -157,7 +157,7 @@ mod conversions;
 mod queue;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use platform_utils::tokio;
 use spark_wallet::{SparkWallet, TransferId};
@@ -171,7 +171,9 @@ use crate::events::{EventEmitter, EventMiddleware, SdkEvent};
 use crate::models::{
     ConversionDetails, ConversionStatus, Payment, PaymentMethod, PaymentType, StableBalanceToken,
 };
-use crate::persist::{ObjectCacheRepository, PaymentMetadata, Storage, StorageError};
+use crate::persist::{
+    ObjectCacheRepository, PaymentMetadata, Storage, StorageError, StorageListPaymentsRequest,
+};
 use crate::sdk::RuntimeEvent;
 use crate::utils::payments::emit_payment_metadata_updated;
 use crate::{
@@ -204,6 +206,19 @@ async fn stored_conversion_status(
         .ok()?
         .conversion_details
         .map(|details| details.status)
+}
+
+/// Whether a listed payment is a receive whose conversion stable balance began
+/// and never settled. Checked on each payment as well, so a storage that
+/// ignores the status filter only makes the listing longer.
+fn left_converting(payment: &Payment) -> bool {
+    payment.payment_type == PaymentType::Receive
+        && payment.method != PaymentMethod::Token
+        && !payment.is_conversion_child()
+        && payment
+            .conversion_details
+            .as_ref()
+            .is_some_and(|details| details.status == ConversionStatus::Pending)
 }
 
 /// Cached effective threshold and min conversion limit for auto-conversion.
@@ -268,6 +283,17 @@ pub(crate) struct StableBalanceCore {
 /// reference.
 pub(crate) struct StableBalanceMiddleware {
     core: Arc<StableBalanceCore>,
+    /// Set once the first sync has queued the receives left converting.
+    queued_left_pending: AtomicBool,
+}
+
+impl StableBalanceMiddleware {
+    fn new(core: Arc<StableBalanceCore>) -> Self {
+        Self {
+            core,
+            queued_left_pending: AtomicBool::new(false),
+        }
+    }
 }
 
 /// Manages stable balance auto-conversion behavior.
@@ -340,9 +366,7 @@ impl StableBalance {
         });
 
         event_emitter
-            .add_middleware(Box::new(StableBalanceMiddleware {
-                core: Arc::clone(&core),
-            }))
+            .add_middleware(Box::new(StableBalanceMiddleware::new(Arc::clone(&core))))
             .await;
 
         Self {
@@ -439,6 +463,35 @@ impl StableBalanceCore {
         Ok(true)
     }
 
+    /// Queues a per-receive task for each receive still marked as converting.
+    /// A sync stores the payments it finds without announcing them, so one
+    /// another device or an earlier run started converting would otherwise
+    /// stay pending with nothing to settle it. Queued tasks are not repeated.
+    pub(super) async fn queue_receives_left_pending(&self) {
+        let receives = match self
+            .storage
+            .list_payments(StorageListPaymentsRequest {
+                type_filter: Some(vec![PaymentType::Receive]),
+                conversion_status_filter: Some(vec![ConversionStatus::Pending]),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(receives) => receives,
+            Err(e) => {
+                warn!("Could not list the receives left converting: {e:?}");
+                return;
+            }
+        };
+        for payment in receives.into_iter().filter(left_converting) {
+            debug!(
+                "Queueing per-receive conversion for {}, left pending",
+                payment.id
+            );
+            self.queue.push_per_receive(payment.id).await;
+        }
+    }
+
     /// Finalises a status and emits `PaymentMetadataUpdated` when it was
     /// written.
     pub(super) async fn finalize_and_emit(
@@ -498,6 +551,27 @@ impl StableBalanceCore {
             ),
             None => None,
         };
+        // A token the converter cannot route would leave every conversion
+        // failing. A check that cannot be made does not block the switch.
+        if let Some(token) = new_token {
+            match self
+                .token_converter
+                .supports_token(&token.token_identifier)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(SdkError::InvalidInput(format!(
+                        "Stable balance token '{}' ({}) cannot be converted",
+                        token.label, token.token_identifier
+                    )));
+                }
+                Err(e) => warn!(
+                    "Could not check that {} can be converted, activating it anyway: {e}",
+                    token.token_identifier
+                ),
+            }
+        }
 
         let cleared_payment_ids = self
             .queue
@@ -776,6 +850,10 @@ impl EventMiddleware for StableBalanceMiddleware {
         match event {
             // Sync completed → wake the startup gate, hand timed-out tasks back
             SdkEvent::Synced => {
+                if !self.queued_left_pending.swap(true, Ordering::Relaxed) {
+                    self.core.queue_receives_left_pending().await;
+                }
+
                 // The worker settles deferred tasks past the timeout
                 let timed_out = self.core.queue.wake_expired_tasks().await;
                 if !timed_out.is_empty() {
@@ -852,10 +930,14 @@ mod tests {
 
     /// Never converts. Reports the legs in `completed_legs` as a swap that
     /// already ran, when set, and fails every lookup when `lookup_fails`.
+    /// Routes no token when `unsupported`, and cannot tell when
+    /// `support_unknown`.
     #[derive(Default)]
     struct StubConverter {
         completed_legs: Option<(&'static str, &'static str)>,
         lookup_fails: bool,
+        unsupported: bool,
+        support_unknown: bool,
     }
 
     #[macros::async_trait]
@@ -923,12 +1005,93 @@ mod tests {
             Ok(crate::RefundPendingConversionsResponse::default())
         }
 
-        async fn settle_stranded_input(
-            &self,
-            _: crate::token_conversion::StrandedInput,
-            _: &EventEmitter,
-        ) {
+        async fn supports_token(&self, _: &str) -> Result<bool, ConversionError> {
+            if self.support_unknown {
+                return Err(ConversionError::ConversionFailed(
+                    "routes could not be listed".to_string(),
+                ));
+            }
+            Ok(!self.unsupported)
         }
+    }
+
+    /// Activating a token the converter cannot route is refused before
+    /// anything changes, so conversions do not start failing.
+    #[tokio::test]
+    async fn activating_a_token_the_converter_cannot_route_is_refused() {
+        let storage = label_storage("unroutable");
+        let core = core_with(
+            Arc::clone(&storage),
+            StubConverter {
+                unsupported: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        *core.active_token.write().await = None;
+        core.queue.push_per_receive("payment-1".to_string()).await;
+
+        let result = core
+            .set_active_token(Some("USD".to_string()), &EventEmitter::new(false))
+            .await;
+
+        assert!(
+            matches!(result, Err(SdkError::InvalidInput(_))),
+            "{result:?}"
+        );
+        assert!(core.active_token.read().await.is_none());
+        assert!(
+            core.queue.next_task().await.is_some(),
+            "a refused change must not drain the queue"
+        );
+    }
+
+    /// A support check that cannot be made does not block activation.
+    #[tokio::test]
+    async fn activation_proceeds_when_support_cannot_be_checked() {
+        let storage = label_storage("support-unknown");
+        let core = core_with(
+            Arc::clone(&storage),
+            StubConverter {
+                support_unknown: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        *core.active_token.write().await = None;
+
+        core.set_active_token(Some("USD".to_string()), &EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            core.active_token
+                .read()
+                .await
+                .as_ref()
+                .map(|t| t.label.clone()),
+            Some("USD".to_string())
+        );
+    }
+
+    /// Deactivating never asks the converter, so it works for any token.
+    #[tokio::test]
+    async fn deactivating_is_never_blocked_by_token_support() {
+        let storage = label_storage("deactivate-unroutable");
+        let core = core_with(
+            Arc::clone(&storage),
+            StubConverter {
+                unsupported: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        core.set_active_token(None, &EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert!(core.active_token.read().await.is_none());
     }
 
     fn usd_config(default_active_label: Option<&str>) -> StableBalanceConfig {
@@ -1107,9 +1270,7 @@ mod tests {
     async fn the_middleware_wakes_a_deferred_task_without_settling_it() {
         let storage = label_storage("middleware-wake");
         let core = active_core(Arc::clone(&storage)).await;
-        let middleware = StableBalanceMiddleware {
-            core: Arc::clone(&core),
-        };
+        let middleware = StableBalanceMiddleware::new(Arc::clone(&core));
         store(&[&storage], &["received"]).await;
         core.finalize_conversion_status("received", ConversionStatus::Pending)
             .await
@@ -1145,9 +1306,7 @@ mod tests {
     async fn an_arrival_is_marked_pending_and_a_settled_one_is_left_alone() {
         let storage = label_storage("pending-arrival");
         let core = active_core(Arc::clone(&storage)).await;
-        let middleware = StableBalanceMiddleware {
-            core: Arc::clone(&core),
-        };
+        let middleware = StableBalanceMiddleware::new(Arc::clone(&core));
         store(&[&storage], &["fresh", "settled"]).await;
         core.finalize_conversion_status("settled", ConversionStatus::Completed)
             .await
@@ -1292,6 +1451,90 @@ mod tests {
             .unwrap();
     }
 
+    /// The per-receive tasks queued, taken off the queue.
+    async fn take_per_receive_tasks(core: &StableBalanceCore) -> Vec<String> {
+        let mut ids = Vec::new();
+        while let Some(task) = core.queue.next_task().await {
+            let queue::ConversionTask::PerReceive(id) = &task else {
+                break;
+            };
+            ids.push(id.clone());
+            core.queue.complete_task(&task).await;
+        }
+        ids.sort();
+        ids
+    }
+
+    /// A receive still marked as converting with no task, such as one synced
+    /// to a restored device, is queued by the first sync after a start, once.
+    #[tokio::test]
+    async fn the_first_sync_queues_receives_left_converting() {
+        let storage = label_storage("left-converting");
+        store(&[&storage], &["left", "queued", "settled"]).await;
+        storage
+            .apply_payment_update(payment("sent", PaymentType::Send))
+            .await
+            .unwrap();
+        for (id, status) in [
+            ("left", ConversionStatus::Pending),
+            ("queued", ConversionStatus::Pending),
+            ("settled", ConversionStatus::Completed),
+            ("sent", ConversionStatus::Pending),
+        ] {
+            storage
+                .insert_payment_metadata(
+                    id.to_string(),
+                    PaymentMetadata {
+                        conversion_status: Some(status),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let core = core_with(Arc::clone(&storage), StubConverter::default()).await;
+        core.queue.push_per_receive("queued".to_string()).await;
+        let middleware = StableBalanceMiddleware::new(Arc::clone(&core));
+
+        middleware.process(SdkEvent::Synced).await;
+        assert_eq!(take_per_receive_tasks(&core).await, vec!["left", "queued"]);
+
+        middleware.process(SdkEvent::Synced).await;
+        assert!(
+            take_per_receive_tasks(&core).await.is_empty(),
+            "only the first sync queues them"
+        );
+    }
+
+    /// A storage that ignores the status filter lists every receive. Only the
+    /// ones still marked as converting are queued.
+    #[test]
+    fn only_receives_still_converting_are_queued() {
+        let listed = |status: Option<ConversionStatus>, method: PaymentMethod| Payment {
+            method,
+            conversion_details: status.map(|status| ConversionDetails {
+                status,
+                conversions: vec![],
+            }),
+            ..payment("received", PaymentType::Receive)
+        };
+        assert!(left_converting(&listed(
+            Some(ConversionStatus::Pending),
+            PaymentMethod::Spark
+        )));
+        for (status, method) in [
+            (None, PaymentMethod::Spark),
+            (Some(ConversionStatus::Completed), PaymentMethod::Lightning),
+            (Some(ConversionStatus::Failed), PaymentMethod::Spark),
+            (Some(ConversionStatus::Pending), PaymentMethod::Token),
+        ] {
+            assert!(
+                !left_converting(&listed(status.clone(), method)),
+                "{status:?} {method:?}"
+            );
+        }
+    }
+
     /// The sweep only hands a task past the timeout back. The worker settles
     /// it from its sent leg's record, and asks the pool when that record is
     /// silent or no sent leg is stored.
@@ -1316,9 +1559,7 @@ mod tests {
             },
         )
         .await;
-        let middleware = StableBalanceMiddleware {
-            core: Arc::clone(&core),
-        };
+        let middleware = StableBalanceMiddleware::new(Arc::clone(&core));
 
         middleware.process(SdkEvent::Synced).await;
         for parent in ["converted", "refunding", "unrecorded"] {
@@ -1410,9 +1651,7 @@ mod tests {
         )
         .await;
         let core = active_core(Arc::clone(&storage)).await;
-        let middleware = StableBalanceMiddleware {
-            core: Arc::clone(&core),
-        };
+        let middleware = StableBalanceMiddleware::new(Arc::clone(&core));
 
         middleware.process(SdkEvent::Synced).await;
         assert!(

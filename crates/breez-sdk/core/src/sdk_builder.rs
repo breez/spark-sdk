@@ -14,7 +14,6 @@ use tokio::sync::watch;
 use tracing::{Instrument, debug, info, warn};
 
 use flashnet::rewards::{REWARDS_MAINNET_BASE_URL, RewardsClient};
-use flashnet::{FlashnetConfig, IntegratorConfig};
 
 use crate::{
     Credentials, EventEmitter, FiatService, FiatServiceWrapper, Network, Seed,
@@ -34,10 +33,7 @@ use crate::{
     signer::{breez::BreezSignerImpl, lnurl_auth::LnurlAuthSignerAdapter, rtsync::RTSyncSigner},
     stable_balance::StableBalance,
     token_conversion::TokenConversionMiddleware,
-    token_conversion::{
-        DEFAULT_INTEGRATOR_FEE_BPS, DEFAULT_INTEGRATOR_PUBKEY, FlashnetTokenConverter,
-        TokenConverter,
-    },
+    token_conversion::{OrchestraTokenConverter, TokenConverter, UnavailableTokenConverter},
 };
 
 /// One backend added by [`SdkBuilder::with_rest_chain_service`].
@@ -594,8 +590,6 @@ impl SdkBuilder {
             context.http_client.clone(),
             spark_wallet.get_identity_public_key().to_string(),
         ));
-        let token_converter =
-            build_token_converter(&self.config, &storage, &spark_wallet, &context);
         let rewards_delegator =
             build_rewards_delegator(&self.config, &storage, &spark_wallet, &context);
 
@@ -621,6 +615,12 @@ impl SdkBuilder {
             shutdown_sender.subscribe(),
         )
         .await;
+        let token_converter = build_token_converter(
+            &self.config,
+            &storage,
+            &spark_wallet,
+            cross_chain_context.orchestra_quoter(),
+        );
 
         let stable_balance = build_stable_balance(
             &self.config,
@@ -1092,30 +1092,23 @@ async fn maybe_wrap_storage_with_real_time_sync(
     }
 }
 
-/// Builds the [`FlashnetTokenConverter`] used for in-SDK token conversion.
+/// Builds the converter used for in-SDK token conversion: Orchestra where the
+/// SDK has an Orchestra quoter (mainnet), and none elsewhere.
 fn build_token_converter(
     config: &Config,
     storage: &Arc<dyn crate::persist::Storage>,
     spark_wallet: &Arc<SparkWallet>,
-    context: &SdkContext,
+    orchestra_quoter: Option<&Arc<crate::cross_chain::OrchestraQuoter>>,
 ) -> Arc<dyn TokenConverter> {
-    let flashnet_config = FlashnetConfig::default_config(
-        config.network.into(),
-        DEFAULT_INTEGRATOR_PUBKEY
-            .parse()
-            .ok()
-            .map(|pubkey| IntegratorConfig {
-                pubkey,
-                fee_bps: DEFAULT_INTEGRATOR_FEE_BPS,
-            }),
-    );
-    Arc::new(FlashnetTokenConverter::new(
-        flashnet_config,
-        Arc::clone(storage),
-        Arc::clone(spark_wallet),
-        config.network,
-        context.http_client.clone(),
-    ))
+    match orchestra_quoter {
+        Some(quoter) => Arc::new(OrchestraTokenConverter::new(
+            Arc::clone(quoter),
+            Arc::clone(storage),
+            Arc::clone(spark_wallet),
+            config.network,
+        )),
+        None => Arc::new(UnavailableTokenConverter),
+    }
 }
 
 /// Builds the rewards delegator on mainnet, the only network the Rewards API

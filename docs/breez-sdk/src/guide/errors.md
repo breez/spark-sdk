@@ -42,6 +42,12 @@ An identifier passed to the SDK is not a valid UUID.
 
 The request was rejected as invalid: a malformed address or invoice, a missing or out-of-range value, an option that doesn't apply to the request, or a lookup for something that doesn't exist. The message names the problem. Fix the request rather than retrying it unchanged.
 
+<h3 id="conversion-amount-out-of-range">
+    <a class="header" href="#conversion-amount-out-of-range">ConversionAmountOutOfRange</a>
+</h3>
+
+A token conversion's amount is outside what the conversion provider accepts, or the balance it would convert from is below the minimum. {{#name too_small}} tells you which way it fell, and {{#name bound_amount}} gives the limit in the base units of the asset converted from when the SDK knows it. Check the limits before converting. See [Fetching conversion limits](./token_conversion.md#fetching-conversion-limits).
+
 <h3 id="cross-chain-amount-out-of-range">
     <a class="header" href="#cross-chain-amount-out-of-range">CrossChainAmountOutOfRange</a>
 </h3>

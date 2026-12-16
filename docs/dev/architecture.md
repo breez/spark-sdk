@@ -20,7 +20,7 @@ so a new crate needs a row.
 | `spark` | 2 | `crates/spark` | The Spark protocol: addresses, signing, operators, tokens, the store traits |
 | `spark-wallet` | 3 | `crates/spark-wallet` | Wallet operations on top of the protocol |
 | `breez-sdk-common` | 4 | `crates/breez-sdk/common` | Input parsing, LNURL, networking, the sync protocol |
-| `flashnet` | 4 | `crates/flashnet` | Flashnet client: AMM pools for token conversion, Orchestra for cross-chain payments |
+| `flashnet` | 4 | `crates/flashnet` | Flashnet client: Orchestra for token conversion and cross-chain payments, and the rewards API |
 | `spark-mysql` | 4 | `crates/spark-mysql` | MySQL tree, token and session stores |
 | `spark-postgres` | 4 | `crates/spark-postgres` | PostgreSQL tree, token and session stores |
 | `spark-sqlite` | 4 | `crates/spark-sqlite` | SQLite tree store |

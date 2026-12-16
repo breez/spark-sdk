@@ -1,16 +1,21 @@
 mod error;
-mod flashnet;
+mod legs;
 mod middleware;
 mod models;
+mod orchestra;
+mod unavailable;
 
 pub use error::ConversionError;
-pub(crate) use flashnet::FlashnetTokenConverter;
 pub(crate) use middleware::TokenConversionMiddleware;
 pub use models::*;
+pub(crate) use orchestra::{
+    MIN_SLIPPAGE_BPS, OrchestraTokenConverter, apply_cached_delivery_metadata,
+};
+pub(crate) use unavailable::UnavailableTokenConverter;
 
 use std::sync::Arc;
 
-use spark_wallet::{PublicKey, TransferId};
+use spark_wallet::TransferId;
 use tokio::sync::broadcast;
 
 use crate::{EventEmitter, RefundPendingConversionsResponse};
@@ -18,7 +23,7 @@ use crate::{EventEmitter, RefundPendingConversionsResponse};
 /// Trait for conversion implementations.
 ///
 /// This trait abstracts the conversion mechanics, allowing different
-/// implementations (e.g., Flashnet) to be used interchangeably.
+/// implementations (Orchestra on mainnet) to be used interchangeably.
 /// Business logic for when/how much to convert is handled by `StableBalance`.
 ///
 /// Implementations are reachable from the `EventEmitter` (the stable balance
@@ -96,8 +101,11 @@ pub(crate) trait TokenConverter: Send + Sync {
         event_emitter: &EventEmitter,
     ) -> Result<RefundPendingConversionsResponse, ConversionError>;
 
-    /// Records the swap if it ran after all, and otherwise claws the input back.
-    async fn settle_stranded_input(&self, input: StrandedInput, event_emitter: &EventEmitter);
+    /// Whether the token can be converted at all. Errors when that could not
+    /// be determined, such as when the provider is unreachable.
+    async fn supports_token(&self, _token_identifier: &str) -> Result<bool, ConversionError> {
+        Ok(true)
+    }
 
     /// Optional requests that wake the client-mode periodic refunder.
     fn subscribe_refund_requests(&self) -> Option<broadcast::Receiver<RefundRequest>> {
@@ -105,24 +113,9 @@ pub(crate) trait TokenConverter: Send + Sync {
     }
 }
 
-/// How long the refunder waits before settling a stranded input, so the pool's
-/// swap listing can catch up with a swap that ran despite the failed call.
-pub(crate) const STRANDED_INPUT_SETTLE_SECS: u64 = 10;
-
-/// A swap input a failed conversion left at the pool.
-#[derive(Clone, Debug)]
-pub(crate) struct StrandedInput {
-    pub(crate) clawback_id: String,
-    pub(crate) pool_id: PublicKey,
-    pub(crate) payment_id: Option<String>,
-    pub(crate) prior_info: Option<ConversionInfo>,
-}
-
 /// Work for the client-mode conversion refunder.
 #[derive(Clone, Debug)]
 pub(crate) enum RefundRequest {
-    /// Run a pass over the payments marked `RefundNeeded`.
+    /// Run a pass over the conversions that have not settled.
     Pass,
-    /// Settle one stranded input, after the settle wait.
-    Settle(Box<StrandedInput>),
 }

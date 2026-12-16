@@ -578,7 +578,9 @@ Future<void> _handlePay(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> args
   if (paymentMethod is CrossChainAddressSendPaymentMethod) {
     final cc = paymentMethod;
     final serviceFeeDenom = _serviceFeeDenomination(cc.serviceFeeAsset, cc.serviceFeeAssetDecimals);
-    final denomination = tokenIdentifier != null ? 'token base units' : 'sats';
+    final denomination = tokenIdentifier != null || prepareResponse.tokenIdentifier != null
+        ? 'token base units'
+        : 'sats';
     print(
       'Cross-chain send: ${cc.amountIn} $denomination '
       '(~${cc.assetAmountIn} ${cc.route.asset}) '

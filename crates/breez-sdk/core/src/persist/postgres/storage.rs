@@ -1046,6 +1046,26 @@ impl Storage for PostgresStorage {
             }
         }
 
+        if let Some(ref conversion_status_filter) = request.conversion_status_filter
+            && !conversion_status_filter.is_empty()
+        {
+            let placeholders: Vec<String> = conversion_status_filter
+                .iter()
+                .map(|_| {
+                    let placeholder = format!("${param_idx}");
+                    param_idx += 1;
+                    placeholder
+                })
+                .collect();
+            where_clauses.push(format!(
+                "pm.conversion_status IN ({})",
+                placeholders.join(", ")
+            ));
+            for status in conversion_status_filter {
+                params.push(Box::new(status.to_string()));
+            }
+        }
+
         // Filter by timestamp range
         if let Some(from_timestamp) = request.from_timestamp {
             where_clauses.push(format!("p.timestamp >= ${param_idx}"));
@@ -1155,6 +1175,10 @@ impl Storage for PostgresStorage {
                             "pm.conversion_info::jsonb->>'type' = 'amm' AND \
                              pm.conversion_info::jsonb->>'status' = 'RefundNeeded'"
                         }
+                        crate::persist::ConversionFilter::AmmUnsettled => {
+                            "pm.conversion_info::jsonb->>'type' = 'amm' AND \
+                             pm.conversion_info::jsonb->>'status' IN ('Pending', 'RefundNeeded')"
+                        }
                         crate::persist::ConversionFilter::OrchestraPending => {
                             "pm.conversion_info::jsonb->>'type' = 'orchestra' AND \
                              pm.conversion_info::jsonb->>'status' NOT IN ('Completed', 'Failed', 'Refunded')"
@@ -1197,7 +1221,9 @@ impl Storage for PostgresStorage {
         }
 
         // Exclude child payments
-        where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        if !request.includes_nested() {
+            where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        }
 
         // Build the WHERE clause (always non-empty: tenant scoping is the first clause)
         let where_sql = format!("WHERE {}", where_clauses.join(" AND "));

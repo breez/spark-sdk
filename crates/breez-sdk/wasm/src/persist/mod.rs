@@ -600,6 +600,13 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
     getCachedItem: (key: string) => Promise<string | null>;
     setCachedItem: (key: string, value: string) => Promise<void>;
     deleteCachedItem: (key: string) => Promise<void>;
+    /**
+     * List payments with optional filters and pagination.
+     *
+     * Leaves out payments nested under another (with a `parentPaymentId`),
+     * unless a `paymentDetailsFilter` entry has the `conversionFilter`
+     * `"ammUnsettled"`: then nested payments are listed too.
+     */
     listPayments: (request: StorageListPaymentsRequest) => Promise<Payment[]>;
     /**
      * Insert or update a payment, applying a terminal-status guard.

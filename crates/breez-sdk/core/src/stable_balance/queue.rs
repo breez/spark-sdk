@@ -681,7 +681,8 @@ impl StableBalance {
     }
 
     /// Await a conversion, recording its outcome against the retry delay.
-    /// `Ok(false)` means it settled with nothing to convert.
+    /// `Ok(false)` means it settled with nothing to convert, or is still
+    /// settling in the background.
     async fn try_conversion(
         &self,
         kind: StableBalanceConversionKind,
@@ -691,6 +692,10 @@ impl StableBalance {
             Ok(converted) => {
                 self.record_conversion_success(converted).await;
                 Ok(converted)
+            }
+            Err(e) if e.is_pending() => {
+                info!("{kind:?} conversion is still settling: {e}");
+                Ok(false)
             }
             Err(e) => {
                 self.record_conversion_failure(kind, &e).await;
@@ -719,14 +724,9 @@ impl StableBalance {
         }
         match self.per_receive_convert(&payment_id).await {
             Ok(outcome) => self.settle_per_receive(&payment_id, outcome).await,
-            Err(e) if e.is_duplicate_transfer() => {
-                info!(
-                    "Per-receive conversion for {payment_id}: another instance already sent its leg"
-                );
-                match self.core.sent_leg_outcome(&payment_id).await {
-                    Some(outcome) => self.settle_per_receive(&payment_id, outcome).await,
-                    None => PerReceiveResult::Retry,
-                }
+            Err(e) if e.is_pending() => {
+                info!("Per-receive conversion for {payment_id} is still settling: {e}");
+                PerReceiveResult::Retry
             }
             Err(e) => match self.core.sent_leg_outcome(&payment_id).await {
                 Some(PerReceiveOutcome::AlreadyConverted) => {
@@ -830,6 +830,68 @@ mod tests {
     fn queue(name: &str) -> (ConversionQueue, Arc<dyn Storage>) {
         let storage: Arc<dyn Storage> = Arc::new(SqliteStorage::new(&temp_dir(name)).unwrap());
         (ConversionQueue::new(Arc::clone(&storage)), storage)
+    }
+
+    async fn stable_balance(name: &str) -> StableBalance {
+        let (queue, storage) = queue(name);
+        let core = Arc::new(super::super::StableBalanceCore {
+            config: crate::StableBalanceConfig {
+                tokens: Vec::new(),
+                default_active_label: None,
+                threshold_sats: None,
+                max_slippage_bps: None,
+            },
+            active_token: tokio::sync::RwLock::new(None),
+            token_converter: Arc::new(crate::token_conversion::UnavailableTokenConverter),
+            storage,
+            effective_values: crate::utils::expiring_cell::ExpiringCell::new(),
+            queue,
+            synced_notify: Notify::new(),
+            status_lock: Mutex::new(()),
+        });
+        let signer = Arc::new(spark_wallet::SparkSignerAdapter::new(Arc::new(
+            spark_wallet::DefaultSigner::new(&[7u8; 32], spark_wallet::Network::Regtest).unwrap(),
+        )));
+        let spark_wallet = Arc::new(
+            spark_wallet::SparkWallet::connect(
+                spark_wallet::SparkWalletConfig::default_config(spark_wallet::Network::Regtest),
+                signer,
+            )
+            .await
+            .unwrap(),
+        );
+        StableBalance {
+            core,
+            spark_wallet,
+            event_emitter: Arc::new(crate::EventEmitter::new(false)),
+            payment_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            payment_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// A conversion still settling is not a failure, so it leaves the retry
+    /// delay alone, unlike one that failed.
+    #[tokio::test]
+    async fn a_conversion_still_settling_does_not_back_off() {
+        let stable_balance = stable_balance("settling").await;
+
+        let settling = stable_balance
+            .try_conversion(StableBalanceConversionKind::AutoConvert, async {
+                Err::<bool, _>(ConversionError::Pending(
+                    "Orchestra quote q_1 has not settled".to_string(),
+                ))
+            })
+            .await;
+        assert_eq!(settling, Ok(false));
+        assert!(stable_balance.core.queue.retry_delay().await.is_none());
+
+        let failed = stable_balance
+            .try_conversion(StableBalanceConversionKind::AutoConvert, async {
+                Err::<bool, _>(ConversionError::ConversionFailed("refused".to_string()))
+            })
+            .await;
+        assert_eq!(failed, Err(()));
+        assert!(stable_balance.core.queue.retry_delay().await.is_some());
     }
 
     #[test]

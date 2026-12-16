@@ -777,7 +777,7 @@ public static class Commands
         if (prepareResponse.paymentMethod is SendPaymentMethod.CrossChainAddress ccMethod)
         {
             var serviceFeeDenom = ServiceFeeDenomination(ccMethod.serviceFeeAsset, ccMethod.serviceFeeAssetDecimals);
-            var denomination = tokenIdentifier != null ? "token base units" : "sats";
+            var denomination = tokenIdentifier != null || prepareResponse.tokenIdentifier != null ? "token base units" : "sats";
             Console.WriteLine(
                 $"Cross-chain send: {ccMethod.amountIn} {denomination} " +
                 $"(~{ccMethod.assetAmountIn} {ccMethod.route.asset}) " +
