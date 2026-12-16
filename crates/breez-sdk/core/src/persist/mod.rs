@@ -554,6 +554,10 @@ pub trait Storage: Send + Sync {
     async fn set_cached_item(&self, key: String, value: String) -> Result<(), StorageError>;
     /// Lists payments with optional filters and pagination
     ///
+    /// Leaves out payments nested under another (with a parent payment id),
+    /// unless a payment details filter asks for
+    /// [`ConversionFilter::AmmUnsettled`]: then nested payments are listed too.
+    ///
     /// # Arguments
     ///
     /// * `list_payments_request` - The request to list payments
