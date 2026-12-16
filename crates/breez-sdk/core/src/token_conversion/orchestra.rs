@@ -1384,7 +1384,7 @@ impl OrchestraTokenConverter {
                 }
                 return Ok(Settlement::Unsettled);
             };
-            resolve_and_insert_payment_metadata(
+            let sent_payment_id = resolve_and_insert_payment_metadata(
                 &deposit_id,
                 PaymentMetadata {
                     conversion_info: Some(entry.info.clone()),
@@ -1395,7 +1395,28 @@ impl OrchestraTokenConverter {
                 true,
             )
             .await
-            .map_err(ConversionError::Sdk)?
+            .map_err(ConversionError::Sdk)?;
+            // Tracked with its leg once the leg is stored, so a later pass
+            // settles it without first writing it back to pending.
+            if self
+                .storage
+                .get_payment_by_id(sent_payment_id.clone())
+                .await
+                .is_ok()
+                && let Err(e) = self
+                    .track(InFlightConversion {
+                        deposit_id: Some(deposit_id),
+                        sent_payment_id: Some(sent_payment_id.clone()),
+                        ..entry.clone()
+                    })
+                    .await
+            {
+                warn!(
+                    "Could not record the sent leg of Orchestra conversion quote {}: {e}",
+                    entry.quote_id
+                );
+            }
+            sent_payment_id
         };
         let settlement = self
             .settle_unclaimed(
@@ -3481,6 +3502,39 @@ mod tests {
             .await
             .unwrap();
         assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    /// A tracked conversion whose sent leg was not recorded is tracked with
+    /// it once a pass finds it stored, and not before.
+    #[tokio::test]
+    async fn a_sent_leg_found_by_a_pass_is_tracked_once_stored() {
+        for stored in [true, false] {
+            let Fixture {
+                converter, storage, ..
+            } = fixture(Some(order("failed", None, None)), false, 6).await;
+            store_in_flight_leg(&converter, &storage, now_secs(), stored).await;
+            converter
+                .track(InFlightConversion {
+                    deposit_id: Some(SENT.to_string()),
+                    sent_payment_id: None,
+                    ..converter.in_flight().await.unwrap().remove(0)
+                })
+                .await
+                .unwrap();
+
+            converter
+                .refund_local_pending(&EventEmitter::new(false))
+                .await
+                .unwrap();
+
+            let tracked = converter.in_flight().await.unwrap();
+            assert_eq!(tracked.len(), 1, "kept for a late refund");
+            assert_eq!(
+                tracked[0].sent_payment_id.as_deref(),
+                stored.then_some(SENT),
+                "stored: {stored}"
+            );
+        }
     }
 
     /// A failed per-receive conversion nests its sent leg under the receive,
