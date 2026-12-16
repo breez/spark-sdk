@@ -183,12 +183,11 @@ async fn ensure_token_balance(
             token = %token_identifier,
             have,
             need,
-            "Cross-chain: insufficient token balance"
+            "Cross-chain: insufficient token balance (need includes conversion and bridge fees)"
         );
-        return Err(SdkError::InvalidInput(format!(
-            "Insufficient {token_identifier} balance for cross-chain send: \
-             have {have}, need {need} (includes conversion and bridge fees)."
-        )));
+        return Err(SdkError::InsufficientFunds {
+            token_identifier: Some(token_identifier.to_string()),
+        });
     }
     Ok(())
 }
