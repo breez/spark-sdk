@@ -975,6 +975,7 @@ mod tests {
         async fn validate(
             &self,
             _: Option<&ConversionOptions>,
+            _: &ConversionPurpose,
             _: Option<&String>,
             _: ConversionAmount,
         ) -> Result<Option<crate::token_conversion::ConversionEstimate>, ConversionError> {

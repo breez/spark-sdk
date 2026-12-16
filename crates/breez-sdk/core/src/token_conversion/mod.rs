@@ -67,6 +67,7 @@ pub(crate) trait TokenConverter: Send + Sync {
     ///
     /// # Arguments
     /// * `options` - The conversion options to validate
+    /// * `purpose` - The purpose `convert` will be called with, which sets the fees
     /// * `token_identifier` - Optional token identifier for `FromBitcoin` conversions
     /// * `amount` - Either the minimum output amount or exact input amount
     ///
@@ -76,6 +77,7 @@ pub(crate) trait TokenConverter: Send + Sync {
     async fn validate(
         &self,
         options: Option<&ConversionOptions>,
+        purpose: &ConversionPurpose,
         token_identifier: Option<&String>,
         amount: ConversionAmount,
     ) -> Result<Option<ConversionEstimate>, ConversionError>;

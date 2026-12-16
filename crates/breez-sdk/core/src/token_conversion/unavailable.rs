@@ -48,6 +48,7 @@ impl TokenConverter for UnavailableTokenConverter {
     async fn validate(
         &self,
         options: Option<&ConversionOptions>,
+        _: &ConversionPurpose,
         _: Option<&String>,
         _: ConversionAmount,
     ) -> Result<Option<ConversionEstimate>, ConversionError> {

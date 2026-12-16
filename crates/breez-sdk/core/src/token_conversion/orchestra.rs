@@ -1918,6 +1918,7 @@ impl TokenConverter for OrchestraTokenConverter {
     async fn validate(
         &self,
         options: Option<&ConversionOptions>,
+        purpose: &ConversionPurpose,
         token_identifier: Option<&String>,
         amount: ConversionAmount,
     ) -> Result<Option<ConversionEstimate>, ConversionError> {
@@ -1929,7 +1930,7 @@ impl TokenConverter for OrchestraTokenConverter {
             .resolve_route(&options.conversion_type, token_identifier)
             .await?;
         let priced = self
-            .price(&route, options, &amount, AffiliatePlan::Sdk)
+            .price(&route, options, &amount, affiliate_plan(purpose))
             .await?;
         let amount_out = match amount {
             ConversionAmount::AmountIn(_) => {
@@ -2561,6 +2562,51 @@ mod tests {
         }
     }
 
+    /// An estimate is priced with the affiliates of the conversion it is for.
+    #[tokio::test]
+    async fn an_estimate_is_priced_with_the_affiliates_of_its_purpose() {
+        for (purpose, ids) in [
+            (ConversionPurpose::AutoConversion, "breez_sdk_stable"),
+            (
+                ConversionPurpose::OngoingPayment {
+                    payment_request: "spark1recipient".to_string(),
+                },
+                "breez_sdk,breez_p1",
+            ),
+        ] {
+            let Fixture {
+                converter, http, ..
+            } = fixture_with_partner(None, false, 6, Some("p1")).await;
+            converter
+                .validate(
+                    Some(&options(ConversionType::FromBitcoin)),
+                    &purpose,
+                    Some(&USDB.to_string()),
+                    ConversionAmount::AmountIn(3_000),
+                )
+                .await
+                .unwrap();
+            let estimates: Vec<String> = http
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|url| url.contains("/v1/orchestration/estimate"))
+                .cloned()
+                .collect();
+            assert!(!estimates.is_empty(), "{purpose:?}");
+            for url in estimates {
+                assert_eq!(
+                    FakeOrchestra::query(&url, "affiliateIds")
+                        .map(|v| v.replace("%2C", ","))
+                        .as_deref(),
+                    Some(ids),
+                    "{url}"
+                );
+            }
+        }
+    }
+
     /// Stable balance's own conversions are priced with its affiliate alone,
     /// and a payment conversion with `breez_sdk` and the partner's.
     #[tokio::test]
@@ -3014,6 +3060,7 @@ mod tests {
                     max_slippage_bps: Some(1),
                     ..options(ConversionType::FromBitcoin)
                 }),
+                &ConversionPurpose::SelfTransfer,
                 Some(&USDB.to_string()),
                 ConversionAmount::MinAmountOut(1_000_000),
             )
@@ -3035,6 +3082,7 @@ mod tests {
         let result = converter
             .validate(
                 Some(&options(to_bitcoin(USDB))),
+                &ConversionPurpose::SelfTransfer,
                 None,
                 ConversionAmount::MinAmountOut(100),
             )
@@ -3067,6 +3115,7 @@ mod tests {
         let estimate = converter
             .validate(
                 Some(&options(ConversionType::FromBitcoin)),
+                &ConversionPurpose::SelfTransfer,
                 Some(&USDB.to_string()),
                 ConversionAmount::MinAmountOut(1_000_000),
             )
@@ -3089,6 +3138,7 @@ mod tests {
         let estimate = converter
             .validate(
                 Some(&options(to_bitcoin(USDB))),
+                &ConversionPurpose::SelfTransfer,
                 None,
                 ConversionAmount::AmountIn(10_000_000),
             )

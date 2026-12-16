@@ -49,9 +49,15 @@ pub(super) async fn prepare(
 ) -> Result<PrepareSendPaymentResponse, SdkError> {
     let amount = validate_request(request)?;
 
+    let purpose = conversion::conversion_purpose_for_identity(
+        &sdk.spark_wallet.get_identity_public_key().to_string(),
+        &details.identity_public_key,
+        details.address.clone(),
+    );
     let (amount, conversion_estimate) = conversion::resolve_send_amount_with_conversion_estimate(
         sdk,
         request.conversion_options.as_ref(),
+        &purpose,
         request.token_identifier.as_ref(),
         amount,
         fee_policy,

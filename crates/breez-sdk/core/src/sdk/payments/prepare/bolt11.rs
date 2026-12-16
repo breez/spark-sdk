@@ -2,7 +2,8 @@ use spark_wallet::SparkAddress;
 use utils::amount::msat_to_sat_ceil;
 
 use crate::{
-    Bolt11InvoiceDetails, ConversionOptions, ConversionType, FeePolicy, SendPaymentMethod,
+    Bolt11InvoiceDetails, ConversionOptions, ConversionPurpose, ConversionType, FeePolicy,
+    SendPaymentMethod,
     error::SdkError,
     models::{PrepareSendPaymentRequest, PrepareSendPaymentResponse},
     sdk::BreezSdk,
@@ -173,9 +174,13 @@ async fn prepare_sats_denominated(
         lightning_fee_sats,
     )?;
 
+    let purpose = ConversionPurpose::OngoingPayment {
+        payment_request: invoice.invoice.bolt11.clone(),
+    };
     let conversion_estimate = conversion::estimate_conversion(
         sdk,
         request.conversion_options.as_ref(),
+        &purpose,
         token_identifier.as_ref(),
         ConversionAmount::MinAmountOut(amount.saturating_add(u128::from(lightning_fee_sats))),
     )
@@ -220,9 +225,13 @@ async fn prepare_token_denominated(
     let token_amount = request.amount.ok_or_else(|| {
         SdkError::Generic("prepare_token_denominated called without amount".to_string())
     })?;
+    let purpose = ConversionPurpose::OngoingPayment {
+        payment_request: invoice.invoice.bolt11.clone(),
+    };
     let (estimated_sats, conversion_estimate) = conversion::estimate_sats_from_token_conversion(
         sdk,
         conversion_options,
+        &purpose,
         token_identifier,
         token_amount,
         fee_policy,

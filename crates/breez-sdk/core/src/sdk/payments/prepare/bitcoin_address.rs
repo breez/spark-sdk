@@ -1,6 +1,6 @@
 use crate::{
-    BitcoinAddressDetails, ConversionOptions, ConversionType, FeePolicy, SendOnchainFeeQuote,
-    SendOnchainSpeedFeeQuote, SendPaymentMethod,
+    BitcoinAddressDetails, ConversionOptions, ConversionPurpose, ConversionType, FeePolicy,
+    SendOnchainFeeQuote, SendOnchainSpeedFeeQuote, SendPaymentMethod,
     error::SdkError,
     models::{PrepareSendPaymentRequest, PrepareSendPaymentResponse},
     sdk::BreezSdk,
@@ -172,10 +172,14 @@ async fn prepare_sats_denominated(
         fee_quote.speed_slow.total_fee_sat(),
     )?;
 
+    let purpose = ConversionPurpose::OngoingPayment {
+        payment_request: withdrawal_address.address.clone(),
+    };
     // For conversion estimate, use fast fee as worst case
     let conversion_estimate = conversion::estimate_conversion(
         sdk,
         request.conversion_options.as_ref(),
+        &purpose,
         token_identifier.as_ref(),
         ConversionAmount::MinAmountOut(
             amount.saturating_add(u128::from(fee_quote.speed_fast.total_fee_sat())),
@@ -212,9 +216,13 @@ async fn prepare_token_denominated(
     token_identifier: Option<&String>,
     fee_policy: FeePolicy,
 ) -> Result<PrepareSendPaymentResponse, SdkError> {
+    let purpose = ConversionPurpose::OngoingPayment {
+        payment_request: withdrawal_address.address.clone(),
+    };
     let (estimated_sats, conversion_estimate) = conversion::estimate_sats_from_token_conversion(
         sdk,
         conversion_options,
+        &purpose,
         token_identifier,
         token_amount,
         fee_policy,
