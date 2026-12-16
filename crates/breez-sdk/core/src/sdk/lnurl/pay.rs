@@ -2,7 +2,7 @@ use breez_sdk_common::lnurl::{
     error::LnurlError,
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
-use tracing::info;
+use tracing::{info, warn};
 use utils::amount::sat_to_msat;
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     error::SdkError,
     events::SdkEvent,
     models::{PrepareSendPaymentResponse, SendPaymentRequest},
-    persist::PaymentMetadata,
+    persist::{ObjectCacheRepository, PaymentMetadata},
     sdk::{
         BreezSdk,
         helpers::process_success_action,
@@ -263,6 +263,12 @@ pub(super) async fn send(
         FeePolicy::FeesExcluded
     };
 
+    // Cache the LNURL metadata before sending. If the send's outcome is lost
+    // (for example the SSP response never arrives) and the payment only turns
+    // up in a later sync, the sync attaches this metadata to it, so the
+    // payment still shows the Lightning address and comment.
+    let pending_keys = cache_lnurl_metadata_before_send(sdk, &request).await;
+
     let payment = Box::pin(send::orchestrate_send(
         sdk,
         SendPaymentRequest {
@@ -304,6 +310,11 @@ pub(super) async fn send(
     .await?
     .payment;
 
+    // Drop the pre-send copy before finalizing, so a sync that runs after the
+    // final metadata is stored can't overwrite it with the pre-send copy,
+    // which lacks the processed success action.
+    forget_cached_lnurl_metadata(sdk, &pending_keys).await;
+
     finalize_lnurl_pay(
         sdk,
         payment,
@@ -313,6 +324,69 @@ pub(super) async fn send(
         true,
     )
     .await
+}
+
+/// Builds the metadata stored for an LNURL pay. `processed_success_action` is
+/// only known once the payment has its preimage.
+fn lnurl_pay_metadata(
+    pay_request: LnurlPayRequestDetails,
+    comment: Option<String>,
+    success_action: Option<SuccessAction>,
+    processed_success_action: Option<crate::SuccessActionProcessed>,
+) -> PaymentMetadata {
+    let lnurl_info = LnurlPayInfo {
+        ln_address: pay_request.address,
+        comment,
+        domain: Some(pay_request.domain),
+        metadata: Some(pay_request.metadata_str),
+        processed_success_action,
+        raw_success_action: success_action,
+    };
+    let lnurl_description = lnurl_info.extract_description();
+    PaymentMetadata {
+        lnurl_pay_info: Some(lnurl_info),
+        lnurl_description,
+        ..Default::default()
+    }
+}
+
+/// Caches the LNURL metadata under the keys a later sync looks the payment up
+/// by: the invoice for a Lightning payment, and the idempotency key (which is
+/// the payment id) for a payment routed as a Spark transfer. Returns the keys
+/// that were cached. A failure to cache is logged and does not stop the send.
+async fn cache_lnurl_metadata_before_send(
+    sdk: &BreezSdk,
+    request: &LnurlPayRequest,
+) -> Vec<String> {
+    let prepare = &request.prepare_response;
+    let metadata = lnurl_pay_metadata(
+        prepare.pay_request.clone(),
+        prepare.comment.clone(),
+        prepare.success_action.clone(),
+        None,
+    );
+    let mut keys = vec![prepare.invoice_details.invoice.bolt11.clone()];
+    if let Some(key) = &request.idempotency_key {
+        keys.push(key.clone());
+    }
+    let cache = ObjectCacheRepository::new(sdk.storage.clone());
+    let mut cached = Vec::with_capacity(keys.len());
+    for key in keys {
+        match cache.save_payment_metadata(&key, &metadata).await {
+            Ok(()) => cached.push(key),
+            Err(e) => warn!("Failed to cache LNURL pay metadata before sending: {e:?}"),
+        }
+    }
+    cached
+}
+
+async fn forget_cached_lnurl_metadata(sdk: &BreezSdk, keys: &[String]) {
+    let cache = ObjectCacheRepository::new(sdk.storage.clone());
+    for key in keys {
+        if let Err(e) = cache.delete_payment_metadata(key).await {
+            warn!("Failed to delete cached LNURL pay metadata: {e:?}");
+        }
+    }
 }
 
 async fn finalize_lnurl_pay(
@@ -326,15 +400,20 @@ async fn finalize_lnurl_pay(
     let processed_success_action =
         process_success_action(&payment, success_action.clone().map(Into::into).as_ref())?;
 
-    let lnurl_info = LnurlPayInfo {
-        ln_address: pay_request.address,
+    let metadata = lnurl_pay_metadata(
+        pay_request,
         comment,
-        domain: Some(pay_request.domain),
-        metadata: Some(pay_request.metadata_str),
-        processed_success_action: processed_success_action.clone().map(From::from),
-        raw_success_action: success_action,
+        success_action,
+        processed_success_action.clone().map(From::from),
+    );
+    let (Some(lnurl_info), lnurl_description) = (
+        metadata.lnurl_pay_info.clone(),
+        metadata.lnurl_description.clone(),
+    ) else {
+        return Err(SdkError::Generic(
+            "LNURL pay metadata is missing its pay info".to_string(),
+        ));
     };
-    let lnurl_description = lnurl_info.extract_description();
 
     match &mut payment.details {
         Some(crate::PaymentDetails::Lightning {
@@ -342,7 +421,7 @@ async fn finalize_lnurl_pay(
             description,
             ..
         }) => {
-            *lnurl_pay_info = Some(lnurl_info.clone());
+            *lnurl_pay_info = Some(lnurl_info);
             description.clone_from(&lnurl_description);
         }
         // When the LNURL server includes a Spark routing hint, the payment
@@ -360,14 +439,7 @@ async fn finalize_lnurl_pay(
     // replay still heals a first attempt that crashed after the payment was
     // stored but before its LNURL metadata was persisted.
     sdk.storage
-        .insert_payment_metadata(
-            payment.id.clone(),
-            PaymentMetadata {
-                lnurl_pay_info: Some(lnurl_info),
-                lnurl_description,
-                ..Default::default()
-            },
-        )
+        .insert_payment_metadata(payment.id.clone(), metadata)
         .await?;
 
     // Only emit on a fresh send; a replay must not re-emit the success event.
@@ -509,7 +581,7 @@ async fn query_lnurl_invoice(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_request;
+    use super::{lnurl_pay_metadata, validate_request};
     use crate::{
         ConversionOptions, ConversionType, FeePolicy, LnurlPayRequestDetails,
         PrepareLnurlPayRequest, error::SdkError,
@@ -646,5 +718,21 @@ mod tests {
     fn test_validate_lnurl_pay_no_token_identifier_no_fee_policy_ok() {
         // Plain LNURL pay (no token, no fee policy) — must work.
         assert!(validate_request(&request_with(1_000, None, None)).is_ok());
+    }
+
+    #[test_all]
+    fn test_lnurl_pay_metadata_before_send_keeps_address_and_comment() {
+        let mut details = pay_request_details();
+        details.address = Some("alice@example.com".to_string());
+        details.metadata_str = r#"[["text/plain","Pay alice"]]"#.to_string();
+
+        let metadata = lnurl_pay_metadata(details, Some("thanks".to_string()), None, None);
+
+        let info = metadata.lnurl_pay_info.expect("pay info is set");
+        assert_eq!(info.ln_address.as_deref(), Some("alice@example.com"));
+        assert_eq!(info.comment.as_deref(), Some("thanks"));
+        assert_eq!(info.domain.as_deref(), Some("example.com"));
+        assert!(info.processed_success_action.is_none());
+        assert_eq!(metadata.lnurl_description.as_deref(), Some("Pay alice"));
     }
 }
