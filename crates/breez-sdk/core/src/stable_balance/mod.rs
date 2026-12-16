@@ -208,6 +208,19 @@ async fn stored_conversion_status(
         .map(|details| details.status)
 }
 
+/// Whether a listed payment is a receive whose conversion stable balance began
+/// and never settled. Checked on each payment as well, so a storage that
+/// ignores the status filter only makes the listing longer.
+fn left_converting(payment: &Payment) -> bool {
+    payment.payment_type == PaymentType::Receive
+        && payment.method != PaymentMethod::Token
+        && !payment.is_conversion_child()
+        && payment
+            .conversion_details
+            .as_ref()
+            .is_some_and(|details| details.status == ConversionStatus::Pending)
+}
+
 /// Cached effective threshold and min conversion limit for auto-conversion.
 #[derive(Clone)]
 pub(super) struct EffectiveValues {
@@ -470,10 +483,7 @@ impl StableBalanceCore {
                 return;
             }
         };
-        for payment in receives {
-            if payment.method == PaymentMethod::Token || payment.is_conversion_child() {
-                continue;
-            }
+        for payment in receives.into_iter().filter(left_converting) {
             debug!(
                 "Queueing per-receive conversion for {}, left pending",
                 payment.id
@@ -1494,6 +1504,35 @@ mod tests {
             take_per_receive_tasks(&core).await.is_empty(),
             "only the first sync queues them"
         );
+    }
+
+    /// A storage that ignores the status filter lists every receive. Only the
+    /// ones still marked as converting are queued.
+    #[test]
+    fn only_receives_still_converting_are_queued() {
+        let listed = |status: Option<ConversionStatus>, method: PaymentMethod| Payment {
+            method,
+            conversion_details: status.map(|status| ConversionDetails {
+                status,
+                conversions: vec![],
+            }),
+            ..payment("received", PaymentType::Receive)
+        };
+        assert!(left_converting(&listed(
+            Some(ConversionStatus::Pending),
+            PaymentMethod::Spark
+        )));
+        for (status, method) in [
+            (None, PaymentMethod::Spark),
+            (Some(ConversionStatus::Completed), PaymentMethod::Lightning),
+            (Some(ConversionStatus::Failed), PaymentMethod::Spark),
+            (Some(ConversionStatus::Pending), PaymentMethod::Token),
+        ] {
+            assert!(
+                !left_converting(&listed(status.clone(), method)),
+                "{status:?} {method:?}"
+            );
+        }
     }
 
     /// The sweep only hands a task past the timeout back. The worker settles
