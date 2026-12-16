@@ -46,6 +46,7 @@ const SDK_ERROR: &'static str = r#"export type SdkErrorKind =
     | "insufficientFunds"
     | "invalidUuid"
     | "invalidInput"
+    | "conversionAmountOutOfRange"
     | "crossChainAmountOutOfRange"
     | "crossChainRouteUnavailable"
     | "crossChainDisabled"
@@ -85,6 +86,7 @@ fn kind(err: &SdkError) -> &'static str {
         SdkError::InsufficientFunds { .. } => "insufficientFunds",
         SdkError::InvalidUuid(_) => "invalidUuid",
         SdkError::InvalidInput(_) => "invalidInput",
+        SdkError::ConversionAmountOutOfRange { .. } => "conversionAmountOutOfRange",
         SdkError::CrossChainAmountOutOfRange { .. } => "crossChainAmountOutOfRange",
         SdkError::CrossChainRouteUnavailable { .. } => "crossChainRouteUnavailable",
         SdkError::CrossChainDisabled { .. } => "crossChainDisabled",
