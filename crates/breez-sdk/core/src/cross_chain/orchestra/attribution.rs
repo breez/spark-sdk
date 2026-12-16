@@ -17,7 +17,7 @@ const PARTNER_AFFILIATE_PREFIX: &str = "breez_";
 
 /// How long a rejected affiliate id is left off requests before it is tried
 /// again, so an affiliate registered mid-session starts earning.
-const PARTNER_AFFILIATE_RETRY_SECS: u64 = 60 * 60;
+const AFFILIATE_RETRY_SECS: u64 = 60 * 60;
 
 /// Which affiliate ids a request carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub(crate) enum AffiliatePlan {
 ///
 /// Orchestra rejects a whole request that names an unregistered or disabled
 /// affiliate. The id a plan can do without (the partner's, or
-/// `breez_sdk_stable`) is then left off for [`PARTNER_AFFILIATE_RETRY_SECS`]
+/// `breez_sdk_stable`) is then left off for [`AFFILIATE_RETRY_SECS`]
 /// and the request carries `breez_sdk` alone. `breez_sdk` is always
 /// registered, so an affiliate rejection is the other id's.
 ///
@@ -72,7 +72,7 @@ impl Attribution {
     /// Runs `request` with the plan's affiliate ids. If a request carrying the
     /// id the plan can do without is rejected, runs it once more with
     /// `breez_sdk` only. That id is left off for
-    /// [`PARTNER_AFFILIATE_RETRY_SECS`] only when the rejection is an affiliate
+    /// [`AFFILIATE_RETRY_SECS`] only when the rejection is an affiliate
     /// rejection or mentions it.
     pub(super) async fn run<T, F, Fut>(
         &self,
@@ -130,7 +130,7 @@ impl Attribution {
         if is_rejection_of(&err, optional) {
             info!(
                 "Orchestra: affiliate {optional} was rejected ({err}), leaving it off for \
-                 {PARTNER_AFFILIATE_RETRY_SECS}s"
+                 {AFFILIATE_RETRY_SECS}s"
             );
             leave_off(rejected_at, now);
             let retried = request(fallback).await;
@@ -163,7 +163,7 @@ fn is_left_off(rejected_at: &Mutex<Option<u64>>, now: u64) -> bool {
     let rejected_at = *rejected_at
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    rejected_at.is_some_and(|at| now.saturating_sub(at) < PARTNER_AFFILIATE_RETRY_SECS)
+    rejected_at.is_some_and(|at| now.saturating_sub(at) < AFFILIATE_RETRY_SECS)
 }
 
 fn leave_off(rejected_at: &Mutex<Option<u64>>, now: u64) {
@@ -212,7 +212,7 @@ mod tests {
     use macros::{async_test_all, test_all};
 
     use super::{
-        AffiliatePlan, Attribution, DEFAULT_AFFILIATE_ID, PARTNER_AFFILIATE_RETRY_SECS,
+        AFFILIATE_RETRY_SECS, AffiliatePlan, Attribution, DEFAULT_AFFILIATE_ID,
         STABLE_BALANCE_AFFILIATE_ID,
     };
 
@@ -354,19 +354,9 @@ mod tests {
             assert!(result.is_ok(), "{reason}");
             assert_eq!(calls, vec![both(), default_only()], "{reason}");
 
-            let (_, calls) = run(
-                &attribution,
-                NOW + PARTNER_AFFILIATE_RETRY_SECS - 1,
-                vec![Ok(())],
-            )
-            .await;
+            let (_, calls) = run(&attribution, NOW + AFFILIATE_RETRY_SECS - 1, vec![Ok(())]).await;
             assert_eq!(calls, vec![default_only()], "{reason}");
-            let (_, calls) = run(
-                &attribution,
-                NOW + PARTNER_AFFILIATE_RETRY_SECS,
-                vec![Ok(())],
-            )
-            .await;
+            let (_, calls) = run(&attribution, NOW + AFFILIATE_RETRY_SECS, vec![Ok(())]).await;
             assert_eq!(calls, vec![both()], "{reason}");
         }
     }
@@ -439,19 +429,9 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(calls, vec![both(), default_only()]);
 
-        let (_, calls) = run(
-            &attribution,
-            NOW + PARTNER_AFFILIATE_RETRY_SECS - 1,
-            vec![Ok(())],
-        )
-        .await;
+        let (_, calls) = run(&attribution, NOW + AFFILIATE_RETRY_SECS - 1, vec![Ok(())]).await;
         assert_eq!(calls, vec![default_only()]);
-        let (_, calls) = run(
-            &attribution,
-            NOW + PARTNER_AFFILIATE_RETRY_SECS,
-            vec![Ok(())],
-        )
-        .await;
+        let (_, calls) = run(&attribution, NOW + AFFILIATE_RETRY_SECS, vec![Ok(())]).await;
         assert_eq!(calls, vec![both()]);
     }
 
@@ -686,7 +666,7 @@ mod tests {
 
             let (_, calls) = run_plan(
                 &attribution,
-                NOW + PARTNER_AFFILIATE_RETRY_SECS - 1,
+                NOW + AFFILIATE_RETRY_SECS - 1,
                 AffiliatePlan::StableBalance,
                 vec![Ok(())],
             )
@@ -694,7 +674,7 @@ mod tests {
             assert_eq!(calls, vec![default_only()], "{label}");
             let (_, calls) = run_plan(
                 &attribution,
-                NOW + PARTNER_AFFILIATE_RETRY_SECS,
+                NOW + AFFILIATE_RETRY_SECS,
                 AffiliatePlan::StableBalance,
                 vec![Ok(())],
             )

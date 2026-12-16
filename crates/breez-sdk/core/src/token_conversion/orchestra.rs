@@ -2153,7 +2153,6 @@ pub(crate) async fn apply_cached_delivery_metadata(
     Ok(!settled)
 }
 
-/// The caller's slippage tolerance, refused below the least Orchestra fills.
 /// The conversions stable balance makes itself carry its own affiliate. A
 /// send paid from the stable balance is an ordinary payment conversion.
 fn affiliate_plan(purpose: &ConversionPurpose) -> AffiliatePlan {
@@ -2165,6 +2164,7 @@ fn affiliate_plan(purpose: &ConversionPurpose) -> AffiliatePlan {
     }
 }
 
+/// The caller's slippage tolerance, refused below the least Orchestra fills.
 fn orchestra_slippage_bps(options: &ConversionOptions) -> Result<u32, ConversionError> {
     let max_slippage_bps = resolve_max_slippage_bps(options)?;
     if max_slippage_bps < MIN_SLIPPAGE_BPS {
