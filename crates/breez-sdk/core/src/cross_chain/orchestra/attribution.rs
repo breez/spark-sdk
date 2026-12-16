@@ -9,26 +9,40 @@ use tracing::{debug, info, warn};
 use crate::utils::time::now_secs;
 
 const DEFAULT_AFFILIATE_ID: &str = "breez_sdk";
+/// Breez's affiliate on the conversions stable balance makes itself, which
+/// carries a lower fee than `breez_sdk`.
+const STABLE_BALANCE_AFFILIATE_ID: &str = "breez_sdk_stable";
 /// The partner portal registers the partner's affiliate as `breez_<partner id>`.
 const PARTNER_AFFILIATE_PREFIX: &str = "breez_";
 
-/// How long a rejected partner affiliate id is left off requests before it is
-/// tried again, so a partner who registers mid-session starts earning.
+/// How long a rejected affiliate id is left off requests before it is tried
+/// again, so an affiliate registered mid-session starts earning.
 const PARTNER_AFFILIATE_RETRY_SECS: u64 = 60 * 60;
+
+/// Which affiliate ids a request carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AffiliatePlan {
+    /// `breez_sdk`, followed by the partner's affiliate id when there is one.
+    Sdk,
+    /// `breez_sdk_stable` alone, for the conversions stable balance makes
+    /// itself. No partner id.
+    StableBalance,
+}
 
 /// Affiliate ids and order tag derived from the partner id.
 ///
-/// The affiliate ids are `breez_sdk`, followed by `breez_<partner id>` when
-/// there is one. Orchestra rejects a whole request that names an unregistered
-/// or disabled affiliate. A rejected partner affiliate id is left off for
-/// [`PARTNER_AFFILIATE_RETRY_SECS`]. `breez_sdk` is always registered, so an
-/// affiliate rejection of a request carrying the partner's is the partner's.
+/// Orchestra rejects a whole request that names an unregistered or disabled
+/// affiliate. The id a plan can do without (the partner's, or
+/// `breez_sdk_stable`) is then left off for [`PARTNER_AFFILIATE_RETRY_SECS`]
+/// and the request carries `breez_sdk` alone. `breez_sdk` is always
+/// registered, so an affiliate rejection is the other id's.
 ///
 /// The tag is the bare partner id, sent whether or not the partner affiliate
 /// id is left off.
 pub(super) struct Attribution {
     partner_affiliate_id: Option<String>,
     partner_affiliate_rejected_at: Mutex<Option<u64>>,
+    stable_balance_affiliate_rejected_at: Mutex<Option<u64>>,
     tag: Option<String>,
 }
 
@@ -45,6 +59,7 @@ impl Attribution {
         Self {
             partner_affiliate_id,
             partner_affiliate_rejected_at: Mutex::new(None),
+            stable_balance_affiliate_rejected_at: Mutex::new(None),
             tag: partner_id,
         }
     }
@@ -54,56 +69,56 @@ impl Attribution {
         self.tag.clone()
     }
 
-    fn partner_affiliate_in_use(&self, now: u64) -> Option<&str> {
-        let partner = self.partner_affiliate_id.as_deref()?;
-        let rejected_at = *self
-            .partner_affiliate_rejected_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match rejected_at {
-            Some(at) if now.saturating_sub(at) < PARTNER_AFFILIATE_RETRY_SECS => None,
-            _ => Some(partner),
-        }
-    }
-
-    fn reject_partner_affiliate(&self, now: u64) {
-        *self
-            .partner_affiliate_rejected_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
-    }
-
-    /// Runs `request` with the current affiliate ids. If a request carrying the
-    /// partner affiliate id is rejected, runs it once more with `breez_sdk`
-    /// only. The partner affiliate id is left off for
+    /// Runs `request` with the plan's affiliate ids. If a request carrying the
+    /// id the plan can do without is rejected, runs it once more with
+    /// `breez_sdk` only. That id is left off for
     /// [`PARTNER_AFFILIATE_RETRY_SECS`] only when the rejection is an affiliate
     /// rejection or mentions it.
-    pub(super) async fn run<T, F, Fut>(&self, request: F) -> Result<T, FlashnetError>
+    pub(super) async fn run<T, F, Fut>(
+        &self,
+        plan: AffiliatePlan,
+        request: F,
+    ) -> Result<T, FlashnetError>
     where
         F: Fn(Vec<String>) -> Fut,
         Fut: Future<Output = Result<T, FlashnetError>>,
     {
-        self.run_at(now_secs(), request).await
+        self.run_at(now_secs(), plan, request).await
     }
 
-    async fn run_at<T, F, Fut>(&self, now: u64, request: F) -> Result<T, FlashnetError>
+    async fn run_at<T, F, Fut>(
+        &self,
+        now: u64,
+        plan: AffiliatePlan,
+        request: F,
+    ) -> Result<T, FlashnetError>
     where
         F: Fn(Vec<String>) -> Fut,
         Fut: Future<Output = Result<T, FlashnetError>>,
     {
-        let without_partner = vec![DEFAULT_AFFILIATE_ID.to_string()];
-        let Some(partner) = self.partner_affiliate_in_use(now) else {
-            if let Some(partner) = &self.partner_affiliate_id {
-                debug!(
-                    "Orchestra: affiliate ids {without_partner:?} ({partner} left off after a \
-                     rejection)"
-                );
-            } else {
-                debug!("Orchestra: affiliate ids {without_partner:?}");
+        let fallback = vec![DEFAULT_AFFILIATE_ID.to_string()];
+        let (optional, rejected_at, ids) = match plan {
+            AffiliatePlan::Sdk => {
+                let Some(partner) = self.partner_affiliate_id.as_deref() else {
+                    debug!("Orchestra: affiliate ids {fallback:?}");
+                    return request(fallback).await;
+                };
+                (
+                    partner,
+                    &self.partner_affiliate_rejected_at,
+                    vec![DEFAULT_AFFILIATE_ID.to_string(), partner.to_string()],
+                )
             }
-            return request(without_partner).await;
+            AffiliatePlan::StableBalance => (
+                STABLE_BALANCE_AFFILIATE_ID,
+                &self.stable_balance_affiliate_rejected_at,
+                vec![STABLE_BALANCE_AFFILIATE_ID.to_string()],
+            ),
         };
-        let ids = vec![DEFAULT_AFFILIATE_ID.to_string(), partner.to_string()];
+        if is_left_off(rejected_at, now) {
+            debug!("Orchestra: affiliate ids {fallback:?} ({optional} left off after a rejection)");
+            return request(fallback).await;
+        }
         debug!("Orchestra: affiliate ids {ids:?}");
         let err = match request(ids).await {
             Ok(value) => return Ok(value),
@@ -112,31 +127,31 @@ impl Attribution {
         if !is_rejection(&err) {
             return Err(err);
         }
-        if is_partner_rejection(&err, partner) {
+        if is_rejection_of(&err, optional) {
             info!(
-                "Orchestra: affiliate {partner} was rejected ({err}), leaving it off for \
+                "Orchestra: affiliate {optional} was rejected ({err}), leaving it off for \
                  {PARTNER_AFFILIATE_RETRY_SECS}s"
             );
-            self.reject_partner_affiliate(now);
-            let retried = request(without_partner).await;
+            leave_off(rejected_at, now);
+            let retried = request(fallback).await;
             if let Err(e) = &retried {
-                warn!("Orchestra: request without affiliate {partner} also failed: {e}");
+                warn!("Orchestra: request without affiliate {optional} also failed: {e}");
             }
             return retried;
         }
-        // The rejection doesn't mention the partner, so retry this request
-        // without it in case it was the cause, but keep it for the next one.
-        let retried = request(without_partner).await;
+        // The rejection doesn't mention the id, so retry this request without
+        // it in case it was the cause, but keep it for the next one.
+        let retried = request(fallback).await;
         match &retried {
             Ok(_) => warn!(
-                "Orchestra: request with affiliate {partner} was rejected ({err}) but succeeded \
+                "Orchestra: request with affiliate {optional} was rejected ({err}) but succeeded \
                  without it"
             ),
-            Err(e) if mentions(&err, DEFAULT_AFFILIATE_ID) => {
+            Err(e) if mentions(&err, DEFAULT_AFFILIATE_ID) || mentions(e, DEFAULT_AFFILIATE_ID) => {
                 warn!("Orchestra: affiliate {DEFAULT_AFFILIATE_ID} was rejected: {e}");
             }
             Err(e) => debug!(
-                "Orchestra: request with affiliate {partner} was rejected ({err}), and failed \
+                "Orchestra: request with affiliate {optional} was rejected ({err}), and failed \
                  without it too: {e}"
             ),
         }
@@ -144,7 +159,20 @@ impl Attribution {
     }
 }
 
-/// Whether `err` is a rejection the partner id could have caused. Rate
+fn is_left_off(rejected_at: &Mutex<Option<u64>>, now: u64) -> bool {
+    let rejected_at = *rejected_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    rejected_at.is_some_and(|at| now.saturating_sub(at) < PARTNER_AFFILIATE_RETRY_SECS)
+}
+
+fn leave_off(rejected_at: &Mutex<Option<u64>>, now: u64) {
+    *rejected_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+}
+
+/// Whether `err` is a rejection an affiliate id could have caused. Rate
 /// limiting, rejected credentials, server errors and the typed amount and
 /// route errors are not.
 fn is_rejection(err: &FlashnetError) -> bool {
@@ -157,10 +185,10 @@ fn is_rejection(err: &FlashnetError) -> bool {
     }
 }
 
-/// Whether `err` is the partner's rejection: an affiliate rejection, which can
-/// only be the partner's, or one that mentions its id.
-fn is_partner_rejection(err: &FlashnetError, partner: &str) -> bool {
-    matches!(err, FlashnetError::AffiliateRejected { .. }) || mentions(err, partner)
+/// Whether `err` rejects `id`: an affiliate rejection, which can only be its
+/// since `breez_sdk` is always registered, or one that mentions it.
+fn is_rejection_of(err: &FlashnetError, id: &str) -> bool {
+    matches!(err, FlashnetError::AffiliateRejected { .. }) || mentions(err, id)
 }
 
 /// Whether the rejection's message contains `id` as a whole affiliate id, not
@@ -183,7 +211,10 @@ mod tests {
     use flashnet::FlashnetError;
     use macros::{async_test_all, test_all};
 
-    use super::{Attribution, DEFAULT_AFFILIATE_ID, PARTNER_AFFILIATE_RETRY_SECS};
+    use super::{
+        AffiliatePlan, Attribution, DEFAULT_AFFILIATE_ID, PARTNER_AFFILIATE_RETRY_SECS,
+        STABLE_BALANCE_AFFILIATE_ID,
+    };
 
     #[cfg(feature = "browser-tests")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
@@ -233,6 +264,10 @@ mod tests {
         vec![DEFAULT_AFFILIATE_ID.to_string()]
     }
 
+    fn stable_only() -> Vec<String> {
+        vec![STABLE_BALANCE_AFFILIATE_ID.to_string()]
+    }
+
     /// Runs `attribution` at `now` against scripted responses, one per call,
     /// and returns the result with the affiliate ids each call carried.
     async fn run(
@@ -240,10 +275,19 @@ mod tests {
         now: u64,
         responses: Vec<Result<(), FlashnetError>>,
     ) -> (Result<(), FlashnetError>, Vec<Vec<String>>) {
+        run_plan(attribution, now, AffiliatePlan::Sdk, responses).await
+    }
+
+    async fn run_plan(
+        attribution: &Attribution,
+        now: u64,
+        plan: AffiliatePlan,
+        responses: Vec<Result<(), FlashnetError>>,
+    ) -> (Result<(), FlashnetError>, Vec<Vec<String>>) {
         let calls = Mutex::new(Vec::new());
         let responses = Mutex::new(responses.into_iter());
         let result = attribution
-            .run_at(now, |ids| {
+            .run_at(now, plan, |ids| {
                 calls.lock().unwrap().push(ids);
                 let response = responses.lock().unwrap().next().expect("unexpected call");
                 async move { response }
@@ -254,7 +298,15 @@ mod tests {
 
     /// The ids the next request carries, one second after `now`.
     async fn next_call(attribution: &Attribution, now: u64) -> Vec<String> {
-        let (_, calls) = run(attribution, now.saturating_add(1), vec![Ok(())]).await;
+        next_call_for(attribution, now, AffiliatePlan::Sdk).await
+    }
+
+    async fn next_call_for(
+        attribution: &Attribution,
+        now: u64,
+        plan: AffiliatePlan,
+    ) -> Vec<String> {
+        let (_, calls) = run_plan(attribution, now.saturating_add(1), plan, vec![Ok(())]).await;
         calls.into_iter().next().expect("one call")
     }
 
@@ -592,5 +644,128 @@ mod tests {
         assert!(setup.is_ok());
         let (_, calls) = run(&attribution, NOW - 600, vec![Ok(())]).await;
         assert_eq!(calls, vec![default_only()]);
+    }
+
+    #[async_test_all]
+    async fn stable_balance_sends_its_affiliate_alone() {
+        for partner in [None, Some(PARTNER_ID.to_string())] {
+            let attribution = Attribution::new(partner.clone());
+            let (result, calls) = run_plan(
+                &attribution,
+                NOW,
+                AffiliatePlan::StableBalance,
+                vec![Ok(())],
+            )
+            .await;
+            assert!(result.is_ok(), "{partner:?}");
+            assert_eq!(calls, vec![stable_only()], "{partner:?}");
+        }
+    }
+
+    #[async_test_all]
+    async fn a_rejected_stable_balance_affiliate_falls_back_to_breez_sdk_until_the_window_passes() {
+        // The rejection Orchestra sent live for the unregistered id, and the
+        // specific affiliate error.
+        for rejection in [
+            unknown_affiliate(STABLE_BALANCE_AFFILIATE_ID),
+            affiliate_rejected("Affiliate is disabled"),
+        ] {
+            let label = format!("{rejection:?}");
+            let attribution = Attribution::new(Some(PARTNER_ID.to_string()));
+            let (result, calls) = run_plan(
+                &attribution,
+                NOW,
+                AffiliatePlan::StableBalance,
+                vec![Err(rejection), Ok(())],
+            )
+            .await;
+            assert!(result.is_ok(), "{label}");
+            assert_eq!(calls, vec![stable_only(), default_only()], "{label}");
+            // The partner is not blamed.
+            assert_eq!(next_call(&attribution, NOW).await, both(), "{label}");
+
+            let (_, calls) = run_plan(
+                &attribution,
+                NOW + PARTNER_AFFILIATE_RETRY_SECS - 1,
+                AffiliatePlan::StableBalance,
+                vec![Ok(())],
+            )
+            .await;
+            assert_eq!(calls, vec![default_only()], "{label}");
+            let (_, calls) = run_plan(
+                &attribution,
+                NOW + PARTNER_AFFILIATE_RETRY_SECS,
+                AffiliatePlan::StableBalance,
+                vec![Ok(())],
+            )
+            .await;
+            assert_eq!(calls, vec![stable_only()], "{label}");
+        }
+    }
+
+    #[async_test_all]
+    async fn a_rejected_partner_leaves_the_stable_balance_affiliate_on() {
+        let attribution = Attribution::new(Some(PARTNER_ID.to_string()));
+        let (setup, _) = run(
+            &attribution,
+            NOW,
+            vec![Err(unknown_affiliate(PARTNER)), Ok(())],
+        )
+        .await;
+        assert!(setup.is_ok());
+        assert_eq!(
+            next_call_for(&attribution, NOW, AffiliatePlan::StableBalance).await,
+            stable_only()
+        );
+    }
+
+    #[async_test_all]
+    async fn an_unattributed_stable_balance_rejection_is_retried_without_being_remembered() {
+        let attribution = Attribution::new(None);
+        let (result, calls) = run_plan(
+            &attribution,
+            NOW,
+            AffiliatePlan::StableBalance,
+            vec![Err(invalid_request("recipientAddress is invalid")), Ok(())],
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(calls, vec![stable_only(), default_only()]);
+        assert_eq!(
+            next_call_for(&attribution, NOW, AffiliatePlan::StableBalance).await,
+            stable_only()
+        );
+    }
+
+    #[async_test_all]
+    async fn stable_balance_errors_other_than_rejections_are_returned_without_a_retry() {
+        for error in [
+            client_error(
+                429,
+                &format!("Too many requests for {STABLE_BALANCE_AFFILIATE_ID}"),
+            ),
+            client_error(503, "busy"),
+            FlashnetError::Network {
+                reason: "transport".to_string(),
+                code: None,
+            },
+        ] {
+            let label = format!("{error:?}");
+            let attribution = Attribution::new(None);
+            let (result, calls) = run_plan(
+                &attribution,
+                NOW,
+                AffiliatePlan::StableBalance,
+                vec![Err(error)],
+            )
+            .await;
+            assert!(result.is_err(), "{label}");
+            assert_eq!(calls, vec![stable_only()], "{label}");
+            assert_eq!(
+                next_call_for(&attribution, NOW, AffiliatePlan::StableBalance).await,
+                stable_only(),
+                "{label}"
+            );
+        }
     }
 }
