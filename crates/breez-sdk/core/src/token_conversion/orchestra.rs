@@ -24,7 +24,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     AmountAdjustmentReason, EventEmitter, Network, Payment, PaymentDetails, PaymentMetadata,
-    RefundPendingConversionsResponse, SdkError, Storage,
+    PaymentType, RefundPendingConversionsResponse, SdkError, Storage,
     cross_chain::OrchestraQuoter,
     persist::{
         ConversionFilter, ObjectCacheRepository, StorageListPaymentsRequest,
@@ -1935,9 +1935,12 @@ impl TokenConverter for OrchestraTokenConverter {
         &self,
         event_emitter: &EventEmitter,
     ) -> Result<RefundPendingConversionsResponse, ConversionError> {
+        // A delivery carries its conversion's record too. Settled as a sent
+        // leg, it would be nested under itself.
         let payments = self
             .storage
             .list_payments(StorageListPaymentsRequest {
+                type_filter: Some(vec![PaymentType::Send]),
                 payment_details_filter: Some(vec![
                     StoragePaymentDetailsFilter::Spark {
                         htlc_status: None,
@@ -2192,7 +2195,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::{PaymentMethod, PaymentStatus, PaymentType, SparkInvoicePaymentDetails};
+    use crate::{PaymentMethod, PaymentStatus, SparkInvoicePaymentDetails};
 
     const USDB: &str = "btkn1xgrvjwey5ngcagvap2dzzvsy4uk8ua9x69k82dwvt5e7ef9drm9qztux87";
     /// A well-formed mainnet token Orchestra has no route for.
@@ -2666,6 +2669,68 @@ mod tests {
 
         assert_eq!((report.refunded, report.skipped, report.failed), (0, 0, 0));
         assert!(http.requests.lock().unwrap().is_empty());
+    }
+
+    /// A delivery carries its conversion's pending record too, and is never
+    /// settled as a sent leg of its own, which would hide it from the list.
+    #[tokio::test]
+    async fn a_pending_delivery_is_not_settled_as_its_own_sent_leg() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("completed", Some(DELIVERY), None)), false, 6).await;
+        store_untracked_leg(
+            &storage,
+            ConversionStatus::Pending,
+            STORED_LEG_GRACE_SECS + 1,
+        )
+        .await;
+        storage
+            .apply_payment_update(Payment {
+                timestamp: now_secs() - STORED_LEG_GRACE_SECS - 1,
+                ..payment(DELIVERY, PaymentType::Receive, None)
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_payment_metadata(
+                DELIVERY.to_string(),
+                PaymentMetadata {
+                    conversion_info: Some(ConversionInfo::Amm {
+                        pool_id: "orchestra:q_1".to_string(),
+                        conversion_id: "conversion".to_string(),
+                        status: ConversionStatus::Pending,
+                        fee: None,
+                        purpose: Some(ConversionPurpose::AutoConversion),
+                        amount_adjustment: None,
+                        degradation: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        let listed: Vec<String> = storage
+            .list_payments(StorageListPaymentsRequest::default())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(
+            listed,
+            vec![DELIVERY.to_string()],
+            "the send nests under its delivery, which stays listed"
+        );
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::Completed)
+        );
     }
 
     /// A deposit whose call failed, and that no order ever named, is dropped

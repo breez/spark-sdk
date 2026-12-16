@@ -43,6 +43,10 @@ pub(super) async fn link_legs(
     inbound_payment_id: &str,
     status: ConversionStatus,
 ) {
+    if sent_payment_id == inbound_payment_id {
+        warn!("Not linking {sent_payment_id} to itself");
+        return;
+    }
     let writes = [
         (
             sent_payment_id,
