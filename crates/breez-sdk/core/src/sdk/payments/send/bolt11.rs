@@ -33,6 +33,21 @@ fn bolt11_send_preferences(
     }
 }
 
+/// The least a conversion must deliver for a Bolt11 send: the amount plus the
+/// fee of the route the send takes, or tokens get converted for a fee that is
+/// never paid.
+fn bolt11_min_amount_out(
+    amount: u128,
+    options: Option<&SendPaymentOptions>,
+    default_prefer_spark: bool,
+    spark_transfer_fee_sats: Option<u64>,
+    lightning_fee_sats: u64,
+) -> u128 {
+    let (prefer_spark, _) = bolt11_send_preferences(options, default_prefer_spark);
+    let (_, fee_sats) = bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
+    amount.saturating_add(u128::from(fee_sats))
+}
+
 pub(super) async fn send(
     sdk: &BreezSdk,
     invoice_details: &Bolt11InvoiceDetails,
@@ -235,16 +250,13 @@ pub(in crate::sdk::payments) async fn convert_token(
     let conversion_amount = match conversion_amount {
         ConversionAmount::AmountIn(_) => conversion_amount,
         ConversionAmount::MinAmountOut(amount) => {
-            // Size for the route the send takes, or tokens get converted for a
-            // fee that is never paid.
-            let (prefer_spark, _) = bolt11_send_preferences(
+            ConversionAmount::MinAmountOut(bolt11_min_amount_out(
+                amount,
                 request.options.as_ref(),
                 sdk.config.prefer_spark_over_lightning,
-            );
-            let (_, fee_sats) =
-                bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
-            // The absolute minimum amount out is the lightning invoice amount plus fee
-            ConversionAmount::MinAmountOut(amount.saturating_add(u128::from(fee_sats)))
+                spark_transfer_fee_sats,
+                lightning_fee_sats,
+            ))
         }
     };
 
@@ -264,7 +276,7 @@ pub(in crate::sdk::payments) async fn convert_token(
 
 #[cfg(test)]
 mod tests {
-    use super::bolt11_send_preferences;
+    use super::{bolt11_min_amount_out, bolt11_send_preferences};
     use crate::SendPaymentOptions;
     use macros::test_all;
 
@@ -309,6 +321,55 @@ mod tests {
         for (case, options, default_prefer_spark, expected) in cases {
             assert_eq!(
                 bolt11_send_preferences(options, default_prefer_spark),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_bolt11_min_amount_out_table() {
+        let bolt11 = |prefer_spark| SendPaymentOptions::Bolt11Invoice {
+            prefer_spark,
+            completion_timeout_secs: None,
+        };
+        // (case, options, default_prefer_spark, spark_transfer_fee_sats, expected)
+        // for 10,000 sats and a 50 sat Lightning fee
+        let cases = [
+            (
+                "no options, config prefers spark",
+                None,
+                true,
+                Some(0),
+                10_000,
+            ),
+            (
+                "no options, config prefers lightning",
+                None,
+                false,
+                Some(0),
+                10_050,
+            ),
+            (
+                "options prefer spark over config",
+                Some(&bolt11(true)),
+                false,
+                Some(0),
+                10_000,
+            ),
+            (
+                "options prefer lightning over config",
+                Some(&bolt11(false)),
+                true,
+                Some(0),
+                10_050,
+            ),
+            ("invoice without a spark route", None, true, None, 10_050),
+            ("spark route with a fee", None, true, Some(3), 10_003),
+        ];
+        for (case, options, default_prefer_spark, spark_fee, expected) in cases {
+            assert_eq!(
+                bolt11_min_amount_out(10_000, options, default_prefer_spark, spark_fee, 50),
                 expected,
                 "{case}"
             );
