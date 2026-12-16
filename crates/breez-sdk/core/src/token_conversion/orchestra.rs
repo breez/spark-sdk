@@ -595,34 +595,29 @@ impl OrchestraTokenConverter {
     /// Drops the pending record cached for a quote's delivery, so it cannot
     /// replace the final one. Returns the delivery's lock, for the caller to
     /// hold while it writes the final record, or `None` when none is cached.
-    /// A record that could not be read or dropped is a
-    /// [`ConversionError::Pending`]: the conversion has to settle again.
+    /// A record that could not be dropped is harmless: applying it skips a
+    /// delivery whose conversion has settled.
     async fn drop_pending_delivery(
         &self,
         quote_id: &str,
-    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, ConversionError> {
-        let failed = |what: &str, e: crate::persist::StorageError| {
-            let e = ConversionError::Pending(format!("could not {what} of quote {quote_id}: {e}"));
-            warn!("{e}");
-            e
-        };
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
         let cache = ObjectCacheRepository::new(Arc::clone(&self.storage));
-        let Some(invoice) = cache
-            .fetch_conversion_delivery_invoice(quote_id)
-            .await
-            .map_err(|e| failed("read the delivery invoice", e))?
-        else {
-            return Ok(None);
+        let invoice = match cache.fetch_conversion_delivery_invoice(quote_id).await {
+            Ok(invoice) => invoice?,
+            Err(e) => {
+                warn!("Could not read the delivery invoice of quote {quote_id}: {e}");
+                return None;
+            }
         };
         let writes = lock_delivery(&invoice).await;
-        cache
-            .delete_conversion_delivery_metadata(&invoice)
-            .await
-            .map_err(|e| failed("drop the pending delivery record", e))?;
+        if let Err(e) = cache.delete_conversion_delivery_metadata(&invoice).await {
+            warn!("Could not drop the pending delivery record of quote {quote_id}: {e}");
+            return Some(writes);
+        }
         if let Err(e) = cache.delete_conversion_delivery_invoice(quote_id).await {
             warn!("Could not drop the delivery invoice of quote {quote_id}: {e}");
         }
-        Ok(Some(writes))
+        Some(writes)
     }
 
     /// Polls the order until it ends or `timeout` passes.
@@ -759,7 +754,7 @@ impl OrchestraTokenConverter {
         // Resolved before locking, as it can ask the operators.
         let resolved = resolve_payment_id(delivery, &self.spark_wallet, &self.storage, false).await;
         let received_payment_id = {
-            let _writes = self.drop_pending_delivery(record.quote_id).await?;
+            let _writes = self.drop_pending_delivery(record.quote_id).await;
             stamp_resolved_inbound_leg(
                 &self.storage,
                 resolved,
@@ -2131,11 +2126,21 @@ pub(crate) async fn apply_cached_delivery_metadata(
     let Some(metadata) = cache.fetch_conversion_delivery_metadata(invoice).await? else {
         return Ok(false);
     };
-    storage
-        .insert_payment_metadata(payment.id.clone(), metadata)
-        .await?;
+    // A record still cached once the conversion settled is one that could not
+    // be dropped then, and must not replace the final record.
+    let settled = storage
+        .get_payment_by_id(payment.id.clone())
+        .await
+        .ok()
+        .and_then(|stored| crate::utils::conversions::extract_conversion_info(stored.details))
+        .is_some_and(|info| *info.status() != ConversionStatus::Pending);
+    if !settled {
+        storage
+            .insert_payment_metadata(payment.id.clone(), metadata)
+            .await?;
+    }
     cache.delete_conversion_delivery_metadata(invoice).await?;
-    Ok(true)
+    Ok(!settled)
 }
 
 /// The caller's slippage tolerance, refused below the least Orchestra fills.
@@ -3724,11 +3729,11 @@ mod tests {
         assert!(converter.in_flight().await.unwrap().is_empty());
     }
 
-    /// A pending delivery record that could not be read or dropped leaves its
-    /// conversion tracked and pending, so the record cannot later replace the
-    /// final one. A pass after the storage recovers finishes it.
+    /// A pending delivery record that could not be read or dropped does not
+    /// hold the conversion up, and never replaces the final record when the
+    /// delivery is synced again.
     #[tokio::test]
-    async fn a_delivery_record_not_dropped_leaves_the_conversion_pending() {
+    async fn a_delivery_record_not_dropped_never_replaces_the_final_one() {
         let breaks = [
             (
                 "UPDATE settings SET value = CAST(value AS BLOB) WHERE key = 'conversion_delivery_invoice-q_1'",
@@ -3765,17 +3770,14 @@ mod tests {
                 .await
                 .unwrap();
             store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+            let delivery = payment(DELIVERY, PaymentType::Receive, Some("invoice-1"));
             storage
-                .apply_payment_update(payment(DELIVERY, PaymentType::Receive, None))
+                .apply_payment_update(delivery.clone())
                 .await
                 .unwrap();
             let db = rusqlite::Connection::open(dir.join("storage.sql")).unwrap();
             db.execute(break_sql, []).unwrap();
 
-            let report = converter
-                .refund_local_pending(&EventEmitter::new(false))
-                .await
-                .unwrap();
             let resumed = converter
                 .convert(
                     Arc::new(EventEmitter::new(false)),
@@ -3785,25 +3787,35 @@ mod tests {
                     ConversionAmount::AmountIn(2269),
                     Some(SENT.parse().unwrap()),
                 )
-                .await;
-
-            assert_eq!(report.failed, 1, "{break_sql}");
-            assert!(resumed.is_err_and(|e| e.is_pending()), "{break_sql}");
-            assert_eq!(converter.in_flight().await.unwrap().len(), 1);
-            assert_eq!(
-                status_of(&storage, SENT).await,
-                Some(ConversionStatus::Pending)
-            );
-
-            db.execute(restore_sql, []).unwrap();
-            converter
-                .refund_local_pending(&EventEmitter::new(false))
                 .await
-                .unwrap();
+                .unwrap_or_else(|e| panic!("{break_sql}: {e}"));
+
+            assert_eq!(resumed.received_payment_id, DELIVERY, "{break_sql}");
             assert!(converter.in_flight().await.unwrap().is_empty());
             assert_eq!(
                 status_of(&storage, SENT).await,
                 Some(ConversionStatus::Completed)
+            );
+
+            db.execute(restore_sql, []).unwrap();
+            assert!(
+                !apply_cached_delivery_metadata(&storage, &delivery)
+                    .await
+                    .unwrap(),
+                "{break_sql}"
+            );
+            assert_eq!(
+                status_of(&storage, DELIVERY).await,
+                Some(ConversionStatus::Completed),
+                "{break_sql}"
+            );
+            assert!(
+                ObjectCacheRepository::new(Arc::clone(&storage))
+                    .fetch_conversion_delivery_metadata("invoice-1")
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{break_sql}"
             );
         }
     }
