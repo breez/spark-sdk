@@ -1042,7 +1042,7 @@ impl OrchestraTokenConverter {
     /// from before Orchestra, or a refund needed for over
     /// [`IN_FLIGHT_ABANDONED_SECS`]. A pending leg is left to the device that
     /// placed it for [`STORED_LEG_GRACE_SECS`], then given up after
-    /// [`IN_FLIGHT_ABANDONED_SECS`] as needing a refund.
+    /// [`IN_FLIGHT_ABANDONED_SECS`] like a tracked one.
     async fn settle_pending_payment(
         &self,
         event_emitter: &EventEmitter,
@@ -1090,15 +1090,20 @@ impl OrchestraTokenConverter {
             );
             return Ok(Some(Settlement::Unsettled));
         };
-        self.settle_unclaimed(
-            event_emitter,
-            &pending.sent_payment_id,
-            &pending.sent_info,
-            pending.from_bitcoin,
-            order,
-        )
-        .await
-        .map(Some)
+        let settlement = self
+            .settle_unclaimed(
+                event_emitter,
+                &pending.sent_payment_id,
+                &pending.sent_info,
+                pending.from_bitcoin,
+                order,
+            )
+            .await?;
+        if matches!(settlement, Settlement::Unsettled) && age > IN_FLIGHT_ABANDONED_SECS {
+            self.complete_undelivered(&pending.sent_payment_id, &pending.sent_info)
+                .await?;
+        }
+        Ok(Some(settlement))
     }
 
     /// Settles a conversion no call is waiting on. Its caller would have
@@ -1347,7 +1352,8 @@ impl OrchestraTokenConverter {
     /// Records the outcome of a tracked conversion once its order settles,
     /// and stops tracking it. A failed order is kept, as Orchestra may still
     /// refund it. Every entry is dropped after [`IN_FLIGHT_ABANDONED_SECS`],
-    /// its deposit marked as needing a refund if its order never settled.
+    /// its deposit marked as needing a refund if its order never settled, or
+    /// completed if the order completed without naming its delivery.
     async fn settle_in_flight(
         &self,
         event_emitter: &EventEmitter,
@@ -1430,7 +1436,13 @@ impl OrchestraTokenConverter {
         let finished = match settlement {
             Settlement::Delivered { .. } | Settlement::Refunded => true,
             Settlement::Failed => expired,
-            Settlement::Unsettled => false,
+            Settlement::Unsettled => {
+                if expired {
+                    self.complete_undelivered(&sent_payment_id, &entry.info)
+                        .await?;
+                }
+                expired
+            }
         };
         if finished {
             self.untrack(&entry.quote_id).await;
@@ -1496,6 +1508,31 @@ impl OrchestraTokenConverter {
         }
         self.untrack(&entry.quote_id).await;
         Ok(Settlement::Failed)
+    }
+
+    /// Marks the sent leg of a conversion whose order completed without
+    /// naming its delivery as completed, so it is no longer polled. The
+    /// delivery's cached record is kept, to tag the delivery if it arrives.
+    async fn complete_undelivered(
+        &self,
+        sent_payment_id: &str,
+        sent_info: &ConversionInfo,
+    ) -> Result<(), ConversionError> {
+        warn!(
+            "Orchestra conversion for {sent_payment_id} completed without naming its delivery after {IN_FLIGHT_ABANDONED_SECS} s, so it is recorded as completed"
+        );
+        let mut info = sent_info.clone();
+        *info.status_mut() = ConversionStatus::Completed;
+        self.storage
+            .insert_payment_metadata(
+                sent_payment_id.to_string(),
+                PaymentMetadata {
+                    conversion_info: Some(info),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(())
     }
 
     /// The conversion status recorded on a payment, if any.
@@ -3333,6 +3370,104 @@ mod tests {
             Some(ConversionStatus::RefundNeeded)
         );
         assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    /// An order that completed without naming its delivery is given up after
+    /// a day, its sent leg completed, rather than asked about forever. The
+    /// delivery's cached record stays, to tag a late delivery.
+    #[tokio::test]
+    async fn a_completed_order_naming_no_delivery_is_given_up_after_a_day() {
+        let Fixture {
+            converter, storage, ..
+        } = fixture(Some(order("completed", None, None)), false, 6).await;
+        converter
+            .cache_pending_delivery(
+                "q_1",
+                "invoice-1",
+                ConversionInfo::Amm {
+                    pool_id: "orchestra:q_1".to_string(),
+                    conversion_id: "conversion".to_string(),
+                    status: ConversionStatus::Pending,
+                    fee: None,
+                    purpose: Some(ConversionPurpose::AutoConversion),
+                    amount_adjustment: None,
+                    degradation: None,
+                },
+            )
+            .await
+            .unwrap();
+        store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+        assert_eq!(
+            converter.in_flight().await.unwrap().len(),
+            1,
+            "kept within the day"
+        );
+
+        store_in_flight_leg(
+            &converter,
+            &storage,
+            now_secs() - IN_FLIGHT_ABANDONED_SECS - 1,
+            true,
+        )
+        .await;
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+
+        assert!(converter.in_flight().await.unwrap().is_empty());
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::Completed)
+        );
+        assert!(
+            ObjectCacheRepository::new(Arc::clone(&storage))
+                .fetch_conversion_delivery_metadata("invoice-1")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// The same cutoff applies to a leg this device does not track.
+    #[tokio::test]
+    async fn an_untracked_leg_whose_order_names_no_delivery_is_completed_after_a_day() {
+        let Fixture {
+            converter,
+            storage,
+            http,
+            ..
+        } = fixture(Some(order("completed", None, None)), false, 6).await;
+        store_untracked_leg(
+            &storage,
+            ConversionStatus::Pending,
+            IN_FLIGHT_ABANDONED_SECS + 1,
+        )
+        .await;
+
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+        assert_eq!(
+            status_of(&storage, SENT).await,
+            Some(ConversionStatus::Completed)
+        );
+
+        http.requests.lock().unwrap().clear();
+        converter
+            .refund_local_pending(&EventEmitter::new(false))
+            .await
+            .unwrap();
+        assert!(
+            http.requests.lock().unwrap().is_empty(),
+            "no longer asked about"
+        );
     }
 
     /// A failed order found by lookup stays tracked, like one found by a
