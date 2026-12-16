@@ -39,13 +39,19 @@ async fn get_conversion_options_for_payment(
 pub(super) async fn estimate_conversion(
     sdk: &BreezSdk,
     request_options: Option<&ConversionOptions>,
+    purpose: &ConversionPurpose,
     token_identifier: Option<&String>,
     conversion_amount: ConversionAmount,
 ) -> Result<Option<ConversionEstimate>, SdkError> {
     match conversion_amount {
         ConversionAmount::AmountIn(_) => sdk
             .token_converter
-            .validate(request_options, token_identifier, conversion_amount)
+            .validate(
+                request_options,
+                purpose,
+                token_identifier,
+                conversion_amount,
+            )
             .await
             .map_err(Into::into),
         ConversionAmount::MinAmountOut(amount) => {
@@ -53,7 +59,12 @@ pub(super) async fn estimate_conversion(
                 get_conversion_options_for_payment(sdk, request_options, token_identifier, amount)
                     .await?;
             sdk.token_converter
-                .validate(options.as_ref(), token_identifier, conversion_amount)
+                .validate(
+                    options.as_ref(),
+                    purpose,
+                    token_identifier,
+                    conversion_amount,
+                )
                 .await
                 .map_err(Into::into)
         }
@@ -117,6 +128,7 @@ async fn is_send_all(
 pub(in crate::sdk) async fn estimate_sats_from_token_conversion(
     sdk: &BreezSdk,
     conversion_options: &ConversionOptions,
+    purpose: &ConversionPurpose,
     token_identifier: Option<&String>,
     amount: u128,
     fee_policy: FeePolicy,
@@ -146,6 +158,7 @@ pub(in crate::sdk) async fn estimate_sats_from_token_conversion(
         let estimate = estimate_conversion(
             sdk,
             Some(conversion_options),
+            purpose,
             token_identifier,
             ConversionAmount::AmountIn(amount),
         )
@@ -156,6 +169,7 @@ pub(in crate::sdk) async fn estimate_sats_from_token_conversion(
         let estimate = estimate_conversion(
             sdk,
             Some(conversion_options),
+            purpose,
             token_identifier,
             ConversionAmount::MinAmountOut(amount),
         )
@@ -187,6 +201,7 @@ pub(in crate::sdk) async fn estimate_sats_from_token_conversion(
 pub(super) async fn resolve_send_amount_with_conversion_estimate(
     sdk: &BreezSdk,
     conversion_options: Option<&ConversionOptions>,
+    purpose: &ConversionPurpose,
     token_identifier: Option<&String>,
     amount: u128,
     fee_policy: FeePolicy,
@@ -198,9 +213,15 @@ pub(super) async fn resolve_send_amount_with_conversion_estimate(
     if let Some(opts) = conversion_options
         && is_token_denominated(Some(amount), Some(opts), token_identifier)
     {
-        let (estimated_sats, conversion_estimate) =
-            estimate_sats_from_token_conversion(sdk, opts, token_identifier, amount, fee_policy)
-                .await?;
+        let (estimated_sats, conversion_estimate) = estimate_sats_from_token_conversion(
+            sdk,
+            opts,
+            purpose,
+            token_identifier,
+            amount,
+            fee_policy,
+        )
+        .await?;
         if conversion_estimate.is_none() {
             return Err(SdkError::InvalidInput(
                 "Token conversion is not available for the requested token and amount".to_string(),
@@ -214,6 +235,7 @@ pub(super) async fn resolve_send_amount_with_conversion_estimate(
     let estimate = estimate_conversion(
         sdk,
         conversion_options,
+        purpose,
         token_identifier,
         ConversionAmount::MinAmountOut(amount),
     )

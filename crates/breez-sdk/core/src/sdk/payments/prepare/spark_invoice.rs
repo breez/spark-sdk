@@ -113,9 +113,15 @@ pub(super) async fn prepare(
         .or(request.amount)
         .ok_or(SdkError::InvalidInput("Amount is required".to_string()))?;
 
+    let purpose = conversion::conversion_purpose_for_identity(
+        &sdk.spark_wallet.get_identity_public_key().to_string(),
+        &details.identity_public_key,
+        details.invoice.clone(),
+    );
     let (amount, conversion_estimate) = conversion::resolve_send_amount_with_conversion_estimate(
         sdk,
         request.conversion_options.as_ref(),
+        &purpose,
         effective_token_identifier.as_ref(),
         amount,
         fee_policy,

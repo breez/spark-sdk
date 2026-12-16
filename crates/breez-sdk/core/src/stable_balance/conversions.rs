@@ -560,6 +560,7 @@ impl StableBalance {
             .token_converter
             .validate(
                 Some(from_btc_options),
+                &ConversionPurpose::AutoConversion,
                 Some(&token_id),
                 ConversionAmount::AmountIn(u128::from(balance_sats)),
             )

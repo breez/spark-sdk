@@ -6,10 +6,11 @@ use tracing::info;
 use utils::amount::sat_to_msat;
 
 use crate::{
-    ConversionEstimate, ConversionType, FeePolicy, InputType, LnurlPayContext, LnurlPayInfo,
-    LnurlPayRequest, LnurlPayRequestDetails, LnurlPayResponse, PrepareLnurlPayRequest,
-    PrepareLnurlPayResponse, PublishSignedLnurlPayResponse, SendPaymentMethod,
-    SignedTransferPackage, SuccessAction, TransferTarget, UnsignedTransferPackage,
+    ConversionEstimate, ConversionPurpose, ConversionType, FeePolicy, InputType, LnurlPayContext,
+    LnurlPayInfo, LnurlPayRequest, LnurlPayRequestDetails, LnurlPayResponse,
+    PrepareLnurlPayRequest, PrepareLnurlPayResponse, PublishSignedLnurlPayResponse,
+    SendPaymentMethod, SignedTransferPackage, SuccessAction, TransferTarget,
+    UnsignedTransferPackage,
     error::SdkError,
     events::SdkEvent,
     models::{PrepareSendPaymentResponse, SendPaymentRequest},
@@ -60,6 +61,9 @@ pub(super) async fn prepare(
             conversion::estimate_sats_from_token_conversion(
                 sdk,
                 opts,
+                &ConversionPurpose::OngoingPayment {
+                    payment_request: request.pay_request.url.clone(),
+                },
                 request.token_identifier.as_ref(),
                 request.amount,
                 fee_policy,

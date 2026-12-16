@@ -47,6 +47,7 @@ use super::{
     CrossChainRoutePair, CrossChainSendPrepared, CrossChainService, DeliveryMethod, SparkAsset,
     derive_btc_leg_transfer_id, payment_with_conversion_info,
 };
+pub(crate) use attribution::AffiliatePlan;
 use attribution::Attribution;
 use storage_adapter::{OrchestraStorageAdapter, OrchestraSwapData, ReceiveFailure};
 
@@ -1326,11 +1327,12 @@ impl OrchestraService {
 }
 
 impl OrchestraQuoter {
-    /// `/quote` with the current affiliate ids and the order tag in place of
+    /// `/quote` with the plan's affiliate ids and the order tag in place of
     /// `request`'s. A route that takes no fee plan gets no affiliate ids.
     pub(crate) async fn quote(
         &self,
         request: &QuoteRequest,
+        plan: AffiliatePlan,
     ) -> Result<QuoteResponse, FlashnetError> {
         if !takes_fee_plan(&request.source_asset, &request.destination_asset) {
             return self
@@ -1344,7 +1346,7 @@ impl OrchestraQuoter {
                 .await;
         }
         self.attribution
-            .run(|affiliate_ids| {
+            .run(plan, |affiliate_ids| {
                 self.client.quote(QuoteRequest {
                     affiliate_ids,
                     affiliate_error_mode: Some(AffiliateErrorMode::Specific),
@@ -1355,11 +1357,12 @@ impl OrchestraQuoter {
             .await
     }
 
-    /// `/estimate` with the current affiliate ids in place of `request`'s. A
+    /// `/estimate` with the plan's affiliate ids in place of `request`'s. A
     /// route that takes no fee plan gets no affiliate ids.
     pub(crate) async fn estimate(
         &self,
         request: &EstimateRequest,
+        plan: AffiliatePlan,
     ) -> Result<EstimateResponse, FlashnetError> {
         if !takes_fee_plan(&request.source_asset, &request.destination_asset) {
             return self
@@ -1372,7 +1375,7 @@ impl OrchestraQuoter {
                 .await;
         }
         self.attribution
-            .run(|affiliate_ids| {
+            .run(plan, |affiliate_ids| {
                 self.client.estimate(EstimateRequest {
                     affiliate_ids,
                     affiliate_error_mode: Some(AffiliateErrorMode::Specific),
@@ -1487,7 +1490,7 @@ impl OrchestraQuoter {
             request.destination_asset,
             request.amount
         );
-        let estimate: EstimateResponse = self.estimate(&request).await?;
+        let estimate: EstimateResponse = self.estimate(&request, AffiliatePlan::Sdk).await?;
         debug!("Orchestra: estimate response: {:?}", estimate);
         let delivered = parse_amount(&estimate.estimated_out, "estimatedOut")?;
         let effective_delivered = if apply_rounding_margin {
@@ -1634,7 +1637,7 @@ impl OrchestraQuoter {
             affiliate_error_mode: None,
         };
         let mut probe_in = amount;
-        let estimate = match self.estimate(&request).await {
+        let estimate = match self.estimate(&request, AffiliatePlan::Sdk).await {
             // An on-chain Bitcoin exit has a minimum that must arrive after
             // its fee, which `amount` alone can miss. Twice the amount clears
             // it whenever `amount` does, and the fee there sizes the payment,
@@ -1644,11 +1647,11 @@ impl OrchestraQuoter {
             }) if moves_one_asset => {
                 let doubled = amount.saturating_mul(2);
                 request.amount = doubled.to_string();
-                let estimate = self.estimate(&request).await?;
+                let estimate = self.estimate(&request, AffiliatePlan::Sdk).await?;
                 let delivered = parse_amount(&estimate.estimated_out, "estimatedOut")?;
                 probe_in = amount.saturating_add(doubled.saturating_sub(delivered));
                 request.amount = probe_in.to_string();
-                self.estimate(&request).await?
+                self.estimate(&request, AffiliatePlan::Sdk).await?
             }
             result => result?,
         };
@@ -1755,10 +1758,13 @@ impl OrchestraQuoter {
             return Ok((quote, None));
         };
         let retry = self
-            .quote(&QuoteRequest {
-                amount: retry_in.to_string(),
-                ..request
-            })
+            .quote(
+                &QuoteRequest {
+                    amount: retry_in.to_string(),
+                    ..request
+                },
+                AffiliatePlan::Sdk,
+            )
             .await?;
         debug!("Orchestra: re-quote response: {:?}", retry);
         verify_quote_amount_in(retry_in, parse_amount(&retry.amount_in, "amountIn")?)?;
@@ -2816,7 +2822,7 @@ impl OrchestraQuoter {
             request.amount
         );
         let quote: QuoteResponse = self
-            .quote(&request)
+            .quote(&request, AffiliatePlan::Sdk)
             .await
             .map_err(|e| amounts.with_limits(SdkError::from(e), route))?;
         debug!("Orchestra: quote response: {:?}", quote);
@@ -3072,7 +3078,7 @@ impl OrchestraQuoter {
         // A retry changes the body, so it needs its own idempotency key.
         let outcome = if takes_fee_plan("BTC", &route.asset) {
             self.attribution
-                .run(|affiliate_ids| {
+                .run(AffiliatePlan::Sdk, |affiliate_ids| {
                     self.client.onramp(
                         OnrampRequest {
                             affiliate_ids,
@@ -3323,7 +3329,7 @@ impl OrchestraQuoter {
             request.amount
         );
         let quote: QuoteResponse = self
-            .quote(&request)
+            .quote(&request, AffiliatePlan::Sdk)
             .await
             .map_err(|e| attach_limits(SdkError::from(e), limits))?;
         debug!("Orchestra: receive quote response: {:?}", quote);

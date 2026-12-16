@@ -1,8 +1,8 @@
 use breez_sdk_common::input;
 
 use crate::{
-    ConversionEstimate, ConversionOptions, ConversionType, CrossChainFeeMode, CrossChainRoutePair,
-    FeePolicy, SendPaymentMethod,
+    ConversionEstimate, ConversionOptions, ConversionPurpose, ConversionType, CrossChainFeeMode,
+    CrossChainRoutePair, FeePolicy, SendPaymentMethod,
     cross_chain::{
         SparkAsset, convert_destination_amount_to_sats_rounded_up,
         convert_sats_to_destination_amount, fetch_btc_usd_rate, inflate_target_amount,
@@ -114,6 +114,7 @@ fn validate_route_supports_effective_source(
 async fn estimate_and_validate_conversion(
     sdk: &BreezSdk,
     opts: &ConversionOptions,
+    purpose: &ConversionPurpose,
     token_identifier: Option<&String>,
     amount: u128,
     fee_policy: FeePolicy,
@@ -121,6 +122,7 @@ async fn estimate_and_validate_conversion(
     let (estimated_sats, estimate) = conversion::estimate_sats_from_token_conversion(
         sdk,
         opts,
+        purpose,
         token_identifier,
         amount,
         fee_policy,
@@ -417,9 +419,13 @@ async fn prepare_sats_denominated_with_conversion(
     let amm_target_sats = prepared
         .amount_in
         .saturating_add(u128::from(prepared.source_transfer_fee_sats));
+    let purpose = ConversionPurpose::OngoingPayment {
+        payment_request: address.to_string(),
+    };
     let conversion_estimate = conversion::estimate_conversion(
         sdk,
         Some(conversion_options),
+        &purpose,
         None,
         ConversionAmount::MinAmountOut(amm_target_sats),
     )
@@ -472,9 +478,13 @@ async fn prepare_token_denominated_fees_included(
     // Fetched up front: cheap wallet check before the provider quote.
     let src_meta = src_token_metadata(sdk, from_token_identifier).await?;
 
+    let purpose = ConversionPurpose::OngoingPayment {
+        payment_request: address.to_string(),
+    };
     let (sats, conversion_estimate) = estimate_and_validate_conversion(
         sdk,
         conversion_options,
+        &purpose,
         token_identifier,
         amount,
         FeePolicy::FeesIncluded,
@@ -599,9 +609,13 @@ async fn prepare_token_denominated_fees_excluded(
     let amm_target_sats = prepared
         .amount_in
         .saturating_add(u128::from(prepared.source_transfer_fee_sats));
+    let purpose = ConversionPurpose::OngoingPayment {
+        payment_request: address.to_string(),
+    };
     let conversion_estimate = conversion::estimate_conversion(
         sdk,
         Some(conversion_options),
+        &purpose,
         token_identifier,
         ConversionAmount::MinAmountOut(amm_target_sats),
     )

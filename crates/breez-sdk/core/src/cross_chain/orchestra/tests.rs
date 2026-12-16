@@ -4112,6 +4112,73 @@ fn native_quote(estimated_out: &str, total_fee: &str, fee_asset: &str) -> serde_
     })
 }
 
+/// Each affiliate plan's ids reach Orchestra on estimates and quotes.
+#[async_test_all]
+async fn estimates_and_quotes_carry_the_affiliate_ids_of_their_plan() {
+    for (plan, ids) in [
+        (AffiliatePlan::Sdk, vec!["breez_sdk", "breez_p1"]),
+        (AffiliatePlan::StableBalance, vec!["breez_sdk_stable"]),
+    ] {
+        let answer = native_quote("1290000", "12059", "USDB");
+        let http = FakeNativeQuoting::new(serde_json::json!({}), answer.clone(), answer);
+        let quoter = OrchestraQuoter::new(
+            Arc::new(FixedOrchestraConfig),
+            Some("p1".to_string()),
+            Arc::new(FixedFiat),
+            Arc::clone(&http) as Arc<dyn platform_utils::HttpClient>,
+        );
+        quoter
+            .estimate(
+                &EstimateRequest {
+                    source_chain: "spark".to_string(),
+                    source_asset: "BTC".to_string(),
+                    destination_chain: "spark".to_string(),
+                    destination_asset: "USDB".to_string(),
+                    amount: "3000".to_string(),
+                    amount_mode: Some(AmountMode::ExactIn),
+                    affiliate_ids: Vec::new(),
+                    affiliate_error_mode: None,
+                },
+                plan,
+            )
+            .await
+            .unwrap();
+        quoter
+            .quote(
+                &QuoteRequest {
+                    source_chain: "spark".to_string(),
+                    source_asset: "BTC".to_string(),
+                    destination_chain: "spark".to_string(),
+                    destination_asset: "USDB".to_string(),
+                    amount: "3000".to_string(),
+                    recipient_address: "spark1invoice".to_string(),
+                    amount_mode: Some(AmountMode::ExactIn),
+                    refund_address: None,
+                    slippage_bps: Some(10),
+                    zeroconf_enabled: None,
+                    app_fees: Vec::new(),
+                    affiliate_ids: Vec::new(),
+                    affiliate_error_mode: None,
+                    tag: None,
+                },
+                plan,
+            )
+            .await
+            .unwrap();
+
+        let estimate = http.estimates.lock().unwrap()[0].replace("%2C", ",");
+        assert!(
+            estimate.contains(&format!("affiliateIds={}", ids.join(","))),
+            "{plan:?}: {estimate}"
+        );
+        assert_eq!(
+            http.quotes.lock().unwrap()[0]["affiliateIds"],
+            serde_json::json!(ids),
+            "{plan:?}"
+        );
+    }
+}
+
 #[async_test_all]
 async fn lightning_send_to_a_native_coin_adds_the_fees_on_top_in_sats() {
     let route = native_route("base", Some("8453"), "ETH", 18);

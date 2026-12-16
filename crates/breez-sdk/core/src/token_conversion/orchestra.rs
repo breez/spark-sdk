@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 use crate::{
     AmountAdjustmentReason, EventEmitter, Network, Payment, PaymentDetails, PaymentMetadata,
     PaymentType, RefundPendingConversionsResponse, SdkError, Storage,
-    cross_chain::OrchestraQuoter,
+    cross_chain::{AffiliatePlan, OrchestraQuoter},
     persist::{
         ConversionFilter, ObjectCacheRepository, StorageListPaymentsRequest,
         StoragePaymentDetailsFilter,
@@ -281,7 +281,9 @@ impl OrchestraTokenConverter {
         if let Some(estimated) = cached {
             return Ok((probe_in, estimated));
         }
-        let estimated = self.estimate_exact_in(route, probe_in).await?;
+        let estimated = self
+            .estimate_exact_in(route, probe_in, AffiliatePlan::Sdk)
+            .await?;
         self.probes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -401,6 +403,7 @@ impl OrchestraTokenConverter {
         &self,
         route: &SparkRoute,
         amount_in: u128,
+        plan: AffiliatePlan,
     ) -> Result<Estimated, ConversionError> {
         let request = EstimateRequest {
             source_chain: SPARK_CHAIN.to_string(),
@@ -414,7 +417,7 @@ impl OrchestraTokenConverter {
         };
         let response = self
             .quoter
-            .estimate(&request)
+            .estimate(&request, plan)
             .await
             .map_err(orchestra_error)?;
         debug!("Orchestra conversion estimate for {amount_in}: {response:?}");
@@ -455,10 +458,11 @@ impl OrchestraTokenConverter {
         route: &SparkRoute,
         options: &ConversionOptions,
         amount: &ConversionAmount,
+        plan: AffiliatePlan,
     ) -> Result<Priced, ConversionError> {
         match amount {
             ConversionAmount::AmountIn(amount_in) => {
-                let estimated = self.estimate_exact_in(route, *amount_in).await?;
+                let estimated = self.estimate_exact_in(route, *amount_in, plan).await?;
                 Ok(Priced {
                     amount_in: *amount_in,
                     estimated_out: estimated.estimated_out,
@@ -490,7 +494,7 @@ impl OrchestraTokenConverter {
                     let adjustment;
                     (amount_in, adjustment) =
                         self.adjust_token_input(route, options, amount_in).await?;
-                    let estimated = self.estimate_exact_in(route, amount_in).await?;
+                    let estimated = self.estimate_exact_in(route, amount_in, plan).await?;
                     if worst_case_out(estimated.unrounded_out, keep_bps, quantum) >= *amount_out {
                         return Ok(Priced {
                             amount_in,
@@ -1656,28 +1660,32 @@ impl TokenConverter for OrchestraTokenConverter {
             .resolve_route(&options.conversion_type, token_identifier)
             .await?;
         let max_slippage_bps = orchestra_slippage_bps(options)?;
-        let priced = self.price(&route, options, &amount).await?;
+        let plan = affiliate_plan(purpose);
+        let priced = self.price(&route, options, &amount, plan).await?;
         self.ensure_balance(&route, priced.amount_in).await?;
 
         let invoice = self.delivery_invoice(&route).await?;
         let quote = self
             .quoter
-            .quote(&QuoteRequest {
-                source_chain: SPARK_CHAIN.to_string(),
-                source_asset: route.source_asset.clone(),
-                destination_chain: SPARK_CHAIN.to_string(),
-                destination_asset: route.destination_asset.clone(),
-                amount: priced.amount_in.to_string(),
-                recipient_address: invoice.clone(),
-                amount_mode: Some(AmountMode::ExactIn),
-                refund_address: None,
-                slippage_bps: Some(max_slippage_bps),
-                zeroconf_enabled: None,
-                app_fees: Vec::new(),
-                affiliate_ids: Vec::new(),
-                affiliate_error_mode: None,
-                tag: None,
-            })
+            .quote(
+                &QuoteRequest {
+                    source_chain: SPARK_CHAIN.to_string(),
+                    source_asset: route.source_asset.clone(),
+                    destination_chain: SPARK_CHAIN.to_string(),
+                    destination_asset: route.destination_asset.clone(),
+                    amount: priced.amount_in.to_string(),
+                    recipient_address: invoice.clone(),
+                    amount_mode: Some(AmountMode::ExactIn),
+                    refund_address: None,
+                    slippage_bps: Some(max_slippage_bps),
+                    zeroconf_enabled: None,
+                    app_fees: Vec::new(),
+                    affiliate_ids: Vec::new(),
+                    affiliate_error_mode: None,
+                    tag: None,
+                },
+                plan,
+            )
             .await
             .map_err(orchestra_error)?;
         debug!("Orchestra conversion quote: {quote:?}");
@@ -1910,6 +1918,7 @@ impl TokenConverter for OrchestraTokenConverter {
     async fn validate(
         &self,
         options: Option<&ConversionOptions>,
+        purpose: &ConversionPurpose,
         token_identifier: Option<&String>,
         amount: ConversionAmount,
     ) -> Result<Option<ConversionEstimate>, ConversionError> {
@@ -1920,7 +1929,9 @@ impl TokenConverter for OrchestraTokenConverter {
         let route = self
             .resolve_route(&options.conversion_type, token_identifier)
             .await?;
-        let priced = self.price(&route, options, &amount).await?;
+        let priced = self
+            .price(&route, options, &amount, affiliate_plan(purpose))
+            .await?;
         let amount_out = match amount {
             ConversionAmount::AmountIn(_) => {
                 priced
@@ -2141,6 +2152,17 @@ pub(crate) async fn apply_cached_delivery_metadata(
     }
     cache.delete_conversion_delivery_metadata(invoice).await?;
     Ok(!settled)
+}
+
+/// The conversions stable balance makes itself carry its own affiliate. A
+/// send paid from the stable balance is an ordinary payment conversion.
+fn affiliate_plan(purpose: &ConversionPurpose) -> AffiliatePlan {
+    match purpose {
+        ConversionPurpose::AutoConversion => AffiliatePlan::StableBalance,
+        ConversionPurpose::OngoingPayment { .. } | ConversionPurpose::SelfTransfer => {
+            AffiliatePlan::Sdk
+        }
+    }
 }
 
 /// The caller's slippage tolerance, refused below the least Orchestra fills.
@@ -2471,6 +2493,15 @@ mod tests {
     }
 
     async fn fixture(order: Option<Value>, routes_down: bool, usdb_decimals: u32) -> Fixture {
+        fixture_with_partner(order, routes_down, usdb_decimals, None).await
+    }
+
+    async fn fixture_with_partner(
+        order: Option<Value>,
+        routes_down: bool,
+        usdb_decimals: u32,
+        partner_id: Option<&str>,
+    ) -> Fixture {
         let mut dir = std::env::temp_dir();
         dir.push(format!(
             "breez-test-orchestra-conversion-{}",
@@ -2512,8 +2543,12 @@ mod tests {
             requests: std::sync::Mutex::new(Vec::new()),
         });
         let http_client: Arc<dyn platform_utils::HttpClient> = Arc::<FakeOrchestra>::clone(&http);
-        let quoter =
-            OrchestraQuoter::new(Arc::new(FixedConfig), None, Arc::new(NoFiat), http_client);
+        let quoter = OrchestraQuoter::new(
+            Arc::new(FixedConfig),
+            partner_id.map(str::to_string),
+            Arc::new(NoFiat),
+            http_client,
+        );
         Fixture {
             converter: OrchestraTokenConverter::new(
                 Arc::new(quoter),
@@ -2524,6 +2559,108 @@ mod tests {
             storage,
             http,
             dir,
+        }
+    }
+
+    /// An estimate is priced with the affiliates of the conversion it is for.
+    #[tokio::test]
+    async fn an_estimate_is_priced_with_the_affiliates_of_its_purpose() {
+        for (purpose, ids) in [
+            (ConversionPurpose::AutoConversion, "breez_sdk_stable"),
+            (
+                ConversionPurpose::OngoingPayment {
+                    payment_request: "spark1recipient".to_string(),
+                },
+                "breez_sdk,breez_p1",
+            ),
+        ] {
+            let Fixture {
+                converter, http, ..
+            } = fixture_with_partner(None, false, 6, Some("p1")).await;
+            converter
+                .validate(
+                    Some(&options(ConversionType::FromBitcoin)),
+                    &purpose,
+                    Some(&USDB.to_string()),
+                    ConversionAmount::AmountIn(3_000),
+                )
+                .await
+                .unwrap();
+            let estimates: Vec<String> = http
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|url| url.contains("/v1/orchestration/estimate"))
+                .cloned()
+                .collect();
+            assert!(!estimates.is_empty(), "{purpose:?}");
+            for url in estimates {
+                assert_eq!(
+                    FakeOrchestra::query(&url, "affiliateIds")
+                        .map(|v| v.replace("%2C", ","))
+                        .as_deref(),
+                    Some(ids),
+                    "{url}"
+                );
+            }
+        }
+    }
+
+    /// Stable balance's own conversions are priced with its affiliate alone,
+    /// and a payment conversion with `breez_sdk` and the partner's.
+    #[tokio::test]
+    async fn a_conversion_is_priced_with_the_affiliates_of_its_purpose() {
+        for (purpose, ids) in [
+            (ConversionPurpose::AutoConversion, "breez_sdk_stable"),
+            (
+                ConversionPurpose::OngoingPayment {
+                    payment_request: "spark1recipient".to_string(),
+                },
+                "breez_sdk,breez_p1",
+            ),
+        ] {
+            let Fixture {
+                converter, http, ..
+            } = fixture_with_partner(None, false, 6, Some("p1")).await;
+            let err = converter
+                .convert(
+                    Arc::new(EventEmitter::new(false)),
+                    &options(ConversionType::FromBitcoin),
+                    &purpose,
+                    Some(&USDB.to_string()),
+                    ConversionAmount::AmountIn(3_000),
+                    None,
+                )
+                .await
+                .err();
+            // The test wallet holds nothing, so the conversion stops before
+            // its quote.
+            assert!(
+                matches!(
+                    err,
+                    Some(ConversionError::Sdk(SdkError::InsufficientFunds { .. }))
+                ),
+                "{purpose:?}: {err:?}"
+            );
+            let estimates: Vec<String> = http
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|url| url.contains("/v1/orchestration/estimate"))
+                .cloned()
+                .collect();
+            assert!(!estimates.is_empty(), "{purpose:?}");
+            for url in estimates {
+                assert_eq!(
+                    FakeOrchestra::query(&url, "affiliateIds")
+                        .map(|v| v.replace("%2C", ","))
+                        .as_deref(),
+                    Some(ids),
+                    "{url}"
+                );
+            }
         }
     }
 
@@ -2923,6 +3060,7 @@ mod tests {
                     max_slippage_bps: Some(1),
                     ..options(ConversionType::FromBitcoin)
                 }),
+                &ConversionPurpose::SelfTransfer,
                 Some(&USDB.to_string()),
                 ConversionAmount::MinAmountOut(1_000_000),
             )
@@ -2944,6 +3082,7 @@ mod tests {
         let result = converter
             .validate(
                 Some(&options(to_bitcoin(USDB))),
+                &ConversionPurpose::SelfTransfer,
                 None,
                 ConversionAmount::MinAmountOut(100),
             )
@@ -2976,6 +3115,7 @@ mod tests {
         let estimate = converter
             .validate(
                 Some(&options(ConversionType::FromBitcoin)),
+                &ConversionPurpose::SelfTransfer,
                 Some(&USDB.to_string()),
                 ConversionAmount::MinAmountOut(1_000_000),
             )
@@ -2998,6 +3138,7 @@ mod tests {
         let estimate = converter
             .validate(
                 Some(&options(to_bitcoin(USDB))),
+                &ConversionPurpose::SelfTransfer,
                 None,
                 ConversionAmount::AmountIn(10_000_000),
             )
