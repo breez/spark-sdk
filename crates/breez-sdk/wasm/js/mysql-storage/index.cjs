@@ -322,6 +322,17 @@ class MysqlStorage {
         params.push(...request.statusFilter);
       }
 
+      if (
+        request.conversionStatusFilter &&
+        request.conversionStatusFilter.length > 0
+      ) {
+        const placeholders = request.conversionStatusFilter.map(() => "?");
+        whereClauses.push(
+          `pm.conversion_status IN (${placeholders.join(", ")})`
+        );
+        params.push(...request.conversionStatusFilter);
+      }
+
       if (request.fromTimestamp != null) {
         whereClauses.push("p.timestamp >= ?");
         params.push(request.fromTimestamp);

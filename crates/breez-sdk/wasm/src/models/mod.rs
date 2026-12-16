@@ -1872,6 +1872,7 @@ pub struct StorageListPaymentsRequest {
     pub status_filter: Option<Vec<PaymentStatus>>,
     pub asset_filter: Option<AssetFilter>,
     pub payment_details_filter: Option<Vec<StoragePaymentDetailsFilter>>,
+    pub conversion_status_filter: Option<Vec<ConversionStatus>>,
     pub from_timestamp: Option<u64>,
     pub to_timestamp: Option<u64>,
     pub offset: Option<u32>,

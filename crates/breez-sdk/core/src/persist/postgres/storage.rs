@@ -1046,6 +1046,26 @@ impl Storage for PostgresStorage {
             }
         }
 
+        if let Some(ref conversion_status_filter) = request.conversion_status_filter
+            && !conversion_status_filter.is_empty()
+        {
+            let placeholders: Vec<String> = conversion_status_filter
+                .iter()
+                .map(|_| {
+                    let placeholder = format!("${param_idx}");
+                    param_idx += 1;
+                    placeholder
+                })
+                .collect();
+            where_clauses.push(format!(
+                "pm.conversion_status IN ({})",
+                placeholders.join(", ")
+            ));
+            for status in conversion_status_filter {
+                params.push(Box::new(status.to_string()));
+            }
+        }
+
         // Filter by timestamp range
         if let Some(from_timestamp) = request.from_timestamp {
             where_clauses.push(format!("p.timestamp >= ${param_idx}"));

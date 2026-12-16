@@ -711,6 +711,20 @@ impl Storage for SqliteStorage {
             }
         }
 
+        if let Some(ref conversion_status_filter) = request.conversion_status_filter
+            && !conversion_status_filter.is_empty()
+        {
+            let placeholders = conversion_status_filter
+                .iter()
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(", ");
+            where_clauses.push(format!("pm.conversion_status IN ({placeholders})"));
+            for status in conversion_status_filter {
+                params.push(Box::new(status.to_string()));
+            }
+        }
+
         // Filter by timestamp range
         if let Some(from_timestamp) = request.from_timestamp {
             where_clauses.push("p.timestamp >= ?".to_string());
@@ -2635,6 +2649,7 @@ mod tests {
             status_filter: None,
             asset_filter: None,
             payment_details_filter: None,
+            conversion_status_filter: None,
             from_timestamp: None,
             to_timestamp: None,
             offset: None,
@@ -2679,6 +2694,7 @@ mod tests {
                 tx_hash: None,
                 tx_type: Some(TokenTransactionType::Transfer),
             }]),
+            conversion_status_filter: None,
             from_timestamp: None,
             to_timestamp: None,
             offset: None,

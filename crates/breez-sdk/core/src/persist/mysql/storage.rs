@@ -1193,6 +1193,16 @@ impl Storage for MysqlStorage {
             }
         }
 
+        if let Some(ref conversion_status_filter) = request.conversion_status_filter
+            && !conversion_status_filter.is_empty()
+        {
+            let placeholders = build_placeholders(conversion_status_filter.len());
+            where_clauses.push(format!("pm.conversion_status IN ({placeholders})"));
+            for status in conversion_status_filter {
+                params.push(Value::from(status.to_string()));
+            }
+        }
+
         if let Some(from_timestamp) = request.from_timestamp {
             where_clauses.push("p.timestamp >= ?".to_string());
             params.push(Value::from(i64::try_from(from_timestamp)?));

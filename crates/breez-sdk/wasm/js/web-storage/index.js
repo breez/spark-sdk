@@ -2828,6 +2828,19 @@ class IndexedDBStorage {
       }
     }
 
+    if (
+      request.conversionStatusFilter &&
+      request.conversionStatusFilter.length > 0
+    ) {
+      if (
+        !request.conversionStatusFilter.includes(
+          payment.conversionDetails?.status
+        )
+      ) {
+        return false;
+      }
+    }
+
     // Filter by timestamp range
     if (request.fromTimestamp !== null && request.fromTimestamp !== undefined) {
       if (payment.timestamp < request.fromTimestamp) {

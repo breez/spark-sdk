@@ -232,6 +232,19 @@ class PostgresStorage {
         params.push(...request.statusFilter);
       }
 
+      if (
+        request.conversionStatusFilter &&
+        request.conversionStatusFilter.length > 0
+      ) {
+        const placeholders = request.conversionStatusFilter.map(
+          () => `$${paramIdx++}`
+        );
+        whereClauses.push(
+          `pm.conversion_status IN (${placeholders.join(", ")})`
+        );
+        params.push(...request.conversionStatusFilter);
+      }
+
       // Filter by timestamp range
       if (request.fromTimestamp != null) {
         whereClauses.push(`p.timestamp >= $${paramIdx++}`);

@@ -4614,6 +4614,37 @@ pub async fn test_conversion_status_persistence(storage: Box<dyn Storage>) {
         crate::ConversionStatus::Completed,
         "conversion_status should be updated to Completed"
     );
+
+    // --- Test 5: listing filters on conversion_status ---
+    let listed = |statuses: Vec<crate::ConversionStatus>| {
+        let storage = &storage;
+        async move {
+            let mut ids: Vec<String> = storage
+                .list_payments(StorageListPaymentsRequest {
+                    conversion_status_filter: Some(statuses),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    assert_eq!(
+        listed(vec![crate::ConversionStatus::Pending]).await,
+        vec!["cs_pending"]
+    );
+    assert_eq!(
+        listed(vec![
+            crate::ConversionStatus::Completed,
+            crate::ConversionStatus::RefundNeeded,
+        ])
+        .await,
+        vec!["cs_coalesce", "cs_completed", "cs_refund_needed"]
+    );
 }
 
 fn boltz_conversion_info(

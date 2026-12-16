@@ -201,6 +201,17 @@ class SqliteStorage {
         params.push(...request.statusFilter);
       }
 
+      if (
+        request.conversionStatusFilter &&
+        request.conversionStatusFilter.length > 0
+      ) {
+        const placeholders = request.conversionStatusFilter
+          .map(() => "?")
+          .join(", ");
+        whereClauses.push(`pm.conversion_status IN (${placeholders})`);
+        params.push(...request.conversionStatusFilter);
+      }
+
       // Filter by timestamp range
       if (request.fromTimestamp != null) {
         whereClauses.push("p.timestamp >= ?");

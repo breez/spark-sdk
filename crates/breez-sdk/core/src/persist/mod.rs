@@ -387,6 +387,10 @@ pub struct StorageListPaymentsRequest {
     pub asset_filter: Option<AssetFilter>,
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub payment_details_filter: Option<Vec<StoragePaymentDetailsFilter>>,
+    /// Only payments whose own conversion status, the one stored with their
+    /// metadata, is one of these. Unset, the status is not filtered on.
+    #[cfg_attr(feature = "uniffi", uniffi(default=None))]
+    pub conversion_status_filter: Option<Vec<ConversionStatus>>,
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub from_timestamp: Option<u64>,
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
@@ -408,6 +412,7 @@ impl From<ListPaymentsRequest> for StorageListPaymentsRequest {
             payment_details_filter: request
                 .payment_details_filter
                 .map(|filters| filters.into_iter().map(Into::into).collect()),
+            conversion_status_filter: None,
             from_timestamp: request.from_timestamp,
             to_timestamp: request.to_timestamp,
             offset: request.offset,
