@@ -8,7 +8,7 @@ When a `BreezSdk` method fails, it returns an `SdkError` (`SdkException` in Kotl
 
 How errors appear differs by language:
 
-- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. The message describes the error, the `kind` property names the variant in camelCase (for example `"networkError"`), and errors that link to the guide also have a `docsUrl` property. There are no per-variant error types to match on, so match on `kind`.
+- **JavaScript (WASM)**: errors are thrown as standard `Error` objects, typed as `SdkError`. Match on `kind`, which names the variant, for example `"networkError"`. The message describes the error, and errors that link to the guide also have a `docsUrl` property.
 - **React Native**: each variant is a class under `SdkError`. Match it with `instanceOf` and read its fields from `inner`.
 - **Other languages**: each variant is its own error type or case, with its fields available directly.
 
@@ -22,7 +22,7 @@ Deposits the SDK claims in the background don't throw. When one of those claims 
 
 An operation on the Spark network failed, such as a transfer or a call to the Spark operators. The message carries the underlying cause.
 
-In rare cases a Lightning send still completes after this error: the funds were already locked for it, and the SDK finishes the send on its next sync. Look for it with {{#name list_payments}} before paying again.
+In rare cases a Lightning send still completes after this error, because its funds were already locked for it. Before paying again, check for it as described under [NetworkError](#network-error).
 
 <h3 id="insufficient-funds">
     <a class="header" href="#insufficient-funds">InsufficientFunds</a>
@@ -64,9 +64,14 @@ USDC/USDT payments are not enabled on this SDK instance, so every cross-chain ca
     <a class="header" href="#network-error">NetworkError</a>
 </h3>
 
-A request to a remote service failed, for example an LNURL server, the Lightning address service, a fiat rate provider, a USDC/USDT provider, the Spark operators or the Lightning service provider. The message carries the service's response, or the connection failure.
+A request to a remote service failed, for example the Spark operators, the Lightning service provider, an LNURL server, the Lightning address service, a fiat rate provider or a USDC/USDT provider. The message carries the service's response, or the connection failure.
 
-A payment can still complete after this error: the request may have reached the service before the response was lost. To retry, call {{#name send_payment}} again with the same prepared request and the same idempotency key: a payment is never made twice for one key. A payment sent without a key, such as a token payment, can't be retried safely. Once the service is back, call {{#name sync_wallet}}, then look for it with {{#name list_payments}} before paying again. {{#name fetch_lightning_send_status}} needs no sync but finds only Lightning payments.
+The payment may still have gone through, because the request can reach the service before the response is lost. Before paying again, either:
+
+- call {{#name send_payment}} again with the same prepared request and idempotency key, which is never paid twice, or
+- once the service is back, call {{#name sync_wallet}} and look for the payment with {{#name list_payments}}. {{#name fetch_lightning_send_status}} finds Lightning payments without a sync.
+
+A payment without a key, such as a token payment, can't be retried safely, so look for it instead.
 
 <h3 id="storage-error">
     <a class="header" href="#storage-error">StorageError</a>
