@@ -106,3 +106,6 @@ pub use spark::token::tests as token_store_tests;
 
 #[cfg(feature = "test-utils")]
 pub use spark::services::Transfer;
+
+#[cfg(feature = "test-utils")]
+pub use spark::ssp::ServiceProviderError;

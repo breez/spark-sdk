@@ -59,7 +59,7 @@ If {{#name pull_payment}} fails with {{#enum SdkError::SparkError}} or {{#enum S
 
 Token allowance errors return {{#enum SdkError::TokenAllowance}} with a {{#name reason}} that says why the request was refused, for example {{#enum TokenAllowanceErrorReason::OverPerPaymentLimit}}, {{#enum TokenAllowanceErrorReason::OverTotalLimit}}, {{#enum TokenAllowanceErrorReason::RecipientNotAllowed}}, {{#enum TokenAllowanceErrorReason::Revoked}} or {{#enum TokenAllowanceErrorReason::PayerInsufficientFunds}}. {{#enum TokenAllowanceErrorReason::PreparedPullStale}} means the pull can't go through anymore (see [Retrying](#retrying)). {{#enum TokenAllowanceErrorReason::NotEnabled}} means token allowances aren't available on this network.
 
-In JavaScript, errors arrive as text: the reason's name is part of the error message.
+In JavaScript, match the error's `kind`, which is `"tokenAllowance"`. The reason's name is part of the error message.
 
 ## Signing pulls on the client
 

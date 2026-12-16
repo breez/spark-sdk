@@ -520,7 +520,7 @@ impl From<serde_json::Error> for SdkError {
 impl From<SparkWalletError> for crate::SyncError {
     fn from(e: SparkWalletError) -> Self {
         let message = e.to_string();
-        if e.is_operator_unavailable() {
+        if e.is_operator_unavailable() || e.is_service_provider_unavailable() {
             Self::Network { message }
         } else {
             Self::Generic { message }
@@ -550,6 +550,9 @@ impl From<SparkWalletError> for SdkError {
                 failure,
                 message,
             }) => SdkError::token_allowance(failure.into(), message),
+            _ if e.is_operator_unavailable() || e.is_service_provider_unavailable() => {
+                SdkError::NetworkError(e.to_string())
+            }
             _ => SdkError::SparkError(e.to_string()),
         }
     }
@@ -1076,10 +1079,81 @@ mod docs_url_tests {
         );
     }
 
+    /// The `SdkErrorKind` union the WASM package declares for TypeScript.
+    fn wasm_error_kinds() -> Vec<String> {
+        let source = include_str!("../../wasm/src/error.rs");
+        let start = source
+            .find("export type SdkErrorKind =")
+            .expect("SdkErrorKind definition");
+        let body = &source[start..];
+        body[..body.find(';').expect("end of SdkErrorKind")]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn every_sdk_error_variant_has_a_javascript_kind() {
+        let kinds = wasm_error_kinds();
+        let expected: Vec<String> = sdk_error_variants()
+            .iter()
+            .map(|v| {
+                let mut chars = v.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_ascii_lowercase().to_string() + chars.as_str()
+                })
+            })
+            .collect();
+        assert_eq!(kinds, expected, "SdkErrorKind in wasm/src/error.rs");
+    }
+
     #[test]
     fn messages_leave_the_link_to_docs_url() {
         for err in linked_errors() {
             assert!(!err.to_string().contains("https://"), "{err:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod spark_wallet_error_tests {
+    use spark_wallet::{ServiceProviderError, SparkWalletError};
+
+    use super::SdkError;
+    use crate::SyncError;
+
+    fn provider(code: Option<u16>) -> SparkWalletError {
+        SparkWalletError::SspError(ServiceProviderError::Network {
+            reason: "lost".into(),
+            code,
+        })
+    }
+
+    #[test]
+    fn an_unreachable_service_provider_is_a_network_error() {
+        for code in [None, Some(503)] {
+            assert!(
+                matches!(SdkError::from(provider(code)), SdkError::NetworkError(_)),
+                "{code:?}"
+            );
+            assert!(
+                matches!(SyncError::from(provider(code)), SyncError::Network { .. }),
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_by_the_service_provider_stays_a_spark_error() {
+        assert!(matches!(
+            SdkError::from(provider(Some(400))),
+            SdkError::SparkError(_)
+        ));
+        assert!(matches!(
+            SyncError::from(provider(Some(400))),
+            SyncError::Generic { .. }
+        ));
     }
 }

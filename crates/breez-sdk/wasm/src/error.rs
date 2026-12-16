@@ -41,19 +41,86 @@ macro_rules! wasm_error_wrapper {
 wasm_error_wrapper!(ParseError, PasskeyError, SignerError);
 
 #[wasm_bindgen(typescript_custom_section)]
-const SDK_ERROR: &'static str = r#"/**
- * The error SDK methods throw. `docsUrl` links to the guide section that
- * explains the error, when it has one.
+const SDK_ERROR: &'static str = r#"export type SdkErrorKind =
+    | "sparkError"
+    | "insufficientFunds"
+    | "invalidUuid"
+    | "invalidInput"
+    | "conversionAmountOutOfRange"
+    | "crossChainAmountOutOfRange"
+    | "crossChainRouteUnavailable"
+    | "crossChainDisabled"
+    | "networkError"
+    | "storageError"
+    | "chainServiceError"
+    | "maxDepositClaimFeeExceeded"
+    | "missingUtxo"
+    | "depositTooSmall"
+    | "depositClaimInProgress"
+    | "refundReplacementFeeTooLow"
+    | "lnurlError"
+    | "signer"
+    | "optimizationAlreadyRunning"
+    | "optimizationCancelled"
+    | "insufficientCpfpFunds"
+    | "tokenAllowance"
+    | "generic";
+
+/**
+ * The error SDK methods throw. `kind` names the variant, such as
+ * `"networkError"`, so callers can tell errors apart without reading the
+ * message. `docsUrl` links to the guide section that explains the error, when
+ * it has one.
  */
 export interface SdkError extends Error {
+    kind: SdkErrorKind;
     docsUrl?: string;
 }"#;
+
+/// The variant's name in camelCase, like the package's other `type` tags,
+/// which JavaScript reads as the error's `kind`. Keep `SdkErrorKind` above in
+/// step with it.
+fn kind(err: &SdkError) -> &'static str {
+    match err {
+        SdkError::SparkError(_) => "sparkError",
+        SdkError::InsufficientFunds { .. } => "insufficientFunds",
+        SdkError::InvalidUuid(_) => "invalidUuid",
+        SdkError::InvalidInput(_) => "invalidInput",
+        SdkError::ConversionAmountOutOfRange { .. } => "conversionAmountOutOfRange",
+        SdkError::CrossChainAmountOutOfRange { .. } => "crossChainAmountOutOfRange",
+        SdkError::CrossChainRouteUnavailable { .. } => "crossChainRouteUnavailable",
+        SdkError::CrossChainDisabled { .. } => "crossChainDisabled",
+        SdkError::NetworkError(_) => "networkError",
+        SdkError::StorageError(_) => "storageError",
+        SdkError::ChainServiceError(_) => "chainServiceError",
+        SdkError::MaxDepositClaimFeeExceeded { .. } => "maxDepositClaimFeeExceeded",
+        SdkError::MissingUtxo { .. } => "missingUtxo",
+        SdkError::DepositTooSmall { .. } => "depositTooSmall",
+        SdkError::DepositClaimInProgress { .. } => "depositClaimInProgress",
+        SdkError::RefundReplacementFeeTooLow { .. } => "refundReplacementFeeTooLow",
+        SdkError::LnurlError(_) => "lnurlError",
+        SdkError::Signer(_) => "signer",
+        SdkError::OptimizationAlreadyRunning => "optimizationAlreadyRunning",
+        SdkError::OptimizationCancelled => "optimizationCancelled",
+        SdkError::InsufficientCpfpFunds { .. } => "insufficientCpfpFunds",
+        SdkError::TokenAllowance { .. } => "tokenAllowance",
+        SdkError::Generic(_) => "generic",
+    }
+}
 
 impl From<SdkError> for WasmError {
     fn from(err: SdkError) -> Self {
         let js_error: JsValue = JsError::new(&err.to_string()).into();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "setting a property on a fresh `Error` object cannot fail"
+        )]
+        let _ = js_sys::Reflect::set(
+            &js_error,
+            &JsValue::from_str("kind"),
+            &JsValue::from_str(kind(&err)),
+        );
         if let Some(docs_url) = err.docs_url() {
-            // Setting a property on a fresh `Error` object cannot fail.
             let _ = js_sys::Reflect::set(
                 &js_error,
                 &JsValue::from_str("docsUrl"),
@@ -92,6 +159,13 @@ mod tests {
             Some("https://example.com/guide")
         );
         assert!(!String::from(err.message()).contains("https://"));
+    }
+
+    #[wasm_bindgen_test]
+    fn exposes_the_variant_as_its_kind() {
+        let err = thrown(SdkError::NetworkError("error sending request".to_string()));
+        let kind = js_sys::Reflect::get(&err, &JsValue::from_str("kind")).unwrap();
+        assert_eq!(kind.as_string().as_deref(), Some("networkError"));
     }
 
     #[wasm_bindgen_test]
