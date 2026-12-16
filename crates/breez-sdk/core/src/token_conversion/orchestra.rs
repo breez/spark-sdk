@@ -595,27 +595,34 @@ impl OrchestraTokenConverter {
     /// Drops the pending record cached for a quote's delivery, so it cannot
     /// replace the final one. Returns the delivery's lock, for the caller to
     /// hold while it writes the final record, or `None` when none is cached.
+    /// A record that could not be read or dropped is a
+    /// [`ConversionError::Pending`]: the conversion has to settle again.
     async fn drop_pending_delivery(
         &self,
         quote_id: &str,
-    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, ConversionError> {
+        let failed = |what: &str, e: crate::persist::StorageError| {
+            let e = ConversionError::Pending(format!("could not {what} of quote {quote_id}: {e}"));
+            warn!("{e}");
+            e
+        };
         let cache = ObjectCacheRepository::new(Arc::clone(&self.storage));
-        let invoice = match cache.fetch_conversion_delivery_invoice(quote_id).await {
-            Ok(invoice) => invoice?,
-            Err(e) => {
-                warn!("Could not read the delivery invoice of quote {quote_id}: {e}");
-                return None;
-            }
+        let Some(invoice) = cache
+            .fetch_conversion_delivery_invoice(quote_id)
+            .await
+            .map_err(|e| failed("read the delivery invoice", e))?
+        else {
+            return Ok(None);
         };
         let writes = lock_delivery(&invoice).await;
-        if let Err(e) = cache.delete_conversion_delivery_metadata(&invoice).await {
-            warn!("Could not drop the pending delivery record of quote {quote_id}: {e}");
-            return Some(writes);
-        }
+        cache
+            .delete_conversion_delivery_metadata(&invoice)
+            .await
+            .map_err(|e| failed("drop the pending delivery record", e))?;
         if let Err(e) = cache.delete_conversion_delivery_invoice(quote_id).await {
             warn!("Could not drop the delivery invoice of quote {quote_id}: {e}");
         }
-        Some(writes)
+        Ok(Some(writes))
     }
 
     /// Polls the order until it ends or `timeout` passes.
@@ -752,7 +759,7 @@ impl OrchestraTokenConverter {
         // Resolved before locking, as it can ask the operators.
         let resolved = resolve_payment_id(delivery, &self.spark_wallet, &self.storage, false).await;
         let received_payment_id = {
-            let _writes = self.drop_pending_delivery(record.quote_id).await;
+            let _writes = self.drop_pending_delivery(record.quote_id).await?;
             stamp_resolved_inbound_leg(
                 &self.storage,
                 resolved,
@@ -3715,6 +3722,90 @@ mod tests {
             Some(ConversionStatus::Refunded)
         );
         assert!(converter.in_flight().await.unwrap().is_empty());
+    }
+
+    /// A pending delivery record that could not be read or dropped leaves its
+    /// conversion tracked and pending, so the record cannot later replace the
+    /// final one. A pass after the storage recovers finishes it.
+    #[tokio::test]
+    async fn a_delivery_record_not_dropped_leaves_the_conversion_pending() {
+        let breaks = [
+            (
+                "UPDATE settings SET value = CAST(value AS BLOB) WHERE key = 'conversion_delivery_invoice-q_1'",
+                "UPDATE settings SET value = CAST(value AS TEXT) WHERE key = 'conversion_delivery_invoice-q_1'",
+            ),
+            (
+                "CREATE TRIGGER keep_record BEFORE DELETE ON settings \
+                 WHEN old.key LIKE 'conversion_delivery_metadata-%' \
+                 BEGIN SELECT RAISE(ABORT, 'kept'); END",
+                "DROP TRIGGER keep_record",
+            ),
+        ];
+        for (break_sql, restore_sql) in breaks {
+            let Fixture {
+                converter,
+                storage,
+                dir,
+                ..
+            } = fixture(Some(order("completed", Some(DELIVERY), None)), false, 6).await;
+            converter
+                .cache_pending_delivery(
+                    "q_1",
+                    "invoice-1",
+                    ConversionInfo::Amm {
+                        pool_id: "orchestra:q_1".to_string(),
+                        conversion_id: "conversion".to_string(),
+                        status: ConversionStatus::Pending,
+                        fee: None,
+                        purpose: Some(ConversionPurpose::AutoConversion),
+                        amount_adjustment: None,
+                        degradation: None,
+                    },
+                )
+                .await
+                .unwrap();
+            store_in_flight_leg(&converter, &storage, now_secs(), true).await;
+            storage
+                .apply_payment_update(payment(DELIVERY, PaymentType::Receive, None))
+                .await
+                .unwrap();
+            let db = rusqlite::Connection::open(dir.join("storage.sql")).unwrap();
+            db.execute(break_sql, []).unwrap();
+
+            let report = converter
+                .refund_local_pending(&EventEmitter::new(false))
+                .await
+                .unwrap();
+            let resumed = converter
+                .convert(
+                    Arc::new(EventEmitter::new(false)),
+                    &options(ConversionType::FromBitcoin),
+                    &ConversionPurpose::AutoConversion,
+                    Some(&USDB.to_string()),
+                    ConversionAmount::AmountIn(2269),
+                    Some(SENT.parse().unwrap()),
+                )
+                .await;
+
+            assert_eq!(report.failed, 1, "{break_sql}");
+            assert!(resumed.is_err_and(|e| e.is_pending()), "{break_sql}");
+            assert_eq!(converter.in_flight().await.unwrap().len(), 1);
+            assert_eq!(
+                status_of(&storage, SENT).await,
+                Some(ConversionStatus::Pending)
+            );
+
+            db.execute(restore_sql, []).unwrap();
+            converter
+                .refund_local_pending(&EventEmitter::new(false))
+                .await
+                .unwrap();
+            assert!(converter.in_flight().await.unwrap().is_empty());
+            assert_eq!(
+                status_of(&storage, SENT).await,
+                Some(ConversionStatus::Completed)
+            );
+        }
     }
 
     /// A failed read of the tracked list fails tracking, rather than saving
