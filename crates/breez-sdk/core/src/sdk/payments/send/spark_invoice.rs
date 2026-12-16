@@ -71,6 +71,6 @@ pub(in crate::sdk::payments) async fn convert_token(
             None,
         )
         .await;
-    let response = conversion::settle_self_transfer_that_ran(result, &purpose)?;
+    let response = result?;
     Ok((response, purpose))
 }

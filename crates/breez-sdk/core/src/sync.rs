@@ -249,6 +249,9 @@ impl SparkSyncService {
             return Ok(());
         }
 
+        if crate::token_conversion::apply_cached_delivery_metadata(&self.storage, payment).await? {
+            return Ok(());
+        }
         crate::cross_chain::attach_receive_metadata_for_payment(&self.storage, payment).await?;
 
         Ok(())

@@ -1328,7 +1328,10 @@ impl OrchestraService {
 impl OrchestraQuoter {
     /// `/quote` with the current affiliate ids and the order tag in place of
     /// `request`'s. A route that takes no fee plan gets no affiliate ids.
-    async fn quote(&self, request: &QuoteRequest) -> Result<QuoteResponse, FlashnetError> {
+    pub(crate) async fn quote(
+        &self,
+        request: &QuoteRequest,
+    ) -> Result<QuoteResponse, FlashnetError> {
         if !takes_fee_plan(&request.source_asset, &request.destination_asset) {
             return self
                 .client
@@ -1354,7 +1357,10 @@ impl OrchestraQuoter {
 
     /// `/estimate` with the current affiliate ids in place of `request`'s. A
     /// route that takes no fee plan gets no affiliate ids.
-    async fn estimate(&self, request: &EstimateRequest) -> Result<EstimateResponse, FlashnetError> {
+    pub(crate) async fn estimate(
+        &self,
+        request: &EstimateRequest,
+    ) -> Result<EstimateResponse, FlashnetError> {
         if !takes_fee_plan(&request.source_asset, &request.destination_asset) {
             return self
                 .client
@@ -3444,6 +3450,31 @@ impl OrchestraQuoter {
             })
     }
 
+    /// Submits the Spark deposit `spark_tx_hash` against `quote_id`, once:
+    /// Orchestra detects deposits without it, so a failure only costs the
+    /// read token. `source_spark_address` lets Orchestra verify a BTC
+    /// deposit's sender.
+    pub(crate) async fn submit_spark_deposit(
+        &self,
+        quote_id: &str,
+        spark_tx_hash: &str,
+        source_spark_address: Option<String>,
+        idempotency_scope: &str,
+    ) -> Result<SubmitResponse, FlashnetError> {
+        let idempotency_key =
+            flashnet::orchestra::derive_idempotency_key(idempotency_scope, quote_id);
+        self.client
+            .submit(
+                flashnet::orchestra::SubmitRequest {
+                    quote_id: quote_id.to_string(),
+                    spark_tx_hash: Some(spark_tx_hash.to_string()),
+                    source_spark_address,
+                },
+                idempotency_key,
+            )
+            .await
+    }
+
     /// The order behind `quote_id`, or `None` before one exists. Reads with the
     /// `/quote` read token while it lasts, otherwise from the public explorer,
     /// which needs no key or token.
@@ -3567,6 +3598,29 @@ impl OrchestraQuoter {
             .await?
             .into_iter()
             .find(|order| order.id == order_id);
+        match order {
+            Some(order) => Ok(Some(self.follow_recovery(order).await)),
+            None => Ok(None),
+        }
+    }
+
+    /// The order a deposit transaction funded, read from the public explorer.
+    /// `None` when Orchestra has not seen the deposit.
+    pub(crate) async fn find_order_by_deposit(
+        &self,
+        tx_id: &str,
+    ) -> Result<Option<Order>, SdkError> {
+        let order = self
+            .explorer_orders(tx_id)
+            .await?
+            .into_iter()
+            .filter(|order| order.source_tx_hash.as_deref().is_none_or(|h| h == tx_id))
+            .min_by_key(|order| {
+                (
+                    order.superseded_by_operation_id.is_some(),
+                    parse_rfc3339_to_unix_seconds(&order.created_at).unwrap_or(u64::MAX),
+                )
+            });
         match order {
             Some(order) => Ok(Some(self.follow_recovery(order).await)),
             None => Ok(None),

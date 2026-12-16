@@ -322,6 +322,17 @@ class MysqlStorage {
         params.push(...request.statusFilter);
       }
 
+      if (
+        request.conversionStatusFilter &&
+        request.conversionStatusFilter.length > 0
+      ) {
+        const placeholders = request.conversionStatusFilter.map(() => "?");
+        whereClauses.push(
+          `pm.conversion_status IN (${placeholders.join(", ")})`
+        );
+        params.push(...request.conversionStatusFilter);
+      }
+
       if (request.fromTimestamp != null) {
         whereClauses.push("p.timestamp >= ?");
         params.push(request.fromTimestamp);
@@ -378,6 +389,7 @@ class MysqlStorage {
           // Conversion filter — same enum shape as the Rust storage backend:
           //   "ammRefundNeeded"   → AMM conversion that needs a clawback
           //   "orchestraPending"  → Orchestra order not yet terminal
+          //   "ammUnsettled"      → AMM conversion leg pending or needing a refund
           if (
             (paymentDetailsFilter.type === "spark" ||
               paymentDetailsFilter.type === "token" ||
@@ -395,6 +407,10 @@ class MysqlStorage {
               statusClause =
                 "JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.type')) = 'orchestra' AND \
                  JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.status')) NOT IN ('completed', 'failed', 'refunded')";
+            } else if (paymentDetailsFilter.conversionFilter === "ammUnsettled") {
+              statusClause =
+                "JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.type')) = 'amm' AND \
+                 JSON_UNQUOTE(JSON_EXTRACT(pm.conversion_info, '$.status')) IN ('pending', 'refundNeeded')";
             }
             if (statusClause) {
               paymentDetailsClauses.push(
@@ -446,7 +462,14 @@ class MysqlStorage {
         }
       }
 
-      whereClauses.push("pm.parent_payment_id IS NULL");
+      // Nested payments are listed only for unsettled conversion legs, which
+      // usually sit under the payment they serve.
+      const includesNested = (request.paymentDetailsFilter || []).some(
+        (filter) => filter.conversionFilter === "ammUnsettled"
+      );
+      if (!includesNested) {
+        whereClauses.push("pm.parent_payment_id IS NULL");
+      }
 
       const whereSql =
         whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";

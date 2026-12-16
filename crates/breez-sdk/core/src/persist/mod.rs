@@ -46,6 +46,9 @@ const TX_CACHE_KEY: &str = "tx_cache";
 // Versioned: entries under the unversioned "token_metadata_" prefix lack `extra_metadata`.
 const TOKEN_METADATA_KEY_PREFIX: &str = "token_metadata_v2_";
 const PAYMENT_METADATA_KEY_PREFIX: &str = "payment_metadata";
+const CONVERSION_DELIVERY_INVOICE_KEY_PREFIX: &str = "conversion_delivery_invoice";
+const CONVERSION_DELIVERY_METADATA_KEY_PREFIX: &str = "conversion_delivery_metadata";
+const CONVERSIONS_IN_FLIGHT_KEY: &str = "conversions_in_flight";
 const PUBLISHED_PACKAGE_KEY_PREFIX: &str = "published_package_";
 const SPARK_PRIVATE_MODE_INITIALIZED_KEY: &str = "spark_private_mode_initialized";
 const FLASHNET_REWARDS_DELEGATION_KEY: &str = "flashnet_rewards_delegation";
@@ -258,6 +261,39 @@ pub enum ConversionFilter {
     AmmRefundNeeded,
     /// Orchestra orders that have not yet reached a terminal state.
     OrchestraPending,
+    /// AMM conversion legs that have not settled: `Pending` or
+    /// `RefundNeeded`. Unlike the other filters it also lists nested
+    /// payments, since a conversion's legs usually sit under the payment
+    /// they serve.
+    AmmUnsettled,
+}
+
+#[cfg(any(
+    feature = "sqlite",
+    feature = "postgres",
+    feature = "mysql",
+    feature = "db-storage-api"
+))]
+impl StorageListPaymentsRequest {
+    /// Whether nested payments are listed too, which only the
+    /// [`ConversionFilter::AmmUnsettled`] filter asks for.
+    pub(crate) fn includes_nested(&self) -> bool {
+        self.payment_details_filter.iter().flatten().any(|filter| {
+            matches!(
+                filter,
+                StoragePaymentDetailsFilter::Spark {
+                    conversion_filter: Some(ConversionFilter::AmmUnsettled),
+                    ..
+                } | StoragePaymentDetailsFilter::Token {
+                    conversion_filter: Some(ConversionFilter::AmmUnsettled),
+                    ..
+                } | StoragePaymentDetailsFilter::Lightning {
+                    conversion_filter: Some(ConversionFilter::AmmUnsettled),
+                    ..
+                }
+            )
+        })
+    }
 }
 
 /// Storage-internal variant of [`PaymentDetailsFilter`].
@@ -351,6 +387,10 @@ pub struct StorageListPaymentsRequest {
     pub asset_filter: Option<AssetFilter>,
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub payment_details_filter: Option<Vec<StoragePaymentDetailsFilter>>,
+    /// Only payments whose own conversion status, the one stored with their
+    /// metadata, is one of these. Unset, the status is not filtered on.
+    #[cfg_attr(feature = "uniffi", uniffi(default=None))]
+    pub conversion_status_filter: Option<Vec<ConversionStatus>>,
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub from_timestamp: Option<u64>,
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
@@ -372,6 +412,7 @@ impl From<ListPaymentsRequest> for StorageListPaymentsRequest {
             payment_details_filter: request
                 .payment_details_filter
                 .map(|filters| filters.into_iter().map(Into::into).collect()),
+            conversion_status_filter: None,
             from_timestamp: request.from_timestamp,
             to_timestamp: request.to_timestamp,
             offset: request.offset,
@@ -517,6 +558,10 @@ pub trait Storage: Send + Sync {
     async fn get_cached_item(&self, key: String) -> Result<Option<String>, StorageError>;
     async fn set_cached_item(&self, key: String, value: String) -> Result<(), StorageError>;
     /// Lists payments with optional filters and pagination
+    ///
+    /// Leaves out payments nested under another (with a parent payment id),
+    /// unless a payment details filter asks for
+    /// [`ConversionFilter::AmmUnsettled`]: then nested payments are listed too.
     ///
     /// # Arguments
     ///
@@ -747,6 +792,14 @@ pub trait Storage: Send + Sync {
 
 pub(crate) struct ObjectCacheRepository {
     storage: Arc<dyn Storage>,
+}
+
+fn conversion_delivery_metadata_key(invoice: &str) -> String {
+    use bitcoin::hashes::{Hash, sha256};
+    format!(
+        "{CONVERSION_DELIVERY_METADATA_KEY_PREFIX}-{}",
+        sha256::Hash::hash(invoice.as_bytes())
+    )
 }
 
 impl ObjectCacheRepository {
@@ -985,6 +1038,96 @@ impl ObjectCacheRepository {
             .delete_cached_item(format!("{PAYMENT_METADATA_KEY_PREFIX}-{identifier}"))
             .await?;
         Ok(())
+    }
+
+    /// The pending record of a conversion delivery, cached under the Spark
+    /// invoice it pays. Keyed by the invoice's SHA-256, since a token invoice
+    /// is longer than a `MySQL` settings key allows.
+    pub(crate) async fn save_conversion_delivery_metadata(
+        &self,
+        invoice: &str,
+        value: &PaymentMetadata,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .set_cached_item(
+                conversion_delivery_metadata_key(invoice),
+                serde_json::to_string(value)?,
+            )
+            .await
+    }
+
+    pub(crate) async fn fetch_conversion_delivery_metadata(
+        &self,
+        invoice: &str,
+    ) -> Result<Option<PaymentMetadata>, StorageError> {
+        let value = self
+            .storage
+            .get_cached_item(conversion_delivery_metadata_key(invoice))
+            .await?;
+        match value {
+            Some(value) => Ok(Some(serde_json::from_str(&value)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn delete_conversion_delivery_metadata(
+        &self,
+        invoice: &str,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .delete_cached_item(conversion_delivery_metadata_key(invoice))
+            .await
+    }
+
+    /// The Spark invoice a conversion quote delivers to, kept until the
+    /// delivery's record is final.
+    pub(crate) async fn save_conversion_delivery_invoice(
+        &self,
+        quote_id: &str,
+        invoice: &str,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .set_cached_item(
+                format!("{CONVERSION_DELIVERY_INVOICE_KEY_PREFIX}-{quote_id}"),
+                invoice.to_string(),
+            )
+            .await
+    }
+
+    pub(crate) async fn fetch_conversion_delivery_invoice(
+        &self,
+        quote_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.storage
+            .get_cached_item(format!(
+                "{CONVERSION_DELIVERY_INVOICE_KEY_PREFIX}-{quote_id}"
+            ))
+            .await
+    }
+
+    pub(crate) async fn delete_conversion_delivery_invoice(
+        &self,
+        quote_id: &str,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .delete_cached_item(format!(
+                "{CONVERSION_DELIVERY_INVOICE_KEY_PREFIX}-{quote_id}"
+            ))
+            .await
+    }
+
+    /// The conversions this device placed whose orders have not settled, as
+    /// the converter's JSON.
+    pub(crate) async fn save_conversions_in_flight(&self, json: &str) -> Result<(), StorageError> {
+        self.storage
+            .set_cached_item(CONVERSIONS_IN_FLIGHT_KEY.to_string(), json.to_string())
+            .await
+    }
+
+    pub(crate) async fn fetch_conversions_in_flight(&self) -> Result<Option<String>, StorageError> {
+        self.storage
+            .get_cached_item(CONVERSIONS_IN_FLIGHT_KEY.to_string())
+            .await
     }
 
     pub(crate) async fn save_spark_private_mode_initialized(&self) -> Result<(), StorageError> {

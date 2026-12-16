@@ -711,6 +711,20 @@ impl Storage for SqliteStorage {
             }
         }
 
+        if let Some(ref conversion_status_filter) = request.conversion_status_filter
+            && !conversion_status_filter.is_empty()
+        {
+            let placeholders = conversion_status_filter
+                .iter()
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(", ");
+            where_clauses.push(format!("pm.conversion_status IN ({placeholders})"));
+            for status in conversion_status_filter {
+                params.push(Box::new(status.to_string()));
+            }
+        }
+
         // Filter by timestamp range
         if let Some(from_timestamp) = request.from_timestamp {
             where_clauses.push("p.timestamp >= ?".to_string());
@@ -813,6 +827,10 @@ impl Storage for SqliteStorage {
                             "json_extract(pm.conversion_info, '$.type') = 'amm' AND \
                              json_extract(pm.conversion_info, '$.status') = 'RefundNeeded'"
                         }
+                        crate::persist::ConversionFilter::AmmUnsettled => {
+                            "json_extract(pm.conversion_info, '$.type') = 'amm' AND \
+                             json_extract(pm.conversion_info, '$.status') IN ('Pending', 'RefundNeeded')"
+                        }
                         crate::persist::ConversionFilter::OrchestraPending => {
                             "json_extract(pm.conversion_info, '$.type') = 'orchestra' AND \
                              json_extract(pm.conversion_info, '$.status') NOT IN ('Completed', 'Failed', 'Refunded')"
@@ -855,7 +873,9 @@ impl Storage for SqliteStorage {
 
         // Exclude child payments (those with a parent_payment_id)
         // Child payments are accessed via the parent's related_payments field
-        where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        if !request.includes_nested() {
+            where_clauses.push("pm.parent_payment_id IS NULL".to_string());
+        }
 
         // Build the WHERE clause
         let where_sql = if where_clauses.is_empty() {
@@ -2629,6 +2649,7 @@ mod tests {
             status_filter: None,
             asset_filter: None,
             payment_details_filter: None,
+            conversion_status_filter: None,
             from_timestamp: None,
             to_timestamp: None,
             offset: None,
@@ -2673,6 +2694,7 @@ mod tests {
                 tx_hash: None,
                 tx_type: Some(TokenTransactionType::Transfer),
             }]),
+            conversion_status_filter: None,
             from_timestamp: None,
             to_timestamp: None,
             offset: None,

@@ -1,32 +1,15 @@
 use std::fmt;
 use std::str::FromStr;
 
-use flashnet::{BTC_ASSET_ADDRESS, Pool};
 use serde::{Deserialize, Serialize};
-
-use crate::SdkError;
 
 use crate::utils::serde_helpers::{serde_option_u128_as_string, serde_u128_as_string};
 
 /// Default maximum slippage for conversions in basis points (0.1%)
 pub const DEFAULT_CONVERSION_MAX_SLIPPAGE_BPS: u32 = 10;
-/// Default timeout for conversion operations in seconds
-pub const DEFAULT_CONVERSION_TIMEOUT_SECS: u32 = 30;
-/// Default integrator pubkey used when executing conversions
-pub const DEFAULT_INTEGRATOR_PUBKEY: &str =
-    "037e26d9d62e0b3df2d3e66805f61de2a33914465297abf76817296a92ac3f2379";
-/// Default integrator fee BPS used when simulating/executing conversions
-pub const DEFAULT_INTEGRATOR_FEE_BPS: u32 = 5;
-
-/// Fee attribution for a conversion, indicating which side of the conversion
-/// (sent or received) the pool fee is denominated in. The two variants are
-/// mutually exclusive — a pool fee is always denominated in one asset.
-pub(crate) enum FeeSplit {
-    /// Fee is on the sent (outbound/`asset_in`) payment, denominated in `asset_in`.
-    Sent(u128),
-    /// Fee is on the received (inbound/`asset_out`) payment, denominated in `asset_out`.
-    Received(u128),
-}
+/// Default timeout for conversion operations in seconds. Orders usually
+/// settle in under 10 s, but some take over 30 s.
+pub const DEFAULT_CONVERSION_TIMEOUT_SECS: u32 = 60;
 
 /// Response from estimating a conversion, used when preparing a payment that requires conversion
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -91,21 +74,12 @@ pub enum SwapDegradation {
     MissingInfo,
 }
 
-impl From<flashnet::SwapDegradation> for SwapDegradation {
-    fn from(d: flashnet::SwapDegradation) -> Self {
-        match d {
-            flashnet::SwapDegradation::BelowMinimum => Self::BelowMinimum,
-            flashnet::SwapDegradation::UnexpectedAsset => Self::UnexpectedAsset,
-            flashnet::SwapDegradation::MissingInfo => Self::MissingInfo,
-        }
-    }
-}
-
 /// The reason why a conversion amount was adjusted from the originally requested value.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum AmountAdjustmentReason {
-    /// The amount was increased to meet the minimum conversion limit.
+    /// The amount was increased to meet the minimum conversion limit. When the
+    /// balance is under that limit, the conversion fails instead.
     FlooredToMinLimit,
     /// The amount was increased to convert the full token balance,
     /// avoiding a remaining balance below the minimum conversion limit (token dust).
@@ -160,7 +134,8 @@ impl FromStr for ConversionStatus {
 /// involves a swap or cross-chain bridge in addition to the on-Spark transfer.
 ///
 /// The variant identifies which provider handled the conversion:
-/// - [`ConversionInfo::Amm`] for Spark token swaps via Flashnet AMM pools.
+/// - [`ConversionInfo::Amm`] for Spark token swaps on Flashnet's AMM, placed
+///   directly or through Flashnet Orchestra.
 /// - [`ConversionInfo::Orchestra`] for cross-chain transfers via Flashnet
 ///   Orchestra, in either direction (Spark → external chain, or external
 ///   chain → Spark).
@@ -169,10 +144,12 @@ impl FromStr for ConversionStatus {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum ConversionInfo {
-    /// AMM (Flashnet pool-based) conversion — Spark ↔ Spark token swaps.
+    /// AMM conversion between BTC and a token on Spark, placed directly with
+    /// Flashnet's pools or through Flashnet Orchestra.
     #[serde(rename = "amm")]
     Amm {
-        /// The pool id associated with the conversion
+        /// The Flashnet pool that ran the conversion, or `orchestra:<quote id>`
+        /// for a conversion placed through Orchestra.
         pool_id: String,
         /// The conversion id shared by both sides of the conversion
         conversion_id: String,
@@ -189,6 +166,8 @@ pub enum ConversionInfo {
         amount_adjustment: Option<AmountAdjustmentReason>,
         /// How the swap departed from the signed terms, if it did. Set on a
         /// conversion that completed without delivering what was signed for.
+        /// Only conversions through the Flashnet AMM set it: Orchestra fails
+        /// and refunds an order rather than deliver short.
         #[serde(default)]
         degradation: Option<SwapDegradation>,
     },
@@ -507,29 +486,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_degradation_keeps_its_meaning_across_the_boundary() {
-        // A hand-written mapping: swapping two arms would silently relabel a
-        // short delivery as a malformed response, which reads as a server bug
-        // rather than a shortfall.
-        for (from, want) in [
-            (
-                flashnet::SwapDegradation::BelowMinimum,
-                SwapDegradation::BelowMinimum,
-            ),
-            (
-                flashnet::SwapDegradation::UnexpectedAsset,
-                SwapDegradation::UnexpectedAsset,
-            ),
-            (
-                flashnet::SwapDegradation::MissingInfo,
-                SwapDegradation::MissingInfo,
-            ),
-        ] {
-            assert_eq!(SwapDegradation::from(from), want, "{from:?} was relabelled");
-        }
-    }
-
-    #[test]
     fn boltz_conversion_info_roundtrip() {
         let original = ConversionInfo::Boltz {
             swap_id: "boltz_swap_abc".to_string(),
@@ -743,23 +699,6 @@ mod tests {
     }
 }
 
-pub(crate) struct TokenConversionPool {
-    pub(crate) asset_in_address: String,
-    pub(crate) asset_out_address: String,
-    pub(crate) pool: Pool,
-}
-
-/// A priced conversion, together with the pool it was priced against.
-pub(crate) struct ResolvedConversion {
-    pub(crate) conversion_pool: TokenConversionPool,
-    /// The floor the swap intent will carry. For a requested output it is that
-    /// request, scaled by any rise of the input above the one it derived,
-    /// rather than the simulated output, which may be higher and would fail for
-    /// no reason. For a supplied input it is the simulated output less slippage.
-    pub(crate) min_amount_out: u128,
-    pub(crate) estimate: ConversionEstimate,
-}
-
 pub(crate) struct TokenConversionResponse {
     /// The sent payment id for the conversion
     pub(crate) sent_payment_id: String,
@@ -782,9 +721,9 @@ pub struct ConversionOptions {
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub max_slippage_bps: Option<u32>,
     /// The optional timeout in seconds to wait for the conversion to complete
-    /// when fulfilling the payment. This timeout only concerns waiting for the received
-    /// payment of the conversion. If the timeout is reached before the conversion
-    /// is complete, the payment will fail. Defaults to 30 seconds if not set.
+    /// when fulfilling the payment. If the timeout is reached before the conversion
+    /// is complete, the payment fails and the conversion settles in the background.
+    /// Defaults to 60 seconds if not set.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub completion_timeout_secs: Option<u32>,
 }
@@ -796,38 +735,6 @@ pub enum ConversionType {
     FromBitcoin,
     /// Converting from a token to Bitcoin
     ToBitcoin { from_token_identifier: String },
-}
-
-impl ConversionType {
-    /// Returns the asset addresses for the conversion type
-    ///
-    /// # Arguments
-    ///
-    /// * `token_identifier` - The token identifier when converting from Bitcoin to a token
-    ///
-    /// # Returns
-    ///
-    /// Result containing:
-    /// * (String, String): A tuple containing the asset in address and asset out address
-    /// * `SdkError`: If the token identifier is required but not provided
-    pub(crate) fn as_asset_addresses(
-        &self,
-        token_identifier: Option<&String>,
-    ) -> Result<(String, String), SdkError> {
-        Ok(match self {
-            ConversionType::FromBitcoin => (
-                BTC_ASSET_ADDRESS.to_string(),
-                token_identifier
-                    .ok_or(SdkError::InvalidInput(
-                        "Token identifier is required for from Bitcoin conversion".to_string(),
-                    ))?
-                    .clone(),
-            ),
-            ConversionType::ToBitcoin {
-                from_token_identifier,
-            } => (from_token_identifier.clone(), BTC_ASSET_ADDRESS.to_string()),
-        })
-    }
 }
 
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

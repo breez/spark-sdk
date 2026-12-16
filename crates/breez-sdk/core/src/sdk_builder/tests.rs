@@ -1215,6 +1215,38 @@ fn validate_rejects_a_stable_balance_token_for_another_network() {
     assert_rejects_token(&config);
 }
 
+fn with_slippage(mut config: crate::StableBalanceConfig, bps: u32) -> crate::StableBalanceConfig {
+    config.max_slippage_bps = Some(bps);
+    config
+}
+
+const MAINNET_USDB: &str = "btkn1xgrvjwey5ngcagvap2dzzvsy4uk8ua9x69k82dwvt5e7ef9drm9qztux87";
+
+#[test]
+fn validate_rejects_stable_balance_slippage_below_the_mainnet_minimum() {
+    let mut config = crate::default_config(Network::Mainnet);
+    config.stable_balance_config = Some(with_slippage(stable_balance_with(MAINNET_USDB), 9));
+    match config.validate() {
+        Err(SdkError::InvalidInput(m)) => assert!(m.contains("at least 10"), "{m}"),
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+}
+
+#[test]
+fn validate_accepts_stable_balance_slippage_at_the_mainnet_minimum() {
+    let mut config = crate::default_config(Network::Mainnet);
+    config.stable_balance_config = Some(with_slippage(stable_balance_with(MAINNET_USDB), 10));
+    assert!(config.validate().is_ok());
+}
+
+/// The Orchestra floor applies on mainnet only. Other networks do not convert.
+#[test]
+fn validate_accepts_low_stable_balance_slippage_off_mainnet() {
+    let mut config = crate::default_config(Network::Regtest);
+    config.stable_balance_config = Some(with_slippage(stable_balance_with(REGTEST_TOKEN), 1));
+    assert!(config.validate().is_ok());
+}
+
 // ---- validate_server_mode ----
 
 #[test]

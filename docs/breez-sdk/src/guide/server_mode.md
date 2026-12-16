@@ -34,7 +34,7 @@ None of the following per-instance background work is started when {{#name backg
 - **Unilateral exit data collector** does not run, so the data a [unilateral exit](recover_funds.md) needs is not collected in the background. {{#name sync_wallet}} collects it instead; see below.
 - **Lightning-address recovery**: the SDK does not refresh the registered lightning address on startup.
 - **Spark private-mode init**: the [{{#name private_enabled_default}}](./config.md#private-mode-enabled-by-default) preset is **not** applied automatically on first startup; you must opt in once via {{#name update_user_settings}} (see [User settings](user_settings.md)).
-- **Flashnet conversion refunder**: no periodic refund pass for failed token conversions.
+- **Flashnet conversion refunder**: no periodic pass that settles token conversions still in progress.
 - **Cash App purchases**: {{#name buy_bitcoin}} with {{#enum BuyBitcoinRequest::CashApp}} returns an error, because a background monitor tracks the order until its funds arrive.
 - **Stable Balance** is not supported in this configuration because its conversion worker is a background service. Do not rely on automatic Bitcoin-to-token conversion on receive, activation/deactivation conversion, or other Stable Balance background behavior in this configuration.
 
@@ -76,7 +76,7 @@ If [{{#name stable_balance_config}}](./config.md#stable-balance-configuration) i
 
 **Only relevant if your deployment uses [token conversions](token_conversion.md).** If you don't issue or convert tokens, skip this section.
 
-The flashnet conversion refunder doesn't run in the background here. If you do use tokens, your host needs to drive {{#name refund_pending_conversions}} per affected wallet so failed conversions get refunded. A practical pattern is to track which wallets have pending conversions (e.g. by recording them when a conversion fails) and to run the refund pass for just those wallets on a cadence you control, not to spin up an SDK per wallet every minute regardless.
+The flashnet conversion refunder doesn't run in the background here. If you do use tokens, your host needs to drive {{#name refund_pending_conversions}} per affected wallet so conversions still in progress when a call returned get recorded as delivered or refunded. One whose order has not settled after a day is marked {{#enum ConversionStatus::RefundNeeded}}. A practical pattern is to track which wallets have pending conversions (e.g. by recording them when a conversion fails) and to run the refund pass for just those wallets on a cadence you control, not to spin up an SDK per wallet every minute regardless.
 
 ### One-time setup: Spark private mode
 
