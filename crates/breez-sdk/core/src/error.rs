@@ -1046,6 +1046,36 @@ mod docs_url_tests {
         );
     }
 
+    /// The `SdkErrorKind` union the WASM package declares for TypeScript.
+    fn wasm_error_kinds() -> Vec<String> {
+        let source = include_str!("../../wasm/src/error.rs");
+        let start = source
+            .find("export type SdkErrorKind =")
+            .expect("SdkErrorKind definition");
+        let body = &source[start..];
+        body[..body.find(';').expect("end of SdkErrorKind")]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn every_sdk_error_variant_has_a_javascript_kind() {
+        let kinds = wasm_error_kinds();
+        let expected: Vec<String> = sdk_error_variants()
+            .iter()
+            .map(|v| {
+                let mut chars = v.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_ascii_lowercase().to_string() + chars.as_str()
+                })
+            })
+            .collect();
+        assert_eq!(kinds, expected, "SdkErrorKind in wasm/src/error.rs");
+    }
+
     #[test]
     fn messages_leave_the_link_to_docs_url() {
         for err in linked_errors() {
