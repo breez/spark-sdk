@@ -2414,6 +2414,8 @@ mod tests {
         order: std::sync::Mutex<Option<Value>>,
         routes_down: bool,
         requests: std::sync::Mutex<Vec<String>>,
+        /// How far under its estimate a quote's unrounded output comes in.
+        quote_shortfall: std::sync::Mutex<u128>,
     }
 
     impl FakeOrchestra {
@@ -2427,15 +2429,32 @@ mod tests {
         fn estimate(url: &str) -> Value {
             let amount: u128 = Self::query(url, "amount").unwrap().parse().unwrap();
             let from_bitcoin = Self::query(url, "sourceAsset").as_deref() == Some("BTC");
+            Self::priced(amount, from_bitcoin, 0)
+        }
+
+        fn quote(&self, body: &str) -> Value {
+            let request: Value = serde_json::from_str(body).unwrap();
+            let amount: u128 = request["amount"].as_str().unwrap().parse().unwrap();
+            let from_bitcoin = request["sourceAsset"] == "BTC";
+            let shortfall = *self.quote_shortfall.lock().unwrap();
+            let mut quote = Self::priced(amount, from_bitcoin, shortfall);
+            quote["quoteId"] = json!("q_1");
+            quote["depositAddress"] = json!("spark1deposit");
+            quote["amountIn"] = json!(amount.to_string());
+            quote["expiresAt"] = json!("2026-12-15T09:28:48.215Z");
+            quote
+        }
+
+        fn priced(amount: u128, from_bitcoin: bool, shortfall: u128) -> Value {
             let (estimated_out, total_fee, rounding) = if from_bitcoin {
                 let gross = amount * RATE;
                 let fees = (gross / 1000).max(10_000) + gross / 1000;
-                let net = gross - fees;
+                let net = gross - fees - shortfall;
                 let rounded = net / 10_000 * 10_000;
                 (rounded, fees + (net - rounded), Some(net - rounded))
             } else {
                 let fees = (amount / 1000).max(10_000) + amount / 1000;
-                ((amount - fees) / RATE, fees, None)
+                ((amount - fees) / RATE - shortfall, fees, None)
             };
             json!({
                 "estimatedOut": estimated_out.to_string(),
@@ -2478,7 +2497,7 @@ mod tests {
             ] })
         }
 
-        fn respond(&self, url: &str) -> platform_utils::HttpResponse {
+        fn respond(&self, url: &str, request: Option<&str>) -> platform_utils::HttpResponse {
             self.requests.lock().unwrap().push(url.to_string());
             let order = self.order.lock().unwrap().clone();
             let (status, body) = if url.contains("/v1/orchestration/limits") {
@@ -2492,6 +2511,8 @@ mod tests {
                 }
             } else if url.contains("/v1/orchestration/estimate") {
                 (200, Self::estimate(url))
+            } else if url.contains("/v1/orchestration/quote") {
+                (200, self.quote(request.unwrap()))
             } else if url.contains("/v1/orchestration/submit") {
                 match order.as_ref() {
                     Some(order) => (
@@ -2545,16 +2566,16 @@ mod tests {
             url: String,
             _: Option<HashMap<String, String>>,
         ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-            Ok(self.respond(&url))
+            Ok(self.respond(&url, None))
         }
 
         async fn post(
             &self,
             url: String,
             _: Option<HashMap<String, String>>,
-            _: Option<String>,
+            body: Option<String>,
         ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-            Ok(self.respond(&url))
+            Ok(self.respond(&url, body.as_deref()))
         }
 
         async fn delete(
@@ -2563,7 +2584,7 @@ mod tests {
             _: Option<HashMap<String, String>>,
             _: Option<String>,
         ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-            Ok(self.respond(&url))
+            Ok(self.respond(&url, None))
         }
     }
 
@@ -2650,6 +2671,7 @@ mod tests {
             order: std::sync::Mutex::new(order),
             routes_down,
             requests: std::sync::Mutex::new(Vec::new()),
+            quote_shortfall: std::sync::Mutex::new(0),
         });
         let http_client: Arc<dyn platform_utils::HttpClient> = Arc::<FakeOrchestra>::clone(&http);
         let quoter = OrchestraQuoter::new(
@@ -3316,6 +3338,87 @@ mod tests {
             requote_input(2_269_022, 5_020, target, keep_bps).unwrap(),
             None
         );
+    }
+
+    /// Prices a 1 USDB conversion from bitcoin and quotes it, every quote
+    /// `shortfall` under its estimate. Returns the priced input, the input
+    /// quoted and how many quotes were asked for.
+    async fn quote_short_by(shortfall: u128) -> (u128, Result<u128, ConversionError>, usize) {
+        let Fixture {
+            converter, http, ..
+        } = fixture(None, false, 6).await;
+        *http.quote_shortfall.lock().unwrap() = shortfall;
+        let options = options(ConversionType::FromBitcoin);
+        let amount = ConversionAmount::MinAmountOut(1_000_000);
+        let route = converter
+            .resolve_route(&options.conversion_type, Some(&USDB.to_string()))
+            .await
+            .unwrap();
+        let priced = converter
+            .price(&route, &options, &amount, AffiliatePlan::Sdk)
+            .await
+            .unwrap();
+        let priced_in = priced.amount_in;
+
+        let quoted_in = converter
+            .quote_conversion(
+                &route,
+                &options,
+                &amount,
+                priced,
+                "spark1delivery",
+                AffiliatePlan::Sdk,
+            )
+            .await
+            .map(|(_, priced)| priced.amount_in);
+
+        let quotes = http
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|url| url.contains("/v1/orchestration/quote"))
+            .count();
+        (priced_in, quoted_in, quotes)
+    }
+
+    #[tokio::test]
+    async fn a_quote_that_meets_the_request_is_kept() {
+        let (priced_in, quoted_in, quotes) = quote_short_by(0).await;
+
+        assert_eq!(quoted_in.unwrap(), priced_in);
+        assert_eq!(quotes, 1);
+    }
+
+    /// The re-sized input is checked against the balance before it is quoted,
+    /// and the test wallet holds nothing.
+    #[tokio::test]
+    async fn a_short_quote_is_quoted_again_with_a_larger_input() {
+        let (_, quoted_in, quotes) = quote_short_by(1_000).await;
+
+        assert!(
+            matches!(
+                quoted_in,
+                Err(ConversionError::Sdk(SdkError::InsufficientFunds { .. }))
+            ),
+            "{quoted_in:?}"
+        );
+        assert_eq!(quotes, 1);
+    }
+
+    #[tokio::test]
+    async fn a_quote_short_past_the_slippage_is_not_quoted_again() {
+        let (_, quoted_in, quotes) = quote_short_by(5_000).await;
+
+        assert!(
+            matches!(
+                &quoted_in,
+                Err(ConversionError::ConversionFailed(message))
+                    if message.starts_with("The price moved")
+            ),
+            "{quoted_in:?}"
+        );
+        assert_eq!(quotes, 1);
     }
 
     #[tokio::test]
