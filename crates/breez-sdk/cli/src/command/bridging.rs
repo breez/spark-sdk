@@ -24,8 +24,32 @@ pub enum BridgingCommand {
         #[arg(long)]
         amount: Option<u128>,
 
-        /// The payer's address on the source chain, refunded if delivery
-        /// fails. Required to pay a Lightning address
+        /// The payer's address on the source chain (a Bitcoin address when
+        /// paying on-chain), refunded if delivery fails. Required to pay a
+        /// Lightning address
+        #[arg(long)]
+        refund_address: Option<String>,
+
+        /// Deduct fees from the amount instead of adding them on top
+        #[arg(long = "fees-included", action = clap::ArgAction::SetTrue)]
+        fees_included: bool,
+
+        /// Maximum slippage in basis points
+        #[arg(long)]
+        max_slippage_bps: Option<u32>,
+    },
+    /// Price a bridge without creating it: what the payer would pay and what
+    /// the recipient would receive
+    Quote {
+        /// Who to pay, as for `create`
+        recipient: String,
+
+        /// Amount in the base units the chosen route names, as for `create`
+        #[arg(long)]
+        amount: Option<u128>,
+
+        /// The payer's refund address, as for `create`. Required to pay a
+        /// Lightning address
         #[arg(long)]
         refund_address: Option<String>,
 
@@ -136,6 +160,34 @@ pub async fn handle_command(
             println!("{}", response.payment_request);
             print_value(&response)?;
             print_bridge_tracking(&response);
+            Ok(true)
+        }
+        BridgingCommand::Quote {
+            recipient,
+            amount,
+            refund_address,
+            fees_included,
+            max_slippage_bps,
+        } => {
+            let routes = client
+                .get_routes(GetBridgeRoutesRequest {
+                    recipient: recipient.clone(),
+                })
+                .await?
+                .routes;
+            let route = choose_bridge_route(rl, routes)?;
+            let fee_policy = fees_included.then_some(FeePolicy::FeesIncluded);
+            let response = client
+                .quote_bridge(CreateBridgeRequest {
+                    recipient,
+                    route,
+                    amount,
+                    refund_address,
+                    fee_policy,
+                    max_slippage_bps,
+                })
+                .await?;
+            print_value(&response)?;
             Ok(true)
         }
         BridgingCommand::FromCashApp {

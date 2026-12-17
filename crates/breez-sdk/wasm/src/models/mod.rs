@@ -2639,6 +2639,17 @@ pub struct CreateBridgeResponse {
     pub info: CrossChainReceiveInfo,
 }
 
+#[macros::extern_wasm_bindgen(breez_sdk_spark::QuoteBridgeResponse)]
+pub struct QuoteBridgeResponse {
+    pub deposit_amount: u128,
+    pub expected_received_amount: u128,
+    pub destination_asset: String,
+    pub token_identifier: Option<String>,
+    pub service_fee_amount: u128,
+    pub service_fee_asset: Option<String>,
+    pub service_fee_asset_decimals: Option<u32>,
+}
+
 #[macros::extern_wasm_bindgen(breez_sdk_spark::GetBridgeStatusRequest)]
 pub struct GetBridgeStatusRequest {
     pub bridge_id: String,

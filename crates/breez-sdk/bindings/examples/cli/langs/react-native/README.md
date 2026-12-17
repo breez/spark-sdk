@@ -86,7 +86,7 @@ Once the app is running, type commands in the text input at the bottom:
 
 **Tokens**: `get-tokens-metadata`, `fetch-conversion-limits`, `issuer <subcommand>`, `token-allowances <subcommand>`, `pull-payment`
 
-**Bridging**: `bridging create`, `bridging from-cash-app`, `bridging to-cash-app`, `bridging status`
+**Bridging**: `bridging create`, `bridging quote`, `bridging from-cash-app`, `bridging to-cash-app`, `bridging status`
 
 **Stable balance**: `stable-balance get`, `stable-balance set`, `stable-balance unset`
 
@@ -174,6 +174,9 @@ with no funds moving through the SDK wallet:
 ```
 # Create a bridge to any recipient (Spark address, Lightning address, EVM/Solana/Tron address)
 bridging create <recipient> [--amount 1000000] [--refund-address <addr>] [--fees-included] [--max-slippage-bps 50] [--route 1]
+
+# Price a bridge without creating it
+bridging quote <recipient> [--amount 1000000] [--refund-address <addr>] [--fees-included] [--max-slippage-bps 50] [--route 1]
 
 # Bridge from Cash App to USDC/USDT on an external chain
 bridging from-cash-app <recipient> [--amount 1000000] [--fees-included] [--max-slippage-bps 50] [--route 1]

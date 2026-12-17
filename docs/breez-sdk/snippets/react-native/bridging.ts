@@ -3,6 +3,7 @@ import {
   defaultBridgingConfig,
   newBridgingClient,
   type BreezSdk,
+  type BridgeRoutePair,
   type BridgingClientInterface
 } from '@breeztech/breez-sdk-spark-react-native'
 
@@ -53,6 +54,26 @@ const exampleCreateBridge = async (client: BridgingClientInterface) => {
   console.log(`Pay with: ${response.paymentRequest}`)
   console.log(`Bridge id: ${response.bridgeId}`)
   // ANCHOR_END: create-bridge
+}
+
+const exampleQuoteBridge = async (client: BridgingClientInterface, route: BridgeRoutePair) => {
+  // ANCHOR: quote-bridge
+  // Price the bridge with the request you would create it with. It returns
+  // nothing the payer could pay.
+  const response = await client.quoteBridge({
+    recipient: '<recipient>',
+    route,
+    amount: BigInt(10_000_000),
+    refundAddress: undefined,
+    feePolicy: undefined,
+    maxSlippageBps: undefined
+  })
+
+  console.log(`Payer pays: ${response.depositAmount}`)
+  console.log(
+    `Recipient receives: ${response.expectedReceivedAmount} ${response.destinationAsset}`
+  )
+  // ANCHOR_END: quote-bridge
 }
 
 const exampleGetBridgeStatus = async (

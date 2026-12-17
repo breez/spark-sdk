@@ -2,7 +2,7 @@
  * Bridging subcommands.
  *
  * Mirrors the Rust CLI `bridging` subcommands:
- *   create, from-cash-app, to-cash-app, status
+ *   create, quote, from-cash-app, to-cash-app, status
  */
 
 import {
@@ -15,12 +15,14 @@ import type {
   BridgeRoutePair,
   BridgeRoutePairSide,
   CreateBridgeResponse,
+  QuoteBridgeResponse,
 } from '@breeztech/breez-sdk-spark-react-native'
 import { formatValue } from './serialization'
 
 /** All bridging subcommand names for help and completion. */
 export const BRIDGING_COMMAND_NAMES = [
   'create',
+  'quote',
   'from-cash-app',
   'to-cash-app',
   'status',
@@ -86,6 +88,8 @@ export async function dispatchBridgingCommand(
   switch (subcommand) {
     case 'create':
       return handleCreate(client, subArgs)
+    case 'quote':
+      return handleQuote(client, subArgs)
     case 'from-cash-app':
       return handleFromCashApp(client, subArgs)
     case 'to-cash-app':
@@ -102,6 +106,7 @@ function printBridgingHelp(): string {
     '',
     'Bridging subcommands:',
     '  bridging create <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
+    '  bridging quote <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
     '  bridging from-cash-app <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
     '  bridging to-cash-app <recipient> --amount <n> --refund-address <addr> [--fees-included] [--max-slippage-bps <bps>] [--route <n>]',
     '  bridging status <bridge_id> [--status-token <token>]',
@@ -221,6 +226,37 @@ async function handleCreate(client: BridgingClientInterface, args: string[]): Pr
   lines.push(formatValue(response))
   lines.push(printBridgeTracking(response))
   return lines.join('\n')
+}
+
+async function handleQuote(client: BridgingClientInterface, args: string[]): Promise<string> {
+  const pos = positionalArgs(args, ['--fees-included'])
+  if (pos.length < 1) {
+    return 'Usage: bridging quote <recipient> [--amount <n>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>] [--route <n>]'
+  }
+
+  const recipient = pos[0]
+  const amountStr = parseFlag(args, '--amount')
+  const amount = amountStr !== undefined ? BigInt(amountStr) : undefined
+  const refundAddress = parseFlag(args, '--refund-address')
+  const feesIncluded = hasFlag(args, '--fees-included')
+  const maxSlippageBps = parseNumericFlag(args, '--max-slippage-bps')
+  const routeIndex = parseNumericFlag(args, '--route')
+
+  const { routes } = await client.getRoutes({ recipient })
+  const routeResult = selectBridgeRoute(routes, routeIndex)
+
+  const feePolicy = feesIncluded ? FeePolicy.FeesIncluded : undefined
+
+  const response: QuoteBridgeResponse = await client.quoteBridge({
+    recipient,
+    route: routeResult.route,
+    amount,
+    refundAddress,
+    feePolicy,
+    maxSlippageBps,
+  })
+
+  return [routeResult.message, formatValue(response)].join('\n')
 }
 
 async function handleFromCashApp(client: BridgingClientInterface, args: string[]): Promise<string> {
