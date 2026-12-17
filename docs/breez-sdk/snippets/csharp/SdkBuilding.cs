@@ -224,19 +224,26 @@ namespace BreezSdkSnippets
                 apiKey = "<breez api key>"
             };
 
-            // Typically server-mode SDKs are built per request and share
-            // infrastructure (DB pool, REST chain service, SSP/Connection
-            // Manager) across instances. Pass the shared resources via the
-            // builder.
-            //
-            // All wallets share one PostgreSQL (or MySQL) database.
+            // At startup, create one shared SDK context. It holds the
+            // PostgreSQL (or MySQL) pool that every wallet's SDK uses, the SSP
+            // HTTP client and the gRPC channels to the Spark operators. See the
+            // "Customizing the SDK" page for the other shared resources, such
+            // as a REST chain service.
             var postgresConfig = BreezSdkSparkMethods.DefaultPostgresStorageConfig(
                 connectionString: "host=localhost user=postgres dbname=spark"
             );
-            var builder = new SdkBuilder(config: config, seed: seed);
-            await builder.WithStorageBackend(
-                storage: BreezSdkSparkMethods.PostgresStorage(postgresConfig)
+            var sdkContext = await BreezSdkSparkMethods.NewSharedSdkContext(
+                config: new SdkContextConfig(
+                    network: config.network,
+                    apiKey: config.apiKey,
+                    storage: BreezSdkSparkMethods.PostgresStorage(postgresConfig)
+                )
             );
+
+            // Per request, build the SDK from the shared context. The storage
+            // comes from the context, so do not set one on the builder.
+            var builder = new SdkBuilder(config: config, seed: seed);
+            await builder.WithSharedContext(context: sdkContext);
             var sdk = await builder.Build();
             // ANCHOR_END: init-sdk-server
         }

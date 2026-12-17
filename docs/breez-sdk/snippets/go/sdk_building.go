@@ -237,11 +237,10 @@ func InitSdkServer() (*breez_sdk_spark.BreezSdk, error) {
 	config := breez_sdk_spark.DefaultServerConfig(breez_sdk_spark.NetworkMainnet)
 	config.ApiKey = &apiKey
 
-	// Typically server-mode SDKs are built per request and share infrastructure
-	// (DB pool, REST chain service, SSP/Connection Manager) across instances.
-	// Pass the shared resources via the builder.
-	//
-	// All wallets share one PostgreSQL (or MySQL) database.
+	// At startup, create one shared SDK context. It holds the PostgreSQL (or
+	// MySQL) pool that every wallet's SDK uses, the SSP HTTP client and the
+	// gRPC channels to the Spark operators. See the "Customizing the SDK" page
+	// for the other shared resources, such as a REST chain service.
 	storageBackend, err := breez_sdk_spark.PostgresStorage(
 		breez_sdk_spark.DefaultPostgresStorageConfig(
 			"host=localhost user=postgres dbname=spark",
@@ -250,8 +249,19 @@ func InitSdkServer() (*breez_sdk_spark.BreezSdk, error) {
 	if err != nil {
 		return nil, err
 	}
+	sdkContext, err := breez_sdk_spark.NewSharedSdkContext(breez_sdk_spark.SdkContextConfig{
+		Network: config.Network,
+		ApiKey:  config.ApiKey,
+		Storage: &storageBackend,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Per request, build the SDK from the shared context. The storage comes
+	// from the context, so do not set one on the builder.
 	builder := breez_sdk_spark.NewSdkBuilder(config, seed)
-	builder.WithStorageBackend(storageBackend)
+	builder.WithSharedContext(sdkContext)
 	sdk, err := builder.Build()
 	if err != nil {
 		return nil, err

@@ -12,12 +12,14 @@ from breez_sdk_spark import (
     default_storage,
     postgres_storage,
     mysql_storage,
+    new_shared_sdk_context,
     Network,
     PaymentIdUpdate,
     ProvisionalPayment,
     ReceivePaymentMethod,
     ReceivePaymentRequest,
     SdkBuilder,
+    SdkContextConfig,
     Seed,
     Session,
     SessionStore,
@@ -223,18 +225,25 @@ async def init_sdk_server():
     config.api_key = "<breez api key>"
 
     try:
-        # Typically server-mode SDKs are built per request and share
-        # infrastructure (DB pool, REST chain service, SSP/Connection Manager)
-        # across instances. Pass the shared resources via the builder.
-        #
-        # All wallets share one PostgreSQL (or MySQL) database.
+        # At startup, create one shared SDK context. It holds the PostgreSQL
+        # (or MySQL) pool that every wallet's SDK uses, the SSP HTTP client and
+        # the gRPC channels to the Spark operators. See the "Customizing the
+        # SDK" page for the other shared resources, such as a REST chain service.
         postgres_config = default_postgres_storage_config(
             connection_string="host=localhost user=postgres dbname=spark"
         )
-        builder = SdkBuilder(config=config, seed=seed)
-        await builder.with_storage_backend(
-            storage=postgres_storage(config=postgres_config)
+        sdk_context = await new_shared_sdk_context(
+            config=SdkContextConfig(
+                network=config.network,
+                api_key=config.api_key,
+                storage=postgres_storage(config=postgres_config),
+            )
         )
+
+        # Per request, build the SDK from the shared context. The storage comes
+        # from the context, so do not set one on the builder.
+        builder = SdkBuilder(config=config, seed=seed)
+        await builder.with_shared_context(context=sdk_context)
         sdk = await builder.build()
         return sdk
     except Exception as error:
