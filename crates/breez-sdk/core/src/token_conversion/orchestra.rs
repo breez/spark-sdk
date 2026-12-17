@@ -15,7 +15,7 @@ use platform_utils::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use flashnet::orchestra::{
-    AmountMode, EstimateRequest, Order, OrderStatus, QuoteRequest, RouteLimits,
+    AmountMode, EstimateRequest, Order, OrderStatus, QuoteRequest, QuoteResponse, RouteLimits,
 };
 use flashnet::{AssetTransfer, FlashnetError};
 use spark_wallet::{PublicKey, SparkAddress, SparkWallet, TransferId, bech32m_decode_token_id};
@@ -421,33 +421,14 @@ impl OrchestraTokenConverter {
             .await
             .map_err(orchestra_error)?;
         debug!("Orchestra conversion estimate for {amount_in}: {response:?}");
-        let estimated_out = parse_amount(&response.estimated_out, "estimatedOut")?;
-        let total_fee = parse_amount(&response.total_fee_amount, "totalFeeAmount")?;
-        let rounding_fee = match response.rounding_fee_amount.as_deref() {
-            Some(rounding) => parse_amount(rounding, "roundingFeeAmount")?,
-            None => 0,
-        };
-        let (gross_out, fee_in_input_units) =
-            if response.fee_asset.eq_ignore_ascii_case(&route.source_asset) {
-                (estimated_out, total_fee)
-            } else if response
-                .fee_asset
-                .eq_ignore_ascii_case(&route.destination_asset)
-            {
-                let gross_out = estimated_out.saturating_add(total_fee);
-                (gross_out, scale_ceil(total_fee, amount_in, gross_out))
-            } else {
-                return Err(ConversionError::ConversionFailed(format!(
-                    "Orchestra charged the conversion fee in {}, neither side of the route",
-                    response.fee_asset
-                )));
-            };
-        Ok(Estimated {
-            estimated_out,
-            unrounded_out: estimated_out.saturating_add(rounding_fee),
-            gross_out,
-            fee_in_input_units,
-        })
+        estimated_from(
+            route,
+            amount_in,
+            &response.estimated_out,
+            &response.total_fee_amount,
+            response.rounding_fee_amount.as_deref(),
+            &response.fee_asset,
+        )
     }
 
     /// Sizes the conversion. An exact input is estimated as is. A required
@@ -460,6 +441,7 @@ impl OrchestraTokenConverter {
         amount: &ConversionAmount,
         plan: AffiliatePlan,
     ) -> Result<Priced, ConversionError> {
+        let max_slippage_bps = u128::from(orchestra_slippage_bps(options)?);
         match amount {
             ConversionAmount::AmountIn(amount_in) => {
                 let estimated = self.estimate_exact_in(route, *amount_in, plan).await?;
@@ -471,22 +453,14 @@ impl OrchestraTokenConverter {
                 })
             }
             ConversionAmount::MinAmountOut(amount_out) => {
-                let max_slippage_bps = u128::from(orchestra_slippage_bps(options)?);
                 let keep_bps = 10_000u128.saturating_sub(max_slippage_bps);
                 if keep_bps == 0 {
                     return Err(ConversionError::ValidationFailed(
                         "max slippage of 10000 bps leaves no output to target".to_string(),
                     ));
                 }
-                // Orchestra rounds the output down to its quantum, so the
-                // unrounded output is sized to still round to the request
-                // after the worst move the slippage allows.
                 let quantum = route.output_quantum();
-                let target = amount_out
-                    .div_ceil(quantum)
-                    .saturating_mul(quantum)
-                    .saturating_mul(10_000)
-                    .div_ceil(keep_bps);
+                let target = min_out_target(*amount_out, quantum, keep_bps);
 
                 let (probe_in, probe) = self.probe(route).await?;
                 let mut amount_in = scale_up(probe_in, target, probe.unrounded_out)?;
@@ -556,6 +530,108 @@ impl OrchestraTokenConverter {
             info!("Adjusted conversion input from {amount_in} to {adjusted}: {reason:?}");
         }
         Ok(adjustment)
+    }
+
+    async fn request_quote(
+        &self,
+        route: &SparkRoute,
+        amount_in: u128,
+        invoice: &str,
+        max_slippage_bps: u32,
+        plan: AffiliatePlan,
+    ) -> Result<QuoteResponse, ConversionError> {
+        let quote = self
+            .quoter
+            .quote(
+                &QuoteRequest {
+                    source_chain: SPARK_CHAIN.to_string(),
+                    source_asset: route.source_asset.clone(),
+                    destination_chain: SPARK_CHAIN.to_string(),
+                    destination_asset: route.destination_asset.clone(),
+                    amount: amount_in.to_string(),
+                    recipient_address: invoice.to_string(),
+                    amount_mode: Some(AmountMode::ExactIn),
+                    refund_address: None,
+                    slippage_bps: Some(max_slippage_bps),
+                    zeroconf_enabled: None,
+                    app_fees: Vec::new(),
+                    affiliate_ids: Vec::new(),
+                    affiliate_error_mode: None,
+                    tag: None,
+                },
+                plan,
+            )
+            .await
+            .map_err(orchestra_error)?;
+        debug!("Orchestra conversion quote: {quote:?}");
+
+        let quoted_in = parse_amount(&quote.amount_in, "amountIn")?;
+        if quoted_in != amount_in {
+            return Err(ConversionError::ConversionFailed(format!(
+                "Orchestra quoted an input of {quoted_in}, not {amount_in}"
+            )));
+        }
+        Ok(quote)
+    }
+
+    /// Quotes the priced input. A quote can come in a little under the
+    /// estimate it was sized from, so a required output it falls short of is
+    /// re-sized from the quote's own rate and quoted once more, as long as the
+    /// larger input stays within the slippage tolerance.
+    async fn quote_conversion(
+        &self,
+        route: &SparkRoute,
+        options: &ConversionOptions,
+        amount: &ConversionAmount,
+        priced: Priced,
+        invoice: &str,
+        plan: AffiliatePlan,
+    ) -> Result<(QuoteResponse, Priced), ConversionError> {
+        let max_slippage_bps = orchestra_slippage_bps(options)?;
+        let quote = self
+            .request_quote(route, priced.amount_in, invoice, max_slippage_bps, plan)
+            .await?;
+        let ConversionAmount::MinAmountOut(amount_out) = *amount else {
+            return Ok((quote, priced));
+        };
+        let keep_bps = 10_000u128.saturating_sub(u128::from(max_slippage_bps));
+        let quantum = route.output_quantum();
+        let quoted = estimated_from_quote(route, priced.amount_in, &quote)?;
+        let floor = worst_case_out(quoted.unrounded_out, keep_bps, quantum);
+        if floor >= amount_out {
+            return Ok((quote, priced));
+        }
+
+        let target = min_out_target(amount_out, quantum, keep_bps);
+        let Some(resized) =
+            requote_input(priced.amount_in, quoted.unrounded_out, target, keep_bps)?
+        else {
+            return Err(price_moved(floor, amount_out));
+        };
+        info!(
+            "Orchestra quote {} delivers at least {floor}, under the {amount_out} required: quoting {} again as {resized}",
+            quote.quote_id, priced.amount_in
+        );
+        let (amount_in, amount_adjustment) =
+            self.adjust_token_input(route, options, resized).await?;
+        self.ensure_balance(route, amount_in).await?;
+        let requoted = self
+            .request_quote(route, amount_in, invoice, max_slippage_bps, plan)
+            .await?;
+        let quoted = estimated_from_quote(route, amount_in, &requoted)?;
+        let floor = worst_case_out(quoted.unrounded_out, keep_bps, quantum);
+        if floor < amount_out {
+            return Err(price_moved(floor, amount_out));
+        }
+        Ok((
+            requoted,
+            Priced {
+                amount_in,
+                estimated_out: quoted.estimated_out,
+                fee_in_input_units: quoted.fee_in_input_units,
+                amount_adjustment,
+            },
+        ))
     }
 
     /// Creates the invoice Orchestra delivers to, and caches the pending
@@ -1659,61 +1735,14 @@ impl TokenConverter for OrchestraTokenConverter {
         let route = self
             .resolve_route(&options.conversion_type, token_identifier)
             .await?;
-        let max_slippage_bps = orchestra_slippage_bps(options)?;
         let plan = affiliate_plan(purpose);
         let priced = self.price(&route, options, &amount, plan).await?;
         self.ensure_balance(&route, priced.amount_in).await?;
 
         let invoice = self.delivery_invoice(&route).await?;
-        let quote = self
-            .quoter
-            .quote(
-                &QuoteRequest {
-                    source_chain: SPARK_CHAIN.to_string(),
-                    source_asset: route.source_asset.clone(),
-                    destination_chain: SPARK_CHAIN.to_string(),
-                    destination_asset: route.destination_asset.clone(),
-                    amount: priced.amount_in.to_string(),
-                    recipient_address: invoice.clone(),
-                    amount_mode: Some(AmountMode::ExactIn),
-                    refund_address: None,
-                    slippage_bps: Some(max_slippage_bps),
-                    zeroconf_enabled: None,
-                    app_fees: Vec::new(),
-                    affiliate_ids: Vec::new(),
-                    affiliate_error_mode: None,
-                    tag: None,
-                },
-                plan,
-            )
-            .await
-            .map_err(orchestra_error)?;
-        debug!("Orchestra conversion quote: {quote:?}");
-
-        let quoted_in = parse_amount(&quote.amount_in, "amountIn")?;
-        if quoted_in != priced.amount_in {
-            return Err(ConversionError::ConversionFailed(format!(
-                "Orchestra quoted an input of {quoted_in}, not {}",
-                priced.amount_in
-            )));
-        }
-        if let ConversionAmount::MinAmountOut(amount_out) = amount {
-            let quoted_out = parse_amount(&quote.estimated_out, "estimatedOut")?;
-            let rounding_fee = match quote.rounding_fee_amount.as_deref() {
-                Some(rounding) => parse_amount(rounding, "roundingFeeAmount")?,
-                None => 0,
-            };
-            let floor = worst_case_out(
-                quoted_out.saturating_add(rounding_fee),
-                10_000u128.saturating_sub(u128::from(max_slippage_bps)),
-                route.output_quantum(),
-            );
-            if floor < amount_out {
-                return Err(ConversionError::ConversionFailed(format!(
-                    "The price moved: the quote delivers at least {floor}, below the {amount_out} required"
-                )));
-            }
-        }
+        let (quote, priced) = self
+            .quote_conversion(&route, options, &amount, priced, &invoice, plan)
+            .await?;
 
         let pool_id = format!("{ORCHESTRA_POOL_PREFIX}{}", quote.quote_id);
         let conversion_id = uuid::Uuid::now_v7().to_string();
@@ -2250,6 +2279,86 @@ fn worst_case_out(unrounded_out: u128, keep_bps: u128, quantum: u128) -> u128 {
     scale_floor(after_slippage.checked_div(quantum).unwrap_or(0), quantum, 1)
 }
 
+/// The unrounded output a required output is sized to. Orchestra rounds the
+/// output down to its quantum, so it still rounds to the request after the
+/// worst move the slippage allows.
+fn min_out_target(amount_out: u128, quantum: u128, keep_bps: u128) -> u128 {
+    let quantum = quantum.max(1);
+    amount_out
+        .div_ceil(quantum)
+        .saturating_mul(quantum)
+        .saturating_mul(10_000)
+        .div_ceil(keep_bps.max(1))
+}
+
+/// The input to quote again after a quote of `amount_in` fell short: the one
+/// that meets `target` at the quote's rate, or `None` when that is more than
+/// the slippage tolerance above `amount_in`.
+fn requote_input(
+    amount_in: u128,
+    quoted_unrounded_out: u128,
+    target: u128,
+    keep_bps: u128,
+) -> Result<Option<u128>, ConversionError> {
+    let resized = scale_up(amount_in, target, quoted_unrounded_out)?.saturating_add(1);
+    let bound = scale_ceil(amount_in, 10_000, keep_bps);
+    Ok((resized <= bound).then_some(resized))
+}
+
+fn price_moved(floor: u128, amount_out: u128) -> ConversionError {
+    ConversionError::ConversionFailed(format!(
+        "The price moved: the quote delivers at least {floor}, below the {amount_out} required"
+    ))
+}
+
+/// Reads an Orchestra estimate's or quote's output and fee.
+fn estimated_from(
+    route: &SparkRoute,
+    amount_in: u128,
+    estimated_out: &str,
+    total_fee_amount: &str,
+    rounding_fee_amount: Option<&str>,
+    fee_asset: &str,
+) -> Result<Estimated, ConversionError> {
+    let estimated_out = parse_amount(estimated_out, "estimatedOut")?;
+    let total_fee = parse_amount(total_fee_amount, "totalFeeAmount")?;
+    let rounding_fee = match rounding_fee_amount {
+        Some(rounding) => parse_amount(rounding, "roundingFeeAmount")?,
+        None => 0,
+    };
+    let (gross_out, fee_in_input_units) = if fee_asset.eq_ignore_ascii_case(&route.source_asset) {
+        (estimated_out, total_fee)
+    } else if fee_asset.eq_ignore_ascii_case(&route.destination_asset) {
+        let gross_out = estimated_out.saturating_add(total_fee);
+        (gross_out, scale_ceil(total_fee, amount_in, gross_out))
+    } else {
+        return Err(ConversionError::ConversionFailed(format!(
+            "Orchestra charged the conversion fee in {fee_asset}, neither side of the route"
+        )));
+    };
+    Ok(Estimated {
+        estimated_out,
+        unrounded_out: estimated_out.saturating_add(rounding_fee),
+        gross_out,
+        fee_in_input_units,
+    })
+}
+
+fn estimated_from_quote(
+    route: &SparkRoute,
+    amount_in: u128,
+    quote: &QuoteResponse,
+) -> Result<Estimated, ConversionError> {
+    estimated_from(
+        route,
+        amount_in,
+        &quote.estimated_out,
+        &quote.total_fee_amount,
+        quote.rounding_fee_amount.as_deref(),
+        &quote.fee_asset,
+    )
+}
+
 /// The input that would deliver `target` at the rate `amount_in` -> `out`.
 fn scale_up(amount_in: u128, target: u128, out: u128) -> Result<u128, ConversionError> {
     if out == 0 {
@@ -2305,6 +2414,8 @@ mod tests {
         order: std::sync::Mutex<Option<Value>>,
         routes_down: bool,
         requests: std::sync::Mutex<Vec<String>>,
+        /// How far under its estimate a quote's unrounded output comes in.
+        quote_shortfall: std::sync::Mutex<u128>,
     }
 
     impl FakeOrchestra {
@@ -2318,15 +2429,32 @@ mod tests {
         fn estimate(url: &str) -> Value {
             let amount: u128 = Self::query(url, "amount").unwrap().parse().unwrap();
             let from_bitcoin = Self::query(url, "sourceAsset").as_deref() == Some("BTC");
+            Self::priced(amount, from_bitcoin, 0)
+        }
+
+        fn quote(&self, body: &str) -> Value {
+            let request: Value = serde_json::from_str(body).unwrap();
+            let amount: u128 = request["amount"].as_str().unwrap().parse().unwrap();
+            let from_bitcoin = request["sourceAsset"] == "BTC";
+            let shortfall = *self.quote_shortfall.lock().unwrap();
+            let mut quote = Self::priced(amount, from_bitcoin, shortfall);
+            quote["quoteId"] = json!("q_1");
+            quote["depositAddress"] = json!("spark1deposit");
+            quote["amountIn"] = json!(amount.to_string());
+            quote["expiresAt"] = json!("2026-12-15T09:28:48.215Z");
+            quote
+        }
+
+        fn priced(amount: u128, from_bitcoin: bool, shortfall: u128) -> Value {
             let (estimated_out, total_fee, rounding) = if from_bitcoin {
                 let gross = amount * RATE;
                 let fees = (gross / 1000).max(10_000) + gross / 1000;
-                let net = gross - fees;
+                let net = gross - fees - shortfall;
                 let rounded = net / 10_000 * 10_000;
                 (rounded, fees + (net - rounded), Some(net - rounded))
             } else {
                 let fees = (amount / 1000).max(10_000) + amount / 1000;
-                ((amount - fees) / RATE, fees, None)
+                ((amount - fees) / RATE - shortfall, fees, None)
             };
             json!({
                 "estimatedOut": estimated_out.to_string(),
@@ -2369,7 +2497,7 @@ mod tests {
             ] })
         }
 
-        fn respond(&self, url: &str) -> platform_utils::HttpResponse {
+        fn respond(&self, url: &str, request: Option<&str>) -> platform_utils::HttpResponse {
             self.requests.lock().unwrap().push(url.to_string());
             let order = self.order.lock().unwrap().clone();
             let (status, body) = if url.contains("/v1/orchestration/limits") {
@@ -2383,6 +2511,8 @@ mod tests {
                 }
             } else if url.contains("/v1/orchestration/estimate") {
                 (200, Self::estimate(url))
+            } else if url.contains("/v1/orchestration/quote") {
+                (200, self.quote(request.unwrap()))
             } else if url.contains("/v1/orchestration/submit") {
                 match order.as_ref() {
                     Some(order) => (
@@ -2436,16 +2566,16 @@ mod tests {
             url: String,
             _: Option<HashMap<String, String>>,
         ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-            Ok(self.respond(&url))
+            Ok(self.respond(&url, None))
         }
 
         async fn post(
             &self,
             url: String,
             _: Option<HashMap<String, String>>,
-            _: Option<String>,
+            body: Option<String>,
         ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-            Ok(self.respond(&url))
+            Ok(self.respond(&url, body.as_deref()))
         }
 
         async fn delete(
@@ -2454,7 +2584,7 @@ mod tests {
             _: Option<HashMap<String, String>>,
             _: Option<String>,
         ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
-            Ok(self.respond(&url))
+            Ok(self.respond(&url, None))
         }
     }
 
@@ -2541,6 +2671,7 @@ mod tests {
             order: std::sync::Mutex::new(order),
             routes_down,
             requests: std::sync::Mutex::new(Vec::new()),
+            quote_shortfall: std::sync::Mutex::new(0),
         });
         let http_client: Arc<dyn platform_utils::HttpClient> = Arc::<FakeOrchestra>::clone(&http);
         let quoter = OrchestraQuoter::new(
@@ -3073,6 +3204,34 @@ mod tests {
         assert!(!http.requested("/v1/orchestration/estimate"));
     }
 
+    #[tokio::test]
+    async fn a_set_input_conversion_is_refused_on_slippage_before_estimating() {
+        let Fixture {
+            converter, http, ..
+        } = fixture(None, false, 6).await;
+
+        let err = converter
+            .convert(
+                Arc::new(EventEmitter::new(false)),
+                &ConversionOptions {
+                    max_slippage_bps: Some(1),
+                    ..options(ConversionType::FromBitcoin)
+                },
+                &ConversionPurpose::SelfTransfer,
+                Some(&USDB.to_string()),
+                ConversionAmount::AmountIn(3_000),
+                None,
+            )
+            .await
+            .err();
+
+        assert!(
+            matches!(err, Some(ConversionError::Sdk(SdkError::InvalidInput(_)))),
+            "{err:?}"
+        );
+        assert!(!http.requested("/v1/orchestration/estimate"));
+    }
+
     /// A token input raised to the minimum is refused when the balance can't
     /// cover it, rather than estimated past what the wallet holds.
     #[tokio::test]
@@ -3129,6 +3288,137 @@ mod tests {
         let gross = estimate.amount_in * RATE;
         let fees = (gross / 1000).max(10_000) + gross / 1000;
         assert!((gross - fees) * 9990 / 10_000 >= 1_000_000, "{estimate:?}");
+    }
+
+    /// A quote 2 sats under the 5,038 its input was sized to delivers at
+    /// least 5,030 against a 5,032 request. The input re-sized from the
+    /// quote's rate clears the request at that rate.
+    #[test]
+    fn a_short_quote_is_resized_from_its_own_rate() {
+        let keep_bps = 9_990;
+        let target = min_out_target(5_032, 1, keep_bps);
+        assert_eq!(worst_case_out(5_036, keep_bps, 1), 5_030);
+
+        let resized = requote_input(2_269_022, 5_036, target, keep_bps)
+            .unwrap()
+            .unwrap();
+
+        let out = scale_floor(resized, 5_036, 2_269_022);
+        assert!(worst_case_out(out, keep_bps, 1) >= 5_032, "{resized}");
+    }
+
+    /// A quote even slightly under the target can lose a whole cent of USDB to
+    /// the rounding. The re-sized input rounds to the request again.
+    #[test]
+    fn a_quote_a_cent_short_is_resized_to_round_to_the_request() {
+        let keep_bps = 9_990;
+        let target = min_out_target(1_000_000, 10_000, keep_bps);
+        assert_eq!(worst_case_out(1_001_000, keep_bps, 10_000), 990_000);
+
+        let resized = requote_input(2_252, 1_001_000, target, keep_bps)
+            .unwrap()
+            .unwrap();
+
+        let out = scale_floor(resized, 1_001_000, 2_252);
+        assert_eq!(
+            worst_case_out(out, keep_bps, 10_000),
+            1_000_000,
+            "{resized}"
+        );
+    }
+
+    /// Meeting the request at the rate of a quote that far under would cost
+    /// more than the slippage tolerance over the input.
+    #[test]
+    fn a_quote_short_past_the_slippage_is_not_resized() {
+        let keep_bps = 9_990;
+        let target = min_out_target(5_032, 1, keep_bps);
+
+        assert_eq!(
+            requote_input(2_269_022, 5_020, target, keep_bps).unwrap(),
+            None
+        );
+    }
+
+    /// Prices a 1 USDB conversion from bitcoin and quotes it, every quote
+    /// `shortfall` under its estimate. Returns the priced input, the input
+    /// quoted and how many quotes were asked for.
+    async fn quote_short_by(shortfall: u128) -> (u128, Result<u128, ConversionError>, usize) {
+        let Fixture {
+            converter, http, ..
+        } = fixture(None, false, 6).await;
+        *http.quote_shortfall.lock().unwrap() = shortfall;
+        let options = options(ConversionType::FromBitcoin);
+        let amount = ConversionAmount::MinAmountOut(1_000_000);
+        let route = converter
+            .resolve_route(&options.conversion_type, Some(&USDB.to_string()))
+            .await
+            .unwrap();
+        let priced = converter
+            .price(&route, &options, &amount, AffiliatePlan::Sdk)
+            .await
+            .unwrap();
+        let priced_in = priced.amount_in;
+
+        let quoted_in = converter
+            .quote_conversion(
+                &route,
+                &options,
+                &amount,
+                priced,
+                "spark1delivery",
+                AffiliatePlan::Sdk,
+            )
+            .await
+            .map(|(_, priced)| priced.amount_in);
+
+        let quotes = http
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|url| url.contains("/v1/orchestration/quote"))
+            .count();
+        (priced_in, quoted_in, quotes)
+    }
+
+    #[tokio::test]
+    async fn a_quote_that_meets_the_request_is_kept() {
+        let (priced_in, quoted_in, quotes) = quote_short_by(0).await;
+
+        assert_eq!(quoted_in.unwrap(), priced_in);
+        assert_eq!(quotes, 1);
+    }
+
+    /// The re-sized input is checked against the balance before it is quoted,
+    /// and the test wallet holds nothing.
+    #[tokio::test]
+    async fn a_short_quote_is_quoted_again_with_a_larger_input() {
+        let (_, quoted_in, quotes) = quote_short_by(1_000).await;
+
+        assert!(
+            matches!(
+                quoted_in,
+                Err(ConversionError::Sdk(SdkError::InsufficientFunds { .. }))
+            ),
+            "{quoted_in:?}"
+        );
+        assert_eq!(quotes, 1);
+    }
+
+    #[tokio::test]
+    async fn a_quote_short_past_the_slippage_is_not_quoted_again() {
+        let (_, quoted_in, quotes) = quote_short_by(5_000).await;
+
+        assert!(
+            matches!(
+                &quoted_in,
+                Err(ConversionError::ConversionFailed(message))
+                    if message.starts_with("The price moved")
+            ),
+            "{quoted_in:?}"
+        );
+        assert_eq!(quotes, 1);
     }
 
     #[tokio::test]
