@@ -10,7 +10,7 @@ preferred-dark-theme = "navy"
 additional-css = ["styles.css", "theme/pagetoc.css", "ask-ai.css"]
 additional-js = ["tabs.js", "theme/pagetoc.js", "brand-header.js", "doc-cards.js", "ask-ai.js"]
 git-repository-url = "https://github.com/breez/spark-sdk"
-edit-url-template = "https://github.com/breez/spark-sdk/edit/main/crates/breez-sdk/docs/{path}"
+edit-url-template = "https://github.com/breez/spark-sdk/edit/main/docs/breez-sdk/{path}"
 no-section-label = true
 
 [output.html.redirect]

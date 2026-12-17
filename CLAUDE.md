@@ -5,7 +5,7 @@ page for what you are about to change. [`docs/README.md`](docs/README.md) indexe
 
 ## The repository
 
-Breez SDK (Spark): a Rust Lightning and Spark wallet SDK with bindings for
+Breez SDK: a Rust Lightning and Spark wallet SDK with bindings for
 JS/WASM, Swift, Kotlin, Python, Go, C#, React Native and Flutter.
 
 - `crates/breez-sdk/core`: the SDK and its public API (`BreezSdk`)

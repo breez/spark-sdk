@@ -1,6 +1,6 @@
 # Breez SDK CLI
 
-Command-line interface for testing and interacting with the Breez SDK (Spark).
+Command-line interface for testing and interacting with the Breez SDK.
 
 ## Usage
 

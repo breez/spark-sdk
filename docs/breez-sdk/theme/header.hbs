@@ -1,17 +1,3 @@
-<!--
-  Breez SDK · Spark docs — brand header partial.
-
-  mdBook renders the `header` partial at the top of every page's content. The default
-  theme ships an EMPTY header.hbs, which is why the reskin's styles.css and
-  brand-header.js both reference `.brand-header` / #brand-controls but the file
-  itself was never committed to the reskin branch. THIS is that missing file,
-  reconstructed from the design mockup (design/Breez SDK Docs.dc.html) and the
-  class names in styles.css.
-
-  Drop this at: docs/breez-sdk/theme/header.hbs
-  It pairs with styles.css (.brand-header rules) and brand-header.js (which moves
-  mdBook's theme/search/sidebar controls into #brand-controls at load time).
--->
 <div id="brand-header" class="brand-header">
   <a class="brand-logo" href="{{ path_to_root }}index.html" aria-label="Docs home">
     <img src="{{ path_to_root }}assets/icons/logo-breez-header.svg" alt="Breez">
