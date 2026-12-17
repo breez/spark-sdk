@@ -263,13 +263,16 @@ pub(super) async fn send(
         FeePolicy::FeesExcluded
     };
 
-    // Cache the LNURL metadata before sending. If the send's outcome is lost
-    // (for example the SSP response never arrives) and the payment only turns
-    // up in a later sync, the sync attaches this metadata to it, so the
-    // payment still shows the Lightning address and comment.
-    let pending_keys = cache_lnurl_metadata_before_send(sdk, &request).await;
+    // Kept for the case where the send's outcome is unknown, see below.
+    let unknown_outcome_keys = lnurl_metadata_keys(&request);
+    let unknown_outcome_metadata = lnurl_pay_metadata(
+        request.prepare_response.pay_request.clone(),
+        request.prepare_response.comment.clone(),
+        request.prepare_response.success_action.clone(),
+        None,
+    );
 
-    let payment = Box::pin(send::orchestrate_send(
+    let send_result = Box::pin(send::orchestrate_send(
         sdk,
         SendPaymentRequest {
             prepare_response: PrepareSendPaymentResponse {
@@ -307,13 +310,25 @@ pub(super) async fn send(
             amount_override
         },
     ))
-    .await?
-    .payment;
+    .await;
 
-    // Drop the pre-send copy before finalizing, so a sync that runs after the
-    // final metadata is stored can't overwrite it with the pre-send copy,
-    // which lacks the processed success action.
-    forget_cached_lnurl_metadata(sdk, &pending_keys).await;
+    let payment = match send_result {
+        Ok(response) => response.payment,
+        // A network error leaves the outcome unknown: the payment may still go
+        // through and only turn up in a later sync. Cache the LNURL metadata so
+        // that sync attaches it, and the payment keeps its Lightning address
+        // and comment.
+        Err(e @ SdkError::NetworkError(_)) => {
+            cache_lnurl_metadata(sdk, &unknown_outcome_keys, &unknown_outcome_metadata).await;
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+
+    // A retry with the same idempotency key can succeed after an earlier
+    // attempt cached the metadata. Drop that copy, so a later sync can't
+    // overwrite the final metadata with it.
+    forget_cached_lnurl_metadata(sdk, &unknown_outcome_keys).await;
 
     finalize_lnurl_pay(
         sdk,
@@ -350,34 +365,32 @@ fn lnurl_pay_metadata(
     }
 }
 
-/// Caches the LNURL metadata under the keys a later sync looks the payment up
-/// by: the invoice for a Lightning payment, and the idempotency key (which is
-/// the payment id) for a payment routed as a Spark transfer. Returns the keys
-/// that were cached. A failure to cache is logged and does not stop the send.
-async fn cache_lnurl_metadata_before_send(
-    sdk: &BreezSdk,
-    request: &LnurlPayRequest,
-) -> Vec<String> {
-    let prepare = &request.prepare_response;
-    let metadata = lnurl_pay_metadata(
-        prepare.pay_request.clone(),
-        prepare.comment.clone(),
-        prepare.success_action.clone(),
-        None,
-    );
-    let mut keys = vec![prepare.invoice_details.invoice.bolt11.clone()];
+/// The keys a later sync looks the payment up by: the invoice for a Lightning
+/// payment, and the idempotency key (which is the payment id) for a payment
+/// routed as a Spark transfer.
+fn lnurl_metadata_keys(request: &LnurlPayRequest) -> Vec<String> {
+    let mut keys = vec![
+        request
+            .prepare_response
+            .invoice_details
+            .invoice
+            .bolt11
+            .clone(),
+    ];
     if let Some(key) = &request.idempotency_key {
         keys.push(key.clone());
     }
+    keys
+}
+
+/// A failure to cache is logged: the send error is what the caller needs.
+async fn cache_lnurl_metadata(sdk: &BreezSdk, keys: &[String], metadata: &PaymentMetadata) {
     let cache = ObjectCacheRepository::new(sdk.storage.clone());
-    let mut cached = Vec::with_capacity(keys.len());
     for key in keys {
-        match cache.save_payment_metadata(&key, &metadata).await {
-            Ok(()) => cached.push(key),
-            Err(e) => warn!("Failed to cache LNURL pay metadata before sending: {e:?}"),
+        if let Err(e) = cache.save_payment_metadata(key, metadata).await {
+            warn!("Failed to cache LNURL pay metadata after a network error: {e:?}");
         }
     }
-    cached
 }
 
 async fn forget_cached_lnurl_metadata(sdk: &BreezSdk, keys: &[String]) {
