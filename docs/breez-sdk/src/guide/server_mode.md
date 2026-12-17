@@ -16,7 +16,7 @@ When the server must not be able to send payments on its own, this configuration
 
 Use the [PostgreSQL](customizing.md#with-postgres-backend) or [MySQL](customizing.md#with-mysql-backend) backend in this configuration. Both keep every user's wallet in one database and separate them by the wallet's identity public key.
 
-Creating a PostgreSQL or MySQL storage opens a connection pool. When you build an SDK per request, share one pool between them through a [Shared SDK Context](customizing.md#with-shared-context).
+Each SDK built with its own PostgreSQL or MySQL storage opens its own pool. To build per request, set the storage once on a [Shared SDK Context](customizing.md#with-shared-context) instead of on each builder.
 
 <div class="warning">
 <h4>Developer note</h4>
@@ -172,7 +172,7 @@ This configuration normally pairs with shared resources across every per-request
 
 - [PostgreSQL Backend](customizing.md#with-postgres-backend) or [MySQL Backend](customizing.md#with-mysql-backend): [required](#storage) here, and shares one DB pool for storage, tree, and token stores.
 - [Shared REST Chain Service](customizing.md#with-shared-rest-chain-service): one pooled HTTP client instead of one per SDK.
-- [Shared SDK Context](customizing.md#with-shared-context): share the SSP HTTP client and the gRPC channels to the Spark operators across SDKs.
+- [Shared SDK Context](customizing.md#with-shared-context): share the PostgreSQL or MySQL pool, the SSP HTTP client and the gRPC channels to the Spark operators across SDKs.
 
 Pair {{#name default_server_config}} with all of these shared resources: sharing the DB pool, chain service, SSP HTTP client, and gRPC channels across SDKs is the intended deployment shape.
 
