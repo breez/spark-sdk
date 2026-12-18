@@ -10,6 +10,9 @@ use spark_itest::helpers::{
 use spark_wallet::{SparkWallet, WalletEvent};
 use tracing::info;
 
+/// How often a loop below looks again: a local cluster answers in milliseconds.
+const POLL: Duration = Duration::from_millis(250);
+
 /// The refund timelock at or below which the operators renew a returned leaf
 /// through the arms that reset its refund, rather than decrementing it.
 const OPERATOR_RENEW_TIMELOCK_THRESHOLD: u32 = 300;
@@ -26,7 +29,7 @@ async fn send_htlc_and_let_it_expire(from: &SparkWallet, to: &SparkWallet) -> Re
         balance,
         &to.get_spark_address()?,
         &payment_hash,
-        Duration::from_secs(30),
+        Duration::from_secs(10),
         None,
     )
     .await?;
@@ -45,7 +48,7 @@ async fn send_htlc_and_let_it_expire(from: &SparkWallet, to: &SparkWallet) -> Re
         if tokio::time::Instant::now() >= deadline {
             bail!("the balance did not come back after the HTLC expired");
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(POLL).await;
     }
 }
 

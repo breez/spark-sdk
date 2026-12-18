@@ -22,6 +22,9 @@ use spark_wallet::{
 };
 use tracing::info;
 
+/// How often a loop below looks again: a local cluster answers in milliseconds.
+const POLL: Duration = Duration::from_millis(250);
+
 struct SwapFixture {
     pub fixtures: TestFixtures,
     pub alice_wallet: SparkWallet,
@@ -261,7 +264,7 @@ async fn test_swap_ssp_claims_user_leaves() -> Result<()> {
             std::time::Instant::now() < deadline,
             "the leaf the daemon claimed never joined the pool"
         );
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(POLL).await;
     }
 
     claimed_by_daemon(&fixture, &deposited[0]).await?;
@@ -282,7 +285,8 @@ async fn claimed_by_daemon(
     leaf: &TreeNodeId,
 ) -> Result<Vec<internal_api::SwapLeaf>> {
     let leaf = leaf.to_string();
-    for _ in 0..30 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    while std::time::Instant::now() < deadline {
         let swaps = fixture.swaps().await?;
         if let Some(swap) = swaps
             .iter()
@@ -290,7 +294,7 @@ async fn claimed_by_daemon(
         {
             return Ok(swap.inbound.clone());
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(POLL).await;
     }
     anyhow::bail!("the daemon did not claim leaf {leaf} within the timeout")
 }

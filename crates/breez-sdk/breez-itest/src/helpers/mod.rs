@@ -34,6 +34,24 @@ impl EventListener for ChannelEventListener {
     }
 }
 
+/// How often the wait helpers check their condition again: every 100 ms on a local
+/// stack, which answers in milliseconds, since every wait of a test is time the
+/// suite spends. Against the deployed regtest, every half second: the helpers often
+/// sync a wallet when they check, and other runs use the same services.
+const POLL_INTERVAL: std::time::Duration = if cfg!(feature = "local-itest") {
+    std::time::Duration::from_millis(100)
+} else {
+    std::time::Duration::from_millis(500)
+};
+
+/// How often a test's own loop looks again, longer than [`POLL_INTERVAL`] since such
+/// a loop usually syncs a wallet or reads the chain each time it looks.
+pub const POLL: std::time::Duration = if cfg!(feature = "local-itest") {
+    std::time::Duration::from_millis(250)
+} else {
+    std::time::Duration::from_secs(1)
+};
+
 pub async fn wait_for<F, Fut, T>(mut check_fn: F, timeout_secs: u64) -> Result<T>
 where
     F: FnMut() -> Fut,
@@ -59,7 +77,7 @@ where
                         e
                     ));
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                tokio::time::sleep(POLL_INTERVAL).await;
             }
         }
     }
@@ -448,6 +466,41 @@ pub async fn wait_for_claimed_event(
             None => Err(e),
         },
     }
+}
+
+/// Syncs until the wallet reports `payment_id` with `status`. On a timeout, the
+/// helper reports the status the wallet gave last, which tells a payment stuck
+/// short of `status` from one the wallet never listed.
+pub async fn wait_for_payment_status(
+    sdk: &BreezSdk,
+    payment_id: &str,
+    status: PaymentStatus,
+    timeout_secs: u64,
+) -> Result<Payment> {
+    let id = payment_id.to_string();
+    wait_for(
+        || {
+            let sdk = sdk.clone();
+            let id = id.clone();
+            async move {
+                sdk.sync_wallet(SyncWalletRequest {}).await?;
+                let payment = sdk
+                    .get_payment(GetPaymentRequest {
+                        payment_id: id.clone(),
+                    })
+                    .await?
+                    .payment;
+                anyhow::ensure!(
+                    payment.status == status,
+                    "payment {id} is {:?}, not {status:?}",
+                    payment.status
+                );
+                Ok(payment)
+            }
+        },
+        timeout_secs,
+    )
+    .await
 }
 
 /// Wait for a payment to succeed by listening to SDK events
