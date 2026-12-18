@@ -1274,12 +1274,29 @@ async fn test_deposits_to_multiple_addresses(#[future] env: Result<Environment>)
     Ok(())
 }
 
+/// Whether an instant claim has taken the deposit `txid` funded: one still
+/// settling, or one whose credit has arrived.
+async fn instant_claim_made(sdk: &BreezSdk, txid: &str) -> Result<bool> {
+    let deposits = sdk
+        .list_unclaimed_deposits(ListUnclaimedDepositsRequest {})
+        .await?
+        .deposits;
+    Ok(deposits.iter().any(|deposit| {
+        deposit.txid == txid
+            && matches!(
+                deposit.instant_claim_status,
+                Some(InstantClaimStatus::Submitted { .. } | InstantClaimStatus::Claimed)
+            )
+    }))
+}
+
 /// Manual instant claim path, end to end against the deployed SSP: it exercises
 /// the ported user statement, the ECIES key-share transport, and the claim
-/// mutation. Auto-claiming is disabled by a configured `max_deposit_claim_fee` of
-/// 0, which now blocks both the instant attempt and the claim at maturity, so the
-/// manual `claim_deposit` with its own ceiling is the only thing that can claim
-/// the funded deposit.
+/// mutation. A configured `max_deposit_claim_fee` of 0 keeps the SDK from claiming
+/// the deposit on its own, both instantly and at maturity, until the SDK records
+/// the ceiling of the test's `claim_deposit` call for the deposit. From then on the
+/// SDK's background sync can claim the deposit with that ceiling too, and the test
+/// accepts a claim the sync submits.
 ///
 /// It reads the vout straight from the funding tx to claim as early as possible,
 /// but the claim does not depend on winning that race: a deposit that confirms
@@ -1332,11 +1349,17 @@ async fn test_manual_instant_deposit_claim(#[future] env: Result<Environment>) -
         .map(|(i, _)| i as u32)
         .expect("funding tx has no output paying the deposit address");
 
-    // Claim instantly, retrying only while the SSP indexes the mempool tx. A quote
-    // with no fulfillment plans leaves nothing to claim: skip. Any other error (a
-    // rejected statement, the failure worth catching) fails fast.
+    // Claim instantly, retrying only while the SSP indexes the mempool tx, and stop
+    // once an instant claim has taken the deposit, whichever claim made it. A
+    // quote with no fulfillment plans leaves nothing to claim: skip. Any other
+    // error (a rejected statement, the failure worth catching) fails fast.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let claim_resp = loop {
+        if instant_claim_made(&bob.sdk, &txid).await? {
+            break ClaimDepositResponse {
+                outcome: ClaimDepositOutcome::Submitted,
+            };
+        }
         match bob
             .sdk
             .claim_deposit(ClaimDepositRequest {
@@ -1425,9 +1448,9 @@ async fn test_manual_instant_deposit_claim(#[future] env: Result<Environment>) -
     assert!(
         matches!(
             dep.instant_claim_status,
-            Some(InstantClaimStatus::Submitted { .. })
+            Some(InstantClaimStatus::Submitted { .. } | InstantClaimStatus::Claimed)
         ),
-        "instant-claimed deposit must be marked Submitted: {:?}",
+        "instant-claimed deposit must be marked Submitted or Claimed: {:?}",
         dep.instant_claim_status
     );
 
