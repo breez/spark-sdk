@@ -211,6 +211,23 @@ pub(super) async fn send(
     sdk: &BreezSdk,
     request: LnurlPayRequest,
 ) -> Result<LnurlPayResponse, SdkError> {
+    // A retry of a payment that went through returns it before anything that
+    // can fail, like a fee that changed since, or the app may prepare again
+    // under a new key and pay twice.
+    if let Some(idempotency_key) = &request.idempotency_key
+        && let Ok(payment) = sdk.storage.get_payment_by_id(idempotency_key.clone()).await
+    {
+        return finalize_lnurl_pay(
+            sdk,
+            payment,
+            request.prepare_response.pay_request,
+            request.prepare_response.comment,
+            request.prepare_response.success_action,
+            false,
+        )
+        .await;
+    }
+
     sdk.maybe_ensure_spark_private_mode_initialized().await?;
 
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
@@ -743,6 +760,178 @@ mod tests {
                 expected,
                 "{case}"
             );
+        }
+    }
+
+    /// A retry of a sent payment, on an SDK whose operators and SSP are
+    /// unreachable, so anything that re-estimates the fee fails it.
+    #[cfg(all(feature = "sqlite", not(target_family = "wasm")))]
+    mod replay {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        use super::{BOLT11, invoice_details, pay_request_details};
+        use crate::{
+            EventListener, FeePolicy, LnurlPayRequest, Network, Payment, PaymentDetails,
+            PaymentMethod, PaymentStatus, PaymentType, PrepareLnurlPayResponse, SdkEvent, Seed,
+            SparkConfig, SparkHtlcDetails, SparkHtlcStatus, SparkSigningOperator, SparkSspConfig,
+            default_server_config, sdk::BreezSdk, sdk_builder::SdkBuilder,
+        };
+
+        const PAYMENT_ID: &str = "019b1f8e-5e0b-7b5c-9d43-2a1f3c4d5e6f";
+
+        struct PaymentEvents(Arc<AtomicUsize>);
+
+        #[macros::async_trait]
+        impl EventListener for PaymentEvents {
+            async fn on_event(&self, event: SdkEvent) {
+                if matches!(
+                    event,
+                    SdkEvent::PaymentSucceeded { .. }
+                        | SdkEvent::PaymentPending { .. }
+                        | SdkEvent::PaymentFailed { .. }
+                ) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        async fn offline_sdk() -> BreezSdk {
+            let identifier = format!("{:064x}", 1);
+            let public_key = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+            let mut config = default_server_config(Network::Signet);
+            config.spark_config = Some(SparkConfig {
+                coordinator_identifier: identifier.clone(),
+                threshold: 1,
+                signing_operators: vec![SparkSigningOperator {
+                    id: 0,
+                    identifier,
+                    address: "https://signet-operator.invalid".to_string(),
+                    identity_public_key: public_key.to_string(),
+                    ca_cert_pem: None,
+                }],
+                ssp_config: SparkSspConfig {
+                    base_url: "https://signet-ssp.invalid".to_string(),
+                    identity_public_key: public_key.to_string(),
+                    schema_endpoint: None,
+                },
+                expected_withdraw_bond_sats: 10_000,
+                expected_withdraw_relative_block_locktime: 1_000,
+                max_token_transaction_inputs: None,
+            });
+            let seed = Seed::Mnemonic {
+                mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon \
+                           abandon abandon abandon about"
+                    .to_string(),
+                passphrase: None,
+            };
+            let storage_dir = std::env::temp_dir()
+                .join(format!(
+                    "breez-sdk-test-lnurl-replay-{}",
+                    uuid::Uuid::new_v4()
+                ))
+                .to_string_lossy()
+                .into_owned();
+            SdkBuilder::new(config, seed)
+                .with_rest_chain_service(
+                    "https://signet-chain.invalid/api".to_string(),
+                    crate::ChainApiType::Esplora,
+                    None,
+                )
+                .with_default_storage(storage_dir)
+                .build()
+                .await
+                .unwrap()
+        }
+
+        fn sent_payment() -> Payment {
+            Payment {
+                id: PAYMENT_ID.to_string(),
+                payment_type: PaymentType::Send,
+                status: PaymentStatus::Completed,
+                amount: 9_970,
+                fees: 30,
+                timestamp: 1_700_000_000,
+                method: PaymentMethod::Lightning,
+                details: Some(PaymentDetails::Lightning {
+                    description: None,
+                    invoice: BOLT11.to_string(),
+                    destination_pubkey: "02aa".to_string(),
+                    htlc_details: SparkHtlcDetails {
+                        payment_hash: "11".repeat(32),
+                        preimage: Some("22".repeat(32)),
+                        expiry_time: 0,
+                        status: SparkHtlcStatus::PreimageShared,
+                    },
+                    lnurl_pay_info: None,
+                    lnurl_withdraw_info: None,
+                    lnurl_receive_metadata: None,
+                    conversion_info: None,
+                }),
+                conversion_details: None,
+            }
+        }
+
+        fn retry_request() -> LnurlPayRequest {
+            LnurlPayRequest {
+                prepare_response: PrepareLnurlPayResponse {
+                    amount_sats: 10_000,
+                    comment: Some("thanks".to_string()),
+                    pay_request: pay_request_details(),
+                    fee_sats: 30,
+                    invoice_details: invoice_details(),
+                    success_action: None,
+                    conversion_estimate: None,
+                    fee_policy: FeePolicy::FeesIncluded,
+                },
+                idempotency_key: Some(PAYMENT_ID.to_string()),
+            }
+        }
+
+        #[tokio::test]
+        async fn retry_of_a_sent_payment_returns_it_without_reaching_the_network() {
+            let sdk = offline_sdk().await;
+            sdk.storage
+                .apply_payment_update(sent_payment())
+                .await
+                .unwrap();
+            let events = Arc::new(AtomicUsize::new(0));
+            sdk.add_event_listener(Box::new(PaymentEvents(events.clone())))
+                .await;
+
+            let response = super::super::send(&sdk, retry_request()).await.unwrap();
+
+            assert_eq!(response.payment.id, PAYMENT_ID);
+            assert_eq!(response.payment.amount, 9_970);
+            let Some(PaymentDetails::Lightning { lnurl_pay_info, .. }) = response.payment.details
+            else {
+                panic!("expected lightning details");
+            };
+            let lnurl_pay_info = lnurl_pay_info.expect("lnurl pay info attached");
+            assert_eq!(lnurl_pay_info.comment.as_deref(), Some("thanks"));
+            assert_eq!(lnurl_pay_info.domain.as_deref(), Some("example.com"));
+            assert_eq!(events.load(Ordering::SeqCst), 0, "a replay emits no event");
+            sdk.disconnect().await.unwrap();
+        }
+
+        /// Offline, the stored-payment return is the only way a send succeeds,
+        /// so an error shows the new key went on to send.
+        #[tokio::test]
+        async fn send_under_a_new_key_does_not_return_the_stored_payment() {
+            let sdk = offline_sdk().await;
+            sdk.storage
+                .apply_payment_update(sent_payment())
+                .await
+                .unwrap();
+            let mut request = retry_request();
+            request.idempotency_key = Some("019b1f8e-5e0b-7b5c-9d43-ffffffffffff".to_string());
+
+            let result = super::super::send(&sdk, request).await;
+
+            assert!(result.is_err(), "{result:?}");
+            sdk.disconnect().await.unwrap();
         }
     }
 }
