@@ -77,6 +77,9 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
+      - name: Retry Gradle downloads for longer
+        uses: ./.github/actions/gradle-retries
+
       - uses: actions/download-artifact@v4
         with:
           name: bindings-android-jniLibs

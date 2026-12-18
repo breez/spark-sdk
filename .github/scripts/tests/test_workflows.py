@@ -513,7 +513,8 @@ class CliRunsOnItsOwn(unittest.TestCase):
         "crates/flashnet/**", "crates/macros/**", "crates/platform-utils/**", "crates/utils/**",
         "crates/xtask/**", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".cargo/config.toml", "Makefile", ".github/workflows/cli-ci.yml",
-        ".github/actions/setup-build/**", ".github/actions/lnurl-image-cache/**",
+        ".github/actions/setup-build/**", ".github/actions/gradle-retries/**",
+        ".github/actions/lnurl-image-cache/**",
     ]
 
     def setUp(self):
