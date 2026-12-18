@@ -1,8 +1,11 @@
+use std::str::FromStr;
+
 use breez_sdk_common::lnurl::{
     error::LnurlError,
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
-use tracing::{info, warn};
+use spark_wallet::TransferId;
+use tracing::info;
 use utils::amount::sat_to_msat;
 
 use crate::{
@@ -14,7 +17,7 @@ use crate::{
     error::SdkError,
     events::SdkEvent,
     models::{PrepareSendPaymentResponse, SendPaymentRequest},
-    persist::{ObjectCacheRepository, PaymentMetadata},
+    persist::PaymentMetadata,
     sdk::{
         BreezSdk,
         helpers::process_success_action,
@@ -263,14 +266,29 @@ pub(super) async fn send(
         FeePolicy::FeesExcluded
     };
 
-    let invoice = request
-        .prepare_response
-        .invoice_details
-        .invoice
-        .bolt11
-        .clone();
+    // Save the LNURL metadata under the payment id before sending, so that a
+    // payment found by sync after a lost response still shows it. The payment
+    // id is the idempotency key, so use the caller's or create one. Sends with
+    // a conversion can't take an idempotency key, so they save it after.
+    let idempotency_key = if has_conversion {
+        request.idempotency_key
+    } else {
+        let transfer_id = match request.idempotency_key.as_deref() {
+            Some(key) => TransferId::from_str(key)?,
+            None => TransferId::generate(),
+        };
+        save_lnurl_pay_metadata(
+            sdk,
+            transfer_id.to_string(),
+            &request.prepare_response.pay_request,
+            request.prepare_response.comment.clone(),
+            request.prepare_response.success_action.clone(),
+        )
+        .await?;
+        Some(transfer_id.to_string())
+    };
 
-    let send_result = Box::pin(send::orchestrate_send(
+    let payment = Box::pin(send::orchestrate_send(
         sdk,
         SendPaymentRequest {
             prepare_response: PrepareSendPaymentResponse {
@@ -296,7 +314,7 @@ pub(super) async fn send(
                 fee_policy: internal_fee_policy,
             },
             options: None,
-            idempotency_key: request.idempotency_key,
+            idempotency_key,
         },
         true,
         // For conversions, don't pass amount_override — let
@@ -308,26 +326,8 @@ pub(super) async fn send(
             amount_override
         },
     ))
-    .await;
-
-    let payment = match send_result {
-        Ok(response) => response.payment,
-        // A network error leaves the outcome unknown: the payment may still go
-        // through and only be found by a later sync. Cache the LNURL metadata
-        // under the invoice so that sync attaches it to the payment.
-        Err(e @ SdkError::NetworkError(_)) => {
-            cache_lnurl_pay_metadata(
-                sdk,
-                &invoice,
-                request.prepare_response.pay_request,
-                request.prepare_response.comment,
-                request.prepare_response.success_action,
-            )
-            .await;
-            return Err(e);
-        }
-        Err(e) => return Err(e),
-    };
+    .await?
+    .payment;
 
     finalize_lnurl_pay(
         sdk,
@@ -340,35 +340,34 @@ pub(super) async fn send(
     .await
 }
 
-/// Caches the LNURL pay metadata under the invoice, so that a sync which finds
-/// the payment after a network error attaches it. A failure to cache is logged:
-/// the send error is what the caller needs.
-async fn cache_lnurl_pay_metadata(
+/// Saves the LNURL metadata for a payment that is about to be sent. The
+/// processed success action needs the sent payment, so it is added after.
+async fn save_lnurl_pay_metadata(
     sdk: &BreezSdk,
-    invoice: &str,
-    pay_request: LnurlPayRequestDetails,
+    payment_id: String,
+    pay_request: &LnurlPayRequestDetails,
     comment: Option<String>,
     success_action: Option<SuccessAction>,
-) {
+) -> Result<(), SdkError> {
     let lnurl_info = LnurlPayInfo {
-        ln_address: pay_request.address,
+        ln_address: pay_request.address.clone(),
         comment,
-        domain: Some(pay_request.domain),
-        metadata: Some(pay_request.metadata_str),
+        domain: Some(pay_request.domain.clone()),
+        metadata: Some(pay_request.metadata_str.clone()),
         processed_success_action: None,
         raw_success_action: success_action,
     };
-    let metadata = PaymentMetadata {
-        lnurl_description: lnurl_info.extract_description(),
-        lnurl_pay_info: Some(lnurl_info),
-        ..Default::default()
-    };
-    if let Err(e) = ObjectCacheRepository::new(sdk.storage.clone())
-        .save_payment_metadata(invoice, &metadata)
-        .await
-    {
-        warn!("Failed to cache LNURL pay metadata after a network error: {e:?}");
-    }
+    sdk.storage
+        .insert_payment_metadata(
+            payment_id,
+            PaymentMetadata {
+                lnurl_description: lnurl_info.extract_description(),
+                lnurl_pay_info: Some(lnurl_info),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 async fn finalize_lnurl_pay(
@@ -487,14 +486,26 @@ pub(super) async fn publish_signed_package(
 ) -> Result<PublishSignedLnurlPayResponse, SdkError> {
     let context = match &signed_package.unsigned {
         UnsignedTransferPackage::Transfer {
+            prepare_transfer,
             target:
                 TransferTarget::Lightning {
-                    bolt11,
                     lnurl_pay: Some(context),
                     ..
                 },
             ..
-        } => Some((bolt11.clone(), context.clone())),
+        } => {
+            // Same as `send`: save the LNURL metadata under the payment id,
+            // which is the transfer id, before publishing.
+            save_lnurl_pay_metadata(
+                sdk,
+                prepare_transfer.transfer_id()?.to_string(),
+                &context.pay_request,
+                context.comment.clone(),
+                context.success_action.clone(),
+            )
+            .await?;
+            Some(context.clone())
+        }
         UnsignedTransferPackage::Swap { .. } => None,
         _ => {
             return Err(SdkError::InvalidInput(
@@ -505,26 +516,7 @@ pub(super) async fn publish_signed_package(
         }
     };
 
-    let outcome = match send::publish_signed_package(sdk, &signed_package).await {
-        Ok(outcome) => outcome,
-        // Same as `send`: the outcome is unknown, so cache the LNURL metadata
-        // for the sync that may find the payment.
-        Err(e @ SdkError::NetworkError(_)) => {
-            if let Some((bolt11, context)) = context {
-                cache_lnurl_pay_metadata(
-                    sdk,
-                    &bolt11,
-                    context.pay_request,
-                    context.comment,
-                    context.success_action,
-                )
-                .await;
-            }
-            return Err(e);
-        }
-        Err(e) => return Err(e),
-    };
-    let (payments, fresh_send) = match outcome {
+    let (payments, fresh_send) = match send::publish_signed_package(sdk, &signed_package).await? {
         send::PublishOutcome::SwapCompleted => {
             return Ok(PublishSignedLnurlPayResponse::SwapCompleted);
         }
@@ -538,7 +530,7 @@ pub(super) async fn publish_signed_package(
             payments.len()
         ))
     })?;
-    let Some((_, context)) = context else {
+    let Some(context) = context else {
         return Err(SdkError::Generic(
             "swap package unexpectedly produced a payment".to_string(),
         ));
