@@ -7,6 +7,7 @@ How the SDK is configured on a server depends on whose wallets it holds and wher
 | Wallets per process | many, one per user | one, owned by the service |
 | SDK instance | built per request, disconnected after it | one, long lived |
 | Background tasks | off: the host drives sync, claiming and event delivery | on |
+| Storage | [PostgreSQL or MySQL](server_mode.md#storage) only | any backend |
 | Config preset | {{#name default_server_config}} | {{#name default_config}} |
 
 **[Multi-user configuration](server_mode.md)** is for a service that holds a wallet per user. The SDK is used as a library: an instance is built for one operation and disconnected, and the host decides when sync, claiming and event delivery happen.

@@ -194,12 +194,25 @@ class SdkBuilding {
         config.apiKey = "<breez api key>"
 
         try {
-            // Typically server-mode SDKs are built per request and share
-            // infrastructure (DB pool, REST chain service, SSP/Connection
-            // Manager) across instances. Pass the shared resources via the
-            // builder.
+            // At startup, create one shared SDK context. It holds the
+            // PostgreSQL (or MySQL) pool that every wallet's SDK uses, the SSP
+            // HTTP client and the gRPC channels to the Spark operators. See the
+            // "Customizing the SDK" page for the other shared resources, such
+            // as a REST chain service.
+            val postgresConfig =
+                defaultPostgresStorageConfig("host=localhost user=postgres dbname=spark")
+            val sdkContext = newSharedSdkContext(
+                SdkContextConfig(
+                    network = config.network,
+                    apiKey = config.apiKey,
+                    storage = postgresStorage(postgresConfig),
+                )
+            )
+
+            // Per request, build the SDK from the shared context. The storage
+            // comes from the context, so do not set one on the builder.
             val builder = SdkBuilder(config, seed)
-            builder.withDefaultStorage("./.data")
+            builder.withSharedContext(sdkContext)
             val sdk = builder.build()
         } catch (e: Exception) {
             // handle error

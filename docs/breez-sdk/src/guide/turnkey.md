@@ -12,6 +12,8 @@ Create the signers with {{#name create_turnkey_signer}} and connect with {{#name
 
 {{#tabs turnkey:turnkey-connect}}
 
+In the [multi-user configuration](server_mode.md#storage), build with {{#name new_with_signer}} and a PostgreSQL or MySQL storage instead, since {{#name connect_with_signer}} always uses the file-based storage.
+
 A few notes on the configuration:
 
 - {{#name api_private_key}} is a server secret. It authenticates every Turnkey request; keep it out of client code and logs.
