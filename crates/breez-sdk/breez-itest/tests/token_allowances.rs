@@ -21,8 +21,7 @@ async fn issue_token(instance: &SdkInstance) -> Result<String> {
     issuer
         .mint_issuer_token(MintIssuerTokenRequest { amount: 1_000_000 })
         .await?;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    instance.sdk.sync_wallet(SyncWalletRequest {}).await?;
+    wait_for_token_balance(&instance.sdk, &metadata.identifier, 1_000_000, 30).await?;
     Ok(metadata.identifier)
 }
 

@@ -281,6 +281,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
+      - name: Checkout SDK actions
+        if: runner.os == 'Linux'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref || github.sha }}
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
@@ -296,6 +305,10 @@ jobs:
         with:
           name: flutter-release-libraries
           path: libraries
+
+      - name: Retry Gradle downloads for longer
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/gradle-retries
 
       # An app that depends on the package and takes its libraries from
       # prebuilt_dir, the same files the release will host.
@@ -321,7 +334,12 @@ jobs:
           }
           EOF
           if [ "$RUNNER_OS" = "Linux" ]; then
-            flutter build apk --release
+            for attempt in 1 2 3; do
+              if flutter build apk --release; then break; fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              echo "Build failed, retrying in 60 s"
+              sleep 60
+            done
           else
             flutter build ios --simulator --debug
             flutter build ios --release --no-codesign

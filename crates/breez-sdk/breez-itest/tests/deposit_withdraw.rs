@@ -117,7 +117,8 @@ async fn wait_for_unclaimed_event(
 /// the UTXO until the provider spends it, so the deposit stays listed. Through
 /// that window it must read as claimed rather than failed: it reaches
 /// `Claimed` once the credit lands, never carries a claim error, is never named
-/// by an `UnclaimedDeposits`, and is never deleted and re-announced.
+/// by an `UnclaimedDeposits`, and is never deleted and re-announced. The watch
+/// ends after `window` seconds, or after three syncs that find the deposit gone.
 async fn assert_settled_while_reported(
     sdk: &BreezSdk,
     event_rx: &mut tokio::sync::mpsc::Receiver<SdkEvent>,
@@ -126,6 +127,7 @@ async fn assert_settled_while_reported(
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(window);
     let mut went_absent = false;
+    let mut syncs_while_absent = 0;
     let mut saw_claimed = false;
     while tokio::time::Instant::now() < deadline {
         while let Ok(event) = event_rx.try_recv() {
@@ -169,9 +171,19 @@ async fn assert_settled_while_reported(
                 );
             }
             // The provider spent the output and both sources stopped reporting it.
-            None => went_absent = true,
+            // If the SDK deleted the row while the UTXO was still reported, its
+            // next sync announces the deposit again.
+            None => {
+                went_absent = true;
+                if syncs_while_absent == 3 {
+                    break;
+                }
+                sdk.sync_wallet(SyncWalletRequest {}).await?;
+                syncs_while_absent += 1;
+                continue;
+            }
         }
-        sleep(Duration::from_secs(2)).await;
+        sleep(POLL).await;
     }
     // Which branch held decides what the run proved: seeing the deposit marked
     // claimed verifies the mark, going absent only means the output was spent
@@ -960,13 +972,14 @@ async fn test_deposit_fee_refund(#[future] env: Result<Environment>) -> Result<(
     // The replacement is on the network and the refund it displaced is gone,
     // allowing for propagation to the mempool API.
     let mut evicted = false;
-    for _ in 0..10 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while tokio::time::Instant::now() < deadline {
         let has_replacement = env.transaction(&replacement.tx_id).await.is_ok();
         if has_replacement && env.transaction(&refund.tx_id).await.is_err() {
             evicted = true;
             break;
         }
-        sleep(Duration::from_secs(2)).await;
+        sleep(POLL).await;
     }
     assert!(
         evicted,
@@ -1261,12 +1274,29 @@ async fn test_deposits_to_multiple_addresses(#[future] env: Result<Environment>)
     Ok(())
 }
 
+/// Whether an instant claim has taken the deposit `txid` funded: one still
+/// settling, or one whose credit has arrived.
+async fn instant_claim_made(sdk: &BreezSdk, txid: &str) -> Result<bool> {
+    let deposits = sdk
+        .list_unclaimed_deposits(ListUnclaimedDepositsRequest {})
+        .await?
+        .deposits;
+    Ok(deposits.iter().any(|deposit| {
+        deposit.txid == txid
+            && matches!(
+                deposit.instant_claim_status,
+                Some(InstantClaimStatus::Submitted { .. } | InstantClaimStatus::Claimed)
+            )
+    }))
+}
+
 /// Manual instant claim path, end to end against the deployed SSP: it exercises
 /// the ported user statement, the ECIES key-share transport, and the claim
-/// mutation. Auto-claiming is disabled by a configured `max_deposit_claim_fee` of
-/// 0, which now blocks both the instant attempt and the claim at maturity, so the
-/// manual `claim_deposit` with its own ceiling is the only thing that can claim
-/// the funded deposit.
+/// mutation. A configured `max_deposit_claim_fee` of 0 keeps the SDK from claiming
+/// the deposit on its own, both instantly and at maturity, until the SDK records
+/// the ceiling of the test's `claim_deposit` call for the deposit. From then on the
+/// SDK's background sync can claim the deposit with that ceiling too, and the test
+/// accepts a claim the sync submits.
 ///
 /// It reads the vout straight from the funding tx to claim as early as possible,
 /// but the claim does not depend on winning that race: a deposit that confirms
@@ -1319,11 +1349,17 @@ async fn test_manual_instant_deposit_claim(#[future] env: Result<Environment>) -
         .map(|(i, _)| i as u32)
         .expect("funding tx has no output paying the deposit address");
 
-    // Claim instantly, retrying only while the SSP indexes the mempool tx. A quote
-    // with no fulfillment plans leaves nothing to claim: skip. Any other error (a
-    // rejected statement, the failure worth catching) fails fast.
+    // Claim instantly, retrying only while the SSP indexes the mempool tx, and stop
+    // once an instant claim has taken the deposit, whichever claim made it. A
+    // quote with no fulfillment plans leaves nothing to claim: skip. Any other
+    // error (a rejected statement, the failure worth catching) fails fast.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let claim_resp = loop {
+        if instant_claim_made(&bob.sdk, &txid).await? {
+            break ClaimDepositResponse {
+                outcome: ClaimDepositOutcome::Submitted,
+            };
+        }
         match bob
             .sdk
             .claim_deposit(ClaimDepositRequest {
@@ -1361,7 +1397,7 @@ async fn test_manual_instant_deposit_claim(#[future] env: Result<Environment>) -
                 info!("instant claim not ready yet, retrying: {e}");
                 // Poll tightly: the window closes as soon as the deposit matures
                 // (regtest mines fast), so claim as early as the SSP allows.
-                sleep(Duration::from_secs(1)).await;
+                sleep(POLL).await;
             }
             // A call that failed transiently still recorded its fee ceiling, which
             // lets a background sync pass claim the deposit first. The SDK reports
@@ -1412,9 +1448,9 @@ async fn test_manual_instant_deposit_claim(#[future] env: Result<Environment>) -
     assert!(
         matches!(
             dep.instant_claim_status,
-            Some(InstantClaimStatus::Submitted { .. })
+            Some(InstantClaimStatus::Submitted { .. } | InstantClaimStatus::Claimed)
         ),
-        "instant-claimed deposit must be marked Submitted: {:?}",
+        "instant-claimed deposit must be marked Submitted or Claimed: {:?}",
         dep.instant_claim_status
     );
 
@@ -1489,7 +1525,7 @@ async fn test_fetch_claim_deposit_quote(#[future] env: Result<Environment>) -> R
         {
             break quote;
         }
-        sleep(Duration::from_secs(1)).await;
+        sleep(POLL).await;
     };
     info!("Deposit claim quote: {quote:?}");
 
@@ -1562,7 +1598,7 @@ async fn test_fetch_claim_deposit_quote(#[future] env: Result<Environment>) -> R
         if tokio::time::Instant::now() >= deadline {
             break None;
         }
-        sleep(Duration::from_secs(2)).await;
+        sleep(POLL).await;
     };
 
     match matured {
@@ -1604,7 +1640,7 @@ async fn test_fetch_claim_deposit_quote(#[future] env: Result<Environment>) -> R
         if tokio::time::Instant::now() >= deadline {
             break None;
         }
-        sleep(Duration::from_secs(2)).await;
+        sleep(POLL).await;
     };
 
     match deep {
@@ -1822,8 +1858,8 @@ async fn test_zero_conf_deposit_auto_claim(#[future] env: Result<Environment>) -
 /// claimed, but the deposit is still discovered in the mempool and surfaced.
 /// That discovery is the input such an app acts on.
 ///
-/// Deterministic in a way the auto-claim test is not: with no ceiling the SSP is
-/// never asked for anything, so only the block race can cut it short, and a local
+/// Deterministic in a way the auto-claim test is not: with no ceiling the SDK never
+/// asks the SSP to claim, so only the block race can cut it short, and a local
 /// stack holds its blocks.
 #[rstest]
 #[test_log::test(tokio::test)]
@@ -1876,9 +1912,50 @@ async fn test_zero_conf_deposit_discovered_without_auto_claim(
         "the deposit amount comes from the funding transaction"
     );
 
-    // Discovery does not depend on the ceiling, but claiming does: with none
-    // configured the deposit stays unclaimed and uncredited.
-    sleep(Duration::from_secs(15)).await;
+    // Discovery does not depend on the ceiling, but claiming does. Once the SSP
+    // offers an early claim, a sync that tried one would mark the deposit before
+    // it reports the sync done, while the claim's credit would land only later.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let quote = bob
+            .sdk
+            .fetch_claim_deposit_quote(FetchClaimDepositQuoteRequest {
+                txid: txid.clone(),
+                vout: discovered.vout,
+            })
+            .await?;
+        if quote.instant.is_some() {
+            break;
+        }
+        // The SSP offers an early claim only before maturity.
+        if quote.confirmations >= quote.mature.confirmations_required {
+            anyhow::ensure!(hold.is_none(), "the deposit matured while blocks were held");
+            warn!(
+                "SKIP test_zero_conf_deposit_discovered_without_auto_claim: the deposit matured before the SSP offered an early claim"
+            );
+            return Ok(());
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the SSP offered no early claim of the deposit within 60 seconds"
+        );
+        sleep(POLL).await;
+    }
+    bob.sdk.sync_wallet(SyncWalletRequest {}).await?;
+    let deposit = bob
+        .sdk
+        .list_unclaimed_deposits(ListUnclaimedDepositsRequest {})
+        .await?
+        .deposits
+        .into_iter()
+        .find(|d| d.txid == txid)
+        .ok_or_else(|| {
+            anyhow::anyhow!("the deposit must stay listed for the app to claim itself")
+        })?;
+    assert_eq!(
+        deposit.instant_claim_status, None,
+        "nothing should be claimed without a fee ceiling"
+    );
     let balance = bob
         .sdk
         .get_info(GetInfoRequest {
@@ -1888,16 +1965,7 @@ async fn test_zero_conf_deposit_discovered_without_auto_claim(
         .balance_sats;
     assert_eq!(
         balance, start_balance,
-        "nothing should be claimed without a fee ceiling"
-    );
-    assert!(
-        bob.sdk
-            .list_unclaimed_deposits(ListUnclaimedDepositsRequest {})
-            .await?
-            .deposits
-            .iter()
-            .any(|d| d.txid == txid),
-        "the deposit must stay listed for the app to claim itself"
+        "nothing should be credited without a fee ceiling"
     );
 
     Ok(())

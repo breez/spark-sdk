@@ -1,0 +1,16 @@
+name: 'Retry Gradle downloads for longer'
+description: >-
+  Gradle retries a failed download (a 429 included) 3 times over 3 s, then
+  disables the repository for the rest of the build. This raises it to 6
+  tries from 2 s, about a minute in all.
+runs:
+  using: 'composite'
+  steps:
+    - name: Retry Gradle downloads for longer
+      shell: bash
+      run: |
+        mkdir -p ~/.gradle
+        cat >> ~/.gradle/gradle.properties <<'EOF'
+        systemProp.org.gradle.internal.repository.max.tentatives=6
+        systemProp.org.gradle.internal.repository.initial.backoff=2000
+        EOF
