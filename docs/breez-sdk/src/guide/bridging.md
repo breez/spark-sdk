@@ -109,6 +109,7 @@ A payer can pay a Lightning address with Bitcoin on-chain, and a recipient on an
 - The provider registers the deposit soon after it is broadcast, and the bridge reads {{#enum BridgeStatus::Pending}} from then. The provider pays the recipient once the deposit confirms, so the bridge stays {{#enum BridgeStatus::Pending}} until the deposit is in a block.
 - The recipient can receive less than {{#name info.expected_received_amount}}. When the deposit confirms, the provider takes the cost of moving it on-chain from the deposit, and that cost follows network fees at the time.
 - The price holds until {{#name info.expires_at}}. A deposit that arrives later may be priced again.
+- The provider takes no [partner fee](./cross_chain_partner_fees.md) on a bridge from Bitcoin on-chain to a Lightning address.
 
 ## Native coins and Bitcoin
 
