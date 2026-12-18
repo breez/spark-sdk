@@ -22,6 +22,7 @@ on:
       - "Makefile"
       - ".github/workflows/cli-ci.yml"
       - ".github/actions/setup-build/**"
+      - ".github/actions/gradle-retries/**"
       - ".github/actions/lnurl-image-cache/**"
   push:
     branches: [main]
@@ -70,6 +71,7 @@ jobs:
           - lang: kotlin-multiplatform
             runner: ubuntu-latest
             java-version: "17"
+            gradle: true
             # Behavioral scenarios ride along here to reuse the local
             # bindings this job already builds. The JVM CLI shares the
             # generated uniffi binding surface with Android.
@@ -150,6 +152,10 @@ jobs:
       - name: Setup Gradle
         if: matrix.gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+
+      - name: Retry Gradle downloads for longer
+        if: matrix.gradle
+        uses: ./.github/actions/gradle-retries
 
       - name: Cache Konan toolchain
         if: matrix.konan
