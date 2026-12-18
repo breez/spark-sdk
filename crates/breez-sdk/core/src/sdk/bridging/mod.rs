@@ -1674,16 +1674,8 @@ fn check_bitcoin_deposit_target(
 
 /// A BIP21 URI paying `amount_sats` to `address`.
 fn bip21_uri(address: &str, amount_sats: u64) -> String {
-    const SATS_PER_BTC: u64 = 100_000_000;
-    let (whole, fraction) = (amount_sats / SATS_PER_BTC, amount_sats % SATS_PER_BTC);
-    if fraction == 0 {
-        return format!("bitcoin:{address}?amount={whole}");
-    }
-    let fraction = format!("{fraction:08}");
-    format!(
-        "bitcoin:{address}?amount={whole}.{}",
-        fraction.trim_end_matches('0')
-    )
+    let btc = bitcoin::Amount::from_sat(amount_sats).to_string_in(bitcoin::Denomination::Bitcoin);
+    format!("bitcoin:{address}?amount={btc}")
 }
 
 /// The BOLT11 an external payer funds, read from the provider context
