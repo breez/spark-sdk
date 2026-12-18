@@ -7,6 +7,7 @@ use crate::{
     models::{
         BridgingConfig, CreateBridgeRequest, CreateBridgeResponse, GetBridgeRoutesRequest,
         GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse,
+        QuoteBridgeResponse,
     },
 };
 
@@ -47,6 +48,14 @@ impl BridgingClient {
         request: CreateBridgeRequest,
     ) -> WasmResult<CreateBridgeResponse> {
         Ok(self.inner.create_bridge(request.into()).await?.into())
+    }
+
+    #[wasm_bindgen(js_name = "quoteBridge")]
+    pub async fn quote_bridge(
+        &self,
+        request: CreateBridgeRequest,
+    ) -> WasmResult<QuoteBridgeResponse> {
+        Ok(self.inner.quote_bridge(request.into()).await?.into())
     }
 
     #[wasm_bindgen(js_name = "getBridgeStatus")]

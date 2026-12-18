@@ -61,6 +61,30 @@ async fn create_bridge(client: &BridgingClient) -> Result<()> {
     Ok(())
 }
 
+async fn quote_bridge(client: &BridgingClient, route: BridgeRoutePair) -> Result<()> {
+    // ANCHOR: quote-bridge
+    // Price the bridge with the request you would create it with. It returns
+    // nothing the payer could pay.
+    let response = client
+        .quote_bridge(CreateBridgeRequest {
+            recipient: "<recipient>".to_string(),
+            route,
+            amount: Some(10_000_000),
+            refund_address: None,
+            fee_policy: None,
+            max_slippage_bps: None,
+        })
+        .await?;
+
+    info!("Payer pays: {}", response.deposit_amount);
+    info!(
+        "Recipient receives: {} {}",
+        response.expected_received_amount, response.destination_asset
+    );
+    // ANCHOR_END: quote-bridge
+    Ok(())
+}
+
 async fn get_bridge_status(
     client: &BridgingClient,
     bridge_id: String,
