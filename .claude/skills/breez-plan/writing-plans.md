@@ -13,7 +13,7 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 
 **Context:** If working in an isolated worktree, it should have been created via the `using-git-worktrees.md` in this skill's folder at execution time.
 
-**Save plans to:** `docs/planning/plans/YYYY-MM-DD-<feature-name>.md`
+**Save plans to:** `.breez-plan/plans/YYYY-MM-DD-<feature-name>.md`, which git ignores. Never commit it.
 - (User preferences for plan location override this default)
 
 ## Scope Check

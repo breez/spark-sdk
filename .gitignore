@@ -39,6 +39,9 @@ crates/breez-sdk/wasm/typecheck/node_modules/
 # Local regtest environment state (nix run .#local-env)
 .spark-local/
 
+# Specs and plans of the breez-plan skill: they stay on the developer's machine
+/.breez-plan/
+
 # Work files of the breez-fix and breez-verify skills
 /fix-targets.json
 /fix-results.json
