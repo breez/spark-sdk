@@ -239,8 +239,23 @@ pub(super) async fn send(
         request.prepare_response.amount_sats,
     )?;
 
-    // Calculate amount override for FeesIncluded operations
-    let amount_override = if is_fees_included {
+    // An invoice carrying a Spark address can be paid over Spark for free, so
+    // the send and any conversion before it are sized for that route.
+    let spark_transfer_fee_sats = sdk
+        .spark_wallet
+        .extract_spark_address(&request.prepare_response.invoice_details.invoice.bolt11)?
+        .map(|_| 0);
+    let (is_spark_route, _) = fees::bolt11_route_fee(
+        sdk.config.prefer_spark_over_lightning,
+        spark_transfer_fee_sats,
+        request.prepare_response.fee_sats,
+    );
+
+    // Calculate amount override for FeesIncluded operations. Over Spark the
+    // Lightning fee is not paid, so the whole prepared amount goes out.
+    let amount_override = if is_fees_included && is_spark_route {
+        Some(request.prepare_response.amount_sats)
+    } else if is_fees_included {
         // Re-estimate current fee for the invoice
         let current_fee = sdk
             .spark_wallet
@@ -280,12 +295,6 @@ pub(super) async fn send(
         FeePolicy::FeesExcluded
     };
     let send_amount = conversion_send_amount(&request.prepare_response, receiver_amount_sats);
-    // An invoice carrying a Spark address can be paid over Spark for free, so
-    // the send and any conversion before it are sized for that route.
-    let spark_transfer_fee_sats = sdk
-        .spark_wallet
-        .extract_spark_address(&request.prepare_response.invoice_details.invoice.bolt11)?
-        .map(|_| 0);
 
     let payment = Box::pin(send::orchestrate_send(
         sdk,
