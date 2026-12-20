@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use crate::{
     ConversionEstimate, ConversionOptions, ConversionPurpose, ConversionType, FeePolicy,
-    SendPaymentMethod, WaitForPaymentIdentifier,
+    SendPaymentMethod, Storage, WaitForPaymentIdentifier,
     error::SdkError,
     models::{ConversionStatus, SendPaymentRequest, SendPaymentResponse},
     persist::PaymentMetadata,
@@ -512,20 +514,29 @@ async fn complete_conversion_and_send(
     // Now send the actual payment
     let response = Box::pin(send::send_internal(sdk, request, amount_override)).await?;
 
-    // The payment has gone out, so a storage failure from here on degrades
-    // the response rather than failing the send, which a caller could retry
-    // and pay twice.
-    link_conversion_to_send(sdk, conversion_response, &response.payment.id).await;
-    match get_payment_with_conversion_details(response.payment.id.clone(), sdk.storage.clone())
+    Ok(record_conversion_send(&sdk.storage, conversion_response, response).await)
+}
+
+/// Links the conversion to the send it paid for and returns the send with its
+/// conversion details. The payment has gone out, so a storage failure degrades
+/// the response rather than failing the send, which a caller could retry and
+/// pay twice.
+async fn record_conversion_send(
+    storage: &Arc<dyn Storage>,
+    conversion_response: &TokenConversionResponse,
+    response: SendPaymentResponse,
+) -> SendPaymentResponse {
+    link_conversion_to_send(storage, conversion_response, &response.payment.id).await;
+    match get_payment_with_conversion_details(response.payment.id.clone(), Arc::clone(storage))
         .await
     {
-        Ok(payment) => Ok(SendPaymentResponse { payment }),
+        Ok(payment) => SendPaymentResponse { payment },
         Err(e) => {
             tracing::warn!(
                 "Failed to derive conversion details for payment {}: {e:?}",
                 response.payment.id
             );
-            Ok(response)
+            response
         }
     }
 }
@@ -533,7 +544,7 @@ async fn complete_conversion_and_send(
 /// Links both conversion legs to the send they paid for and marks the send's
 /// conversion completed. Failures are logged, not returned.
 async fn link_conversion_to_send(
-    sdk: &BreezSdk,
+    storage: &Arc<dyn Storage>,
     conversion_response: &TokenConversionResponse,
     send_payment_id: &str,
 ) {
@@ -553,8 +564,7 @@ async fn link_conversion_to_send(
         ),
     ];
     for (payment_id, metadata) in metadata {
-        if let Err(e) = sdk
-            .storage
+        if let Err(e) = storage
             .insert_payment_metadata(payment_id.clone(), metadata)
             .await
         {
@@ -974,6 +984,142 @@ mod tests {
                 assert_eq!(payment_request, "destination");
             }
             _ => panic!("Expected OngoingPayment"),
+        }
+    }
+
+    // ============ record_conversion_send ============
+
+    #[cfg(feature = "sqlite")]
+    mod recording {
+        use std::sync::Arc;
+
+        use super::super::record_conversion_send;
+        use crate::{
+            ConversionInfo, ConversionProvider, ConversionStatus, Payment, PaymentDetails,
+            PaymentMethod, PaymentStatus, PaymentTokenMetadata, PaymentType, SendPaymentResponse,
+            Storage, TokenTransactionType, token_conversion::TokenConversionResponse,
+        };
+
+        fn test_storage() -> Arc<dyn Storage> {
+            let dir = std::env::temp_dir().join(format!("breez-conv-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Arc::new(crate::SqliteStorage::new(&dir).unwrap())
+        }
+
+        fn amm_info() -> ConversionInfo {
+            ConversionInfo::Amm {
+                pool_id: "pool_1".to_string(),
+                conversion_id: "conv_1".to_string(),
+                status: ConversionStatus::Completed,
+                fee: Some(10),
+                purpose: None,
+                amount_adjustment: None,
+                degradation: None,
+            }
+        }
+
+        fn spark_payment(id: &str, payment_type: PaymentType, amm: bool) -> Payment {
+            Payment {
+                id: id.to_string(),
+                payment_type,
+                status: PaymentStatus::Completed,
+                amount: 1_500,
+                fees: 0,
+                timestamp: 1000,
+                method: PaymentMethod::Spark,
+                details: Some(PaymentDetails::Spark {
+                    invoice_details: None,
+                    htlc_details: None,
+                    conversion_info: amm.then(amm_info),
+                }),
+                conversion_details: None,
+            }
+        }
+
+        fn token_sent_leg(id: &str) -> Payment {
+            Payment {
+                id: id.to_string(),
+                payment_type: PaymentType::Send,
+                status: PaymentStatus::Completed,
+                amount: 1_500_000,
+                fees: 0,
+                timestamp: 1000,
+                method: PaymentMethod::Token,
+                details: Some(PaymentDetails::Token {
+                    metadata: PaymentTokenMetadata {
+                        identifier: "token123".to_string(),
+                        issuer_public_key: "02abcdef".to_string(),
+                        name: "USD Balance".to_string(),
+                        ticker: "USDB".to_string(),
+                        decimals: 6,
+                        max_supply: 21_000_000,
+                        is_freezable: false,
+                    },
+                    tx_hash: "tx_1".to_string(),
+                    tx_type: TokenTransactionType::Transfer,
+                    invoice_details: None,
+                    conversion_info: Some(amm_info()),
+                }),
+                conversion_details: None,
+            }
+        }
+
+        fn conversion() -> TokenConversionResponse {
+            TokenConversionResponse {
+                sent_payment_id: "c_send".to_string(),
+                received_payment_id: "c_recv".to_string(),
+            }
+        }
+
+        #[tokio::test]
+        async fn returns_the_given_payment_when_the_send_is_not_stored() {
+            let storage = test_storage();
+            let send = spark_payment("send_1", PaymentType::Send, false);
+
+            let response = record_conversion_send(
+                &storage,
+                &conversion(),
+                SendPaymentResponse { payment: send },
+            )
+            .await;
+
+            assert_eq!(response.payment.id, "send_1");
+            assert_eq!(response.payment.amount, 1_500);
+            assert!(response.payment.conversion_details.is_none());
+        }
+
+        #[tokio::test]
+        async fn links_both_legs_into_one_completed_conversion() {
+            let storage = test_storage();
+            let send = spark_payment("send_1", PaymentType::Send, false);
+            for payment in [
+                send.clone(),
+                token_sent_leg("c_send"),
+                spark_payment("c_recv", PaymentType::Receive, true),
+            ] {
+                storage.apply_payment_update(payment).await.unwrap();
+            }
+
+            let response = record_conversion_send(
+                &storage,
+                &conversion(),
+                SendPaymentResponse { payment: send },
+            )
+            .await;
+
+            let details = response
+                .payment
+                .conversion_details
+                .expect("the linked legs should give conversion details");
+            assert_eq!(details.status, ConversionStatus::Completed);
+            assert_eq!(details.conversions.len(), 1);
+            let conversion = &details.conversions[0];
+            assert_eq!(conversion.provider, ConversionProvider::Amm);
+            assert_eq!(
+                conversion.from.amount, 1_500_000,
+                "from is the sent token leg"
+            );
+            assert_eq!(conversion.to.amount, 1_500, "to is the received sats leg");
         }
     }
 }
