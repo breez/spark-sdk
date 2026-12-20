@@ -291,8 +291,9 @@ pub(super) async fn convert_token_send_payment_internal(
 ///
 /// Chooses the conversion direction based on whether the prepare used `AmountIn`
 /// (user specified token amount, `amount == estimate.amount_out`) or `MinAmountOut`
-/// (user specified sats). For `MinAmountOut`, the per-payment-method paths expand to
-/// `MinAmountOut(amount + fees)` so the converter delivers enough to cover the send.
+/// (user specified sats). For `MinAmountOut`, the per-payment-method paths add the
+/// fees to the amount so the converter delivers enough to cover the send, unless the
+/// send takes the fees out of the amount.
 async fn execute_pre_send_conversion(
     sdk: &BreezSdk,
     conversion_options: &ConversionOptions,

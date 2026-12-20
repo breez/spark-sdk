@@ -90,7 +90,8 @@ pub(super) async fn send(
 
 /// Runs the token conversion for a Bitcoin-address send, returning the conversion
 /// response and its `OngoingPayment` purpose. `AmountIn` passes through;
-/// `MinAmountOut` is expanded to cover the on-chain fee for the selected speed.
+/// `MinAmountOut` adds the on-chain fee for the selected speed, unless the send
+/// takes the fee out of the amount.
 pub(in crate::sdk::payments) async fn convert_token(
     sdk: &BreezSdk,
     conversion_options: &ConversionOptions,

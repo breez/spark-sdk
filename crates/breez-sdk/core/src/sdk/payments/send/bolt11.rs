@@ -214,9 +214,9 @@ async fn receiver_amount_with_overpayment(
 }
 
 /// Runs the token conversion for a Bolt11 send, returning the conversion response
-/// and its `OngoingPayment` purpose. `AmountIn` passes through; `MinAmountOut` is
-/// expanded to cover the routing fee (Spark transfer when preferred and available,
-/// otherwise Lightning) so the converter delivers enough to complete the send.
+/// and its `OngoingPayment` purpose. `AmountIn` passes through; `MinAmountOut` adds
+/// the routing fee (Spark transfer when preferred and available, otherwise
+/// Lightning), unless the send takes the fee out of the amount.
 #[expect(clippy::too_many_arguments)]
 pub(in crate::sdk::payments) async fn convert_token(
     sdk: &BreezSdk,
