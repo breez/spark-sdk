@@ -326,6 +326,7 @@ mod tests {
     /// A conversion that delivers more than the slippage floor prepare quoted
     /// on re-quotes a higher fee for the larger receiver amount. The fee scaled
     /// to the delivered sats still covers it, where the prepared fee did not.
+    #[allow(clippy::arithmetic_side_effects)]
     #[test_all]
     fn test_conversion_fee_for_delivered_covers_the_requote() {
         // A 5 sat base fee plus 0.2%, rounded up.
