@@ -9,7 +9,7 @@ use crate::{
     ConversionEstimate, ConversionPurpose, ConversionType, FeePolicy, InputType, LnurlPayContext,
     LnurlPayInfo, LnurlPayRequest, LnurlPayRequestDetails, LnurlPayResponse,
     PrepareLnurlPayRequest, PrepareLnurlPayResponse, PublishSignedLnurlPayResponse,
-    SendPaymentMethod, SignedTransferPackage, SuccessAction, TransferTarget,
+    SendPaymentMethod, SendPaymentOptions, SignedTransferPackage, SuccessAction, TransferTarget,
     UnsignedTransferPackage,
     error::SdkError,
     events::SdkEvent,
@@ -313,7 +313,12 @@ pub(super) async fn send(
                 conversion_estimate: request.prepare_response.conversion_estimate,
                 fee_policy: internal_fee_policy,
             },
-            options: None,
+            // The Spark preference goes in explicitly: a conversion reads it
+            // only from the options when sizing for the fee.
+            options: Some(SendPaymentOptions::Bolt11Invoice {
+                prefer_spark: sdk.config.prefer_spark_over_lightning,
+                completion_timeout_secs: None,
+            }),
             idempotency_key: request.idempotency_key,
         },
         true,
