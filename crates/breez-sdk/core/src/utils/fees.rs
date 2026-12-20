@@ -62,6 +62,21 @@ pub(crate) fn conversion_min_amount_out(amount: u128, fee_sats: u64, deducts_fee
     }
 }
 
+/// The least a token conversion must deliver for a Bolt11 send of `amount`,
+/// shared by prepare and send so both size the conversion the same way.
+pub(crate) fn bolt11_conversion_min_amount_out(
+    amount: u128,
+    fee_sats: u64,
+    fee_policy: FeePolicy,
+    invoice_amount_msat: Option<u64>,
+) -> u128 {
+    conversion_min_amount_out(
+        amount,
+        fee_sats,
+        bolt11_deducts_fees(fee_policy, invoice_amount_msat, false),
+    )
+}
+
 /// What a `FeesIncluded` Bolt11 send pays once the fee dropped since prepare:
 /// the receiver amount plus the overpayment, unless the fee on that larger
 /// amount, `overpaid_fee`, takes the send over the prepared total.
@@ -208,11 +223,11 @@ pub(crate) fn lnurl_receiver_amount_sats(
 #[cfg(test)]
 mod tests {
     use super::{
-        bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
-        check_conversion_covers_bolt11, check_lnurl_fee_not_increased, check_lnurl_sendable_range,
-        conversion_min_amount_out, fee_overpayment, fees_included_amount_to_send,
-        fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
-        lnurl_receiver_amount_sats,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
+        check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
+        check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_min_amount_out,
+        fee_overpayment, fees_included_amount_to_send, fees_included_receiver_amount,
+        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -350,6 +365,34 @@ mod tests {
             );
         }
         assert_eq!(conversion_min_amount_out(u128::MAX, 30, false), u128::MAX);
+    }
+
+    #[test_all]
+    fn test_bolt11_conversion_min_amount_out_table() {
+        // (case, fee_policy, invoice_amount_msat, expected) for 10,000 sats and a 30 sat fee
+        let cases = [
+            ("included, amountless", FeesIncluded, None, 10_000),
+            (
+                "included, fixed amount",
+                FeesIncluded,
+                Some(10_000_000),
+                10_030,
+            ),
+            ("excluded, amountless", FeesExcluded, None, 10_030),
+            (
+                "excluded, fixed amount",
+                FeesExcluded,
+                Some(10_000_000),
+                10_030,
+            ),
+        ];
+        for (case, fee_policy, invoice_msat, expected) in cases {
+            assert_eq!(
+                bolt11_conversion_min_amount_out(10_000, 30, fee_policy, invoice_msat),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test_all]

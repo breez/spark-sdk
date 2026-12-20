@@ -11,8 +11,8 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_deducts_fees, bolt11_route_fee, fee_overpayment, fees_included_amount_to_send,
-        fees_included_receiver_amount,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee, fee_overpayment,
+        fees_included_amount_to_send, fees_included_receiver_amount,
     },
 };
 
@@ -234,16 +234,6 @@ pub(in crate::sdk::payments) async fn convert_token(
 
     let conversion_amount = match conversion_amount {
         ConversionAmount::AmountIn(_) => conversion_amount,
-        // A send that takes the fee out of the amount needs only the amount.
-        ConversionAmount::MinAmountOut(_)
-            if bolt11_deducts_fees(
-                request.prepare_response.fee_policy,
-                invoice_details.amount_msat,
-                false,
-            ) =>
-        {
-            conversion_amount
-        }
         ConversionAmount::MinAmountOut(amount) => {
             // Determine the fee to be used based on preference
             let prefer_spark = matches!(
@@ -255,8 +245,12 @@ pub(in crate::sdk::payments) async fn convert_token(
             );
             let (_, fee_sats) =
                 bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
-            // The absolute minimum amount out is the lightning invoice amount plus fee
-            ConversionAmount::MinAmountOut(amount.saturating_add(u128::from(fee_sats)))
+            ConversionAmount::MinAmountOut(bolt11_conversion_min_amount_out(
+                amount,
+                fee_sats,
+                request.prepare_response.fee_policy,
+                invoice_details.amount_msat,
+            ))
         }
     };
 
