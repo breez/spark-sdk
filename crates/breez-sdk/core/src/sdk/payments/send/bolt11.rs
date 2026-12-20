@@ -11,8 +11,9 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee, fee_overpayment,
-        fees_included_amount_to_send, fees_included_receiver_amount,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
+        conversion_fee_for_delivered, fee_overpayment, fees_included_amount_to_send,
+        fees_included_receiver_amount,
     },
 };
 
@@ -34,7 +35,7 @@ pub(super) async fn send(
         }) => (prefer_spark, completion_timeout_secs),
         _ => (sdk.config.prefer_spark_over_lightning, None),
     };
-    let (is_spark_route, fee_sats) =
+    let (is_spark_route, mut fee_sats) =
         bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
 
     // Handle FeesIncluded: deduct fees from the total balance.
@@ -56,6 +57,15 @@ pub(super) async fn send(
         let amt = if is_spark_route {
             total_sats.saturating_sub(fee_sats)
         } else {
+            // A conversion can deliver more sats than prepare quoted the fee
+            // on. The accepted fee is also the most the payment may pay.
+            if request.prepare_response.conversion_estimate.is_some() {
+                fee_sats = conversion_fee_for_delivered(
+                    fee_sats,
+                    request.prepare_response.amount.try_into()?,
+                    total_sats,
+                );
+            }
             calculate_fees_included_amount(
                 sdk,
                 &invoice_details.invoice.bolt11,
