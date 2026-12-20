@@ -2811,6 +2811,8 @@ pub struct PrepareSendPaymentRequest {
     /// out of the converted sats. Bolt11 and Bitcoin AMM-conversion sends
     /// still respect this field by sizing the conversion to cover fees. The
     /// prepare response's `fee_policy` reflects what was actually applied.
+    /// A token amount (`token_identifier` set) sent to a Bolt11 invoice
+    /// requires `FeesIncluded`.
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub fee_policy: Option<FeePolicy>,
 }
