@@ -1,4 +1,4 @@
-use std::{rc::Rc, str::FromStr, sync::Arc};
+use std::{cell::Cell, rc::Rc, str::FromStr, sync::Arc};
 
 use crate::{
     error::{WasmError, WasmResult},
@@ -19,6 +19,7 @@ use crate::{
             create_mysql_tree_store_with_pool, create_postgres_pool,
             create_postgres_session_store_with_pool, create_postgres_storage_with_pool,
             create_postgres_token_store_with_pool, create_postgres_tree_store_with_pool,
+            end_owned_pool,
         },
     },
     sdk::BreezSdk,
@@ -216,7 +217,8 @@ pub async fn default_session_store(
     let network: breez_sdk_spark::Network = network.into();
     let identity_pk = PublicKey::from_str(&identity).map_err(WasmError::new)?;
     let identity_bytes = identity_pk.serialize();
-    let backend = resolve_storage_config(config.clone(), &identity_bytes, &network).await?;
+    // The session store keeps using the pool, so it stays open.
+    let (backend, _) = resolve_storage_config(config.clone(), &identity_bytes, &network).await?;
     let inner =
         breez_sdk_spark::default_session_store(backend, network, identity_bytes.to_vec()).await?;
     Ok(DefaultSessionStore { inner })
@@ -451,7 +453,7 @@ impl SdkBuilder {
     pub async fn build(mut self) -> WasmResult<BreezSdk> {
         let identity_bytes = self.wallet_identity().await?.serialize();
 
-        let custom_storage = match (
+        let (custom_storage, owned_pool): (Arc<dyn StorageBackend>, Option<JsPool>) = match (
             self.storage_config,
             self.storage,
             self.context_postgres_pool,
@@ -460,17 +462,21 @@ impl SdkBuilder {
             (Some(config), None, None, None) => {
                 resolve_storage_config(config, &identity_bytes, &self.network).await?
             }
-            (None, Some(storage), None, None) => Arc::new(PrebuiltBackend::new(
-                Arc::new(WasmStorage { storage }),
+            (None, Some(storage), None, None) => (
+                Arc::new(PrebuiltBackend::new(
+                    Arc::new(WasmStorage { storage }),
+                    None,
+                    None,
+                    None,
+                )),
                 None,
-                None,
-                None,
-            )),
-            (None, None, Some((pool_rc, run_migration, migrated)), None) => {
+            ),
+            (None, None, Some((pool_rc, run_migration, migrated)), None) => (
                 build_postgres_storage_shared(&pool_rc, &identity_bytes, run_migration, &migrated)
-                    .await?
-            }
-            (None, None, None, Some((pool_rc, run_migration, foreign_key_mode, migrated))) => {
+                    .await?,
+                None,
+            ),
+            (None, None, None, Some((pool_rc, run_migration, foreign_key_mode, migrated))) => (
                 build_mysql_storage_shared(
                     &pool_rc,
                     &identity_bytes,
@@ -478,8 +484,9 @@ impl SdkBuilder {
                     run_migration,
                     &migrated,
                 )
-                .await?
-            }
+                .await?,
+                None,
+            ),
             _ => {
                 return Err(WasmError::new(
                     "Exactly one storage source must be set: a storage backend (default, PostgreSQL or MySQL), a custom storage, or a shared context carrying a database pool",
@@ -488,8 +495,18 @@ impl SdkBuilder {
         };
 
         self.builder = self.builder.with_storage_backend(custom_storage);
-        let sdk = self.builder.build().await?;
-        Ok(BreezSdk { sdk: Rc::new(sdk) })
+        match self.builder.build().await {
+            Ok(sdk) => Ok(BreezSdk {
+                sdk: Rc::new(sdk),
+                owned_pool: Cell::new(owned_pool),
+            }),
+            Err(e) => {
+                if let Some(pool) = owned_pool {
+                    end_owned_pool(pool).await;
+                }
+                Err(e.into())
+            }
+        }
     }
 }
 
@@ -508,12 +525,13 @@ impl SdkBuilder {
 }
 
 /// Resolves a [`WasmStorageConfig`] into a [`StorageBackend`], opening a fresh
-/// database pool for the `PostgreSQL` / `MySQL` backends.
+/// database pool for the `PostgreSQL` / `MySQL` backends. Also returns the
+/// `MySQL` pool, which the SDK has to end.
 async fn resolve_storage_config(
     config: WasmStorageConfig,
     identity: &[u8],
     network: &breez_sdk_spark::Network,
-) -> WasmResult<Arc<dyn StorageBackend>> {
+) -> WasmResult<(Arc<dyn StorageBackend>, Option<JsPool>)> {
     match config.kind {
         WasmStorageConfigKind::Default { storage_dir } => {
             let identity_pub_key = PublicKey::from_slice(identity).map_err(WasmError::new)?;
@@ -522,23 +540,35 @@ async fn resolve_storage_config(
             });
             let tree_store_js =
                 default_tree_store(&storage_dir, network, &identity_pub_key).await?;
-            Ok(Arc::new(PrebuiltBackend::new(
-                storage,
-                Some(Arc::new(WasmTreeStore::new(tree_store_js))),
+            Ok((
+                Arc::new(PrebuiltBackend::new(
+                    storage,
+                    Some(Arc::new(WasmTreeStore::new(tree_store_js))),
+                    None,
+                    None,
+                )),
                 None,
-                None,
-            )))
+            ))
         }
         WasmStorageConfigKind::Postgres { config } => {
             let run_migration = config.run_migration;
             let pool = create_postgres_pool(config)?;
-            build_postgres_storage(&pool, identity, run_migration).await
+            Ok((
+                build_postgres_storage(&pool, identity, run_migration).await?,
+                None,
+            ))
         }
         WasmStorageConfigKind::Mysql { config } => {
             let run_migration = config.run_migration;
             let foreign_key_mode = config.foreign_key_mode;
             let pool = create_mysql_pool(config)?;
-            build_mysql_storage(&pool, identity, foreign_key_mode, run_migration).await
+            match build_mysql_storage(&pool, identity, foreign_key_mode, run_migration).await {
+                Ok(backend) => Ok((backend, Some(pool))),
+                Err(e) => {
+                    end_owned_pool(pool).await;
+                    Err(e)
+                }
+            }
         }
     }
 }
