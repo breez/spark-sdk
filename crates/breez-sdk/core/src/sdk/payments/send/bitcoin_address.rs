@@ -12,7 +12,7 @@ use crate::{
     sdk::BreezSdk,
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
-    utils::bitcoin_dust::get_dust_limit_sats,
+    utils::{bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out},
 };
 
 /// A quote within this buffer of expiry is treated as already dead and refetched.
@@ -115,8 +115,11 @@ pub(in crate::sdk::payments) async fn convert_token(
                 _ => OnchainConfirmationSpeed::Fast,
             };
             let fee_sats = fee_for_speed(fee_quote, &speed);
-            // The absolute minimum amount out is the amount plus fee
-            ConversionAmount::MinAmountOut(amount.saturating_add(u128::from(fee_sats)))
+            ConversionAmount::MinAmountOut(conversion_min_amount_out(
+                amount,
+                fee_sats,
+                request.prepare_response.fee_policy == FeePolicy::FeesIncluded,
+            ))
         }
     };
 

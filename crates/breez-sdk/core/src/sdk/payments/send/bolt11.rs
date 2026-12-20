@@ -219,6 +219,16 @@ pub(in crate::sdk::payments) async fn convert_token(
 
     let conversion_amount = match conversion_amount {
         ConversionAmount::AmountIn(_) => conversion_amount,
+        // A send that takes the fee out of the amount needs only the amount.
+        ConversionAmount::MinAmountOut(_)
+            if bolt11_deducts_fees(
+                request.prepare_response.fee_policy,
+                invoice_details.amount_msat,
+                false,
+            ) =>
+        {
+            conversion_amount
+        }
         ConversionAmount::MinAmountOut(amount) => {
             // Determine the fee to be used based on preference
             let prefer_spark = matches!(

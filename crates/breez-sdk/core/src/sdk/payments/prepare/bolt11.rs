@@ -182,7 +182,11 @@ async fn prepare_sats_denominated(
         request.conversion_options.as_ref(),
         &purpose,
         token_identifier.as_ref(),
-        ConversionAmount::MinAmountOut(amount.saturating_add(u128::from(lightning_fee_sats))),
+        ConversionAmount::MinAmountOut(fees::conversion_min_amount_out(
+            amount,
+            lightning_fee_sats,
+            fees::bolt11_deducts_fees(fee_policy, invoice.amount_msat, false),
+        )),
     )
     .await?;
 

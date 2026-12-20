@@ -6,7 +6,7 @@ use crate::{
     sdk::BreezSdk,
     sdk::payments::{conversion, validation},
     token_conversion::ConversionAmount,
-    utils::bitcoin_dust::get_dust_limit_sats,
+    utils::{bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out},
 };
 
 // A wallet with nothing to price against cannot be quoted by the provider, which
@@ -181,9 +181,11 @@ async fn prepare_sats_denominated(
         request.conversion_options.as_ref(),
         &purpose,
         token_identifier.as_ref(),
-        ConversionAmount::MinAmountOut(
-            amount.saturating_add(u128::from(fee_quote.speed_fast.total_fee_sat())),
-        ),
+        ConversionAmount::MinAmountOut(conversion_min_amount_out(
+            amount,
+            fee_quote.speed_fast.total_fee_sat(),
+            fee_policy == FeePolicy::FeesIncluded,
+        )),
     )
     .await?;
 

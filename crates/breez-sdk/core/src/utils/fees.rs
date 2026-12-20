@@ -51,6 +51,17 @@ pub(crate) fn bolt11_deducts_fees(
     fee_policy == FeePolicy::FeesIncluded && (invoice_amount_msat.is_none() || has_amount_override)
 }
 
+/// The least a token conversion must deliver for a send of `amount` with a
+/// fee of `fee_sats`. A send that takes the fee out of the amount needs only
+/// the amount; converting the fee on top leaves it unspent in the wallet.
+pub(crate) fn conversion_min_amount_out(amount: u128, fee_sats: u64, deducts_fees: bool) -> u128 {
+    if deducts_fees {
+        amount
+    } else {
+        amount.saturating_add(u128::from(fee_sats))
+    }
+}
+
 /// What the receiver gets under `FeesIncluded`: the total less the fee, which
 /// must leave at least one sat.
 pub(crate) fn fees_included_receiver_amount(
@@ -182,8 +193,8 @@ mod tests {
     use super::{
         bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
         check_conversion_covers_bolt11, check_lnurl_fee_not_increased, check_lnurl_sendable_range,
-        fee_overpayment, fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
-        lnurl_receiver_amount_sats,
+        conversion_min_amount_out, fee_overpayment, fees_included_receiver_amount,
+        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -304,6 +315,23 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test_all]
+    fn test_conversion_min_amount_out_table() {
+        // (case, deducts_fees, expected) for 10,000 sats and a 30 sat fee
+        let cases = [
+            ("fee taken out of the amount", true, 10_000),
+            ("fee added to the amount", false, 10_030),
+        ];
+        for (case, deducts_fees, expected) in cases {
+            assert_eq!(
+                conversion_min_amount_out(10_000, 30, deducts_fees),
+                expected,
+                "{case}"
+            );
+        }
+        assert_eq!(conversion_min_amount_out(u128::MAX, 30, false), u128::MAX);
     }
 
     #[test_all]
