@@ -512,41 +512,55 @@ async fn complete_conversion_and_send(
     // Now send the actual payment
     let response = Box::pin(send::send_internal(sdk, request, amount_override)).await?;
 
-    // Link conversion children to the send payment (deferred linking)
-    sdk.storage
-        .insert_payment_metadata(
-            conversion_response.sent_payment_id.clone(),
-            PaymentMetadata {
-                parent_payment_id: Some(response.payment.id.clone()),
-                ..Default::default()
-            },
-        )
-        .await?;
-    sdk.storage
-        .insert_payment_metadata(
-            conversion_response.received_payment_id.clone(),
-            PaymentMetadata {
-                parent_payment_id: Some(response.payment.id.clone()),
-                ..Default::default()
-            },
-        )
-        .await?;
+    // The payment has gone out, so a storage failure from here on degrades
+    // the response rather than failing the send, which a caller could retry
+    // and pay twice.
+    link_conversion_to_send(sdk, conversion_response, &response.payment.id).await;
+    match get_payment_with_conversion_details(response.payment.id.clone(), sdk.storage.clone())
+        .await
+    {
+        Ok(payment) => Ok(SendPaymentResponse { payment }),
+        Err(e) => {
+            tracing::warn!(
+                "Failed to derive conversion details for payment {}: {e:?}",
+                response.payment.id
+            );
+            Ok(response)
+        }
+    }
+}
 
-    // Persist Completed status on the actual send payment
-    sdk.storage
-        .insert_payment_metadata(
-            response.payment.id.clone(),
+/// Links both conversion legs to the send they paid for and marks the send's
+/// conversion completed. Failures are logged, not returned.
+async fn link_conversion_to_send(
+    sdk: &BreezSdk,
+    conversion_response: &TokenConversionResponse,
+    send_payment_id: &str,
+) {
+    let child = PaymentMetadata {
+        parent_payment_id: Some(send_payment_id.to_string()),
+        ..Default::default()
+    };
+    let metadata = [
+        (conversion_response.sent_payment_id.clone(), child.clone()),
+        (conversion_response.received_payment_id.clone(), child),
+        (
+            send_payment_id.to_string(),
             PaymentMetadata {
                 conversion_status: Some(ConversionStatus::Completed),
                 ..Default::default()
             },
-        )
-        .await?;
-
-    // Fetch the updated payment with conversion details
-    get_payment_with_conversion_details(response.payment.id, sdk.storage.clone())
-        .await
-        .map(|payment| SendPaymentResponse { payment })
+        ),
+    ];
+    for (payment_id, metadata) in metadata {
+        if let Err(e) = sdk
+            .storage
+            .insert_payment_metadata(payment_id.clone(), metadata)
+            .await
+        {
+            tracing::warn!("Failed to store conversion metadata for payment {payment_id}: {e:?}");
+        }
+    }
 }
 
 /// Returns whether the conversion options request a token→sats conversion.
