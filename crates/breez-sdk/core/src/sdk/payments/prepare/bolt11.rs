@@ -63,6 +63,17 @@ fn validate_request(
         ));
     }
 
+    // A token amount converts to the only sats the send can spend, so the fee
+    // has to come out of them, as in LNURL pay.
+    if request.amount.is_some()
+        && request.token_identifier.is_some()
+        && request.fee_policy != Some(FeePolicy::FeesIncluded)
+    {
+        return Err(SdkError::InvalidInput(
+            "Token conversion with token_identifier requires FeesIncluded fee policy".to_string(),
+        ));
+    }
+
     if let Some(amount_msat) = invoice_details.amount_msat
         && let Some(amount) = request.amount
     {
@@ -272,7 +283,7 @@ async fn prepare_token_denominated(
 mod tests {
     use super::super::test_helpers::*;
     use super::{invoice_amount_sats, validate_request};
-    use crate::{ConversionOptions, ConversionType, error::SdkError};
+    use crate::{ConversionOptions, ConversionType, FeePolicy, error::SdkError};
     use macros::test_all;
 
     #[cfg(feature = "browser-tests")]
@@ -455,6 +466,51 @@ mod tests {
         } else {
             panic!("Expected InvalidInput error");
         }
+    }
+
+    // ---- Token amount needs FeesIncluded ----
+
+    fn token_amount_request(fee_policy: Option<FeePolicy>) -> crate::PrepareSendPaymentRequest {
+        let mut request = create_token_amount_request(2000, "token123");
+        request.conversion_options = Some(ConversionOptions {
+            conversion_type: ConversionType::ToBitcoin {
+                from_token_identifier: "token123".to_string(),
+            },
+            max_slippage_bps: None,
+            completion_timeout_secs: None,
+        });
+        request.fee_policy = fee_policy;
+        request
+    }
+
+    #[test_all]
+    fn test_validate_bolt11_token_amount_without_fees_included_rejected() {
+        let invoice = create_test_bolt11_invoice();
+        for fee_policy in [None, Some(FeePolicy::FeesExcluded)] {
+            let result = validate_request(&invoice, &token_amount_request(fee_policy));
+            let Err(SdkError::InvalidInput(msg)) = result else {
+                panic!("Expected InvalidInput error for {fee_policy:?}, got {result:?}");
+            };
+            assert!(msg.contains("requires FeesIncluded"), "got: {msg}");
+        }
+    }
+
+    #[test_all]
+    fn test_validate_bolt11_token_amount_with_fees_included_ok() {
+        let invoice = create_test_bolt11_invoice();
+        let request = token_amount_request(Some(FeePolicy::FeesIncluded));
+        assert!(validate_request(&invoice, &request).is_ok());
+    }
+
+    #[test_all]
+    fn test_validate_bolt11_token_identifier_without_amount_ok() {
+        // With no amount the conversion is sized from the invoice in sats, so
+        // the fee can still be added on top.
+        let mut invoice = create_test_bolt11_invoice();
+        invoice.amount_msat = Some(1_000_000);
+        let mut request = token_amount_request(None);
+        request.amount = None;
+        assert!(validate_request(&invoice, &request).is_ok());
     }
 
     // ---- Sats amount + fixed-amount invoice ----
