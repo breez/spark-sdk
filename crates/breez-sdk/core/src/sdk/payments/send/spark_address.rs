@@ -14,7 +14,7 @@ use crate::{
         ExternalPrepareTransferRequest, ExternalPreparedTokenTransaction, ExternalPreparedTransfer,
     },
     token_conversion::{ConversionAmount, TokenConversionResponse},
-    utils::token::map_and_persist_token_transaction,
+    utils::{payments::store_sent_payment, token::map_and_persist_token_transaction},
 };
 
 pub(super) async fn send(
@@ -64,7 +64,7 @@ pub(super) async fn send(
     };
 
     // Insert the payment into storage to make it immediately available for listing
-    sdk.storage.apply_payment_update(payment.clone()).await?;
+    store_sent_payment(&sdk.storage, &payment).await;
 
     Ok(SendPaymentResponse { payment })
 }
@@ -102,7 +102,7 @@ async fn send_htlc(
     let payment: Payment = transfer.try_into()?;
 
     // Insert the payment into storage to make it immediately available for listing
-    sdk.storage.apply_payment_update(payment.clone()).await?;
+    store_sent_payment(&sdk.storage, &payment).await;
 
     Ok(SendPaymentResponse { payment })
 }
@@ -125,7 +125,7 @@ pub(super) async fn send_signed(
         .await?;
 
     let payment: Payment = transfer.try_into()?;
-    sdk.storage.apply_payment_update(payment.clone()).await?;
+    store_sent_payment(&sdk.storage, &payment).await;
     Ok(SendPaymentResponse { payment })
 }
 
