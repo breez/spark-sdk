@@ -854,7 +854,7 @@ fn copy_mysql_storage_files(crate_dir: &Path, out_path: &Path) -> Result<()> {
         "description": "Node.js MySQL storage implementation for Breez SDK WASM (CommonJS)",
         "main": "index.cjs",
         "dependencies": {
-            "mysql2": "^3.11.0"
+            "mysql2": "^3.11.1"
         }
     });
     let dest_package_json = storage_dest.join("package.json");
@@ -912,7 +912,7 @@ fn copy_mysql_tree_store_files(crate_dir: &Path, out_path: &Path) -> Result<()> 
         "description": "Node.js MySQL tree store implementation for Breez SDK WASM (CommonJS)",
         "main": "index.cjs",
         "dependencies": {
-            "mysql2": "^3.11.0"
+            "mysql2": "^3.11.1"
         }
     });
     let dest_package_json = tree_store_dest.join("package.json");
@@ -970,7 +970,7 @@ fn copy_mysql_token_store_files(crate_dir: &Path, out_path: &Path) -> Result<()>
         "description": "Node.js MySQL token store implementation for Breez SDK WASM (CommonJS)",
         "main": "index.cjs",
         "dependencies": {
-            "mysql2": "^3.11.0"
+            "mysql2": "^3.11.1"
         }
     });
     let dest_package_json = token_store_dest.join("package.json");
