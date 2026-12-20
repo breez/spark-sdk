@@ -280,6 +280,12 @@ pub(super) async fn send(
         FeePolicy::FeesExcluded
     };
     let send_amount = conversion_send_amount(&request.prepare_response, receiver_amount_sats);
+    // An invoice carrying a Spark address can be paid over Spark for free, so
+    // the send and any conversion before it are sized for that route.
+    let spark_transfer_fee_sats = sdk
+        .spark_wallet
+        .extract_spark_address(&request.prepare_response.invoice_details.invoice.bolt11)?
+        .map(|_| 0);
 
     let payment = Box::pin(send::orchestrate_send(
         sdk,
@@ -287,7 +293,7 @@ pub(super) async fn send(
             prepare_response: PrepareSendPaymentResponse {
                 payment_method: SendPaymentMethod::Bolt11Invoice {
                     invoice_details: request.prepare_response.invoice_details,
-                    spark_transfer_fee_sats: None,
+                    spark_transfer_fee_sats,
                     lightning_fee_sats: request.prepare_response.fee_sats,
                 },
                 amount: u128::from(send_amount),
