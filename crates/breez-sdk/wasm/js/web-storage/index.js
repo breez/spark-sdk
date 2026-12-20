@@ -995,6 +995,19 @@ class IndexedDBStorage {
       let count = 0;
       let skipped = 0;
 
+      // The offset counts matching payments only, as SQL applies OFFSET after WHERE.
+      const collect = (candidate) => {
+        if (!this._matchesFilters(candidate, request)) {
+          return;
+        }
+        if (skipped < actualOffset) {
+          skipped++;
+          return;
+        }
+        payments.push(candidate);
+        count++;
+      };
+
       // Determine sort order - "prev" for descending (default), "next" for ascending
       const cursorDirection = request.sortAscending ? "next" : "prev";
 
@@ -1019,12 +1032,6 @@ class IndexedDBStorage {
           return;
         }
 
-        if (skipped < actualOffset) {
-          skipped++;
-          cursor.continue();
-          return;
-        }
-
         // Get metadata for this payment (now only for non-related payments)
         const metadataRequest = metadataStore.get(payment.id);
         metadataRequest.onsuccess = () => {
@@ -1043,32 +1050,18 @@ class IndexedDBStorage {
           )
             .then((mergedPayment) => {
               // Apply filters after lnurl metadata is populated
-              if (!this._matchesFilters(mergedPayment, request)) {
-                cursor.continue();
-                return;
-              }
-              payments.push(mergedPayment);
-              count++;
+              collect(mergedPayment);
               cursor.continue();
             })
             .catch(() => {
               // Apply filters even if lnurl metadata fetch fails
-              if (!this._matchesFilters(paymentWithMetadata, request)) {
-                cursor.continue();
-                return;
-              }
-              payments.push(paymentWithMetadata);
-              count++;
+              collect(paymentWithMetadata);
               cursor.continue();
             });
         };
         metadataRequest.onerror = () => {
           // Continue without metadata if it fails
-          if (this._matchesFilters(payment, request)) {
-            payments.push(payment);
-            count++;
-          }
-
+          collect(payment);
           cursor.continue();
         };
       };

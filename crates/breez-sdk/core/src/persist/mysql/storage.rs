@@ -2943,6 +2943,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_filtered_payments_offset() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_filtered_payments_offset(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
     async fn test_payment_details_update_persistence() {
         let fixture = MysqlTestFixture::new().await;
         crate::persist::tests::test_payment_details_update_persistence(Box::new(fixture.storage))

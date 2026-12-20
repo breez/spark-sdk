@@ -2733,6 +2733,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_filtered_payments_offset() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_filtered_payments_offset(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
     async fn test_payment_metadata() {
         let fixture = PostgresTestFixture::new().await;
         crate::persist::tests::test_payment_metadata(Box::new(fixture.storage)).await;

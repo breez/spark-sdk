@@ -2458,6 +2458,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_filtered_payments_offset() {
+        let temp_dir = create_temp_dir("sqlite_storage_filtered_payments_offset");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_filtered_payments_offset(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
     async fn test_payment_metadata() {
         let temp_dir = create_temp_dir("sqlite_storage_payment_request_metadata");
         let storage = SqliteStorage::new(&temp_dir).unwrap();
