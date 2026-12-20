@@ -401,6 +401,10 @@ impl InMemoryTreeStore {
         state: &mut LeavesState,
         leaf: &TreeNode,
     ) -> Option<LeavesReservationId> {
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "a leaf is in at most one reservation, so the order cannot change the result"
+        )]
         for (res_id, entry) in &mut state.leaves_reservations {
             if let Some(stored) = entry.leaves.iter_mut().find(|s| s.node.id == leaf.id) {
                 stored.node = leaf.clone();
@@ -943,6 +947,10 @@ impl InMemoryTreeStore {
         }
         for leaf in reserved_leaves {
             state.leaves.remove(&leaf.id);
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "removes the leaf from every reservation, so the order does not matter"
+            )]
             for entry in state.leaves_reservations.values_mut() {
                 entry.leaves.retain(|stored| stored.node.id != leaf.id);
             }
