@@ -117,7 +117,8 @@ pub struct MysqlStorageConfig {
     pub max_pool_size: u32,
     /// Timeout in seconds for establishing a new connection (0 = no timeout).
     pub create_timeout_secs: u32,
-    /// Timeout in seconds before recycling an idle connection.
+    /// Timeout in seconds before recycling an idle connection. A pool with a
+    /// `maxPoolSize` of 1 never closes its connection.
     pub recycle_timeout_secs: u32,
     /// Whether the SDK should run schema migrations on startup. Set to
     /// `false` when the embedding service owns and migrates the database

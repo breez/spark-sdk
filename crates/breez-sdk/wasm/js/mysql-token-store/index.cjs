@@ -1373,8 +1373,9 @@ function createMysqlPool(config) {
     connectionLimit: config.maxPoolSize,
     connectTimeout: (config.createTimeoutSecs || 0) * 1000 || 10000,
     idleTimeout: (config.recycleTimeoutSecs || 0) * 1000 || 10000,
-    // mysql2 runs its idle check only while maxIdle is below connectionLimit.
-    // Not 0, which closes every free connection within a second.
+    // mysql2 runs its idle check only while maxIdle is below connectionLimit,
+    // so a pool of one keeps its connection open. Not 0, which closes every
+    // free connection within a second.
     maxIdle: Math.max(config.maxPoolSize - 1, 1),
     waitForConnections: true,
     // Serialize JS `Date` parameters as UTC strings rather than host-local
