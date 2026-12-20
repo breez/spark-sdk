@@ -2469,6 +2469,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_finalize_new_leaf_stays_reserved() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_finalize_new_leaf_stays_reserved(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_update_reservation_change_stays_reserved() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_update_reservation_change_stays_reserved(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_update_reservation_takes_leaf_from_pool() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_update_reservation_takes_leaf_from_pool(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_update_reservation_takes_leaf_from_reservation() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_update_reservation_takes_leaf_from_reservation(&fixture.store).await;
+    }
+
+    #[tokio::test]
     async fn test_get_leaves_not_available() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         shared_tests::test_get_leaves_not_available(&fixture.store).await;
