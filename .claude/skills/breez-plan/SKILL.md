@@ -1,6 +1,6 @@
 ---
 name: breez-plan
-description: Use when asked to plan an issue in the Breez SDK repo, "/breez-plan <issue>". Designs the change with the developer, writes a spec and a plan, and opens a draft PR that holds them.
+description: Use when asked to plan an issue in the Breez SDK repo, "/breez-plan <issue>". Designs the change with the developer, writes a spec and a plan, and commits them on a local branch.
 ---
 
 # Brainstorming

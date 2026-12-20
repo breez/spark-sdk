@@ -43,7 +43,7 @@ Edits for the Breez workflow:
 - `writing-plans.md` Context: the `superpowers:using-git-worktrees` skill
   becomes `using-git-worktrees.md` in this skill's folder.
 - `writing-plans.md` plan header: the line for agentic workers tells them to
-  run `/breez-implement <pr>` in a new session.
+  run `/breez-implement <plan path>` in a new session.
 - `writing-plans.md` Global Constraints description in the header template: a
   last sentence points at `breez/global-constraints.md`.
 - `writing-plans.md` "Execution Handoff": the whole section is replaced. The

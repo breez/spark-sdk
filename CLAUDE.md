@@ -63,4 +63,4 @@ Using the SDK as an integrator (API key, quick start, errors, LNURL, tokens):
 ## Planning and implementing
 
 To plan a change, use the `breez-plan` skill and ask for the issue if there is none. To
-implement a plan, use `breez-implement` with the plan's PR. Skills live in `.claude/skills/`.
+implement a plan, use `breez-implement` with the plan's path. Skills live in `.claude/skills/`.

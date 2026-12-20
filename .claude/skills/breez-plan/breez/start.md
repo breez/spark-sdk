@@ -26,7 +26,8 @@ Run these steps before `SKILL.md`. Stop at the first one that fails.
    `systematic-debugging/SKILL.md` phases 1 to 3 before the design. The design
    is the root cause and the fix. The plan's first task is a test that fails
    because of the bug. If no fix is in scope, stop with the root cause.
-5. Every issue ends in a spec, a plan and a draft PR. Never write product
-   code in this skill, even for a small, clear issue. A small change gets a
+5. Every issue ends in a spec and a plan, committed on the local branch.
+   Never push and never open a PR in this skill. Never write product code in
+   this skill, even for a small, clear issue. A small change gets a
    short spec and a short plan.
 6. Then continue with `SKILL.md`.

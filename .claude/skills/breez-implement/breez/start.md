@@ -2,14 +2,20 @@
 
 Run these steps before `SKILL.md`. Stop at the first one that fails.
 
-1. The argument is a PR number or URL. Read it with
-   `gh pr view <pr> --json number,headRefName,headRefOid,files`.
-2. Check three things. The current branch is `headRefName`. `headRefOid` is an
-   ancestor of `HEAD` (local commits may be ahead after a resume).
+1. The argument is a plan path, as `breez-plan` leaves it, or a PR number or
+   URL.
+   - A plan path: the file is under `docs/planning/plans/` and committed
+     (`git ls-files --error-unmatch <plan>`). That file is the plan. There is
+     no PR yet. `headRefName` is the current branch.
+   - A PR: read it with
+     `gh pr view <pr> --json number,headRefName,headRefOid,files`. The current
+     branch is `headRefName`, and `headRefOid` is an ancestor of `HEAD` (local
+     commits may be ahead after a resume). The PR adds exactly one file under
+     `docs/planning/plans/`. That file is the plan.
+2. Check two things. The plan's `**Spec:**` line names the spec.
    `git status --porcelain` is empty, unless step 4 finds a `progress.md`.
    If one fails, stop and say which.
-3. The PR adds exactly one file under `docs/planning/plans/`. That file is
-   the plan. Its `**Spec:**` line names the spec. Otherwise stop.
+3. Never switch branches. The current branch is where the work goes.
 4. Run `scripts/sdd-workspace <plan>` to get the workspace.
    - If it has `progress.md` and the tree is dirty, a crash left partial
      edits. Show `git status --short`. Ask the developer whether to keep or

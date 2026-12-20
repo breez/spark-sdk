@@ -23,7 +23,8 @@ that points into these pages.
 ## Planning (`planning/`)
 
 `breez-plan` writes specs to `planning/specs/` and plans to `planning/plans/`,
-named `YYYY-MM-DD-<topic>`. The plan's PR is what `breez-implement` runs.
+named `YYYY-MM-DD-<topic>`, and commits them on a local branch without a PR.
+`breez-implement` runs the plan from that branch and opens the PR when it pushes.
 
 ## The public guide (`breez-sdk/`)
 
