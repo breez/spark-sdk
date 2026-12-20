@@ -3599,6 +3599,73 @@ pub async fn test_sort_order(storage: Box<dyn Storage>) {
     assert_eq!(desc_explicit[2].id, "sort_1");
 }
 
+/// Payments that share a timestamp are ordered by id, the same way on every
+/// page, so paging lists each payment exactly once.
+pub async fn test_paged_payments_with_tied_timestamps(storage: Box<dyn Storage>) {
+    // Stored out of id order, so an order that falls back to storage order shows.
+    let stored = [
+        ("tie_3", 2_000),
+        ("tie_newer", 3_000),
+        ("tie_0", 2_000),
+        ("tie_5", 2_000),
+        ("tie_older", 1_000),
+        ("tie_1", 2_000),
+        ("tie_4", 2_000),
+        ("tie_2", 2_000),
+    ];
+    for (id, timestamp) in stored {
+        storage
+            .apply_payment_update(Payment {
+                id: id.to_string(),
+                payment_type: PaymentType::Send,
+                status: PaymentStatus::Completed,
+                amount: 1_000,
+                fees: 0,
+                timestamp,
+                method: PaymentMethod::Spark,
+                details: Some(PaymentDetails::Spark {
+                    invoice_details: None,
+                    htlc_details: None,
+                    conversion_info: None,
+                }),
+                conversion_details: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let newest_first = [
+        "tie_newer",
+        "tie_5",
+        "tie_4",
+        "tie_3",
+        "tie_2",
+        "tie_1",
+        "tie_0",
+        "tie_older",
+    ];
+    for sort_ascending in [false, true] {
+        let mut listed = Vec::new();
+        for offset in [0, 3, 6] {
+            let page = storage
+                .list_payments(StorageListPaymentsRequest {
+                    sort_ascending: Some(sort_ascending),
+                    offset: Some(offset),
+                    limit: Some(3),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            listed.extend(page.into_iter().map(|p| p.id));
+        }
+        let mut expected = newest_first.to_vec();
+        if sort_ascending {
+            expected.reverse();
+        }
+        assert_eq!(listed, expected, "sort_ascending: {sort_ascending}");
+    }
+}
+
 /// The offset skips payments that match the filter, not every stored payment.
 pub async fn test_filtered_payments_offset(storage: Box<dyn Storage>) {
     // Five Spark payments sit newer than ten Lightning ones.

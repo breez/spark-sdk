@@ -396,7 +396,7 @@ class PostgresStorage {
           : "";
 
       const orderDirection = request.sortAscending ? "ASC" : "DESC";
-      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection} LIMIT $${paramIdx++} OFFSET $${paramIdx++}`;
+      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection}, p.id ${orderDirection} LIMIT $${paramIdx++} OFFSET $${paramIdx++}`;
 
       params.push(actualLimit, actualOffset);
       const result = await this.pool.query(query, params);

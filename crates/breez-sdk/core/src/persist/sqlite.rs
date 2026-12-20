@@ -892,7 +892,7 @@ impl Storage for SqliteStorage {
         };
 
         let query = format!(
-            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction} LIMIT {} OFFSET {}",
+            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction}, p.id {order_direction} LIMIT {} OFFSET {}",
             request.limit.unwrap_or(u32::MAX),
             request.offset.unwrap_or(0)
         );
@@ -2455,6 +2455,14 @@ mod tests {
         let storage = SqliteStorage::new(&temp_dir).unwrap();
 
         crate::persist::tests::test_sort_order(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_payments_with_tied_timestamps() {
+        let temp_dir = create_temp_dir("sqlite_storage_paged_payments_with_tied_timestamps");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_paged_payments_with_tied_timestamps(Box::new(storage)).await;
     }
 
     #[tokio::test]

@@ -137,6 +137,14 @@ async fn test_sort_order() {
 }
 
 #[wasm_bindgen_test]
+async fn test_paged_payments_with_tied_timestamps() {
+    let storage = create_test_storage("paged_payments_with_tied_timestamps").await;
+
+    breez_sdk_spark::storage_tests::test_paged_payments_with_tied_timestamps(Box::new(storage))
+        .await;
+}
+
+#[wasm_bindgen_test]
 async fn test_filtered_payments_offset() {
     let storage = create_test_storage("filtered_payments_offset").await;
 

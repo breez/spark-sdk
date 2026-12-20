@@ -1240,7 +1240,7 @@ impl Storage for PostgresStorage {
 
         let offset_idx = param_idx + 1;
         let query = format!(
-            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction} LIMIT ${param_idx} OFFSET ${offset_idx}"
+            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction}, p.id {order_direction} LIMIT ${param_idx} OFFSET ${offset_idx}"
         );
 
         params.push(Box::new(limit));
@@ -2730,6 +2730,13 @@ mod tests {
     async fn test_sort_order() {
         let fixture = PostgresTestFixture::new().await;
         crate::persist::tests::test_sort_order(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_payments_with_tied_timestamps() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_paged_payments_with_tied_timestamps(Box::new(fixture.storage))
+            .await;
     }
 
     #[tokio::test]
