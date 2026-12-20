@@ -542,7 +542,9 @@ async fn record_conversion_send(
 }
 
 /// Links both conversion legs to the send they paid for and marks the send's
-/// conversion completed. Failures are logged, not returned.
+/// conversion completed. A failure is logged, not returned, and stops the
+/// writes after it: a send marked completed with one leg linked would pair
+/// itself with that leg as the conversion.
 async fn link_conversion_to_send(
     storage: &Arc<dyn Storage>,
     conversion_response: &TokenConversionResponse,
@@ -569,6 +571,7 @@ async fn link_conversion_to_send(
             .await
         {
             tracing::warn!("Failed to store conversion metadata for payment {payment_id}: {e:?}");
+            return;
         }
     }
 }
@@ -1000,10 +1003,14 @@ mod tests {
             Storage, TokenTransactionType, token_conversion::TokenConversionResponse,
         };
 
-        fn test_storage() -> Arc<dyn Storage> {
+        fn sqlite_storage() -> crate::SqliteStorage {
             let dir = std::env::temp_dir().join(format!("breez-conv-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
-            Arc::new(crate::SqliteStorage::new(&dir).unwrap())
+            crate::SqliteStorage::new(&dir).unwrap()
+        }
+
+        fn test_storage() -> Arc<dyn Storage> {
+            Arc::new(sqlite_storage())
         }
 
         fn amm_info() -> ConversionInfo {
@@ -1120,6 +1127,47 @@ mod tests {
                 "from is the sent token leg"
             );
             assert_eq!(conversion.to.amount, 1_500, "to is the received sats leg");
+        }
+
+        #[tokio::test]
+        async fn a_failed_link_leaves_the_send_without_a_conversion() {
+            let sqlite = sqlite_storage();
+            let db_path = sqlite.get_db_path();
+            let storage: Arc<dyn Storage> = Arc::new(sqlite);
+            let send = spark_payment("send_1", PaymentType::Send, false);
+            for payment in [
+                send.clone(),
+                token_sent_leg("c_send"),
+                spark_payment("c_recv", PaymentType::Receive, true),
+            ] {
+                storage.apply_payment_update(payment).await.unwrap();
+            }
+            rusqlite::Connection::open(db_path)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER fail_sent_leg BEFORE INSERT ON payment_metadata
+                     WHEN NEW.payment_id = 'c_send'
+                     BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+                )
+                .unwrap();
+
+            let response = record_conversion_send(
+                &storage,
+                &conversion(),
+                SendPaymentResponse { payment: send },
+            )
+            .await;
+
+            assert_eq!(response.payment.id, "send_1");
+            assert!(
+                response.payment.conversion_details.is_none(),
+                "a send with one leg linked must not report a conversion"
+            );
+            let children = storage
+                .get_payments_by_parent_ids(vec!["send_1".to_string()])
+                .await
+                .unwrap();
+            assert!(children.is_empty(), "no leg is linked after the failure");
         }
     }
 }
