@@ -52,6 +52,14 @@ fn validate_request(request: &PrepareSendPaymentRequest) -> Result<u128, SdkErro
         ));
     }
 
+    // A token amount converts to the only sats the send can spend, so the fee
+    // has to come out of them, as in LNURL pay and Bolt11.
+    if request.token_identifier.is_some() && request.fee_policy != Some(FeePolicy::FeesIncluded) {
+        return Err(SdkError::InvalidInput(
+            "Token conversion with token_identifier requires FeesIncluded fee policy".to_string(),
+        ));
+    }
+
     // Amount is required for Bitcoin addresses
     let amount = request
         .amount
@@ -414,6 +422,38 @@ mod tests {
         } else {
             panic!("Expected InvalidInput error");
         }
+    }
+
+    // ---- Token amount needs FeesIncluded ----
+
+    fn token_amount_request(fee_policy: Option<FeePolicy>) -> crate::PrepareSendPaymentRequest {
+        let mut request = create_token_amount_request(2000, "token123");
+        request.conversion_options = Some(ConversionOptions {
+            conversion_type: ConversionType::ToBitcoin {
+                from_token_identifier: "token123".to_string(),
+            },
+            max_slippage_bps: None,
+            completion_timeout_secs: None,
+        });
+        request.fee_policy = fee_policy;
+        request
+    }
+
+    #[test_all]
+    fn test_validate_bitcoin_address_token_amount_without_fees_included_rejected() {
+        for fee_policy in [None, Some(FeePolicy::FeesExcluded)] {
+            let result = validate_request(&token_amount_request(fee_policy));
+            let Err(SdkError::InvalidInput(msg)) = result else {
+                panic!("Expected InvalidInput error for {fee_policy:?}, got {result:?}");
+            };
+            assert!(msg.contains("requires FeesIncluded"), "got: {msg}");
+        }
+    }
+
+    #[test_all]
+    fn test_validate_bitcoin_address_token_amount_with_fees_included_ok() {
+        let request = token_amount_request(Some(FeePolicy::FeesIncluded));
+        assert_eq!(validate_request(&request).unwrap(), 2000);
     }
 
     // ---- FeesIncluded ----
