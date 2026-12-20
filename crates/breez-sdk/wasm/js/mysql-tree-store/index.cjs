@@ -23,7 +23,7 @@ try {
     mysql = require("mysql2/promise");
   } catch (fallbackError) {
     const loadError = new Error(
-      `mysql2 not found. Please install it in your project: npm install mysql2@^3.11.0\n` +
+      `mysql2 not found. Please install it in your project: npm install mysql2@^3.11.1\n` +
         `Original error: ${error.message}\nFallback error: ${fallbackError.message}`
     );
     loadError.code = fallbackError.code;
