@@ -9,7 +9,7 @@ use crate::{
     ConversionEstimate, ConversionPurpose, ConversionType, FeePolicy, InputType, LnurlPayContext,
     LnurlPayInfo, LnurlPayRequest, LnurlPayRequestDetails, LnurlPayResponse,
     PrepareLnurlPayRequest, PrepareLnurlPayResponse, PublishSignedLnurlPayResponse,
-    SendPaymentMethod, SignedTransferPackage, SuccessAction, TransferTarget,
+    SendPaymentMethod, SendPaymentOptions, SignedTransferPackage, SuccessAction, TransferTarget,
     UnsignedTransferPackage,
     error::SdkError,
     events::SdkEvent,
@@ -239,8 +239,23 @@ pub(super) async fn send(
         request.prepare_response.amount_sats,
     )?;
 
-    // Calculate amount override for FeesIncluded operations
-    let amount_override = if is_fees_included {
+    // An invoice carrying a Spark address can be paid over Spark for free, so
+    // the send and any conversion before it are sized for that route.
+    let spark_transfer_fee_sats = sdk
+        .spark_wallet
+        .extract_spark_address(&request.prepare_response.invoice_details.invoice.bolt11)?
+        .map(|_| 0);
+    let (is_spark_route, _) = fees::bolt11_route_fee(
+        sdk.config.prefer_spark_over_lightning,
+        spark_transfer_fee_sats,
+        request.prepare_response.fee_sats,
+    );
+
+    // Calculate amount override for FeesIncluded operations. Over Spark the
+    // Lightning fee is not paid, so the whole prepared amount goes out.
+    let amount_override = if is_fees_included && is_spark_route {
+        Some(request.prepare_response.amount_sats)
+    } else if is_fees_included {
         // Re-estimate current fee for the invoice
         let current_fee = sdk
             .spark_wallet
@@ -287,7 +302,7 @@ pub(super) async fn send(
             prepare_response: PrepareSendPaymentResponse {
                 payment_method: SendPaymentMethod::Bolt11Invoice {
                     invoice_details: request.prepare_response.invoice_details,
-                    spark_transfer_fee_sats: None,
+                    spark_transfer_fee_sats,
                     lightning_fee_sats: request.prepare_response.fee_sats,
                 },
                 amount: u128::from(send_amount),
@@ -298,7 +313,12 @@ pub(super) async fn send(
                 conversion_estimate: request.prepare_response.conversion_estimate,
                 fee_policy: internal_fee_policy,
             },
-            options: None,
+            // The Spark preference goes in explicitly: a conversion reads it
+            // only from the options when sizing for the fee.
+            options: Some(SendPaymentOptions::Bolt11Invoice {
+                prefer_spark: sdk.config.prefer_spark_over_lightning,
+                completion_timeout_secs: None,
+            }),
             idempotency_key: request.idempotency_key,
         },
         true,
