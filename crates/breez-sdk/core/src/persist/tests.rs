@@ -3599,6 +3599,68 @@ pub async fn test_sort_order(storage: Box<dyn Storage>) {
     assert_eq!(desc_explicit[2].id, "sort_1");
 }
 
+/// The offset skips payments that match the filter, not every stored payment.
+pub async fn test_filtered_payments_offset(storage: Box<dyn Storage>) {
+    // Five Spark payments sit newer than ten Lightning ones.
+    for i in 0..15u64 {
+        let details = if i < 10 {
+            PaymentDetails::Lightning {
+                invoice: format!("lnbc_offset_{i}"),
+                destination_pubkey: "pubkey".to_string(),
+                htlc_details: test_lightning_htlc(&format!("offset_hash_{i}")),
+                description: None,
+                lnurl_pay_info: None,
+                lnurl_withdraw_info: None,
+                lnurl_receive_metadata: None,
+                conversion_info: None,
+            }
+        } else {
+            PaymentDetails::Spark {
+                invoice_details: None,
+                htlc_details: None,
+                conversion_info: None,
+            }
+        };
+        let method = if i < 10 {
+            PaymentMethod::Lightning
+        } else {
+            PaymentMethod::Spark
+        };
+        storage
+            .apply_payment_update(Payment {
+                id: format!("offset_{i}"),
+                payment_type: PaymentType::Send,
+                status: PaymentStatus::Completed,
+                amount: 1_000,
+                fees: 0,
+                timestamp: 1_000_u64.saturating_add(i),
+                method,
+                details: Some(details),
+                conversion_details: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let lightning_page = |offset| StorageListPaymentsRequest {
+        payment_details_filter: Some(vec![crate::StoragePaymentDetailsFilter::Lightning {
+            htlc_status: None,
+            conversion_filter: None,
+        }]),
+        offset: Some(offset),
+        limit: Some(3),
+        ..Default::default()
+    };
+    let ids = |payments: Vec<Payment>| payments.into_iter().map(|p| p.id).collect::<Vec<_>>();
+
+    let page1 = ids(storage.list_payments(lightning_page(0)).await.unwrap());
+    let page2 = ids(storage.list_payments(lightning_page(3)).await.unwrap());
+    let last = ids(storage.list_payments(lightning_page(9)).await.unwrap());
+    assert_eq!(page1, ["offset_9", "offset_8", "offset_7"]);
+    assert_eq!(page2, ["offset_6", "offset_5", "offset_4"]);
+    assert_eq!(last, ["offset_0"]);
+}
+
 pub async fn test_payment_metadata(storage: Box<dyn Storage>) {
     let cache = ObjectCacheRepository::new(storage.into());
 
