@@ -2807,12 +2807,12 @@ pub struct PrepareSendPaymentRequest {
     /// How fees are handled. See [`FeePolicy`]. Defaults to `FeesExcluded`.
     ///
     /// Ignored on cross-chain AMM-conversion sends (whether the conversion was
-    /// explicitly requested or auto-injected by stable balance) — fees come
+    /// explicitly requested or auto-injected by stable balance): fees come
     /// out of the converted sats. Bolt11 and Bitcoin AMM-conversion sends
-    /// still respect this field by sizing the conversion to cover fees. The
-    /// prepare response's `fee_policy` reflects what was actually applied.
-    /// A token amount (`amount` with `token_identifier` set) sent to an
-    /// amountless Bolt11 invoice requires `FeesIncluded`.
+    /// respect this field: the conversion covers the amount, plus the fees
+    /// with `FeesExcluded`. The prepare response's `fee_policy` reflects what
+    /// was actually applied. A token amount (`amount` with `token_identifier`
+    /// set) sent to an amountless Bolt11 invoice requires `FeesIncluded`.
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub fee_policy: Option<FeePolicy>,
 }

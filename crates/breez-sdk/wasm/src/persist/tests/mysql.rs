@@ -140,6 +140,12 @@ async fn test_sort_order() {
 }
 
 #[wasm_bindgen_test]
+async fn test_filtered_payments_offset() {
+    let storage = create_test_storage("my_filtered_payments_offset").await;
+    breez_sdk_spark::storage_tests::test_filtered_payments_offset(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_payment_metadata() {
     let storage = create_test_storage("my_payment_metadata").await;
     breez_sdk_spark::storage_tests::test_payment_metadata(Box::new(storage)).await;

@@ -10,10 +10,10 @@
     "./errors": "./errors.cjs"
   },
   "scripts": {
-    "test": "node --test tests/ssl-mode.test.cjs"
+    "test": "node --test tests/ssl-mode.test.cjs tests/idle-timeout.test.cjs"
   },
   "dependencies": {
-    "mysql2": "^3.11.0"
+    "mysql2": "^3.11.1"
   },
   "devDependencies": {
     "testcontainers": "^10.0.0"

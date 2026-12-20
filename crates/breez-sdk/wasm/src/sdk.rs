@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use tracing_log::{AsLog, LogTracer};
 use tracing_subscriber::{
@@ -17,12 +17,16 @@ use crate::{
     event::{EventListener, WasmEventListener},
     issuer::TokenIssuer,
     logger::{Logger, WasmTracingLayer},
+    persist::pool::{JsPool, end_owned_pool},
     sdk_builder::SdkBuilder,
 };
 
 #[wasm_bindgen]
 pub struct BreezSdk {
     pub(crate) sdk: Rc<breez_sdk_spark::BreezSdk>,
+    /// The `MySQL` pool the builder opened for this SDK, ended on disconnect.
+    /// A pool from a shared context is never ended here.
+    pub(crate) owned_pool: Cell<Option<JsPool>>,
 }
 
 thread_local! {
@@ -260,7 +264,11 @@ impl BreezSdk {
 
     #[wasm_bindgen(js_name = "disconnect")]
     pub async fn disconnect(&self) -> WasmResult<()> {
-        Ok(self.sdk.disconnect().await?)
+        self.sdk.disconnect().await?;
+        if let Some(pool) = self.owned_pool.take() {
+            end_owned_pool(pool).await;
+        }
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = "parse")]
