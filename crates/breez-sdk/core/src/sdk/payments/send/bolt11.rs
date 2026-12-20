@@ -11,7 +11,8 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_deducts_fees, bolt11_route_fee, fee_overpayment, fees_included_receiver_amount,
+        bolt11_deducts_fees, bolt11_route_fee, fee_overpayment, fees_included_amount_to_send,
+        fees_included_receiver_amount,
     },
 };
 
@@ -186,16 +187,30 @@ async fn receiver_amount_with_overpayment(
         .await?;
 
     let overpayment = fee_overpayment(stored_fee, current_fee)?;
-    if overpayment > 0 {
-        info!(
-            overpayment_sats = overpayment,
-            stored_fee_sats = stored_fee,
-            current_fee_sats = current_fee,
-            "FeesIncluded fee overpayment applied for Bolt11"
-        );
+    if overpayment == 0 {
+        return Ok(receiver_amount);
     }
 
-    Ok(receiver_amount.saturating_add(overpayment))
+    // The fee grows with the amount, so the overpaid amount can cost more than
+    // `current_fee` and take the send over the total it was prepared with.
+    let overpaid_fee = sdk
+        .spark_wallet
+        .fetch_lightning_send_fee_estimate(
+            invoice,
+            Some(receiver_amount.saturating_add(overpayment)),
+        )
+        .await?;
+    let amount_to_send =
+        fees_included_amount_to_send(receiver_amount, stored_fee, overpayment, overpaid_fee);
+    info!(
+        overpayment_sats = amount_to_send.saturating_sub(receiver_amount),
+        stored_fee_sats = stored_fee,
+        current_fee_sats = current_fee,
+        overpaid_fee_sats = overpaid_fee,
+        "FeesIncluded fee overpayment for Bolt11"
+    );
+
+    Ok(amount_to_send)
 }
 
 /// Runs the token conversion for a Bolt11 send, returning the conversion response

@@ -62,6 +62,23 @@ pub(crate) fn conversion_min_amount_out(amount: u128, fee_sats: u64, deducts_fee
     }
 }
 
+/// What a `FeesIncluded` Bolt11 send pays once the fee dropped since prepare:
+/// the receiver amount plus the overpayment, unless the fee on that larger
+/// amount, `overpaid_fee`, takes the send over the prepared total.
+pub(crate) fn fees_included_amount_to_send(
+    receiver_amount: u64,
+    stored_fee: u64,
+    overpayment: u64,
+    overpaid_fee: u64,
+) -> u64 {
+    let overpaid_amount = receiver_amount.saturating_add(overpayment);
+    if overpaid_amount.saturating_add(overpaid_fee) > receiver_amount.saturating_add(stored_fee) {
+        receiver_amount
+    } else {
+        overpaid_amount
+    }
+}
+
 /// What the receiver gets under `FeesIncluded`: the total less the fee, which
 /// must leave at least one sat.
 pub(crate) fn fees_included_receiver_amount(
@@ -193,8 +210,9 @@ mod tests {
     use super::{
         bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
         check_conversion_covers_bolt11, check_lnurl_fee_not_increased, check_lnurl_sendable_range,
-        conversion_min_amount_out, fee_overpayment, fees_included_receiver_amount,
-        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
+        conversion_min_amount_out, fee_overpayment, fees_included_amount_to_send,
+        fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
+        lnurl_receiver_amount_sats,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -386,6 +404,27 @@ mod tests {
         for (case, fee_policy, invoice_msat, has_override, expected) in cases {
             assert_eq!(
                 bolt11_deducts_fees(fee_policy, invoice_msat, has_override),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_fees_included_amount_to_send_table() {
+        // (case, receiver_amount, stored_fee, overpayment, overpaid_fee, expected)
+        // A 0.25% fee rounded up: 10,026 sats prepared with a 26 sat fee leave
+        // 10,000 for the receiver, whose fee is 25, but 10,001 costs 26 again.
+        let cases = [
+            ("overpaid fee unchanged", 10_000, 26, 1, 25, 10_001),
+            ("overpaid fee over the total", 10_000, 26, 1, 26, 10_000),
+            ("overpaid fee lands on the total", 10_000, 30, 5, 25, 10_005),
+            ("no overpayment", 10_000, 26, 0, 26, 10_000),
+            ("saturates", u64::MAX, 2, 1, 1, u64::MAX),
+        ];
+        for (case, receiver, stored, overpayment, overpaid_fee, expected) in cases {
+            assert_eq!(
+                fees_included_amount_to_send(receiver, stored, overpayment, overpaid_fee),
                 expected,
                 "{case}"
             );
