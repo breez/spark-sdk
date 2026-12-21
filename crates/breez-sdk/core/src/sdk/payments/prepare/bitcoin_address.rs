@@ -4,7 +4,7 @@ use crate::{
     error::SdkError,
     models::{PrepareSendPaymentRequest, PrepareSendPaymentResponse},
     sdk::BreezSdk,
-    sdk::payments::{conversion, validation},
+    sdk::payments::{conversion, send::bitcoin_address::ensure_sats_cover_fee, validation},
     token_conversion::ConversionAmount,
     utils::{bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out},
 };
@@ -49,14 +49,6 @@ fn validate_request(request: &PrepareSendPaymentRequest) -> Result<u128, SdkErro
         return Err(SdkError::InvalidInput(
             "Token identifier can't be provided for this payment request: non-spark address"
                 .to_string(),
-        ));
-    }
-
-    // A token amount converts to the only sats the send can spend, so the fee
-    // has to come out of them, as in LNURL pay and Bolt11.
-    if request.token_identifier.is_some() && request.fee_policy != Some(FeePolicy::FeesIncluded) {
-        return Err(SdkError::InvalidInput(
-            "Token conversion with token_identifier requires FeesIncluded fee policy".to_string(),
         ));
     }
 
@@ -257,7 +249,8 @@ async fn prepare_token_denominated(
     // Estimate only when the wallet holds nothing to price against. Any balance
     // at all, as a send-all wallet holding both tokens and sats has, gives a
     // real quote: the fee does not vary with what is selected.
-    let fee_quote: SendOnchainFeeQuote = if sdk.spark_wallet.get_balance().await? == 0 {
+    let balance_sats = sdk.spark_wallet.get_balance().await?;
+    let fee_quote: SendOnchainFeeQuote = if balance_sats == 0 {
         estimate_coop_exit_fee_quote(sdk).await?
     } else {
         sdk.spark_wallet
@@ -266,14 +259,11 @@ async fn prepare_token_denominated(
             .into()
     };
 
-    // Token-denominated converts the input into sats; fees come out of the
-    // converted output, which is the FeesIncluded shape.
-    validate_dust(
-        total_u64,
-        dust_limit_sats,
-        FeePolicy::FeesIncluded,
-        fee_quote.speed_slow.total_fee_sat(),
-    )?;
+    let min_fee_sats = fee_quote.speed_slow.total_fee_sat();
+    validate_dust(total_u64, dust_limit_sats, fee_policy, min_fee_sats)?;
+    if fee_policy == FeePolicy::FeesExcluded {
+        ensure_sats_cover_fee(balance_sats, min_fee_sats)?;
+    }
 
     Ok(PrepareSendPaymentResponse {
         payment_method: SendPaymentMethod::BitcoinAddress {
@@ -368,7 +358,10 @@ fn validate_dust(
 #[cfg(test)]
 mod tests {
     use super::super::test_helpers::*;
-    use super::{estimate_from_rate, sats_from_conversion, validate_dust, validate_request};
+    use super::{
+        ensure_sats_cover_fee, estimate_from_rate, sats_from_conversion, validate_dust,
+        validate_request,
+    };
     use crate::{
         ConversionOptions, ConversionType, FeePolicy, OnchainConfirmationSpeed,
         SendOnchainFeeQuote, error::SdkError,
@@ -424,7 +417,7 @@ mod tests {
         }
     }
 
-    // ---- Token amount needs FeesIncluded ----
+    // ---- Token amount ----
 
     fn token_amount_request(fee_policy: Option<FeePolicy>) -> crate::PrepareSendPaymentRequest {
         let mut request = create_token_amount_request(2000, "token123");
@@ -440,20 +433,31 @@ mod tests {
     }
 
     #[test_all]
-    fn test_validate_bitcoin_address_token_amount_without_fees_included_rejected() {
-        for fee_policy in [None, Some(FeePolicy::FeesExcluded)] {
-            let result = validate_request(&token_amount_request(fee_policy));
-            let Err(SdkError::InvalidInput(msg)) = result else {
-                panic!("Expected InvalidInput error for {fee_policy:?}, got {result:?}");
-            };
-            assert!(msg.contains("requires FeesIncluded"), "got: {msg}");
+    fn test_validate_bitcoin_address_token_amount_accepts_every_fee_policy() {
+        for fee_policy in [
+            None,
+            Some(FeePolicy::FeesExcluded),
+            Some(FeePolicy::FeesIncluded),
+        ] {
+            let request = token_amount_request(fee_policy);
+            assert_eq!(validate_request(&request).unwrap(), 2000, "{fee_policy:?}");
         }
     }
 
     #[test_all]
-    fn test_validate_bitcoin_address_token_amount_with_fees_included_ok() {
-        let request = token_amount_request(Some(FeePolicy::FeesIncluded));
-        assert_eq!(validate_request(&request).unwrap(), 2000);
+    fn test_ensure_sats_cover_fee() {
+        assert!(ensure_sats_cover_fee(500, 500).is_ok());
+        assert!(ensure_sats_cover_fee(501, 500).is_ok());
+        assert!(matches!(
+            ensure_sats_cover_fee(499, 500),
+            Err(SdkError::InsufficientFunds {
+                token_identifier: None
+            })
+        ));
+        assert!(matches!(
+            ensure_sats_cover_fee(0, 500),
+            Err(SdkError::InsufficientFunds { .. })
+        ));
     }
 
     // ---- FeesIncluded ----

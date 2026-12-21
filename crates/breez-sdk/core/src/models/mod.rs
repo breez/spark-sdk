@@ -2799,7 +2799,8 @@ pub struct PrepareSendPaymentRequest {
     pub amount: Option<u128>,
     /// Optional token identifier for token payments.
     /// Absence indicates that the payment is a Bitcoin payment.
-    /// A token amount sent to a Bitcoin address requires `FeesIncluded`.
+    /// A token amount sent to a Bitcoin address with `FeesExcluded` needs sats
+    /// already in the wallet to pay the on-chain fee.
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub token_identifier: Option<String>,
     /// If provided, the payment will include a conversion step before sending the payment

@@ -105,23 +105,28 @@ pub(in crate::sdk::payments) async fn convert_token(
         payment_request: address.address.clone(),
     };
 
-    let conversion_amount = match conversion_amount {
-        ConversionAmount::AmountIn(_) => conversion_amount,
-        ConversionAmount::MinAmountOut(amount) => {
-            // Derive fee_sats from request.options confirmation speed (default: Fast).
-            let speed = match &request.options {
-                Some(SendPaymentOptions::BitcoinAddress { confirmation_speed }) => {
-                    confirmation_speed.clone()
-                }
-                _ => OnchainConfirmationSpeed::Fast,
-            };
-            let fee_sats = fee_for_speed(fee_quote, &speed);
-            ConversionAmount::MinAmountOut(conversion_min_amount_out(
-                amount,
-                fee_sats,
-                request.prepare_response.fee_policy == FeePolicy::FeesIncluded,
-            ))
+    let speed = match &request.options {
+        Some(SendPaymentOptions::BitcoinAddress { confirmation_speed }) => {
+            confirmation_speed.clone()
         }
+        _ => OnchainConfirmationSpeed::Fast,
+    };
+    let fee_sats = fee_for_speed(fee_quote, &speed);
+    let fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
+
+    let conversion_amount = match conversion_amount {
+        ConversionAmount::AmountIn(_) => {
+            // The converted sats are the amount sent, so a fee on top has to
+            // come from sats the wallet already holds. Checked before the
+            // conversion, which cannot be undone.
+            if !fees_included {
+                ensure_sats_cover_fee(sdk.spark_wallet.get_balance().await?, fee_sats)?;
+            }
+            conversion_amount
+        }
+        ConversionAmount::MinAmountOut(amount) => ConversionAmount::MinAmountOut(
+            conversion_min_amount_out(amount, fee_sats, fees_included),
+        ),
     };
 
     let response = sdk
@@ -259,6 +264,20 @@ fn affordable_speed(
         "The onchain fee rose to {slowest_fee_sats} sats at the slowest speed, above the \
          {budget_sats} sats quoted for this payment. Please re-prepare the payment."
     )))
+}
+
+/// Fails when the sats the wallet holds cannot pay an on-chain fee charged on
+/// top of a token amount.
+pub(in crate::sdk::payments) fn ensure_sats_cover_fee(
+    balance_sats: u64,
+    fee_sats: u64,
+) -> Result<(), SdkError> {
+    if balance_sats < fee_sats {
+        return Err(SdkError::InsufficientFunds {
+            token_identifier: None,
+        });
+    }
+    Ok(())
 }
 
 fn fee_for_speed(fee_quote: &SendOnchainFeeQuote, speed: &OnchainConfirmationSpeed) -> u64 {
