@@ -17,6 +17,9 @@ exclude_globs = ["**/tests.rs", "crates/spark/src/utils/preimage_swap.rs"]
 exclude_re = ["LeafOptimizer::", "RunningGuard", "lock_state"]
 
 profile = "mutants"
+# `make mutants` copies only what git does not ignore, which leaves out other
+# worktrees, node_modules and nested build output.
+gitignore = true
 # One test binary to rebuild for each mutant, and no test that needs Docker.
 additional_cargo_args = ["--lib"]
 # `mutants.out` goes under the ignored `target/`, not the workspace root.

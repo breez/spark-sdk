@@ -73,8 +73,8 @@ lockfile installs without a C++ toolchain (npm/cli#9837).
 `make mutants` plants small mistakes in the functions changed since `origin/main`,
 such as `>` turned into `>=` or a body replaced with `Default::default()`, and runs
 the unit tests against each one. It lists the mistakes no test catches. It mutates
-only the pure logic that `.cargo/mutants.toml` lists, and its first run builds a
-copy of the tree from scratch.
+only the pure logic that `.cargo/mutants.toml` lists, and only in files git tracks,
+so `git add` a new file first. Each run builds a copy of the tree from scratch.
 
 The Mutants workflow does the same on a PR that changes one of those files, and on
 every function each Saturday. On a PR, each missed mutant is a warning on its line,

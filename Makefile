@@ -107,8 +107,9 @@ cargo-test: nextest-tool
 	cargo xtask test $(NEXTEST_ARG)
 
 # Mutates the functions changed since MUTANTS_BASE, committed or not, in the files
-# `.cargo/mutants.toml` lists, and lists the mutants no unit test catches. It works
-# on a copy of the tree, whose first build starts from scratch.
+# `.cargo/mutants.toml` lists, and lists the mutants no unit test catches. Only files
+# git tracks count, so `git add` a new file first. It works on a copy of the tree,
+# which each run builds from scratch.
 CARGO_MUTANTS_VERSION := 27.1.0
 MUTANTS_BASE ?= origin/main
 
