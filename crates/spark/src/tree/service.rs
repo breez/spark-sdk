@@ -835,7 +835,7 @@ impl SynchronousTreeService {
     }
 
     /// The leaves to return to the pool. When the coordinator cannot be asked,
-    /// those the store still holds as reserved go back as it holds them.
+    /// those the store still holds as reserved, unchanged, go back.
     async fn verify_leaves_against_coordinator(
         &self,
         reservation: &LeavesReservation,
@@ -919,7 +919,9 @@ impl SynchronousTreeService {
 
     /// The reservation's own copy can be out of date: a refresh rewrites a
     /// reserved leaf, and a swap or a stale release takes it out of reservation.
-    /// Such a leaf is left out, since returning it could revive a spent one.
+    /// A leaf the store no longer holds as reserved, or holds differently, is
+    /// left out: the reservation's copy could revive a spent leaf, and the
+    /// store's could be one only the coordinator reported.
     async fn current_reserved_copies(&self, reservation: &LeavesReservation) -> Vec<TreeNode> {
         let leaves = match self.state.get_leaves().await {
             Ok(leaves) => leaves,
@@ -940,7 +942,11 @@ impl SynchronousTreeService {
         reservation
             .leaves
             .iter()
-            .filter_map(|leaf| stored.remove(&leaf.id))
+            .filter_map(|own| {
+                stored
+                    .remove(&own.id)
+                    .filter(|now| !leaf_copies_disagree(now, own))
+            })
             .collect()
     }
 
@@ -2558,7 +2564,7 @@ mod tests {
     }
 
     #[async_test_all]
-    async fn a_cancel_the_coordinator_cannot_check_keeps_what_a_refresh_saw() {
+    async fn a_cancel_the_coordinator_cannot_check_leaves_out_a_leaf_a_refresh_changed() {
         let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::new());
         let service = service_over(Arc::clone(&store), None).await;
 
@@ -2597,15 +2603,7 @@ mod tests {
         let leaves = service.list_leaves().await.unwrap();
         let available: Vec<String> = leaves.available.iter().map(|l| l.id.to_string()).collect();
         assert_eq!(available, ["leaf-b"]);
-        let not_available: Vec<(String, TreeNodeStatus)> = leaves
-            .not_available
-            .iter()
-            .map(|l| (l.id.to_string(), l.status))
-            .collect();
-        assert_eq!(
-            not_available,
-            [("leaf-a".to_string(), TreeNodeStatus::TransferLocked)]
-        );
+        assert!(leaves.not_available.is_empty());
         assert_eq!(service.get_available_balance().await.unwrap(), 1_000);
     }
 
