@@ -2,7 +2,7 @@
 """Write the outcome of cargo-mutants runs as Markdown, for a job summary.
 
 Reads outcomes.json in each `mutants.out` directory given, one per shard. A directory
-without one is a run that found no mutant to test.
+without one is a run that tested no mutant.
 """
 import argparse
 import json
@@ -49,17 +49,29 @@ def code(text):
     return "`" + text.replace("`", "'") + "`"
 
 
-def report(found, link=None):
-    if any(kind == "baseline" for kind, *_ in found):
-        return "The tests fail without any mutant, so no mutant was tested. The job log says why.\n"
+def report(found, link=None, stopped=False):
+    """`stopped`: a run ended before testing every mutant, so `found` may hold only some."""
+    failed = sum(1 for kind, *_ in found if kind == "baseline")
+    found = [m for m in found if m[0] != "baseline"]
     if not found:
+        if failed:
+            return "The tests fail without any mutant, so no mutant was tested. The job log says why.\n"
+        if stopped:
+            return "cargo-mutants stopped before it tested any mutant. The job log says why.\n"
         return "No mutant to test: no function in the files `.cargo/mutants.toml` lists has changed.\n"
+    out = []
+    if failed:
+        out += [f"The tests fail without any mutant in {plural(failed, 'shard')}, "
+                "so their mutants are left out. The job log says why.", ""]
+    if stopped:
+        out += ["A run stopped before testing every mutant, so these counts leave some out. "
+                "The job log says why.", ""]
     total = Counter(kind for kind, *_ in found)
     files = {}
     for kind, file, *_ in found:
         files.setdefault(file, Counter())[kind] += 1
     counts = ", ".join(f"{total[k]} {name.lower()}" for k, name in COLUMNS if total[k])
-    out = [f"{plural(len(found), 'mutant')} in {plural(len(files), 'file')}: {counts}.", ""]
+    out += [f"{plural(len(found), 'mutant')} in {plural(len(files), 'file')}: {counts}.", ""]
     out.append("| File | " + " | ".join(name for _, name in COLUMNS) + " |")
     out.append("|---|" + "---:|" * len(COLUMNS))
     for file, c in sorted(files.items(), key=lambda x: (-x[1]["missed"], x[0])):
@@ -80,8 +92,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("dirs", nargs="+", help="mutants.out directories")
     p.add_argument("--link", help="URL that a file path is appended to, such as a blob URL")
+    p.add_argument("--stopped", action="store_true",
+                   help="a run failed or timed out, so the outcomes may be incomplete")
     args = p.parse_args()
-    print(report(mutants(args.dirs), args.link), end="")
+    print(report(mutants(args.dirs), args.link, args.stopped), end="")
 
 
 if __name__ == "__main__":

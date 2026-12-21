@@ -61,9 +61,32 @@ class Report(unittest.TestCase):
         self.assertEqual(mr.mutants([empty, os.path.join(self.root, "missing")]), [])
         self.assertTrue(mr.report([]).startswith("No mutant to test"))
 
-    def test_a_failed_baseline_is_not_an_empty_diff(self):
-        d = os.path.join(self.root, "0")
+    def failed_baseline(self, name):
+        d = os.path.join(self.root, name)
         os.makedirs(d)
         with open(os.path.join(d, "outcomes.json"), "w", encoding="utf-8") as f:
             json.dump({"outcomes": [{"scenario": "Baseline", "summary": "Failure"}]}, f)
-        self.assertTrue(mr.report(mr.mutants([d])).startswith("The tests fail without any mutant"))
+        return d
+
+    def test_a_failed_baseline_is_not_an_empty_diff(self):
+        d = self.failed_baseline("0")
+        out = mr.report(mr.mutants([d]), stopped=True)
+        self.assertTrue(out.startswith("The tests fail without any mutant"), out)
+
+    def test_one_failed_baseline_keeps_the_other_shards(self):
+        bad = self.failed_baseline("0")
+        good = self.shard("1", mutant("a.rs", 3, "replace f -> u64 with 0", "MissedMutant"))
+        out = mr.report(mr.mutants([bad, good]))
+        self.assertTrue(out.startswith("The tests fail without any mutant in 1 shard, "), out)
+        self.assertIn("1 mutant in 1 file: 1 missed.", out)
+
+    def test_a_stopped_run_is_not_an_empty_diff(self):
+        missing = os.path.join(self.root, "missing")
+        self.assertTrue(mr.report(mr.mutants([missing]), stopped=True)
+                        .startswith("cargo-mutants stopped before it tested any mutant"))
+
+    def test_a_stopped_run_says_its_counts_are_partial(self):
+        d = self.shard("0", mutant("a.rs", 3, "replace f -> u64 with 0", "CaughtMutant"))
+        out = mr.report(mr.mutants([d]), stopped=True)
+        self.assertTrue(out.startswith("A run stopped before testing every mutant"), out)
+        self.assertIn("1 mutant in 1 file: 1 caught.", out)
