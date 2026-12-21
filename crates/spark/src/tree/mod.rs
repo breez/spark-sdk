@@ -748,6 +748,12 @@ pub struct LeafPedigree {
 /// The trait includes a reservation system that allows leaves to be temporarily
 /// reserved for transactions, preventing double-spending while maintaining
 /// transactional consistency.
+///
+/// A leaf is in the pool or in one reservation. A leaf a reservation holds stays
+/// with it when another call writes it (the node is updated in place), since a
+/// refresh can store a swap's outputs before the swap settles and another
+/// reservation can take one. [`TreeStore::update_reservation`] takes the leaves
+/// it keeps from the pool or from any other reservation.
 #[macros::async_trait]
 pub trait TreeStore: Send + Sync {
     /// Adds leaves to the pool. Re-adding an existing id overwrites the stored
@@ -894,7 +900,8 @@ pub trait TreeStore: Send + Sync {
     /// # Parameters
     ///
     /// * `id` - The unique reservation ID to finalize
-    /// * `new_leaves` - Optional new leaves to add to the main pool.
+    /// * `new_leaves` - Optional new leaves to add to the main pool. One another
+    ///   reservation holds stays with it.
     ///
     /// # Returns
     ///
@@ -981,8 +988,10 @@ pub trait TreeStore: Send + Sync {
     /// This method is used when a swap has been performed and we need to
     /// update the reservation to use specific leaves from the swap output.
     /// The operation:
-    /// 1. Updates the reservation to use the provided `reserved_leaves`
-    /// 2. Adds the `change_leaves` to the available pool
+    /// 1. Updates the reservation to use the provided `reserved_leaves`, taking
+    ///    them from the pool or from any other reservation
+    /// 2. Adds the `change_leaves` to the available pool, except one another
+    ///    reservation holds, which stays with it
     ///
     /// The reservation's permit is preserved - no new permit is needed.
     ///
@@ -990,7 +999,8 @@ pub trait TreeStore: Send + Sync {
     ///
     /// * `reservation_id` - The ID of the existing reservation to update
     /// * `reserved_leaves` - The exact leaves to keep in the reservation
-    /// * `change_leaves` - The leaves to add to the available pool (change from swap)
+    /// * `change_leaves` - The change from the swap, added to the available pool
+    ///   unless another reservation holds it
     ///
     /// Both sets carry their ancestors: swap outputs are fresh nodes whose chain
     /// is otherwise unstored, so without them the leaf could not be exited offline.

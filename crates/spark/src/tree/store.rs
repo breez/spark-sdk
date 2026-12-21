@@ -910,8 +910,9 @@ impl InMemoryTreeStore {
     }
 
     /// Updates a reservation after a swap operation.
-    /// Replaces the reservation's leaves with `reserved_leaves` and adds
-    /// `change_leaves` to the available pool.
+    /// Replaces the reservation's leaves with `reserved_leaves`, taken from the
+    /// pool or any other reservation, and adds `change_leaves` to the available
+    /// pool unless another reservation holds them.
     /// The permit is preserved from the original reservation.
     fn process_update_reservation(
         state: &mut LeavesState,
