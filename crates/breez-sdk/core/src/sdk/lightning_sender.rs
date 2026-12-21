@@ -152,15 +152,23 @@ impl LightningSender {
         // by. Recorded before the call because the operator commit inside it is the
         // first step that moves funds.
         let (transfer_id, _in_flight) = if let Some(transfer_id) = transfer_id {
-            // The claim is taken before the record lookup and kept through the
-            // fresh payment, so no window lets a second call with this key start
-            // a second send.
+            // The claim is taken before the payment and record lookups and kept
+            // through the fresh payment, so no window lets a second call with this
+            // key start a second send. The caller's own payment lookup ran before
+            // the claim, so a send that ended in between is only found here.
             let Some(claim) = InFlightSend::try_mark(&self.in_flight, &transfer_id.to_string())
             else {
                 return Err(SdkError::Generic(
                     "A send with this idempotency key is already in progress".to_string(),
                 ));
             };
+            if let Ok(payment) = self
+                .storage
+                .get_payment_by_id(transfer_id.to_string())
+                .await
+            {
+                return Ok(payment);
+            }
             if let Some(entry) = self.recorded_send(&transfer_id).await
                 && let Some(payment) = self
                     .resume_recorded_send(&entry, &transfer_id, completion_timeout_secs)
