@@ -51,8 +51,11 @@ jobs:
       - name: Install cargo-mutants
         run: make mutants-tool
 
+      # A step timeout fails only this step, so the summary and the upload still run
+      # on the outcomes saved so far. A job timeout would skip them.
       # CARGO_INCREMENTAL=1: rust-cache turns it off, which triples a mutant's build.
       - name: Mutate the changed functions
+        timeout-minutes: 80
         run: |
           git diff HEAD^1 HEAD > "$RUNNER_TEMP/changes.diff"
           status=0
@@ -105,6 +108,7 @@ jobs:
         run: make mutants-tool
 
       - name: Mutate every function
+        timeout-minutes: 105
         env:
           SHARD: ${{ matrix.shard }}
         run: |
