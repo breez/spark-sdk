@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bitcoin::Amount;
 use rstest::*;
 use spark_itest::helpers::{
@@ -140,6 +140,36 @@ async fn test_claim_confirmed_deposit(#[future] ssp_wallets: WalletsFixture) -> 
     let alice_balance = alice.get_balance().await?;
     info!("Alice balance after transfer: {}", alice_balance);
     assert_eq!(alice_balance, 0);
+
+    Ok(())
+}
+
+/// A sync while an operator other than the coordinator is down succeeds and
+/// keeps the leaves the wallet already held.
+#[rstest]
+#[tokio::test]
+#[test_log::test]
+async fn test_sync_with_an_operator_down_keeps_the_balance(
+    #[future] wallets: WalletsFixture,
+) -> Result<()> {
+    let fixture = wallets.await;
+    let alice = &fixture.alice_wallet;
+    deposit_to_wallet(alice, &fixture.fixtures.bitcoind).await?;
+
+    // The wallets' coordinator is operator 0.
+    fixture
+        .fixtures
+        .spark_so
+        .operators
+        .iter()
+        .find(|operator| operator.index == 1)
+        .context("no operator 1 in the cluster")?
+        .container
+        .stop()
+        .await?;
+
+    alice.sync().await?;
+    assert_eq!(alice.get_balance().await?, 100_000);
 
     Ok(())
 }
