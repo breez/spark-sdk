@@ -903,6 +903,10 @@ fn counter_to_flat_array(counter: &std::collections::HashMap<u64, u64>) -> Vec<u
 }
 
 #[cfg(test)]
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use macros::{async_test_all, test_all};
