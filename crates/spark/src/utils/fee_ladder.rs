@@ -368,7 +368,9 @@ mod tests {
         assert_valid_ladder(&fees, 50_000, signed_key_path_vsize(&rungs[0]));
     }
 
-    #[test]
+    /// Runs on wasm too, whose `f64::powf` is not the host's libm, so a step
+    /// rounded differently there shows up as a different rung.
+    #[test_all]
     fn ladders_have_fixed_rungs() {
         for (value, expected) in [
             (
@@ -429,8 +431,7 @@ mod tests {
         assert_tx_bytes("direct_node_ladder_last_rung", rungs.last().unwrap());
     }
 
-    /// The bounds on outputs from dust to the whole supply. This runs on wasm
-    /// too, whose `f64::powf` is not the host's libm.
+    /// The bounds on outputs from dust to the whole supply, on wasm too.
     #[test_all]
     fn ladders_stay_in_bounds_across_magnitudes() {
         for vsize in [1, 111, 222, 1_000, 100_000] {
