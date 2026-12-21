@@ -1,7 +1,10 @@
+use std::str::FromStr;
+
 use breez_sdk_common::lnurl::{
     error::LnurlError,
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
+use spark_wallet::TransferId;
 use tracing::{info, warn};
 use utils::amount::sat_to_msat;
 
@@ -296,6 +299,28 @@ pub(super) async fn send(
     };
     let send_amount = conversion_send_amount(&request.prepare_response, receiver_amount_sats);
 
+    // Save the LNURL metadata under the payment id before sending, so that a
+    // payment found by sync after a lost response still shows it. The payment
+    // id is the idempotency key, so use the caller's or create one. Sends with
+    // a conversion can't take an idempotency key, so they save it after.
+    let idempotency_key = if has_conversion {
+        request.idempotency_key
+    } else {
+        let transfer_id = match request.idempotency_key.as_deref() {
+            Some(key) => TransferId::from_str(key)?,
+            None => TransferId::generate(),
+        };
+        save_lnurl_pay_metadata(
+            sdk,
+            transfer_id.to_string(),
+            &request.prepare_response.pay_request,
+            request.prepare_response.comment.clone(),
+            request.prepare_response.success_action.clone(),
+        )
+        .await?;
+        Some(transfer_id.to_string())
+    };
+
     let payment = Box::pin(send::orchestrate_send(
         sdk,
         SendPaymentRequest {
@@ -319,7 +344,7 @@ pub(super) async fn send(
                 prefer_spark: sdk.config.prefer_spark_over_lightning,
                 completion_timeout_secs: None,
             }),
-            idempotency_key: request.idempotency_key,
+            idempotency_key,
         },
         true,
         // For conversions, don't pass amount_override — let
@@ -343,6 +368,36 @@ pub(super) async fn send(
         true,
     )
     .await
+}
+
+/// Saves the LNURL metadata for a payment that is about to be sent. The
+/// processed success action needs the sent payment, so it is added after.
+async fn save_lnurl_pay_metadata(
+    sdk: &BreezSdk,
+    payment_id: String,
+    pay_request: &LnurlPayRequestDetails,
+    comment: Option<String>,
+    success_action: Option<SuccessAction>,
+) -> Result<(), SdkError> {
+    let lnurl_info = LnurlPayInfo {
+        ln_address: pay_request.address.clone(),
+        comment,
+        domain: Some(pay_request.domain.clone()),
+        metadata: Some(pay_request.metadata_str.clone()),
+        processed_success_action: None,
+        raw_success_action: success_action,
+    };
+    sdk.storage
+        .insert_payment_metadata(
+            payment_id,
+            PaymentMetadata {
+                lnurl_description: lnurl_info.extract_description(),
+                lnurl_pay_info: Some(lnurl_info),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 /// The amount an LNURL send hands to the send flow. A conversion quoted for
@@ -490,13 +545,26 @@ pub(super) async fn publish_signed_package(
 ) -> Result<PublishSignedLnurlPayResponse, SdkError> {
     let context = match &signed_package.unsigned {
         UnsignedTransferPackage::Transfer {
+            prepare_transfer,
             target:
                 TransferTarget::Lightning {
                     lnurl_pay: Some(context),
                     ..
                 },
             ..
-        } => Some(context.clone()),
+        } => {
+            // Same as `send`: save the LNURL metadata under the payment id,
+            // which is the transfer id, before publishing.
+            save_lnurl_pay_metadata(
+                sdk,
+                prepare_transfer.transfer_id()?.to_string(),
+                &context.pay_request,
+                context.comment.clone(),
+                context.success_action.clone(),
+            )
+            .await?;
+            Some(context.clone())
+        }
         UnsignedTransferPackage::Swap { .. } => None,
         _ => {
             return Err(SdkError::InvalidInput(
