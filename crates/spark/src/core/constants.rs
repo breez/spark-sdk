@@ -449,12 +449,17 @@ mod tests {
         assert_eq!(height.value(), 0);
     }
 
-    /// All 65,536 block-height timelocks, with the spark flag and without. Few
-    /// enough to check them all, so the tests below cover every timelock rather
-    /// than a sample.
+    /// All 65,536 timelocks, with the spark flag and without, each also with the
+    /// time-based or the disable bit an operator can send. Few enough to check
+    /// them all, so the tests below cover every timelock rather than a sample,
+    /// and pin that no built sequence keeps either bit.
     fn every_height_sequence() -> impl Iterator<Item = Sequence> {
         [0, SPARK_SEQUENCE_FLAG].into_iter().flat_map(|flag| {
-            (0..=u16::MAX).map(move |timelock| Sequence::from_consensus(u32::from(timelock) | flag))
+            [0, 1 << 22, 1 << 31].into_iter().flat_map(move |extra| {
+                (0..=u16::MAX).map(move |timelock| {
+                    Sequence::from_consensus(u32::from(timelock) | flag | extra)
+                })
+            })
         })
     }
 
@@ -465,18 +470,17 @@ mod tests {
     /// `built` must hold exactly `timelock` and the spark flag `from` had.
     #[track_caller]
     fn assert_sequence(name: &str, from: Sequence, built: Sequence, timelock: u16) {
-        let from_timelock = timelock_of(from);
-        let flag = spark_sequence_flag(from);
-        let flag_state = if flag == 0 { "off" } else { "on" };
+        let from = from.to_consensus_u32();
+        let built = built.to_consensus_u32();
         assert_eq!(
-            spark_sequence_flag(built),
-            flag,
-            "{name} built from timelock {from_timelock} with the spark flag {flag_state} has the wrong flag"
+            built & SPARK_SEQUENCE_FLAG,
+            from & SPARK_SEQUENCE_FLAG,
+            "{name} built from sequence {from:#010x} has the wrong flag"
         );
         assert_eq!(
-            built.to_consensus_u32() & !SPARK_SEQUENCE_FLAG,
+            built & !SPARK_SEQUENCE_FLAG,
             u32::from(timelock),
-            "{name} built from timelock {from_timelock} with the spark flag {flag_state} has the wrong timelock"
+            "{name} built from sequence {from:#010x} has the wrong timelock"
         );
     }
 
