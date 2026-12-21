@@ -117,7 +117,8 @@ mutants-tool:
 
 mutants: mutants-tool
 	mkdir -p target
-	git diff $$(git merge-base $(MUTANTS_BASE) HEAD) > target/mutants.diff
+	base=$$(git merge-base $(MUTANTS_BASE) HEAD) && \
+	git diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ "$$base" > target/mutants.diff
 	cargo mutants --in-diff target/mutants.diff
 
 wasm-test: wasm-test-browser wasm-test-node wasm-test-mysql-timezone wasm-test-js-ssl-mode
