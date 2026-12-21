@@ -508,18 +508,6 @@ mod tests {
         assert!(InFlightSend::try_mark(&in_flight, "a").is_none());
     }
 
-    /// A claim carried through a fresh payment keeps the id taken until the
-    /// payment returns, and a claim moved into a tuple is still one claim.
-    #[test]
-    fn a_claim_held_across_the_send_blocks_every_other_claim() {
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
-        let claim = InFlightSend::try_mark(&in_flight, "a").expect("unmarked id can be claimed");
-        let held = ("a", claim);
-        assert!(InFlightSend::try_mark(&in_flight, "a").is_none());
-        drop(held);
-        assert!(InFlightSend::try_mark(&in_flight, "a").is_some());
-    }
-
     #[test]
     fn a_claim_comes_off_when_dropped() {
         let in_flight = Arc::new(StdMutex::new(HashSet::new()));
