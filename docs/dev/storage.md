@@ -36,6 +36,12 @@ store (`crates/spark/src/token/tests.rs`) and the session store
 harnesses of all four suites in `SHARED_SUITES` and fails when one of them skips a
 shared test.
 
+A refresh of the tree or token store keeps what was added after it started, so the
+store compares the refresh's start with the times it stamps on rows. Both come from
+the store's own clock, the server's for Postgres and MySQL: `set_leaves` and
+`set_tokens_outputs` take a `StoreInstant`, which only the store's `now()` makes. A
+new store implements `read_clock`, and a test takes its times from `store.now()`.
+
 Each JS tree store also carries its own copy of the leaf selection in
 `crates/spark/src/tree/select_helper.rs`. A change to one copy goes to all five:
 `crates/spark/src/tree/select_helper/vectors.json` records what the Rust copy

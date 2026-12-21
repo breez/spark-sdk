@@ -13,6 +13,7 @@ use crate::tree::{
     ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
     TreeServiceError, TreeStore, assemble_exit_chains, chain_backs_exit, select_helper,
 };
+use crate::utils::store_clock::StoreInstant;
 
 /// Default maximum number of concurrent reservations allowed.
 pub const DEFAULT_MAX_CONCURRENT_RESERVATIONS: usize = 30;
@@ -1145,14 +1146,14 @@ impl TreeStore for InMemoryTreeStore {
         &self,
         leaves: &[TreeNode],
         missing_operators_leaves: &[TreeNode],
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TreeServiceError> {
         let leaves = leaves.to_vec();
         let missing_operators_leaves = missing_operators_leaves.to_vec();
         self.send_command(|tx| StoreCommand::SetLeaves {
             leaves,
             missing_operators_leaves,
-            refresh_started_at,
+            refresh_started_at: refresh_started_at.to_system_time(),
             response_tx: tx,
         })
         .await
@@ -1262,7 +1263,7 @@ impl TreeStore for InMemoryTreeStore {
         .await
     }
 
-    async fn now(&self) -> Result<SystemTime, TreeServiceError> {
+    async fn read_clock(&self) -> Result<SystemTime, TreeServiceError> {
         Ok(SystemTime::now())
     }
 

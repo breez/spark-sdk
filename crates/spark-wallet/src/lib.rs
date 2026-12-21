@@ -84,6 +84,7 @@ pub use spark::{
     utils::frost::aggregate_frost,
     utils::{
         paging::{Order, PagingFilter, PagingResult},
+        store_clock::StoreInstant,
         transactions::is_ephemeral_anchor_output,
     },
 };

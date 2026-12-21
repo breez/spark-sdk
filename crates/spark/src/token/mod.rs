@@ -60,6 +60,8 @@ use platform_utils::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use tracing::error;
 
+use crate::utils::store_clock::StoreInstant;
+
 /// Largest `extra_metadata` the operators accept on a token create transaction.
 pub const MAX_TOKEN_EXTRA_METADATA_BYTES: usize = 1024;
 
@@ -292,7 +294,7 @@ pub trait TokenOutputStore: Send + Sync {
     async fn set_tokens_outputs(
         &self,
         token_outputs: &TokenOutputs,
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TokenOutputServiceError>;
 
     async fn list_tokens_outputs(
@@ -374,12 +376,16 @@ pub trait TokenOutputStore: Send + Sync {
         id: &TokenOutputsReservationId,
     ) -> Result<(), TokenOutputServiceError>;
 
-    /// Returns the current time from the store's clock.
-    ///
-    /// For in-memory stores this returns `SystemTime::now()`. For database-backed
-    /// stores this queries the database server time, avoiding clock skew between
-    /// the application and database servers.
-    async fn now(&self) -> Result<SystemTime, TokenOutputServiceError>;
+    /// Reads the clock the store stamps its rows with: the local clock for an
+    /// in-memory store, the server's for a database store. Callers use
+    /// [`Self::now`].
+    async fn read_clock(&self) -> Result<SystemTime, TokenOutputServiceError>;
+
+    /// The current time on the store's clock, which [`Self::set_tokens_outputs`]
+    /// takes.
+    async fn now(&self) -> Result<StoreInstant, TokenOutputServiceError> {
+        Ok(StoreInstant::from_store_clock(self.read_clock().await?))
+    }
 }
 
 #[macros::async_trait]

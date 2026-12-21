@@ -7,13 +7,13 @@
 use std::time::Duration;
 
 use bitcoin::secp256k1::PublicKey;
-use platform_utils::time::SystemTime;
 
 use crate::token::{
     GetTokenOutputsFilter, ReservationPurpose, ReservationTarget, SelectionStrategy, TokenMetadata,
     TokenOutput, TokenOutputServiceError, TokenOutputStore, TokenOutputWithPrevOut, TokenOutputs,
     TokenOutputsPerStatus, TokenOutputsReservation,
 };
+use crate::utils::store_clock::StoreInstant;
 
 pub fn create_public_key(fill_byte: u8) -> PublicKey {
     let mut pk_bytes = [fill_byte; 33];
@@ -80,19 +80,17 @@ pub fn merge_token_outputs(sets: impl IntoIterator<Item = TokenOutputs>) -> Toke
 
 /// Returns a refresh start 10s in the future relative to the store's clock,
 /// ensuring that outputs added "now" are treated as old relative to it.
-///
-/// Sourced from `store.now()` rather than `SystemTime::now()` so the boundary
-/// shares a clock with the DB-stamped timestamps it is compared against (the
-/// application and DB-server clocks can differ, e.g. a Docker VM clock).
-pub async fn future_refresh_start(store: &dyn TokenOutputStore) -> SystemTime {
-    store.now().await.unwrap() + Duration::from_secs(10)
+pub async fn future_refresh_start(store: &dyn TokenOutputStore) -> StoreInstant {
+    let now = store.now().await.unwrap();
+    now.checked_add(Duration::from_secs(10)).unwrap()
 }
 
 /// Returns a refresh start 60s in the past relative to the store's clock,
 /// ensuring that outputs/spends recorded "now" are treated as new relative to
-/// it. See [`future_refresh_start`] for why this uses `store.now()`.
-pub async fn past_refresh_start(store: &dyn TokenOutputStore) -> SystemTime {
-    store.now().await.unwrap() - Duration::from_secs(60)
+/// it.
+pub async fn past_refresh_start(store: &dyn TokenOutputStore) -> StoreInstant {
+    let now = store.now().await.unwrap();
+    now.checked_sub(Duration::from_secs(60)).unwrap()
 }
 
 pub async fn test_set_tokens_outputs(store: &dyn TokenOutputStore) {

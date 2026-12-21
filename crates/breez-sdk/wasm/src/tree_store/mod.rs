@@ -11,8 +11,8 @@ use platform_utils::tokio::sync::watch;
 use serde::{Deserialize, Serialize};
 use spark_wallet::{
     LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId, PublicKey,
-    ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
-    TreeServiceError, TreeStore, VerifiedLeafKeys,
+    ReservationPurpose, ReserveResult, StoreInstant, TargetAmounts, TreeNode, TreeNodeId,
+    TreeNodeStatus, TreeServiceError, TreeStore, VerifiedLeafKeys,
 };
 use tracing::info;
 use wasm_bindgen::prelude::*;
@@ -367,7 +367,7 @@ impl TreeStore for WasmTreeStore {
         &self,
         leaves: &[TreeNode],
         missing_operators_leaves: &[TreeNode],
-        refresh_started_at: platform_utils::time::SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TreeServiceError> {
         let leaves_js = serde_wasm_bindgen::to_value(leaves)
             .map_err(|e| TreeServiceError::Generic(e.to_string()))?;
@@ -376,6 +376,7 @@ impl TreeStore for WasmTreeStore {
 
         #[allow(clippy::cast_precision_loss)]
         let refresh_ms = refresh_started_at
+            .to_system_time()
             .duration_since(platform_utils::time::SystemTime::UNIX_EPOCH)
             .map_err(|e| TreeServiceError::Generic(e.to_string()))?
             .as_millis() as f64;
@@ -473,7 +474,7 @@ impl TreeStore for WasmTreeStore {
         Ok(reserve_result)
     }
 
-    async fn now(&self) -> Result<platform_utils::time::SystemTime, TreeServiceError> {
+    async fn read_clock(&self) -> Result<platform_utils::time::SystemTime, TreeServiceError> {
         let promise = self.tree_store.now().map_err(js_error_to_tree_error)?;
         let result = JsFuture::from(promise)
             .await

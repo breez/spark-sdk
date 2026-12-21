@@ -12,8 +12,8 @@ use mysql_async::prelude::*;
 use mysql_async::{Conn, Params, Pool, Row, Value};
 use platform_utils::time::SystemTime;
 use spark_wallet::{
-    GetTokenOutputsFilter, ReservationTarget, SelectionStrategy, TokenMetadata, TokenOutput,
-    TokenOutputServiceError, TokenOutputStore, TokenOutputWithPrevOut, TokenOutputs,
+    GetTokenOutputsFilter, ReservationTarget, SelectionStrategy, StoreInstant, TokenMetadata,
+    TokenOutput, TokenOutputServiceError, TokenOutputStore, TokenOutputWithPrevOut, TokenOutputs,
     TokenOutputsPerStatus, TokenOutputsReservation, TokenOutputsReservationId,
     TokenReservationPurpose, select_token_outputs_from,
 };
@@ -301,9 +301,9 @@ impl TokenOutputStore for MysqlTokenStore {
     async fn set_tokens_outputs(
         &self,
         token_outputs: &TokenOutputs,
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TokenOutputServiceError> {
-        let refresh_timestamp: DateTime<Utc> = refresh_started_at.into();
+        let refresh_timestamp: DateTime<Utc> = refresh_started_at.to_system_time().into();
 
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
         self.acquire_write_lock(&mut conn).await?;
@@ -608,7 +608,7 @@ impl TokenOutputStore for MysqlTokenStore {
         Ok(())
     }
 
-    async fn now(&self) -> Result<SystemTime, TokenOutputServiceError> {
+    async fn read_clock(&self) -> Result<SystemTime, TokenOutputServiceError> {
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
         let row: Option<NaiveDateTime> = conn
             .query_first("SELECT UTC_TIMESTAMP(6)")
