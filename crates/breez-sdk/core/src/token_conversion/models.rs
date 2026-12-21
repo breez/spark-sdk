@@ -58,7 +58,6 @@ pub(crate) enum ConversionAmount {
     AmountIn(u128),
     /// Specify the exact input amount, refused before it moves when the quote
     /// cannot deliver `min_amount_out`.
-    #[cfg_attr(not(test), allow(dead_code))]
     AmountInWithMinOut {
         amount_in: u128,
         min_amount_out: u128,

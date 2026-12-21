@@ -259,15 +259,30 @@ pub(crate) fn lnurl_receiver_amount_sats(
         .ok_or_else(|| SdkError::Generic("Missing invoice amount".to_string()))
 }
 
+/// The fewest sats a token swap paying a fixed-amount Bolt11 invoice may
+/// deliver: the invoice plus the route fee, less the `prepared_sats` held
+/// beyond `estimated_out`. `None` for an amountless invoice, which pays
+/// whatever the swap delivers.
+pub(crate) fn bolt11_conversion_floor(
+    invoice_amount_msat: Option<u64>,
+    fee_sats: u64,
+    prepared_sats: u128,
+    estimated_out: u128,
+) -> Option<u128> {
+    let needed =
+        u128::from(msat_to_sat_ceil(invoice_amount_msat?)).saturating_add(u128::from(fee_sats));
+    Some(needed.saturating_sub(prepared_sats.saturating_sub(estimated_out)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fees_included_total,
-        bolt11_route_fee, check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
-        check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_fee_for_delivered,
-        conversion_min_amount_out, fee_overpayment, fees_included_amount_to_send,
-        fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
-        lnurl_receiver_amount_sats,
+        bolt11_conversion_floor, bolt11_conversion_min_amount_out, bolt11_deducts_fees,
+        bolt11_fees_included_total, bolt11_route_fee, check_bolt11_amount_covers_fee,
+        check_conversion_covers_bolt11, check_lnurl_fee_not_increased, check_lnurl_sendable_range,
+        conversion_fee_for_delivered, conversion_min_amount_out, fee_overpayment,
+        fees_included_amount_to_send, fees_included_receiver_amount,
+        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -531,6 +546,40 @@ mod tests {
             );
         }
         assert_eq!(conversion_min_amount_out(u128::MAX, 30, false), u128::MAX);
+    }
+
+    #[test_all]
+    fn test_bolt11_conversion_floor_table() {
+        // (case, invoice_amount_msat, fee_sats, prepared_sats, estimated_out, expected)
+        let cases = [
+            ("amountless", None, 20, 9_990, 9_990, None),
+            (
+                "fixed amount",
+                Some(9_970_000),
+                20,
+                9_990,
+                9_990,
+                Some(9_990),
+            ),
+            ("spark route", Some(9_970_000), 0, 9_990, 9_990, Some(9_970)),
+            ("send-all", Some(9_970_000), 20, 10_490, 9_990, Some(9_490)),
+            (
+                "msat rounds up",
+                Some(9_970_001),
+                20,
+                9_990,
+                9_990,
+                Some(9_991),
+            ),
+            ("held sats cover it", Some(100_000), 0, 1_000, 500, Some(0)),
+        ];
+        for (case, invoice_msat, fee, prepared, estimated_out, expected) in cases {
+            assert_eq!(
+                bolt11_conversion_floor(invoice_msat, fee, prepared, estimated_out),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test_all]

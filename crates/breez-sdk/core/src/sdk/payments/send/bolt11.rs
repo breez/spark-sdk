@@ -11,9 +11,9 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fees_included_total,
-        bolt11_route_fee, conversion_fee_for_delivered, fee_overpayment,
-        fees_included_amount_to_send, fees_included_receiver_amount,
+        bolt11_conversion_floor, bolt11_conversion_min_amount_out, bolt11_deducts_fees,
+        bolt11_fees_included_total, bolt11_route_fee, conversion_fee_for_delivered,
+        fee_overpayment, fees_included_amount_to_send, fees_included_receiver_amount,
     },
 };
 
@@ -227,8 +227,8 @@ async fn receiver_amount_with_overpayment(
 }
 
 /// Runs the token conversion for a Bolt11 send, returning the conversion response
-/// and its `OngoingPayment` purpose. `AmountIn` passes through; `MinAmountOut` adds
-/// the routing fee (Spark transfer when preferred and available, otherwise
+/// and its `OngoingPayment` purpose. `AmountIn` is floored at what a fixed-amount
+/// invoice and its fee need; `MinAmountOut` adds the routing fee (Spark transfer when preferred and available, otherwise
 /// Lightning), unless the send takes the fee out of the amount.
 #[expect(clippy::too_many_arguments)]
 pub(in crate::sdk::payments) async fn convert_token(
@@ -245,21 +245,37 @@ pub(in crate::sdk::payments) async fn convert_token(
         payment_request: invoice_details.invoice.bolt11.clone(),
     };
 
+    let prefer_spark = matches!(
+        request.options,
+        Some(SendPaymentOptions::Bolt11Invoice {
+            prefer_spark: true,
+            ..
+        })
+    );
+    let (_, fee_sats) = bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
     let conversion_amount = match conversion_amount {
-        ConversionAmount::AmountIn(_) | ConversionAmount::AmountInWithMinOut { .. } => {
-            conversion_amount
+        ConversionAmount::AmountIn(amount_in) => {
+            let prepared = request.prepare_response.amount;
+            let estimated_out = request
+                .prepare_response
+                .conversion_estimate
+                .as_ref()
+                .map_or(prepared, |estimate| estimate.amount_out);
+            match bolt11_conversion_floor(
+                invoice_details.amount_msat,
+                fee_sats,
+                prepared,
+                estimated_out,
+            ) {
+                Some(min_amount_out) => ConversionAmount::AmountInWithMinOut {
+                    amount_in,
+                    min_amount_out,
+                },
+                None => ConversionAmount::AmountIn(amount_in),
+            }
         }
+        ConversionAmount::AmountInWithMinOut { .. } => conversion_amount,
         ConversionAmount::MinAmountOut(amount) => {
-            // Determine the fee to be used based on preference
-            let prefer_spark = matches!(
-                request.options,
-                Some(SendPaymentOptions::Bolt11Invoice {
-                    prefer_spark: true,
-                    ..
-                })
-            );
-            let (_, fee_sats) =
-                bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
             ConversionAmount::MinAmountOut(bolt11_conversion_min_amount_out(
                 amount,
                 fee_sats,
