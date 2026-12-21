@@ -69,6 +69,7 @@ fn finalize(reservation: usize) -> Command {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "a list of cases, one per entry")]
 fn fixed_traces() -> Vec<Trace> {
     vec![
         fixed_trace(
@@ -150,6 +151,40 @@ fn fixed_traces() -> Vec<Trace> {
                 },
                 finalize(1),
                 set_leaves(vec![leaf("d.1", 512)], 1),
+                Command::ReadClock,
+                set_leaves(Vec::new(), 2),
+            ],
+        ),
+        fixed_trace(
+            "receiving a reserved leaf clears its spent marker",
+            vec![
+                Command::AddLeaves {
+                    leaves: vec![leaf("e.1", 512)],
+                },
+                Command::ReadClock,
+                reserve(512, true),
+                finalize(0),
+                Command::ReadClock,
+                set_leaves(vec![leaf("e.1", 512)], 1),
+                Command::ReserveByIds {
+                    ids: vec!["e.1".to_string()],
+                    purpose: Purpose::Payment,
+                },
+                Command::AddLeaves {
+                    leaves: vec![leaf("e.1", 512)],
+                },
+                Command::Cancel {
+                    reservation: 1,
+                    leaves_to_keep: vec![leaf("e.1", 512)],
+                },
+                // With no marker left, the refresh from before the spend applies.
+                set_leaves(
+                    vec![Leaf {
+                        status: TreeNodeStatus::TransferLocked,
+                        ..leaf("e.1", 512)
+                    }],
+                    0,
+                ),
                 Command::ReadClock,
                 set_leaves(Vec::new(), 2),
             ],

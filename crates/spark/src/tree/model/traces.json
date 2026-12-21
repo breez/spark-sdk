@@ -46,6 +46,20 @@
       {"command":{"type":"readClock"},"result":{"type":"ok"},"state":{"balance":0}},
       {"command":{"type":"setLeaves","leaves":[],"missingFromOperators":[],"refreshStartedAt":2},"result":{"type":"ok"},"state":{"balance":0}}
     ]},
+    {"name": "receiving a reserved leaf clears its spent marker", "steps": [
+      {"command":{"type":"addLeaves","leaves":[{"id":"e.1","value":512}]},"result":{"type":"ok"},"state":{"available":["e.1"],"balance":512}},
+      {"command":{"type":"readClock"},"result":{"type":"ok"},"state":{"available":["e.1"],"balance":512}},
+      {"command":{"type":"reserve","target":{"type":"amountAndFee","amountSats":512,"feeSats":null},"exactOnly":true,"purpose":"payment"},"result":{"type":"reserved","leaves":["e.1"]},"state":{"reservedForPayment":["e.1"],"balance":0}},
+      {"command":{"type":"finalize","reservation":0,"newLeaves":null},"result":{"type":"ok"},"state":{"balance":0}},
+      {"command":{"type":"readClock"},"result":{"type":"ok"},"state":{"balance":0}},
+      {"command":{"type":"setLeaves","leaves":[{"id":"e.1","value":512}],"missingFromOperators":[],"refreshStartedAt":1},"result":{"type":"ok"},"state":{"available":["e.1"],"balance":512}},
+      {"command":{"type":"reserveByIds","ids":["e.1"],"purpose":"payment"},"result":{"type":"reserved","leaves":["e.1"]},"state":{"reservedForPayment":["e.1"],"balance":0}},
+      {"command":{"type":"addLeaves","leaves":[{"id":"e.1","value":512}]},"result":{"type":"ok"},"state":{"reservedForPayment":["e.1"],"balance":0}},
+      {"command":{"type":"cancel","reservation":1,"leavesToKeep":[{"id":"e.1","value":512}]},"result":{"type":"ok"},"state":{"available":["e.1"],"balance":512}},
+      {"command":{"type":"setLeaves","leaves":[{"id":"e.1","value":512,"status":"TransferLocked"}],"missingFromOperators":[],"refreshStartedAt":0},"result":{"type":"ok"},"state":{"notAvailable":["e.1"],"balance":0}},
+      {"command":{"type":"readClock"},"result":{"type":"ok"},"state":{"notAvailable":["e.1"],"balance":0}},
+      {"command":{"type":"setLeaves","leaves":[],"missingFromOperators":[],"refreshStartedAt":2},"result":{"type":"ok"},"state":{"balance":0}}
+    ]},
     {"name": "random 0", "steps": [
       {"command":{"type":"readClock"},"result":{"type":"ok"},"state":{"balance":0}},
       {"command":{"type":"addLeaves","leaves":[{"id":"r0.1","value":1506},{"id":"r0.2","value":2048}]},"result":{"type":"ok"},"state":{"available":["r0.1","r0.2"],"balance":3554}},

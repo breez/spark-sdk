@@ -422,14 +422,14 @@ impl InMemoryTreeStore {
     fn process_add_leaves(state: &mut LeavesState, leaves: &[TreeNode]) {
         let now = SystemTime::now();
         for leaf in leaves {
+            let was_spent = state.spent_leaf_ids.remove(&leaf.id).is_some();
             if let Some(res_id) = Self::update_reserved_leaf(state, leaf) {
                 info!(
-                    "leaf_lifecycle add_leaves: leaf={} value={} updated in reservation={} (skipped re-insert)",
-                    leaf.id, leaf.value, res_id
+                    "leaf_lifecycle add_leaves: leaf={} value={} updated in reservation={} (skipped re-insert) cleared_spent_marker={}",
+                    leaf.id, leaf.value, res_id, was_spent
                 );
                 continue;
             }
-            let was_spent = state.spent_leaf_ids.remove(&leaf.id).is_some();
             trace!(
                 "leaf_lifecycle add_leaves: leaf={} value={} cleared_spent_marker={}",
                 leaf.id, leaf.value, was_spent

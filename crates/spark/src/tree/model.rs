@@ -253,8 +253,8 @@ impl Model {
         match command {
             Command::AddLeaves { leaves } => {
                 for leaf in leaves {
+                    self.spent.remove(&leaf.id);
                     if !self.update_reserved(leaf) {
-                        self.spent.remove(&leaf.id);
                         self.put_in_pool(leaf, false, now);
                     }
                 }
