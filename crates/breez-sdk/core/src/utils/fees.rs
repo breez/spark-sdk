@@ -1130,7 +1130,7 @@ mod property_tests {
         #[test]
         fn a_range_within_one_sat_takes_that_sat_or_nothing(
             sat in prop_oneof![0u64..=3, 0..u64::MAX / 1000],
-            low in 0u64..1000,
+            low in prop_oneof![Just(0u64), 0u64..1000],
             high in 0u64..1000,
         ) {
             let (min, max) = (sat * 1000 + low.min(high), sat * 1000 + low.max(high));
