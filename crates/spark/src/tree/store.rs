@@ -1736,7 +1736,7 @@ mod tests {
 
     #[async_test_all]
     async fn test_model_traces() {
-        shared_tests::model::replay_model_traces(&InMemoryTreeStore::new()).await;
+        shared_tests::test_model_traces(&InMemoryTreeStore::new()).await;
     }
 
     #[async_test_all]

@@ -2963,7 +2963,7 @@ mod tests {
     #[tokio::test]
     async fn test_model_traces() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
-        shared_tests::model::replay_model_traces(&fixture.store).await;
+        shared_tests::test_model_traces(&fixture.store).await;
     }
 
     // ==================== `MySQL`-Specific Tests ====================

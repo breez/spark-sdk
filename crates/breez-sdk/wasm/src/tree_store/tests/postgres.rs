@@ -616,3 +616,9 @@ async fn test_reparented_leaf_needs_its_chain_again() {
     let store = create_test_tree_store("pg_tree_missing_chains").await;
     breez_sdk_spark::tree_store_tests::test_reparented_leaf_needs_its_chain_again(&store).await;
 }
+
+#[wasm_bindgen_test]
+async fn test_model_traces() {
+    let store = create_test_tree_store("pg_tree_model_traces").await;
+    breez_sdk_spark::tree_store_tests::test_model_traces(&store).await;
+}

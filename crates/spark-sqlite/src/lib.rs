@@ -1400,7 +1400,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_model_traces() {
-        shared::model::replay_model_traces(&*store()).await;
+        shared::test_model_traces(&*store()).await;
     }
 
     proptest::proptest! {

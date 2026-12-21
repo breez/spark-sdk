@@ -20,8 +20,13 @@ use crate::tree::{
 };
 
 /// The reference model and its traces, which every store replays with
-/// [`model::replay_model_traces`].
+/// [`test_model_traces`].
 pub use crate::tree::model;
+
+/// Every trace of the reference model, replayed on `store`.
+pub async fn test_model_traces(store: &dyn TreeStore) {
+    model::replay_model_traces(store).await;
+}
 
 /// Creates a test `TreeNode` with the given ID and value.
 pub fn create_test_tree_node(id: &str, value: u64) -> TreeNode {

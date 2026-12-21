@@ -921,10 +921,15 @@ class NodeTreeStore {
     }
   }
 
+  /**
+   * A leaf spent again keeps the later time: a refresh that started between
+   * the two spends still reports it.
+   */
   _insertSpent(ids) {
     if (!ids || ids.length === 0) return;
     const stmt = this.db.prepare(
-      "INSERT OR IGNORE INTO brz_tree_spent (id, spent_at) VALUES (?, ?)"
+      `INSERT INTO brz_tree_spent (id, spent_at) VALUES (?, ?)
+       ON CONFLICT(id) DO UPDATE SET spent_at = excluded.spent_at`
     );
     const now = Date.now();
     for (const id of ids) {
