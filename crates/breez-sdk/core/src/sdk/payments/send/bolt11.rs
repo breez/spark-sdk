@@ -228,7 +228,8 @@ async fn receiver_amount_with_overpayment(
 
 /// Runs the token conversion for a Bolt11 send, returning the conversion response
 /// and its `OngoingPayment` purpose. For a fixed-amount invoice, `AmountIn` becomes
-/// `AmountInWithMinOut`, floored at the invoice plus the route fee. `MinAmountOut`
+/// `AmountInWithMinOut`, floored at the invoice plus the route fee less the
+/// `held_sats` the send adds to the conversion's output. `MinAmountOut`
 /// adds the routing fee (Spark transfer when preferred and available, otherwise
 /// Lightning), unless the send takes the fee out of the amount.
 #[expect(clippy::too_many_arguments)]
@@ -241,6 +242,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     request: &SendPaymentRequest,
     token_identifier: Option<&String>,
     conversion_amount: ConversionAmount,
+    held_sats: u64,
 ) -> Result<(TokenConversionResponse, ConversionPurpose), SdkError> {
     let purpose = ConversionPurpose::OngoingPayment {
         payment_request: invoice_details.invoice.bolt11.clone(),
@@ -256,22 +258,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     let (_, fee_sats) = bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
     let conversion_amount = match conversion_amount {
         ConversionAmount::AmountIn(amount_in) => {
-            let prepared = request.prepare_response.amount;
-            let estimated_out = request
-                .prepare_response
-                .conversion_estimate
-                .as_ref()
-                .map_or(prepared, |estimate| estimate.amount_out);
-            // The sats held at prepare may have been spent or converted since.
-            // The payment guard keeps stable balance from converting them now.
-            let balance = u128::from(sdk.spark_wallet.get_balance().await?);
-            match bolt11_conversion_floor(
-                invoice_details.amount_msat,
-                fee_sats,
-                prepared,
-                estimated_out,
-                balance,
-            ) {
+            match bolt11_conversion_floor(invoice_details.amount_msat, fee_sats, held_sats) {
                 Some(min_amount_out) => ConversionAmount::AmountInWithMinOut {
                     amount_in,
                     min_amount_out,

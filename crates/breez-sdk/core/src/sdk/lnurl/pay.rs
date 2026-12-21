@@ -322,8 +322,8 @@ pub(super) async fn send(
             idempotency_key: request.idempotency_key,
         },
         true,
-        // For conversions, don't pass amount_override — let
-        // complete_conversion_and_send compute it from sats_change.
+        // For conversions, don't pass amount_override: let
+        // complete_conversion_and_send compute it from the held sats.
         // For non-conversions, use the LNURL-computed override.
         if has_conversion {
             None
