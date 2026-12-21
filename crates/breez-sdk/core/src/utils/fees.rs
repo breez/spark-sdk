@@ -1145,14 +1145,22 @@ mod property_tests {
         /// LUD-06 puts the minimum at 1 msat or more.
         #[test]
         fn a_fees_included_invoice_stays_in_range(
-            ((min, max), amount) in bounds_and_amount(1u64..=5_000, msat()),
-            fee in prop_oneof![0u64..=10, any::<u64>()],
+            (min, max, amount, fee) in (prop_oneof![1u64..=5_000, 1..=u64::MAX], msat())
+                .prop_filter("no whole sat in range", |(min, max)| min.div_ceil(1000) <= max / 1000)
+                .prop_flat_map(|(min, max)| (Just(min), Just(max), min.div_ceil(1000)..=max / 1000))
+                .prop_flat_map(|(min, max, amount)| {
+                    let room = amount - min.div_ceil(1000);
+                    let fee = prop_oneof![Just(room), 0..=room, room + 1..=u64::MAX];
+                    (Just(min), Just(max), Just(amount), fee)
+                }),
         ) {
-            if let Ok(min_sats) = check_lnurl_sendable_range(amount, min, max)
-                && let Ok(invoice) = lnurl_fees_included_invoice_amount(amount, fee, min_sats)
-            {
-                prop_assert_eq!(u128::from(invoice) + u128::from(fee), u128::from(amount));
-                prop_assert!(in_range(invoice, min, max), "{}", invoice);
+            let min_sats = check_lnurl_sendable_range(amount, min, max).unwrap();
+            match lnurl_fees_included_invoice_amount(amount, fee, min_sats) {
+                Ok(invoice) => {
+                    prop_assert_eq!(invoice + fee, amount);
+                    prop_assert!(in_range(invoice, min, max), "{}", invoice);
+                }
+                Err(_) => prop_assert!(fee > amount - min_sats, "{}", fee),
             }
         }
     }
