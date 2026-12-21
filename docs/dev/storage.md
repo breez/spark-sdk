@@ -38,9 +38,9 @@ shared test.
 
 A reference model of the tree store (`crates/spark/src/tree/model.rs`) writes the
 traces in `crates/spark/src/tree/model/traces.json`: store calls with the result and
-leaf buckets the model expects after each one. Every tree store replays them through
-`model::replay_model_traces`, and property tests run fresh random traces on the
-in-memory and SQLite stores. After an intended change to the model, rewrite the file
+leaf buckets the model expects after each one. Every tree store, Rust and JS,
+replays them in the shared `test_model_traces`, and property tests run fresh random
+traces on the in-memory and SQLite stores. After an intended change to the model, rewrite the file
 with `UPDATE_TREE_MODEL_TRACES=1 cargo test -p spark --lib tree::model`;
 `crates/spark/src/tree/model/README.md` describes its format.
 

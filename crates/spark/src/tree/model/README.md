@@ -2,8 +2,8 @@
 
 `traces.json` holds sequences of `TreeStore` calls with what the reference model in
 `../model.rs` says each call returns and what the store holds after it. Every tree
-store replays them: the Rust ones through `replay_model_traces` in `replay.rs`, from
-their test modules. The file is generated: after a change to the model or the
+store, Rust and JS, replays them in the shared `test_model_traces` (`../tests.rs`),
+which runs `replay_model_traces` from `replay.rs`. The file is generated: after a change to the model or the
 generator, rewrite it with
 
 ```bash
