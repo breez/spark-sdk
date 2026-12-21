@@ -143,6 +143,17 @@ pub(crate) fn check_conversion_covers_bolt11(
     Ok(())
 }
 
+/// Fails when the sats the wallet holds cannot pay a fee charged on top of a
+/// token amount. Checked before the conversion, which cannot be undone.
+pub(crate) fn ensure_sats_cover_fee(balance_sats: u64, fee_sats: u64) -> Result<(), SdkError> {
+    if balance_sats < fee_sats {
+        return Err(SdkError::InsufficientFunds {
+            token_identifier: None,
+        });
+    }
+    Ok(())
+}
+
 /// Checks a `FeesIncluded` LNURL pay amount against the service's sendable
 /// range, given in millisats. Returns the minimum in whole sats, rounded up.
 pub(crate) fn check_lnurl_sendable_range(
@@ -226,14 +237,28 @@ mod tests {
         bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
         check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
         check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_min_amount_out,
-        fee_overpayment, fees_included_amount_to_send, fees_included_receiver_amount,
-        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
+        ensure_sats_cover_fee, fee_overpayment, fees_included_amount_to_send,
+        fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
+        lnurl_receiver_amount_sats,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
 
     #[cfg(feature = "browser-tests")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    #[test_all]
+    fn test_ensure_sats_cover_fee() {
+        assert!(ensure_sats_cover_fee(500, 500).is_ok());
+        assert!(ensure_sats_cover_fee(501, 500).is_ok());
+        assert!(ensure_sats_cover_fee(0, 0).is_ok());
+        assert!(matches!(
+            ensure_sats_cover_fee(499, 500),
+            Err(SdkError::InsufficientFunds {
+                token_identifier: None
+            })
+        ));
+    }
 
     #[test_all]
     fn test_fee_overpayment_fee_decreased() {

@@ -63,17 +63,6 @@ fn validate_request(
         ));
     }
 
-    // A token amount converts to the only sats the send can spend, so the fee
-    // has to come out of them, as in LNURL pay.
-    if request.amount.is_some()
-        && request.token_identifier.is_some()
-        && request.fee_policy != Some(FeePolicy::FeesIncluded)
-    {
-        return Err(SdkError::InvalidInput(
-            "Token conversion with token_identifier requires FeesIncluded fee policy".to_string(),
-        ));
-    }
-
     if let Some(amount_msat) = invoice_details.amount_msat
         && let Some(amount) = request.amount
     {
@@ -269,6 +258,16 @@ async fn prepare_token_denominated(
         invoice.amount_msat.map(invoice_amount_sats),
         lightning_fee_sats,
     )?;
+    // With the fee on top, it is paid from sats the wallet already holds. Send
+    // checks again for the route its options pick.
+    if fee_policy == FeePolicy::FeesExcluded {
+        let (_, fee_sats) = fees::bolt11_route_fee(
+            sdk.config.prefer_spark_over_lightning,
+            spark_transfer_fee_sats,
+            lightning_fee_sats,
+        );
+        fees::ensure_sats_cover_fee(sdk.spark_wallet.get_balance().await?, fee_sats)?;
+    }
 
     Ok(PrepareSendPaymentResponse {
         payment_method: SendPaymentMethod::Bolt11Invoice {
@@ -473,7 +472,7 @@ mod tests {
         }
     }
 
-    // ---- Token amount needs FeesIncluded ----
+    // ---- Token amount ----
 
     fn token_amount_request(fee_policy: Option<FeePolicy>) -> crate::PrepareSendPaymentRequest {
         let mut request = create_token_amount_request(2000, "token123");
@@ -489,22 +488,16 @@ mod tests {
     }
 
     #[test_all]
-    fn test_validate_bolt11_token_amount_without_fees_included_rejected() {
+    fn test_validate_bolt11_token_amount_accepts_every_fee_policy() {
         let invoice = create_test_bolt11_invoice();
-        for fee_policy in [None, Some(FeePolicy::FeesExcluded)] {
+        for fee_policy in [
+            None,
+            Some(FeePolicy::FeesExcluded),
+            Some(FeePolicy::FeesIncluded),
+        ] {
             let result = validate_request(&invoice, &token_amount_request(fee_policy));
-            let Err(SdkError::InvalidInput(msg)) = result else {
-                panic!("Expected InvalidInput error for {fee_policy:?}, got {result:?}");
-            };
-            assert!(msg.contains("requires FeesIncluded"), "got: {msg}");
+            assert!(result.is_ok(), "{fee_policy:?}: {result:?}");
         }
-    }
-
-    #[test_all]
-    fn test_validate_bolt11_token_amount_with_fees_included_ok() {
-        let invoice = create_test_bolt11_invoice();
-        let request = token_amount_request(Some(FeePolicy::FeesIncluded));
-        assert!(validate_request(&invoice, &request).is_ok());
     }
 
     #[test_all]
