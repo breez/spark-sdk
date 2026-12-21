@@ -2953,6 +2953,12 @@ mod tests {
         shared_tests::test_update_reservation_takes_leaf_from_reservation(&fixture.store).await;
     }
 
+    #[tokio::test]
+    async fn test_cancel_keeps_leaf_another_reservation_holds() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_cancel_keeps_leaf_another_reservation_holds(&fixture.store).await;
+    }
+
     // ==================== `MySQL`-Specific Tests ====================
 
     #[tokio::test]

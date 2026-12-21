@@ -583,6 +583,13 @@ async fn test_update_reservation_takes_leaf_from_reservation() {
 }
 
 #[wasm_bindgen_test]
+async fn test_cancel_keeps_leaf_another_reservation_holds() {
+    let store = create_test_tree_store().await;
+    breez_sdk_spark::tree_store_tests::test_cancel_keeps_leaf_another_reservation_holds(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
 async fn test_upsert_and_get_leaf() {
     let store = create_test_tree_store().await;
     breez_sdk_spark::tree_store_tests::test_upsert_and_get_leaf(&store).await;

@@ -1392,6 +1392,7 @@ mod tests {
         test_update_reservation_change_stays_reserved,
         test_update_reservation_takes_leaf_from_pool,
         test_update_reservation_takes_leaf_from_reservation,
+        test_cancel_keeps_leaf_another_reservation_holds,
     );
 
     #[test]

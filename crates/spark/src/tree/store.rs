@@ -813,8 +813,8 @@ impl InMemoryTreeStore {
 
     /// Cancel a reservation. The reservation entry and all of its currently-held leaves
     /// are removed; the supplied `leaves_to_keep` are inserted into the available pool
-    /// with a fresh `added_at`. To release the original leaves unchanged, callers pass
-    /// them as `leaves_to_keep`.
+    /// with a fresh `added_at`, except one another reservation holds, which stays with
+    /// it. To release the original leaves unchanged, callers pass them as `leaves_to_keep`.
     fn process_cancel_reservation(
         state: &mut LeavesState,
         id: &LeavesReservationId,
@@ -841,8 +841,17 @@ impl InMemoryTreeStore {
             state.ancestors.remove(*dropped);
         }
 
+        // A swap update can take a leaf this reservation held into its own
+        // reservation, and that one keeps it.
         let now = SystemTime::now();
         for leaf in leaves_to_keep {
+            if let Some(holder) = Self::update_reserved_leaf(state, leaf) {
+                info!(
+                    "leaf_lifecycle cancel: kept leaf={} value={} reservation={} updated in reservation={} (skipped re-insert)",
+                    leaf.id, leaf.value, id, holder
+                );
+                continue;
+            }
             state
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
@@ -1733,6 +1742,12 @@ mod tests {
             &InMemoryTreeStore::new(),
         )
         .await;
+    }
+
+    #[async_test_all]
+    async fn test_cancel_keeps_leaf_another_reservation_holds() {
+        shared_tests::test_cancel_keeps_leaf_another_reservation_holds(&InMemoryTreeStore::new())
+            .await;
     }
 
     #[async_test_all]

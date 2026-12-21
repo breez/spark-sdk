@@ -511,6 +511,13 @@ async fn test_update_reservation_takes_leaf_from_reservation() {
 }
 
 #[wasm_bindgen_test]
+async fn test_cancel_keeps_leaf_another_reservation_holds() {
+    let store = create_test_tree_store("mysql_tree_cancel_keeps_held_leaf").await;
+    breez_sdk_spark::tree_store_tests::test_cancel_keeps_leaf_another_reservation_holds(&store)
+        .await;
+}
+
+#[wasm_bindgen_test]
 async fn test_get_leaves_not_available() {
     let store = create_test_tree_store("mysql_tree_not_available").await;
     breez_sdk_spark::tree_store_tests::test_get_leaves_not_available(&store).await;

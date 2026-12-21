@@ -2493,6 +2493,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_cancel_keeps_leaf_another_reservation_holds() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_cancel_keeps_leaf_another_reservation_holds(&fixture.store).await;
+    }
+
+    #[tokio::test]
     async fn test_get_leaves_not_available() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         shared_tests::test_get_leaves_not_available(&fixture.store).await;
