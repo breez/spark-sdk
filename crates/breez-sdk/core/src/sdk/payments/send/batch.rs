@@ -3,8 +3,7 @@ use spark_wallet::{SparkAddress, TokenRecipient};
 use crate::{
     error::SdkError,
     models::{
-        BatchDestination, ListPaymentsRequest, Payment, PaymentDetails, PaymentDetailsFilter,
-        ResolvedBatchRecipient, SendBatchRequest, SendBatchResponse,
+        BatchDestination, Payment, ResolvedBatchRecipient, SendBatchRequest, SendBatchResponse,
     },
     sdk::BreezSdk,
     signer::ExternalPreparedTokenTransaction,
@@ -79,45 +78,24 @@ pub(in crate::sdk) async fn send_signed(
 }
 
 /// Recovers the payments of an already-published batch from the one payment id
-/// recorded for its package.
-///
-/// The record holds a single id because a token package is keyed by its digest,
-/// not by the transaction hash, which only exists after broadcast. The rest of
-/// the batch is found through the transaction hash that first payment carries.
+/// recorded for its package. The id is `<tx hash>:<vout>`, so the transaction is
+/// fetched by that hash and mapped again rather than read back from storage,
+/// which misses a payment whose write failed at the first publish.
 pub(in crate::sdk) async fn payments_for_published_batch(
     sdk: &BreezSdk,
     payment_id: String,
 ) -> Result<Vec<Payment>, SdkError> {
-    let payment = sdk.storage.get_payment_by_id(payment_id).await?;
-    let Some(PaymentDetails::Token { tx_hash, .. }) = payment.details.clone() else {
-        return Ok(vec![payment]);
+    let Some((tx_hash, _vout)) = payment_id.split_once(':') else {
+        return Err(SdkError::Generic(format!(
+            "Not a token payment id: {payment_id}"
+        )));
     };
-
-    let mut payments = sdk
-        .storage
-        .list_payments(
-            ListPaymentsRequest {
-                payment_details_filter: Some(vec![PaymentDetailsFilter::Token {
-                    conversion_refund_needed: None,
-                    tx_hash: Some(tx_hash),
-                    tx_type: None,
-                }]),
-                ..Default::default()
-            }
-            .into(),
-        )
+    let transactions = sdk
+        .spark_wallet
+        .get_token_transactions_by_hashes(vec![tx_hash.to_string()])
         .await?;
-    // Listing is newest first and every payment in a batch shares a timestamp,
-    // so restore the recipient order, which is the order of the outputs.
-    payments.sort_by_key(|p| vout_of(&p.id));
-    Ok(payments)
-}
-
-/// The vout a token payment id ends with, or `u32::MAX` for an id that carries
-/// none, which sorts it last rather than reordering the batch around it.
-fn vout_of(payment_id: &str) -> u32 {
-    payment_id
-        .rsplit_once(':')
-        .and_then(|(_, vout)| vout.parse().ok())
-        .unwrap_or(u32::MAX)
+    let transaction = transactions
+        .first()
+        .ok_or_else(|| SdkError::Generic(format!("Token transaction {tx_hash} not found")))?;
+    map_and_persist_token_transaction_payments(&sdk.spark_wallet, &sdk.storage, transaction).await
 }
