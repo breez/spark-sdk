@@ -35,6 +35,23 @@ fn bolt11_send_preferences(
     }
 }
 
+/// The least a conversion must deliver for a Bolt11 send, sized with the fee of
+/// the route the send takes, or tokens get converted for a fee that is never
+/// paid.
+fn bolt11_min_amount_out(
+    amount: u128,
+    options: Option<&SendPaymentOptions>,
+    default_prefer_spark: bool,
+    spark_transfer_fee_sats: Option<u64>,
+    lightning_fee_sats: u64,
+    fee_policy: FeePolicy,
+    invoice_amount_msat: Option<u64>,
+) -> u128 {
+    let (prefer_spark, _) = bolt11_send_preferences(options, default_prefer_spark);
+    let (_, fee_sats) = bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
+    bolt11_conversion_min_amount_out(amount, fee_sats, fee_policy, invoice_amount_msat)
+}
+
 pub(super) async fn send(
     sdk: &BreezSdk,
     invoice_details: &Bolt11InvoiceDetails,
@@ -263,17 +280,12 @@ pub(in crate::sdk::payments) async fn convert_token(
     let conversion_amount = match conversion_amount {
         ConversionAmount::AmountIn(_) => conversion_amount,
         ConversionAmount::MinAmountOut(amount) => {
-            // Size for the route the send takes, or tokens get converted for a
-            // fee that is never paid.
-            let (prefer_spark, _) = bolt11_send_preferences(
+            ConversionAmount::MinAmountOut(bolt11_min_amount_out(
+                amount,
                 request.options.as_ref(),
                 sdk.config.prefer_spark_over_lightning,
-            );
-            let (_, fee_sats) =
-                bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
-            ConversionAmount::MinAmountOut(bolt11_conversion_min_amount_out(
-                amount,
-                fee_sats,
+                spark_transfer_fee_sats,
+                lightning_fee_sats,
                 request.prepare_response.fee_policy,
                 invoice_details.amount_msat,
             ))
@@ -296,8 +308,8 @@ pub(in crate::sdk::payments) async fn convert_token(
 
 #[cfg(test)]
 mod tests {
-    use super::bolt11_send_preferences;
-    use crate::SendPaymentOptions;
+    use super::{bolt11_min_amount_out, bolt11_send_preferences};
+    use crate::{FeePolicy, SendPaymentOptions};
     use macros::test_all;
 
     #[cfg(feature = "browser-tests")]
@@ -343,6 +355,80 @@ mod tests {
                 bolt11_send_preferences(options, default_prefer_spark),
                 expected,
                 "{case}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_bolt11_min_amount_out_table() {
+        let bolt11 = |prefer_spark| SendPaymentOptions::Bolt11Invoice {
+            prefer_spark,
+            completion_timeout_secs: None,
+        };
+        // (case, options, default_prefer_spark, spark_transfer_fee_sats, expected)
+        // for 10,000 sats and a 50 sat Lightning fee
+        let cases = [
+            (
+                "no options, config prefers spark",
+                None,
+                true,
+                Some(0),
+                10_000,
+            ),
+            (
+                "no options, config prefers lightning",
+                None,
+                false,
+                Some(0),
+                10_050,
+            ),
+            (
+                "options prefer spark over config",
+                Some(&bolt11(true)),
+                false,
+                Some(0),
+                10_000,
+            ),
+            (
+                "options prefer lightning over config",
+                Some(&bolt11(false)),
+                true,
+                Some(0),
+                10_050,
+            ),
+            ("invoice without a spark route", None, true, None, 10_050),
+            ("spark route with a fee", None, true, Some(3), 10_003),
+        ];
+        for (case, options, default_prefer_spark, spark_fee, expected) in cases {
+            assert_eq!(
+                bolt11_min_amount_out(
+                    10_000,
+                    options,
+                    default_prefer_spark,
+                    spark_fee,
+                    50,
+                    FeePolicy::FeesExcluded,
+                    Some(10_000_000),
+                ),
+                expected,
+                "{case}"
+            );
+        }
+        // A fees-included send on an amountless invoice takes the fee out of
+        // the amount, on either route.
+        for default_prefer_spark in [true, false] {
+            assert_eq!(
+                bolt11_min_amount_out(
+                    10_000,
+                    None,
+                    default_prefer_spark,
+                    Some(3),
+                    50,
+                    FeePolicy::FeesIncluded,
+                    None,
+                ),
+                10_000,
+                "fees included, prefer spark {default_prefer_spark}"
             );
         }
     }
