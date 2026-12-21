@@ -2,6 +2,16 @@ mod chain;
 mod error;
 mod exit_chain_resolver;
 mod leaf_optimizer;
+#[cfg(any(test, feature = "test-utils"))]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic or overflow there is a failed assertion"
+)]
+pub mod model;
 mod select_helper;
 mod service;
 mod store;

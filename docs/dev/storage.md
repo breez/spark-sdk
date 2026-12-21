@@ -36,6 +36,14 @@ store (`crates/spark/src/token/tests.rs`) and the session store
 harnesses of all four suites in `SHARED_SUITES` and fails when one of them skips a
 shared test.
 
+A reference model of the tree store (`crates/spark/src/tree/model.rs`) writes the
+traces in `crates/spark/src/tree/model/traces.json`: store calls with the result and
+leaf buckets the model expects after each one. Every tree store replays them through
+`model::replay_model_traces`, and property tests run fresh random traces on the
+in-memory and SQLite stores. After an intended change to the model, rewrite the file
+with `UPDATE_TREE_MODEL_TRACES=1 cargo test -p spark --lib tree::model`;
+`crates/spark/src/tree/model/README.md` describes its format.
+
 Each JS tree store also carries its own copy of the leaf selection in
 `crates/spark/src/tree/select_helper.rs`. A change to one copy goes to all five:
 `crates/spark/src/tree/select_helper/vectors.json` records what the Rust copy

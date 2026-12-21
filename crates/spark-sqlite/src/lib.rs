@@ -1395,6 +1395,32 @@ mod tests {
         test_cancel_keeps_leaf_another_reservation_holds,
     );
 
+    #[tokio::test]
+    async fn test_model_traces() {
+        shared::model::replay_model_traces(&*store()).await;
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn store_follows_the_model(
+            choices in proptest::collection::vec(proptest::prelude::any::<u32>(), 0..400)
+        ) {
+            let mut choices = shared::model::RecordedChoices::new(choices);
+            let trace = shared::model::generate_trace("random", "", &mut choices, 60);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let result =
+                runtime.block_on(async { shared::model::replay_trace(&*store(), &trace).await });
+            if let Err(e) = result {
+                proptest::prop_assert!(false, "{e}\n{}", trace.describe());
+            }
+        }
+    }
+
     #[test]
     fn test_leaves_with_status_reads_through_indexes() {
         let store = store();

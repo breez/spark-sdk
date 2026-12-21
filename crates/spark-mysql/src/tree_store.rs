@@ -2959,6 +2959,12 @@ mod tests {
         shared_tests::test_cancel_keeps_leaf_another_reservation_holds(&fixture.store).await;
     }
 
+    #[tokio::test]
+    async fn test_model_traces() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::model::replay_model_traces(&fixture.store).await;
+    }
+
     // ==================== `MySQL`-Specific Tests ====================
 
     #[tokio::test]

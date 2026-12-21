@@ -19,6 +19,10 @@ use crate::tree::{
     TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus, TreeServiceError, TreeStore,
 };
 
+/// The reference model and its traces, which every store replays with
+/// [`model::replay_model_traces`].
+pub use crate::tree::model;
+
 /// Creates a test `TreeNode` with the given ID and value.
 pub fn create_test_tree_node(id: &str, value: u64) -> TreeNode {
     TreeNode {
