@@ -267,7 +267,7 @@ impl LightningSender {
                     "Dropping pending lightning send {}: nothing left to pay",
                     entry.transfer_id
                 ),
-                // The entry is kept, so the next sync tries again.
+                // A wallet error keeps the entry, so the next sync tries again.
                 Err(e) => warn!(
                     "Failed to resume lightning send {}: {e:?}",
                     entry.transfer_id
@@ -292,7 +292,9 @@ impl LightningSender {
     }
 
     /// Hands a recorded send back to the wallet and forgets the record once the
-    /// wallet has settled it. An error keeps the record so a later call can retry.
+    /// wallet returns. A wallet error keeps the record so a later call can retry.
+    /// The record is forgotten before the payment is built, so an error building
+    /// it leaves no record to retry.
     async fn resume_recorded_send(
         &self,
         entry: &PendingLightningSend,
