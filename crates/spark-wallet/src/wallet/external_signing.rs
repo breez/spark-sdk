@@ -5,6 +5,7 @@ use super::{
     TreeNode, TreeNodeId, WalletTransfer, create_transfer, debug, error,
     select_leaves_by_target_amounts, with_node_id_keys, with_reserved_leaves,
 };
+use spark::services::{ServiceError, SwapOutcome};
 
 impl SparkWallet {
     /// Like the normal send path's selection, cancels an in-progress leaf
@@ -149,6 +150,11 @@ impl SparkWallet {
             .await
         {
             Ok(()) => Ok(()),
+            // Raised once the swap went through, so the transfer the fallback
+            // looks for exists and would report this as success.
+            Err(e @ SparkWalletError::ServiceError(ServiceError::SwapNotConserved { .. })) => {
+                Err(e)
+            }
             Err(e) => {
                 if self
                     .transfer_service
@@ -176,7 +182,7 @@ impl SparkWallet {
             .await?;
 
         let leaves = with_node_id_keys(reservation.leaves.clone());
-        let claimed = match self
+        let outcome = match self
             .swap_service
             .submit_swap(
                 transfer_id,
@@ -186,10 +192,20 @@ impl SparkWallet {
             )
             .await
         {
-            Ok(nodes) => nodes,
+            Ok(outcome) => outcome,
             Err(e) => {
                 let _ = self.tree_service.cancel_reservation(reservation).await;
                 return Err(e.into());
+            }
+        };
+        let (claimed, not_conserved) = match outcome {
+            SwapOutcome::Swapped(swapped) => (swapped.into_leaves(), None),
+            // The provider holds the given leaves, and the claim of pending
+            // transfers brings in what it sent back.
+            SwapOutcome::Unclaimed(_) => (Vec::new(), None),
+            SwapOutcome::NotConserved(not_conserved) => {
+                let error = not_conserved.to_error();
+                (not_conserved.claimed, Some(error))
             }
         };
 
@@ -201,7 +217,10 @@ impl SparkWallet {
             error!("Failed to finalize reservation: {e:?}");
         }
         self.on_leaves_changed();
-        Ok(())
+        match not_conserved {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
     }
 
     pub async fn prepare_lightning_send_package(

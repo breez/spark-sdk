@@ -9,7 +9,9 @@ use bitcoin::{Address, Amount, Network};
 use hex::ToHex;
 use spark::operator::OperatorPool;
 use spark::operator::rpc::{ConnectionManager, DefaultConnectionManager};
-use spark::services::{HtlcService, Preimage, Swap, TimelockManager, Transfer, TransferService};
+use spark::services::{
+    HtlcService, LeafSwapper, Preimage, Swap, TimelockManager, Transfer, TransferService,
+};
 use spark::session_store::InMemorySessionStore;
 use spark::signer::{Signer, SparkSigner, SparkSignerAdapter};
 use spark::ssp::{RequestLightningReceiveInput, RequestLightningSendInput, ServiceProvider};
@@ -220,7 +222,7 @@ async fn client_create_htlc(
         tree_store,
         timelock_manager,
         spark_signer.clone(),
-        Some(swap_service),
+        Some(swap_service as Arc<dyn LeafSwapper>),
         None,
     );
     let htlc_service = HtlcService::new(
@@ -288,7 +290,7 @@ async fn client_claim_htlc(
     );
     let transfer = htlc_service.provide_preimage(preimage, None).await?;
     let claimed = transfer_service.claim_transfer(&transfer, None).await?;
-    Ok(claimed.iter().map(|node| node.value).sum())
+    Ok(claimed.leaves().iter().map(|node| node.value).sum())
 }
 
 async fn client_store_preimage_shares(

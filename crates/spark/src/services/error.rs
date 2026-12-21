@@ -64,12 +64,19 @@ pub enum ServiceError {
     NoLeavesToClaim,
     #[error("Signature verification failed: {0}")]
     SignatureVerificationFailed(String),
+    #[error("claim of transfer {transfer_id} does not match it: {reason}")]
+    ClaimMismatch {
+        transfer_id: crate::services::TransferId,
+        reason: String,
+    },
 
     // Swap related errors
     #[error("invalid amount")]
     InvalidAmount,
     #[error("insufficient funds")]
     InsufficientFunds,
+    #[error("swap returned {received_sats} sats for the {owed_sats} sats owed")]
+    SwapNotConserved { owed_sats: u64, received_sats: u64 },
 
     // Input validation errors
     #[error("Invalid input: {0}")]

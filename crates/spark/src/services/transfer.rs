@@ -1,6 +1,9 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use crate::Network;
 use crate::address::SparkAddress;
@@ -97,7 +100,7 @@ struct ClaimLocks {
 /// The claim lock for one transfer. The guarded slot carries the claimed leaves once
 /// a claim succeeds, so claims that waited on it reuse them instead of re-fetching
 /// the transfer from the coordinator.
-type ClaimLock = tokio::sync::Mutex<Option<Vec<TreeNode>>>;
+type ClaimLock = tokio::sync::Mutex<Option<ClaimedLeaves>>;
 
 /// A transfer's claim lock, and how many claims are holding it. The count is tracked
 /// rather than read back off the `Arc`, so that every change to it happens under
@@ -179,6 +182,112 @@ impl Drop for ClaimLockGuard<'_> {
 struct LeafToClaim {
     node: TreeNode,
     incoming_key: EncryptedSecret,
+}
+
+/// Leaves a claim took ownership of. Each is one of the claimed transfer's
+/// leaves, appears once, and is held under this wallet's identity key. Only the
+/// claim, which checks that, builds one.
+#[derive(Clone, Debug)]
+pub struct ClaimedLeaves(Vec<TreeNode>);
+
+impl ClaimedLeaves {
+    pub fn leaves(&self) -> &[TreeNode] {
+        &self.0
+    }
+
+    pub fn into_leaves(self) -> Vec<TreeNode> {
+        self.0
+    }
+
+    /// The claim of a transfer that carries no leaves.
+    fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    /// The coordinator's answer to our own claim of `transfer`: all of its
+    /// leaves, held under `owner`, adding up to its value.
+    fn from_claim(
+        transfer: &Transfer,
+        leaves: Vec<TreeNode>,
+        owner: &PublicKey,
+    ) -> Result<Self, ServiceError> {
+        let mismatch = |reason: String| ServiceError::ClaimMismatch {
+            transfer_id: transfer.id.clone(),
+            reason,
+        };
+        let expected: HashSet<&TreeNodeId> = transfer.leaves.iter().map(|l| &l.leaf.id).collect();
+        let mut seen = HashSet::with_capacity(leaves.len());
+        for leaf in &leaves {
+            if !expected.contains(&leaf.id) {
+                return Err(mismatch(format!(
+                    "leaf {} is not one of its leaves",
+                    leaf.id
+                )));
+            }
+            if !seen.insert(&leaf.id) {
+                return Err(mismatch(format!("leaf {} came back twice", leaf.id)));
+            }
+            if leaf.owner_identity_public_key != Some(*owner) {
+                return Err(mismatch(format!(
+                    "leaf {} is held under {:?}",
+                    leaf.id, leaf.owner_identity_public_key
+                )));
+            }
+        }
+        if seen.len() != expected.len() {
+            return Err(mismatch(format!(
+                "{} of its {} leaves came back",
+                seen.len(),
+                expected.len()
+            )));
+        }
+        let value = leaves
+            .iter()
+            .try_fold(0u64, |sum, leaf| sum.checked_add(leaf.value));
+        if value != Some(transfer.total_value) {
+            return Err(mismatch(format!(
+                "its leaves add up to {value:?} sats, not the {} it holds",
+                transfer.total_value
+            )));
+        }
+        Ok(Self(leaves))
+    }
+
+    /// The leaves of `transfer` as another claim finalized it, keeping those
+    /// still held under `owner`: a concurrent instance of this wallet may have
+    /// sent some on already.
+    fn from_finalized(transfer: &Transfer, finalized: Vec<TreeNode>, owner: &PublicKey) -> Self {
+        let expected: HashSet<&TreeNodeId> = transfer.leaves.iter().map(|l| &l.leaf.id).collect();
+        let mut seen = HashSet::with_capacity(finalized.len());
+        let leaves = finalized
+            .into_iter()
+            .filter(|leaf| {
+                if !expected.contains(&leaf.id) {
+                    error!(
+                        "Dropping leaf {} from finalized transfer {}: not one of its leaves",
+                        leaf.id, transfer.id
+                    );
+                    return false;
+                }
+                if !seen.insert(leaf.id.clone()) {
+                    error!(
+                        "Dropping leaf {} from finalized transfer {}: it came back twice",
+                        leaf.id, transfer.id
+                    );
+                    return false;
+                }
+                let is_ours = leaf.owner_identity_public_key == Some(*owner);
+                if !is_ours {
+                    debug!(
+                        "Dropping leaf {} from already-claimed transfer {}: owner {:?} is no longer us",
+                        leaf.id, transfer.id, leaf.owner_identity_public_key
+                    );
+                }
+                is_ours
+            })
+            .collect();
+        Self(leaves)
+    }
 }
 
 impl TransferService {
@@ -610,7 +719,7 @@ impl TransferService {
         &self,
         transfer: &Transfer,
         config: Option<ClaimTransferConfig>,
-    ) -> Result<Vec<TreeNode>, ServiceError> {
+    ) -> Result<ClaimedLeaves, ServiceError> {
         let claim_lock = self.claim_locks.acquire(&transfer.id);
         self.claim_transfer_locked(&claim_lock, transfer, config)
             .await
@@ -630,7 +739,7 @@ impl TransferService {
         claim_lock: &ClaimLockGuard<'_>,
         transfer: &Transfer,
         config: Option<ClaimTransferConfig>,
-    ) -> Result<Vec<TreeNode>, ServiceError> {
+    ) -> Result<ClaimedLeaves, ServiceError> {
         let (mut permit, waited) = if let Ok(permit) = claim_lock.lock.try_lock() {
             (permit, false)
         } else {
@@ -645,8 +754,7 @@ impl TransferService {
             return Ok(leaves.clone());
         }
 
-        if waited && let Some(leaves) = self.finalized_leaves_if_already_claimed(&transfer.id).await
-        {
+        if waited && let Some(leaves) = self.finalized_leaves_if_already_claimed(transfer).await {
             *permit = Some(leaves.clone());
             return Ok(leaves);
         }
@@ -663,7 +771,7 @@ impl TransferService {
         &self,
         transfer: &Transfer,
         config: Option<ClaimTransferConfig>,
-    ) -> Result<Vec<TreeNode>, ServiceError> {
+    ) -> Result<ClaimedLeaves, ServiceError> {
         let config = config.unwrap_or_default();
 
         let mut retry_count = 0;
@@ -687,16 +795,14 @@ impl TransferService {
                 Ok(nodes) => return Ok(nodes),
                 Err(ServiceError::NoLeavesToClaim) => {
                     debug!("There are no leaves to claim for this transfer");
-                    return Ok(Vec::new());
+                    return Ok(ClaimedLeaves::none());
                 }
                 Err(e) => {
                     // Retried below; only giving up is an error.
                     warn!("Failed to claim transfer {}: {e}", transfer.id);
                     // A concurrent instance of this wallet may have finalized the
                     // transfer. If so, use its leaves instead of retrying.
-                    if let Some(leaves) =
-                        self.finalized_leaves_if_already_claimed(&transfer.id).await
-                    {
+                    if let Some(leaves) = self.finalized_leaves_if_already_claimed(transfer).await {
                         return Ok(leaves);
                     }
                     retry_count = retry_count.saturating_add(1);
@@ -706,7 +812,7 @@ impl TransferService {
     }
 
     /// Single claim attempt: verify, prepare leaves, and run the 3-step claim flow.
-    async fn try_claim_transfer(&self, transfer: &Transfer) -> Result<Vec<TreeNode>, ServiceError> {
+    async fn try_claim_transfer(&self, transfer: &Transfer) -> Result<ClaimedLeaves, ServiceError> {
         let leaf_key_map = self.verify_pending_transfer(transfer).await?;
         let leaves_to_claim = self.prepare_leaves_for_claiming(transfer, &leaf_key_map)?;
         self.claim_transfer_with_leaves(transfer, leaves_to_claim)
@@ -722,8 +828,9 @@ impl TransferService {
     /// "not completed" so the caller falls through to its normal error handling.
     async fn finalized_leaves_if_already_claimed(
         &self,
-        transfer_id: &TransferId,
-    ) -> Option<Vec<TreeNode>> {
+        transfer: &Transfer,
+    ) -> Option<ClaimedLeaves> {
+        let transfer_id = &transfer.id;
         let completed = match self.query_transfer(transfer_id).await {
             Ok(Some(t)) if t.status == TransferStatus::Completed => t,
             Ok(_) => return None,
@@ -736,23 +843,12 @@ impl TransferService {
             "Transfer {transfer_id} already claimed concurrently; using coordinator's finalized leaves"
         );
         let our_pubkey = self.spark_signer.get_identity_public_key().await.ok()?;
-        let leaves: Vec<TreeNode> = completed
-            .leaves
-            .into_iter()
-            .map(|l| l.leaf)
-            .filter(|leaf| {
-                let is_ours = leaf.owner_identity_public_key == Some(our_pubkey);
-                if !is_ours {
-                    debug!(
-                        "Dropping leaf {} from already-claimed transfer {transfer_id} — \
-                         owner {:?} is no longer us",
-                        leaf.id, leaf.owner_identity_public_key
-                    );
-                }
-                is_ours
-            })
-            .collect();
-        Some(leaves)
+        let finalized = completed.leaves.into_iter().map(|l| l.leaf).collect();
+        Some(ClaimedLeaves::from_finalized(
+            transfer,
+            finalized,
+            &our_pubkey,
+        ))
     }
 
     /// Pairs each leaf of `transfer` with the key it arrives under.
@@ -787,25 +883,21 @@ impl TransferService {
         &self,
         transfer: &Transfer,
         leaves_to_claim: Vec<LeafToClaim>,
-    ) -> Result<Vec<TreeNode>, ServiceError> {
+    ) -> Result<ClaimedLeaves, ServiceError> {
         trace!("Claiming transfer with leaves: {:?}", leaves_to_claim);
 
         let claim_package = self
             .prepare_claim_package(transfer, &leaves_to_claim)
             .await?;
 
+        let owner = self.spark_signer.get_identity_public_key().await?;
         let response = self
             .operator_pool
             .get_coordinator()
             .client
             .claim_transfer(operator_rpc::spark::ClaimTransferRequest {
                 transfer_id: transfer.id.to_string(),
-                owner_identity_public_key: self
-                    .spark_signer
-                    .get_identity_public_key()
-                    .await?
-                    .serialize()
-                    .to_vec(),
+                owner_identity_public_key: owner.serialize().to_vec(),
                 claim_package: Some(claim_package),
             })
             .await?;
@@ -817,11 +909,12 @@ impl TransferService {
             })?
             .try_into()?;
 
-        Ok(claimed_transfer
+        let leaves = claimed_transfer
             .leaves
             .into_iter()
             .map(|l| l.leaf)
-            .collect())
+            .collect();
+        ClaimedLeaves::from_claim(transfer, leaves, &owner).inspect_err(|e| error!("{e}"))
     }
 
     /// Assembles a signed `ClaimPackage` for the coordinator: per-operator
@@ -1464,18 +1557,24 @@ mod tests {
 
     use macros::async_test_all;
 
-    use super::{ClaimLocks, LeafToClaim, TransferId, TransferService, node_timelock};
+    use super::{
+        ClaimLocks, ClaimedLeaves, LeafToClaim, TransferId, TransferService, node_timelock,
+    };
     use crate::Network;
     use crate::operator::testing::unroutable_operator_pool;
-    use crate::services::LeafKeyTweak;
+    use crate::services::{
+        LeafKeyTweak, ServiceError, Transfer, TransferLeaf, TransferStatus, TransferType,
+    };
     use crate::signer::testing::{RecordingSparkSigner, operator_commitments};
     use crate::signer::{EncryptedSecret, FrostDerivation, LeafSigningKey, SparkSigner};
-    use crate::tree::TreeNodeId;
     use crate::tree::tests::{create_test_leaf_held_under, create_test_tree_node};
+    use crate::tree::{TreeNode, TreeNodeId};
     use bitcoin::{
         Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
-        absolute::LockTime, transaction::Version,
+        absolute::LockTime, secp256k1::PublicKey, transaction::Version,
     };
+    use macros::test_all;
+    use std::str::FromStr;
 
     fn node_tx_with_sequence(sequence: Option<Sequence>) -> Transaction {
         Transaction {
@@ -1610,7 +1709,7 @@ mod tests {
 
         // A successful claim publishes its leaves before releasing the lock.
         let mut permit = winner.lock.try_lock().expect("winner takes the lock");
-        *permit = Some(Vec::new());
+        *permit = Some(ClaimedLeaves::none());
         drop(permit);
 
         // The waiter reads them from the slot instead of asking the coordinator. An
@@ -1807,5 +1906,146 @@ mod tests {
             assert_ne!(input.new_leaf_id, leaf.signing_key.derived_from);
         }
         assert_ne!(request.leaves[0].new_leaf_id, request.leaves[1].new_leaf_id);
+    }
+
+    fn identity_key(byte: u8) -> PublicKey {
+        let secp = bitcoin::secp256k1::Secp256k1::signing_only();
+        let secret = bitcoin::secp256k1::SecretKey::from_slice(&[byte; 32]).unwrap();
+        PublicKey::from_secret_key(&secp, &secret)
+    }
+
+    /// Leaves of the given values, held under `owner`.
+    fn leaves_held_by(owner: PublicKey, values: &[u64]) -> Vec<TreeNode> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let mut leaf = create_test_tree_node(&format!("leaf-{i}"), *value);
+                leaf.owner_identity_public_key = Some(owner);
+                leaf
+            })
+            .collect()
+    }
+
+    /// A transfer of `leaves` as the sender left them, before the claim.
+    fn transfer_of(leaves: &[TreeNode]) -> Transfer {
+        Transfer {
+            id: TransferId::generate(),
+            sender_identity_public_key: identity_key(9),
+            receiver_identity_public_key: identity_key(1),
+            status: TransferStatus::SenderKeyTweaked,
+            total_value: leaves.iter().map(|leaf| leaf.value).sum(),
+            expiry_time: None,
+            leaves: leaves
+                .iter()
+                .map(|leaf| TransferLeaf {
+                    leaf: TreeNode {
+                        owner_identity_public_key: Some(identity_key(9)),
+                        ..leaf.clone()
+                    },
+                    secret_cipher: Vec::new(),
+                    signature: None,
+                    intermediate_refund_tx: leaf.node_tx.clone(),
+                    intermediate_direct_refund_tx: None,
+                    intermediate_direct_from_cpfp_refund_tx: None,
+                })
+                .collect(),
+            created_time: None,
+            updated_time: None,
+            transfer_type: TransferType::Transfer,
+            spark_invoice: None,
+        }
+    }
+
+    fn claim_mismatch(result: Result<ClaimedLeaves, ServiceError>) -> String {
+        match result {
+            Err(ServiceError::ClaimMismatch { reason, .. }) => reason,
+            other => panic!("expected a claim mismatch, got {other:?}"),
+        }
+    }
+
+    #[test_all]
+    fn a_claim_returning_every_leaf_under_our_key_is_taken() {
+        let ours = identity_key(1);
+        let leaves = leaves_held_by(ours, &[1_024, 512]);
+        let transfer = transfer_of(&leaves);
+
+        let claimed = ClaimedLeaves::from_claim(&transfer, leaves.clone(), &ours).unwrap();
+
+        assert_eq!(claimed.into_leaves(), leaves);
+    }
+
+    #[test_all]
+    fn a_claim_returning_a_leaf_under_another_key_is_refused() {
+        let ours = identity_key(1);
+        let mut leaves = leaves_held_by(ours, &[1_024, 512]);
+        let transfer = transfer_of(&leaves);
+        leaves[1].owner_identity_public_key = Some(identity_key(9));
+
+        let reason = claim_mismatch(ClaimedLeaves::from_claim(&transfer, leaves, &ours));
+        assert!(reason.contains("leaf-1"), "{reason}");
+    }
+
+    #[test_all]
+    fn a_claim_missing_a_leaf_is_refused() {
+        let ours = identity_key(1);
+        let leaves = leaves_held_by(ours, &[1_024, 512]);
+        let transfer = transfer_of(&leaves);
+
+        let reason = claim_mismatch(ClaimedLeaves::from_claim(
+            &transfer,
+            leaves[..1].to_vec(),
+            &ours,
+        ));
+        assert!(reason.contains("1 of its 2 leaves"), "{reason}");
+    }
+
+    #[test_all]
+    fn a_claim_returning_a_leaf_twice_or_a_stranger_is_refused() {
+        let ours = identity_key(1);
+        let leaves = leaves_held_by(ours, &[1_024, 512]);
+        let transfer = transfer_of(&leaves);
+
+        let twice = vec![leaves[0].clone(), leaves[0].clone()];
+        let reason = claim_mismatch(ClaimedLeaves::from_claim(&transfer, twice, &ours));
+        assert!(reason.contains("twice"), "{reason}");
+
+        let mut stranger = leaves.clone();
+        stranger[1].id = TreeNodeId::from_str("stranger").unwrap();
+        let reason = claim_mismatch(ClaimedLeaves::from_claim(&transfer, stranger, &ours));
+        assert!(reason.contains("stranger"), "{reason}");
+    }
+
+    #[test_all]
+    fn a_claim_whose_leaves_miss_the_transfer_value_is_refused() {
+        let ours = identity_key(1);
+        let mut leaves = leaves_held_by(ours, &[1_024, 512]);
+        let transfer = transfer_of(&leaves);
+        leaves[1].value = 511;
+
+        let reason = claim_mismatch(ClaimedLeaves::from_claim(&transfer, leaves, &ours));
+        assert!(reason.contains("1535"), "{reason}");
+    }
+
+    /// Another instance of this wallet may have claimed the transfer and sent a
+    /// leaf on already: what it finalized is ours less that leaf.
+    #[test_all]
+    fn a_finalized_claim_keeps_only_our_leaves_of_the_transfer() {
+        let ours = identity_key(1);
+        let leaves = leaves_held_by(ours, &[1_024, 512, 256]);
+        let transfer = transfer_of(&leaves);
+        let mut finalized = leaves.clone();
+        finalized[1].owner_identity_public_key = Some(identity_key(9));
+        let mut stranger = leaves_held_by(ours, &[128]).remove(0);
+        stranger.id = TreeNodeId::from_str("stranger").unwrap();
+        finalized.push(stranger);
+        finalized.push(leaves[0].clone());
+
+        let claimed = ClaimedLeaves::from_finalized(&transfer, finalized, &ours);
+
+        assert_eq!(
+            claimed.into_leaves(),
+            vec![leaves[0].clone(), leaves[2].clone()]
+        );
     }
 }

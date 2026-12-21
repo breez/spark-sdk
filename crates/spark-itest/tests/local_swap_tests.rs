@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use spark::operator::OperatorPool;
 use spark::operator::rpc::{ConnectionManager, DefaultConnectionManager};
-use spark::services::{Swap, TimelockManager, TransferService};
+use spark::services::{LeafSwapper, Swap, SwapOutcome, TimelockManager, TransferService};
 use spark::session_store::InMemorySessionStore;
 use spark::signer::{Signer, SparkSigner, SparkSignerAdapter};
 use spark::ssp::ServiceProvider;
@@ -101,7 +101,7 @@ async fn client_swap_leaves(
         tree_store,
         timelock_manager,
         spark_signer.clone(),
-        Some(swap_service.clone()),
+        Some(swap_service.clone() as Arc<dyn LeafSwapper>),
         None,
     );
 
@@ -117,9 +117,14 @@ async fn client_swap_leaves(
         nodes.push(node.clone());
     }
 
-    Ok(swap_service
+    match swap_service
         .swap_leaves(&with_node_id_keys(nodes), target_amounts)
-        .await?)
+        .await?
+    {
+        SwapOutcome::Swapped(swapped) => Ok(swapped.into_leaves()),
+        SwapOutcome::Unclaimed(e) => Err(anyhow::anyhow!("swap output not claimed: {e}")),
+        SwapOutcome::NotConserved(not_conserved) => Err(not_conserved.to_error().into()),
+    }
 }
 
 async fn setup_swap_fixture() -> Result<SwapFixture> {

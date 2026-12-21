@@ -6,7 +6,7 @@ use bitcoin::hashes::{Hash as _, sha256};
 use hex::ToHex;
 use spark::operator::OperatorPool;
 use spark::operator::rpc::{ConnectionManager, DefaultConnectionManager};
-use spark::services::{HtlcService, Swap, TimelockManager, Transfer, TransferService};
+use spark::services::{HtlcService, LeafSwapper, Swap, TimelockManager, Transfer, TransferService};
 use spark::session_store::InMemorySessionStore;
 use spark::signer::{Signer, SparkSigner, SparkSignerAdapter};
 use spark::ssp::{RequestLightningReceiveInput, RequestLightningSendInput, ServiceProvider};
@@ -101,7 +101,7 @@ async fn client_create_htlc(
         tree_store,
         timelock_manager,
         spark_signer.clone(),
-        Some(swap_service),
+        Some(swap_service as Arc<dyn LeafSwapper>),
         None,
     );
     let htlc_service = HtlcService::new(

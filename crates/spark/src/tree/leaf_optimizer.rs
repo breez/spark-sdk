@@ -6,10 +6,10 @@ use tokio::sync::{Notify, watch};
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
-    services::Swap,
+    services::{LeafSwapper, SwapOutcome},
     tree::{
-        ReservationPurpose, SelectLeavesOptions, TargetAmounts, TreeNode, TreeService,
-        TreeServiceError,
+        LeavesReservation, ReservationPurpose, SelectLeavesOptions, TargetAmounts, TreeNode,
+        TreeService, TreeServiceError,
     },
 };
 
@@ -187,7 +187,7 @@ impl Drop for RunningGuard {
 /// It operates in multiple rounds, each performing a swap operation.
 pub struct LeafOptimizer {
     config: LeafOptimizationOptions,
-    swap_service: Arc<Swap>,
+    swap_service: Arc<dyn LeafSwapper>,
     tree_service: Arc<dyn TreeService>,
     state: Arc<Mutex<RunState>>,
     cancel_tx: watch::Sender<bool>,
@@ -199,7 +199,7 @@ pub struct LeafOptimizer {
 impl LeafOptimizer {
     pub fn new(
         config: LeafOptimizationOptions,
-        swap_service: Arc<Swap>,
+        swap_service: Arc<dyn LeafSwapper>,
         tree_service: Arc<dyn TreeService>,
         event_handler: Option<Arc<dyn AutoOptimizationEventHandler>>,
     ) -> Self {
@@ -546,68 +546,86 @@ impl LeafOptimizer {
             )
         }
         .await;
-        match swapped {
-            Ok(new_leaves) => {
-                let gave_values: Vec<u64> =
-                    swap_reservation.leaves.iter().map(|l| l.value).collect();
-                let received_values: Vec<u64> = new_leaves.iter().map(|l| l.value).collect();
-
-                // The swap outputs go on without their chains: resolving them
-                // here would spend a round trip on leaves a later round may
-                // swap away again.
+        let new_leaves = match swapped {
+            Ok(SwapOutcome::Swapped(swapped)) => swapped.into_leaves(),
+            // The provider holds the given leaves, and the claim of pending
+            // transfers brings in what it sent back.
+            Ok(SwapOutcome::Unclaimed(_)) => Vec::new(),
+            Ok(SwapOutcome::NotConserved(not_conserved)) => {
+                let error = not_conserved.to_error();
                 if let Err(e) = self
                     .tree_service
-                    .finalize_reservation(swap_reservation.id, Some(&new_leaves))
+                    .finalize_reservation(swap_reservation.id, Some(&not_conserved.claimed))
                     .await
                 {
-                    error!(
-                        "Failed to finalize optimization reservation, proceeding with optimization. {:?}",
-                        e
-                    );
+                    error!("Failed to finalize optimization reservation: {e:?}");
                 }
-                if emit_events {
-                    self.emit_event(AutoOptimizationEvent::RoundCompleted {
-                        current_round: round,
-                        total_rounds,
-                    });
-                }
-
-                debug!(
-                    "Completed optimization round {}/{}: gave {} leaves {:?} ({} sats), received {} leaves {:?} ({} sats)",
-                    round,
-                    total_rounds,
-                    gave_values.len(),
-                    gave_values,
-                    gave_values.iter().sum::<u64>(),
-                    received_values.len(),
-                    received_values,
-                    received_values.iter().sum::<u64>(),
-                );
-                Ok(true)
+                return Err(TreeServiceError::Generic(format!(
+                    "Failed to perform swap in optimization round {round}: {error}"
+                )));
             }
-            Err(e) => {
-                let reserved_leaf_ids: Vec<String> = swap_reservation
-                    .leaves
-                    .iter()
-                    .map(|l| l.id.to_string())
-                    .collect();
-                warn!(
-                    "leaf_lifecycle swap_failed_in_optimize: reservation={} round={} leaf_ids={:?} error={:?}",
-                    swap_reservation.id, round, reserved_leaf_ids, e
-                );
-                if let Err(cancel_err) =
-                    self.tree_service.cancel_reservation(swap_reservation).await
-                {
-                    error!(
-                        "Failed to cancel reservation on optimization round failure: {cancel_err:?}"
-                    );
-                }
+            Err(e) => return Err(self.cancel_failed_round(swap_reservation, round, e).await),
+        };
 
-                Err(TreeServiceError::Generic(format!(
-                    "Failed to perform swap in optimization round {round}: {e:?}"
-                )))
-            }
+        let gave_values: Vec<u64> = swap_reservation.leaves.iter().map(|l| l.value).collect();
+        let received_values: Vec<u64> = new_leaves.iter().map(|l| l.value).collect();
+
+        // The swap outputs go on without their chains: resolving them here would
+        // spend a round trip on leaves a later round may swap away again.
+        if let Err(e) = self
+            .tree_service
+            .finalize_reservation(swap_reservation.id, Some(&new_leaves))
+            .await
+        {
+            error!(
+                "Failed to finalize optimization reservation, proceeding with optimization. {:?}",
+                e
+            );
         }
+        if emit_events {
+            self.emit_event(AutoOptimizationEvent::RoundCompleted {
+                current_round: round,
+                total_rounds,
+            });
+        }
+
+        debug!(
+            "Completed optimization round {}/{}: gave {} leaves {:?} ({} sats), received {} leaves {:?} ({} sats)",
+            round,
+            total_rounds,
+            gave_values.len(),
+            gave_values,
+            gave_values.iter().sum::<u64>(),
+            received_values.len(),
+            received_values,
+            received_values.iter().sum::<u64>(),
+        );
+        Ok(true)
+    }
+
+    /// Puts back the leaves of a round whose swap did not go through, and
+    /// returns the error that ends the run.
+    async fn cancel_failed_round(
+        &self,
+        reservation: LeavesReservation,
+        round: u32,
+        error: TreeServiceError,
+    ) -> TreeServiceError {
+        let reserved_leaf_ids: Vec<String> = reservation
+            .leaves
+            .iter()
+            .map(|l| l.id.to_string())
+            .collect();
+        warn!(
+            "leaf_lifecycle swap_failed_in_optimize: reservation={} round={} leaf_ids={:?} error={:?}",
+            reservation.id, round, reserved_leaf_ids, error
+        );
+        if let Err(cancel_err) = self.tree_service.cancel_reservation(reservation).await {
+            error!("Failed to cancel reservation on optimization round failure: {cancel_err:?}");
+        }
+        TreeServiceError::Generic(format!(
+            "Failed to perform swap in optimization round {round}: {error:?}"
+        ))
     }
 
     fn emit_event(&self, event: AutoOptimizationEvent) {

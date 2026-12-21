@@ -78,12 +78,13 @@ use spark::{
     services::{
         CoopExitFeeQuote, CoopExitParams, CoopExitService, CpfpFundingStrategy, CpfpInput,
         DepositService, ExitChainState, ExitSpeed, Fee, HtlcService, InvoiceDescription,
-        InvoicePreimage, LightningReceivePayment, LightningSendAmounts, LightningSendPayment,
-        LightningService, PayLightningResult, Preimage, PreimageRequestStatus,
-        PreimageRequestWithTransfer, QueryHtlcFilter, QueryTokenTransactionsFilter, ServiceError,
-        StaticDepositQuote, Swap, TimelockManager, TokenTransaction, Transfer, TransferId,
-        TransferObserver, TransferService, TransferStatus, TransferType, UnilateralExitLeafFilter,
-        Utxo, WatchtowerRecoveryService, WithdrawalAddress, WithdrawalAddressError,
+        InvoicePreimage, LeafSwapper, LightningReceivePayment, LightningSendAmounts,
+        LightningSendPayment, LightningService, PayLightningResult, Preimage,
+        PreimageRequestStatus, PreimageRequestWithTransfer, QueryHtlcFilter,
+        QueryTokenTransactionsFilter, ServiceError, StaticDepositQuote, Swap, TimelockManager,
+        TokenTransaction, Transfer, TransferId, TransferObserver, TransferService, TransferStatus,
+        TransferType, UnilateralExitLeafFilter, Utxo, WatchtowerRecoveryService, WithdrawalAddress,
+        WithdrawalAddressError,
     },
     session_store::{InMemorySessionStore, SessionStore},
     signer::{PrepareTransferRequest, PreparedTransfer, SparkSigner},
@@ -572,6 +573,8 @@ impl SparkWallet {
             Arc::clone(&transfer_service),
         ));
 
+        let leaf_swapper: Arc<dyn LeafSwapper> = Arc::<Swap>::clone(&swap_service);
+
         let (exit_state_changed_tx, exit_state_changed_rx) = watch::channel(());
         let tree_service: Arc<dyn TreeService> = Arc::new(SynchronousTreeService::new(
             identity_public_key,
@@ -580,7 +583,7 @@ impl SparkWallet {
             tree_store.clone(),
             Arc::clone(&timelock_manager),
             Arc::clone(&spark_signer),
-            Some(Arc::clone(&swap_service)),
+            Some(Arc::clone(&leaf_swapper)),
             Some(exit_state_changed_tx),
         ));
 
@@ -620,7 +623,7 @@ impl SparkWallet {
 
         let leaf_optimizer = Arc::new(LeafOptimizer::new(
             config.leaf_optimization_options.clone(),
-            Arc::clone(&swap_service),
+            Arc::clone(&leaf_swapper),
             Arc::clone(&tree_service),
             Some(auto_optimization_event_handler),
         ));
@@ -2576,7 +2579,7 @@ impl SparkWallet {
             .tree_service
             .reserve_leaves_by_ids(leaf_ids, ReservationPurpose::Swap)
             .await?;
-        let claimed = match self
+        let outcome = match self
             .swap_service
             .swap_leaves(
                 &with_node_id_keys(reservation.leaves.clone()),
@@ -2584,16 +2587,27 @@ impl SparkWallet {
             )
             .await
         {
-            Ok(claimed) => claimed,
+            Ok(outcome) => outcome,
             Err(e) => {
                 let _ = self.tree_service.cancel_reservation(reservation).await;
                 return Err(e.into());
+            }
+        };
+        let (claimed, not_conserved) = match outcome {
+            spark::services::SwapOutcome::Swapped(swapped) => (swapped.into_leaves(), None),
+            spark::services::SwapOutcome::Unclaimed(_) => (Vec::new(), None),
+            spark::services::SwapOutcome::NotConserved(not_conserved) => {
+                let error = not_conserved.to_error();
+                (not_conserved.claimed, Some(error))
             }
         };
         self.tree_service
             .finalize_reservation(reservation.id, Some(&claimed))
             .await?;
         self.on_leaves_changed();
+        if let Some(error) = not_conserved {
+            return Err(error.into());
+        }
         Ok(claimed.into_iter().map(WalletLeaf::from).collect())
     }
 
@@ -2955,7 +2969,9 @@ async fn claim_transfer(
     tree_service: &Arc<dyn TreeService>,
 ) -> Result<Vec<TreeNode>, SparkWalletError> {
     let claimed_nodes = transfer_service.claim_transfer(transfer, None).await?;
-    let result_nodes = tree_service.insert_leaves(claimed_nodes).await?;
+    let result_nodes = tree_service
+        .insert_leaves(claimed_nodes.into_leaves())
+        .await?;
     Ok(result_nodes)
 }
 

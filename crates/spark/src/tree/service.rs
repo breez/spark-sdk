@@ -24,7 +24,7 @@ use crate::{
             },
         },
     },
-    services::{RenewalCandidate, Swap, TimelockManager},
+    services::{LeafSwapper, RenewalCandidate, SwapOutcome, TimelockManager},
     signer::{LeafSigningKey, SparkSigner},
     tree::{
         LeavesReservation, LeavesReservationId, TargetAmounts, TreeNodeId, TreeService, TreeStore,
@@ -51,7 +51,7 @@ pub struct SynchronousTreeService {
     /// Absent for an owner with no service provider to swap with, which is what
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
-    swap_service: Option<Arc<Swap>>,
+    swap_service: Option<Arc<dyn LeafSwapper>>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
     /// exited with, replacing the data a unilateral exit is built from.
@@ -610,7 +610,7 @@ impl SynchronousTreeService {
         // Absent for an owner with no service provider to swap with, which is
         // what a service provider itself is. Swapping is then refused; nothing
         // else on the service depends on it.
-        swap_service: Option<Arc<Swap>>,
+        swap_service: Option<Arc<dyn LeafSwapper>>,
         exit_state_changed: Option<tokio::sync::watch::Sender<()>>,
     ) -> Self {
         SynchronousTreeService {
@@ -734,7 +734,23 @@ impl SynchronousTreeService {
             .await;
 
         let claimed_nodes = match swap_result {
-            Ok(claimed_nodes) => claimed_nodes,
+            Ok(SwapOutcome::Swapped(swapped)) => swapped.into_leaves(),
+            Ok(SwapOutcome::Unclaimed(e)) => {
+                // The provider holds the reserved leaves, and the claim of pending
+                // transfers brings in what it sent back.
+                self.finalize_swapped(&reservation.id, &[], false).await;
+                return Err(e.into());
+            }
+            Ok(SwapOutcome::NotConserved(not_conserved)) => {
+                let error = not_conserved.to_error();
+                self.finalize_swapped(
+                    &reservation.id,
+                    &bare_pedigrees(not_conserved.claimed),
+                    false,
+                )
+                .await;
+                return Err(error.into());
+            }
             Err(e) => {
                 let reserved_leaf_ids: Vec<String> = reservation
                     .leaves
@@ -1187,7 +1203,7 @@ impl SynchronousTreeService {
         Ok(LeavesReservation::new(new_leaves, id))
     }
 
-    /// Performs a swap operation and returns the new leaves.
+    /// Swaps `leaves` and returns what the swap came to.
     ///
     /// Note: This method does NOT add the new leaves to the store. The caller
     /// is responsible for adding them (e.g., via `update_reservation`
@@ -1196,7 +1212,7 @@ impl SynchronousTreeService {
         &self,
         leaves: &[TreeNode],
         target_amounts: Option<&TargetAmounts>,
-    ) -> Result<Vec<TreeNode>, TreeServiceError> {
+    ) -> Result<SwapOutcome, TreeServiceError> {
         if leaves.is_empty() {
             return Err(TreeServiceError::Generic("no leaves to swap".to_string()));
         }
@@ -1445,7 +1461,7 @@ mod tests {
     use super::*;
     use crate::{
         operator::{OperatorConfig, OperatorPoolConfig, rpc::DefaultConnectionManager},
-        services::TransferService,
+        services::{ServiceError, Swap, TransferService},
         session_store::{InMemorySessionStore, SessionStore},
         signer::{SparkSignerAdapter, create_test_signer},
         ssp::{RetryConfig, ServiceProvider, ServiceProviderConfig},
@@ -1754,6 +1770,191 @@ mod tests {
             Some(swap_service),
             exit_state_changed,
         )
+    }
+
+    /// Stands in for the service provider: answers a swap of leaves worth `n`
+    /// sats with `respond(n)`, and records the ids of the leaves it was given.
+    struct FakeSwapper {
+        respond: Box<dyn Fn(u64) -> Result<SwapOutcome, ServiceError> + Send + Sync>,
+        given: std::sync::Mutex<Vec<TreeNodeId>>,
+    }
+
+    impl FakeSwapper {
+        fn new(
+            respond: impl Fn(u64) -> Result<SwapOutcome, ServiceError> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                respond: Box::new(respond),
+                given: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn given(&self) -> Vec<TreeNodeId> {
+            self.given.lock().unwrap().clone()
+        }
+    }
+
+    #[macros::async_trait]
+    impl LeafSwapper for FakeSwapper {
+        async fn swap_leaves(
+            &self,
+            leaves: &[LeafKeyTweak],
+            _target_amounts: Option<Vec<u64>>,
+        ) -> Result<SwapOutcome, ServiceError> {
+            self.given
+                .lock()
+                .unwrap()
+                .extend(leaves.iter().map(|leaf| leaf.node.id.clone()));
+            (self.respond)(leaves.iter().map(|leaf| leaf.node.value).sum())
+        }
+    }
+
+    /// A service swapping with `swapper`, holding one leaf of `value` sats this
+    /// wallet owns. Its store allows one reservation at a time, so a reservation
+    /// left open blocks the next one.
+    async fn service_with_one_leaf(
+        value: u64,
+        swapper: Arc<FakeSwapper>,
+    ) -> (SynchronousTreeService, TreeNode) {
+        let store: Arc<dyn TreeStore> =
+            Arc::new(InMemoryTreeStore::with_config(1, Duration::from_millis(50)));
+        let mut service = service_over(store, None).await;
+        service.swap_service = Some(swapper);
+        let mut leaf = our_leaf_with_refund_sequence(&service, "spent", 2_000).await;
+        leaf.value = value;
+        service
+            .state
+            .add_leaves(std::slice::from_ref(&leaf))
+            .await
+            .unwrap();
+        (service, leaf)
+    }
+
+    /// Leaves of `values` sats, as a swap hands them back.
+    fn swap_output(values: &[u64]) -> Vec<TreeNode> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let mut leaf = leaf_with_refund_sequence(&format!("output-{i}"), 2_000);
+                leaf.value = *value;
+                leaf
+            })
+            .collect()
+    }
+
+    async fn pay(
+        service: &SynchronousTreeService,
+        amount_sats: u64,
+    ) -> Result<LeavesReservation, TreeServiceError> {
+        service
+            .select_leaves(
+                Some(&TargetAmounts::new_amount_and_fee(amount_sats, None)),
+                ReservationPurpose::Payment,
+                SelectLeavesOptions::no_wait(),
+            )
+            .await
+    }
+
+    async fn available_values(service: &SynchronousTreeService) -> Vec<u64> {
+        let mut values: Vec<u64> = service
+            .list_leaves()
+            .await
+            .unwrap()
+            .available
+            .iter()
+            .map(|leaf| leaf.value)
+            .collect();
+        values.sort_unstable();
+        values
+    }
+
+    /// Whether the store's one reservation permit is free: a leaf added now can
+    /// be reserved.
+    async fn reservation_permit_is_free(service: &SynchronousTreeService) -> bool {
+        let leaf = leaf_with_refund_sequence("later", 2_000);
+        service
+            .state
+            .add_leaves(std::slice::from_ref(&leaf))
+            .await
+            .unwrap();
+        service
+            .reserve_leaves_by_ids(&[leaf.id], ReservationPurpose::Payment)
+            .await
+            .is_ok()
+    }
+
+    #[async_test_all]
+    async fn a_payment_swaps_with_the_provider_and_reserves_its_amount() {
+        let swapper =
+            FakeSwapper::new(|given| Ok(SwapOutcome::checked(given, swap_output(&[512, 256]))));
+        let (service, spent) = service_with_one_leaf(768, Arc::clone(&swapper)).await;
+
+        let reservation = pay(&service, 512).await.unwrap();
+
+        assert_eq!(swapper.given(), vec![spent.id]);
+        assert_eq!(reservation.sum(), 512);
+        assert_eq!(available_values(&service).await, vec![256]);
+    }
+
+    /// The provider took the 768 sat leaf and sent back 767: the payment fails,
+    /// and the wallet keeps what it was sent.
+    #[async_test_all]
+    async fn a_swap_short_of_the_value_owed_fails_the_payment() {
+        let swapper =
+            FakeSwapper::new(|given| Ok(SwapOutcome::checked(given, swap_output(&[512, 255]))));
+        let (service, _) = service_with_one_leaf(768, swapper).await;
+
+        let result = pay(&service, 512).await;
+
+        assert!(
+            matches!(
+                result,
+                Err(TreeServiceError::ServiceError(
+                    ServiceError::SwapNotConserved {
+                        owed_sats: 768,
+                        received_sats: 767
+                    }
+                ))
+            ),
+            "{result:?}"
+        );
+        assert!(
+            service
+                .list_leaves()
+                .await
+                .unwrap()
+                .reserved_for_payment
+                .is_empty()
+        );
+        assert_eq!(available_values(&service).await, vec![255, 512]);
+        assert!(reservation_permit_is_free(&service).await);
+    }
+
+    /// The provider holds the spent leaf, so it does not go back in the pool.
+    /// What the provider sent arrives with the claim of pending transfers.
+    #[async_test_all]
+    async fn an_unclaimed_swap_output_fails_the_payment_and_settles_the_spent_leaf() {
+        let swapper = FakeSwapper::new(|_| {
+            Ok(SwapOutcome::Unclaimed(ServiceError::Generic(
+                "claim failed".to_string(),
+            )))
+        });
+        let (service, _) = service_with_one_leaf(768, swapper).await;
+
+        let result = pay(&service, 512).await;
+
+        assert!(
+            matches!(
+                result,
+                Err(TreeServiceError::ServiceError(ServiceError::Generic(_)))
+            ),
+            "{result:?}"
+        );
+        let leaves = service.list_leaves().await.unwrap();
+        assert!(leaves.reserved_for_payment.is_empty());
+        assert!(leaves.available.is_empty(), "{:?}", leaves.available);
+        assert!(reservation_permit_is_free(&service).await);
     }
 
     /// Sets the refund timelock the renewal check reads to decide whether a

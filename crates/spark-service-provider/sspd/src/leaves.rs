@@ -220,7 +220,8 @@ pub async fn claim_leaves(
                 ..ClaimTransferConfig::default()
             }),
         )
-        .await?;
+        .await?
+        .into_leaves();
     let node_ids: Vec<String> = claimed.iter().map(|node| node.id.to_string()).collect();
     deps.pool_repo.mark_signing_under_node_id(&node_ids).await?;
     let pedigrees = with_ancestors(
