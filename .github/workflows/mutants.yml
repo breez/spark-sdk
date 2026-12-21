@@ -81,7 +81,7 @@ jobs:
           if-no-files-found: ignore
 
   all:
-    name: All functions (${{ matrix.shard }} of 4)
+    name: All functions
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -122,7 +122,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    name: All functions
+    name: Summary
     needs: all
     if: ${{ !cancelled() && needs.all.result != 'skipped' }}
     runs-on: ubuntu-latest
