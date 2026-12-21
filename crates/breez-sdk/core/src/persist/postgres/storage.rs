@@ -577,6 +577,14 @@ impl PostgresStorage {
                 // Lightning address of payments it already synced.
                 "DELETE FROM brz_settings WHERE key = 'lnurl_metadata_updated_after'".to_string(),
             ],
+            // Migration 28: Lets list_payments read a page in its timestamp, then id,
+            // order. Without id in the index, Postgres 12 and older sort every payment.
+            vec![
+                "CREATE INDEX IF NOT EXISTS brz_idx_payments_user_timestamp_id \
+                 ON brz_payments(user_id, timestamp, id)"
+                    .to_string(),
+                "DROP INDEX IF EXISTS brz_idx_payments_user_timestamp".to_string(),
+            ],
         ]
     }
 }
@@ -3727,7 +3735,7 @@ mod tests {
             .await
             .unwrap()
             .get(0);
-        assert_eq!(version, 27, "migration version must advance to 27");
+        assert_eq!(version, 28, "migration version must advance to 28");
 
         // Seed payment row is preserved on the renamed table — proves the
         // table + PK constraint rename worked and the columns line up.
@@ -4023,7 +4031,7 @@ mod tests {
             .await
             .unwrap()
             .get(0);
-        assert_eq!(version, 27, "migration must advance to 27");
+        assert_eq!(version, 28, "migration must advance to 28");
 
         // Seed data preserved (multi-tenant backfilled user_id to current tenant).
         let payment_count: i64 = client
