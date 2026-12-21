@@ -930,7 +930,7 @@ impl SynchronousTreeService {
                     "leaf_lifecycle cancel_read_reserved_failed: reservation={} error={e:?}",
                     reservation.id
                 );
-                return reservation.leaves.clone();
+                return Vec::new();
             }
         };
         let mut stored: HashMap<TreeNodeId, TreeNode> = leaves
