@@ -2349,6 +2349,8 @@ pub enum SendPaymentMethod {
     Bolt11Invoice {
         invoice_details: Bolt11InvoiceDetails,
         spark_transfer_fee_sats: Option<u64>,
+        /// The fee in sats to pay the invoice over Lightning. With a conversion,
+        /// the fee paid can be higher, at the same rate on the sats it delivers.
         lightning_fee_sats: u64,
     }, // should be replaced with the parsed invoice
     SparkAddress {
@@ -2494,7 +2496,8 @@ pub struct PrepareLnurlPayResponse {
     pub comment: Option<String>,
     pub pay_request: LnurlPayRequestDetails,
     /// The fee in satoshis. For `FeesIncluded` operations, this represents the total fee
-    /// (including potential overpayment).
+    /// (including potential overpayment). With a conversion, the fee paid can be higher,
+    /// at the same rate on the sats it delivers.
     pub fee_sats: u64,
     pub invoice_details: Bolt11InvoiceDetails,
     pub success_action: Option<SuccessAction>,
