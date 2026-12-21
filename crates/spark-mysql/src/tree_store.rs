@@ -2056,10 +2056,11 @@ impl MysqlTreeStore {
             params.push(Value::from(self.identity.clone()));
             params.push(Value::from(id.clone()));
         }
-        // Suppress duplicate-PK errors only — unlike INSERT IGNORE, real
+        // A leaf spent again keeps the later time: a refresh that started
+        // between the two spends still reports it. Unlike INSERT IGNORE, real
         // problems (FK violations, NOT NULL violations, type errors) still
         // propagate.
-        sql.push_str(" ON DUPLICATE KEY UPDATE leaf_id = leaf_id");
+        sql.push_str(" ON DUPLICATE KEY UPDATE spent_at = UTC_TIMESTAMP(6)");
 
         tx.exec_drop(&sql, Params::Positional(params))
             .await

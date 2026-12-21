@@ -408,11 +408,14 @@ impl SqliteTreeStore {
         .map_err(|e| generic("query reservation", e))
     }
 
+    /// A leaf spent again keeps the later time: a refresh that started between
+    /// the two spends still reports it.
     fn insert_spent(conn: &Connection, ids: &[String]) -> Result<(), TreeServiceError> {
         let now = now_millis();
         for id in ids {
             conn.execute(
-                "INSERT OR IGNORE INTO brz_tree_spent (id, spent_at) VALUES (?1, ?2)",
+                "INSERT INTO brz_tree_spent (id, spent_at) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET spent_at = excluded.spent_at",
                 params![id, now],
             )
             .map_err(|e| generic("insert spent marker", e))?;
