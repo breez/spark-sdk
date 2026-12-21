@@ -11,9 +11,10 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fees_included_total,
-        bolt11_route_fee, conversion_fee_for_delivered, fee_overpayment,
-        fees_included_amount_to_send, fees_included_receiver_amount,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fee_from_held_sats,
+        bolt11_fees_included_total, bolt11_route_fee, conversion_fee_for_delivered,
+        ensure_sats_cover_fee, fee_overpayment, fees_included_amount_to_send,
+        fees_included_receiver_amount,
     },
 };
 
@@ -278,7 +279,24 @@ pub(in crate::sdk::payments) async fn convert_token(
     };
 
     let conversion_amount = match conversion_amount {
-        ConversionAmount::AmountIn(_) => conversion_amount,
+        ConversionAmount::AmountIn(_) => {
+            // The converted sats are the amount sent, so a fee on top has to
+            // come from sats the wallet already holds. Checked before the
+            // conversion, which cannot be undone.
+            let prefer_spark = match request.options {
+                Some(SendPaymentOptions::Bolt11Invoice { prefer_spark, .. }) => prefer_spark,
+                _ => sdk.config.prefer_spark_over_lightning,
+            };
+            if let Some(fee_sats) = bolt11_fee_from_held_sats(
+                request.prepare_response.fee_policy,
+                Some(prefer_spark),
+                spark_transfer_fee_sats,
+                lightning_fee_sats,
+            ) {
+                ensure_sats_cover_fee(sdk.spark_wallet.get_balance().await?, fee_sats)?;
+            }
+            conversion_amount
+        }
         ConversionAmount::MinAmountOut(amount) => {
             ConversionAmount::MinAmountOut(bolt11_min_amount_out(
                 amount,
