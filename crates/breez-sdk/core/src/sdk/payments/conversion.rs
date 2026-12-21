@@ -46,7 +46,7 @@ pub(super) async fn estimate_conversion(
     conversion_amount: ConversionAmount,
 ) -> Result<Option<ConversionEstimate>, SdkError> {
     match conversion_amount {
-        ConversionAmount::AmountIn(_) => sdk
+        ConversionAmount::AmountIn(_) | ConversionAmount::AmountInWithMinOut { .. } => sdk
             .token_converter
             .validate(
                 request_options,

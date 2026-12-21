@@ -443,7 +443,8 @@ impl OrchestraTokenConverter {
     ) -> Result<Priced, ConversionError> {
         let max_slippage_bps = u128::from(orchestra_slippage_bps(options)?);
         match amount {
-            ConversionAmount::AmountIn(amount_in) => {
+            ConversionAmount::AmountIn(amount_in)
+            | ConversionAmount::AmountInWithMinOut { amount_in, .. } => {
                 let estimated = self.estimate_exact_in(route, *amount_in, plan).await?;
                 Ok(Priced {
                     amount_in: *amount_in,
@@ -591,11 +592,20 @@ impl OrchestraTokenConverter {
         let quote = self
             .request_quote(route, priced.amount_in, invoice, max_slippage_bps, plan)
             .await?;
-        let ConversionAmount::MinAmountOut(amount_out) = *amount else {
-            return Ok((quote, priced));
-        };
         let keep_bps = 10_000u128.saturating_sub(u128::from(max_slippage_bps));
         let quantum = route.output_quantum();
+        let amount_out = match *amount {
+            ConversionAmount::MinAmountOut(amount_out) => amount_out,
+            ConversionAmount::AmountInWithMinOut { min_amount_out, .. } => {
+                let quoted = estimated_from_quote(route, priced.amount_in, &quote)?;
+                let floor = worst_case_out(quoted.unrounded_out, keep_bps, quantum);
+                if floor < min_amount_out {
+                    return Err(price_moved(floor, min_amount_out));
+                }
+                return Ok((quote, priced));
+            }
+            ConversionAmount::AmountIn(_) => return Ok((quote, priced)),
+        };
         let quoted = estimated_from_quote(route, priced.amount_in, &quote)?;
         let floor = worst_case_out(quoted.unrounded_out, keep_bps, quantum);
         if floor >= amount_out {
@@ -1962,7 +1972,7 @@ impl TokenConverter for OrchestraTokenConverter {
             .price(&route, options, &amount, affiliate_plan(purpose))
             .await?;
         let amount_out = match amount {
-            ConversionAmount::AmountIn(_) => {
+            ConversionAmount::AmountIn(_) | ConversionAmount::AmountInWithMinOut { .. } => {
                 priced
                     .estimated_out
                     .saturating_mul(10_000u128.saturating_sub(max_slippage_bps))
@@ -3418,6 +3428,107 @@ mod tests {
             ),
             "{quoted_in:?}"
         );
+        assert_eq!(quotes, 1);
+    }
+
+    /// Quotes 10 USDB to bitcoin as `amount`, every quote `shortfall` sats
+    /// under its estimate. Returns the input quoted and how many quotes were
+    /// asked for.
+    async fn quote_exact_in_short_by(
+        amount: impl FnOnce(u128) -> ConversionAmount,
+        shortfall: u128,
+    ) -> (Result<u128, ConversionError>, usize) {
+        let Fixture {
+            converter, http, ..
+        } = fixture(None, false, 6).await;
+        *http.quote_shortfall.lock().unwrap() = shortfall;
+        let options = options(to_bitcoin(USDB));
+        let floor = converter
+            .validate(
+                Some(&options),
+                &ConversionPurpose::SelfTransfer,
+                None,
+                ConversionAmount::AmountIn(10_000_000),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .amount_out;
+        let amount = amount(floor);
+        let route = converter
+            .resolve_route(&options.conversion_type, None)
+            .await
+            .unwrap();
+        let priced = converter
+            .price(&route, &options, &amount, AffiliatePlan::Sdk)
+            .await
+            .unwrap();
+
+        let quoted_in = converter
+            .quote_conversion(
+                &route,
+                &options,
+                &amount,
+                priced,
+                "spark1delivery",
+                AffiliatePlan::Sdk,
+            )
+            .await
+            .map(|(_, priced)| priced.amount_in);
+
+        let quotes = http
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|url| url.contains("/v1/orchestration/quote"))
+            .count();
+        (quoted_in, quotes)
+    }
+
+    #[tokio::test]
+    async fn an_exact_in_quote_at_its_floor_is_kept() {
+        let (quoted_in, quotes) = quote_exact_in_short_by(
+            |floor| ConversionAmount::AmountInWithMinOut {
+                amount_in: 10_000_000,
+                min_amount_out: floor,
+            },
+            0,
+        )
+        .await;
+
+        assert_eq!(quoted_in.unwrap(), 10_000_000);
+        assert_eq!(quotes, 1);
+    }
+
+    #[tokio::test]
+    async fn an_exact_in_quote_under_its_floor_is_refused() {
+        let (quoted_in, quotes) = quote_exact_in_short_by(
+            |floor| ConversionAmount::AmountInWithMinOut {
+                amount_in: 10_000_000,
+                min_amount_out: floor,
+            },
+            1,
+        )
+        .await;
+
+        assert!(
+            matches!(
+                &quoted_in,
+                Err(ConversionError::ConversionFailed(message))
+                    if message.starts_with("The price moved")
+            ),
+            "{quoted_in:?}"
+        );
+        assert_eq!(quotes, 1);
+    }
+
+    #[tokio::test]
+    async fn an_exact_in_without_a_floor_takes_a_short_quote() {
+        let (quoted_in, quotes) =
+            quote_exact_in_short_by(|_| ConversionAmount::AmountIn(10_000_000), 1_000).await;
+
+        assert_eq!(quoted_in.unwrap(), 10_000_000);
         assert_eq!(quotes, 1);
     }
 

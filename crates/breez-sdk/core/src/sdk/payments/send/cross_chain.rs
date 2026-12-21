@@ -97,7 +97,9 @@ fn expand_min_amount_out(
     source_transfer_fee_sats: u64,
 ) -> ConversionAmount {
     match conversion_amount {
-        ConversionAmount::AmountIn(_) => conversion_amount,
+        ConversionAmount::AmountIn(_) | ConversionAmount::AmountInWithMinOut { .. } => {
+            conversion_amount
+        }
         ConversionAmount::MinAmountOut(amount) => ConversionAmount::MinAmountOut(
             amount.saturating_add(u128::from(source_transfer_fee_sats)),
         ),
@@ -160,7 +162,7 @@ mod tests {
         let expanded = expand_min_amount_out(ConversionAmount::MinAmountOut(1_000), 25);
         match expanded {
             ConversionAmount::MinAmountOut(v) => assert_eq!(v, 1_025),
-            other @ ConversionAmount::AmountIn(_) => {
+            other => {
                 panic!("expected MinAmountOut, got {other:?}")
             }
         }
@@ -171,7 +173,7 @@ mod tests {
         let expanded = expand_min_amount_out(ConversionAmount::MinAmountOut(1_000), 0);
         match expanded {
             ConversionAmount::MinAmountOut(v) => assert_eq!(v, 1_000),
-            other @ ConversionAmount::AmountIn(_) => {
+            other => {
                 panic!("expected MinAmountOut, got {other:?}")
             }
         }
@@ -182,7 +184,7 @@ mod tests {
         let expanded = expand_min_amount_out(ConversionAmount::AmountIn(5_000_000), 25);
         match expanded {
             ConversionAmount::AmountIn(v) => assert_eq!(v, 5_000_000),
-            other @ ConversionAmount::MinAmountOut(_) => {
+            other => {
                 panic!("expected AmountIn, got {other:?}")
             }
         }

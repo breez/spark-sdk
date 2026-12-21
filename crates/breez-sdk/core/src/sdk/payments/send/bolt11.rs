@@ -246,7 +246,9 @@ pub(in crate::sdk::payments) async fn convert_token(
     };
 
     let conversion_amount = match conversion_amount {
-        ConversionAmount::AmountIn(_) => conversion_amount,
+        ConversionAmount::AmountIn(_) | ConversionAmount::AmountInWithMinOut { .. } => {
+            conversion_amount
+        }
         ConversionAmount::MinAmountOut(amount) => {
             // Determine the fee to be used based on preference
             let prefer_spark = matches!(
