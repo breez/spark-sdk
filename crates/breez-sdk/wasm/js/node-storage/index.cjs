@@ -348,7 +348,7 @@ class SqliteStorage {
 
       // Determine sort order
       const orderDirection = request.sortAscending ? "ASC" : "DESC";
-      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection} LIMIT ? OFFSET ?`;
+      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection}, p.id ${orderDirection} LIMIT ? OFFSET ?`;
 
       params.push(actualLimit, actualOffset);
       const stmt = this.db.prepare(query);
@@ -1638,7 +1638,7 @@ class SqliteStorage {
       const stmt = this.db.prepare(`
         SELECT id, name, payment_identifier AS paymentIdentifier, created_at AS createdAt, updated_at AS updatedAt
         FROM contacts
-        ORDER BY name ASC
+        ORDER BY name ASC, id ASC
         LIMIT ? OFFSET ?
       `);
       const rows = stmt.all(limit, offset);

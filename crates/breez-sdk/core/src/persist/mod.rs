@@ -563,6 +563,11 @@ pub trait Storage: Send + Sync {
     /// unless a payment details filter asks for
     /// [`ConversionFilter::AmmUnsettled`]: then nested payments are listed too.
     ///
+    /// Payments are ordered by timestamp, then by id in the same direction, so a
+    /// page boundary never splits payments that share a timestamp differently.
+    /// `offset` and `limit` count only the payments this call lists, as SQL
+    /// applies `OFFSET` after `WHERE`.
+    ///
     /// # Arguments
     ///
     /// * `list_payments_request` - The request to list payments

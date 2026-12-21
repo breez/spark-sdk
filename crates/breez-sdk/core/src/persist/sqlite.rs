@@ -448,6 +448,9 @@ impl SqliteStorage {
             // Clear the lnurl_metadata_updated_after setting so the SDK fetches the
             // Lightning address of payments it already synced.
             "DELETE FROM settings WHERE key = 'lnurl_metadata_updated_after';",
+            // Lets list_payments read a page in its timestamp, then id, order
+            // instead of sorting every payment.
+            "CREATE INDEX IF NOT EXISTS idx_payments_timestamp_id ON payments(timestamp, id);",
         ]
     }
 }
@@ -892,7 +895,7 @@ impl Storage for SqliteStorage {
         };
 
         let query = format!(
-            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction} LIMIT {} OFFSET {}",
+            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction}, p.id {order_direction} LIMIT {} OFFSET {}",
             request.limit.unwrap_or(u32::MAX),
             request.offset.unwrap_or(0)
         );
@@ -1399,7 +1402,7 @@ impl Storage for SqliteStorage {
         let limit = request.limit.unwrap_or(u32::MAX);
         let offset = request.offset.unwrap_or(0);
         let connection = self.get_connection()?;
-        let query = "SELECT id, name, payment_identifier, created_at, updated_at FROM contacts ORDER BY name ASC LIMIT ? OFFSET ?";
+        let query = "SELECT id, name, payment_identifier, created_at, updated_at FROM contacts ORDER BY name ASC, id ASC LIMIT ? OFFSET ?";
 
         let mut stmt = connection.prepare(query)?;
         let contacts = stmt
@@ -2458,6 +2461,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_paged_payments_with_tied_timestamps() {
+        let temp_dir = create_temp_dir("sqlite_storage_paged_payments_with_tied_timestamps");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_paged_payments_with_tied_timestamps(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
     async fn test_filtered_payments_offset() {
         let temp_dir = create_temp_dir("sqlite_storage_filtered_payments_offset");
         let storage = SqliteStorage::new(&temp_dir).unwrap();
@@ -2940,6 +2951,14 @@ mod tests {
         let storage = SqliteStorage::new(&temp_dir).unwrap();
 
         crate::persist::tests::test_contacts_crud(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_contacts_with_tied_names() {
+        let temp_dir = create_temp_dir("paged_contacts_with_tied_names");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_paged_contacts_with_tied_names(Box::new(storage)).await;
     }
 
     /// Migration backfill: an untyped (pre-migration) AMM `conversion_info`

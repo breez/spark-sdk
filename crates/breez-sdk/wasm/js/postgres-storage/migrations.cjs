@@ -627,6 +627,15 @@ class PostgresMigrationManager {
           `DELETE FROM brz_settings WHERE key = 'lnurl_metadata_updated_after'`,
         ],
       },
+      {
+        // Without id in the index, Postgres 12 and older sort every payment
+        // to list a page in timestamp, then id, order.
+        name: "Index brz_payments by user, timestamp and id",
+        sql: [
+          `CREATE INDEX IF NOT EXISTS brz_idx_payments_user_timestamp_id ON brz_payments(user_id, timestamp, id)`,
+          `DROP INDEX IF EXISTS brz_idx_payments_user_timestamp`,
+        ],
+      },
     ];
   }
 }
