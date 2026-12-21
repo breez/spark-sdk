@@ -1662,6 +1662,11 @@ mod tests {
     }
 
     #[async_test_all]
+    async fn test_spent_marker_lasts_five_minutes() {
+        shared_tests::test_spent_marker_lasts_five_minutes(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
     async fn test_add_leaves_not_deleted_by_set_leaves() {
         shared_tests::test_add_leaves_not_deleted_by_set_leaves(&InMemoryTreeStore::new()).await;
     }

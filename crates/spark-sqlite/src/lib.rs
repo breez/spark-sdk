@@ -1340,6 +1340,7 @@ mod tests {
         test_spent_leaves_not_restored_by_set_leaves,
         test_set_leaves_skips_chains_of_spent_leaves,
         test_spent_ids_cleaned_up_when_no_longer_in_refresh,
+        test_spent_marker_lasts_five_minutes,
         test_add_leaves_clears_spent_status,
         test_change_leaves_from_swap_protected,
         test_finalize_with_new_leaves_protected,

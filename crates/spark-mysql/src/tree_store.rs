@@ -2871,6 +2871,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_spent_marker_lasts_five_minutes() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_spent_marker_lasts_five_minutes(&fixture.store).await;
+    }
+
+    #[tokio::test]
     async fn test_spent_leaves_not_restored_by_set_leaves() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
         shared_tests::test_spent_leaves_not_restored_by_set_leaves(&fixture.store).await;

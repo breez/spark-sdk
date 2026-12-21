@@ -427,6 +427,12 @@ async fn test_spent_ids_cleaned_up_when_no_longer_in_refresh() {
 }
 
 #[wasm_bindgen_test]
+async fn test_spent_marker_lasts_five_minutes() {
+    let store = create_test_tree_store().await;
+    breez_sdk_spark::tree_store_tests::test_spent_marker_lasts_five_minutes(&store).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_spent_leaves_not_restored_by_set_leaves() {
     let store = create_test_tree_store().await;
     breez_sdk_spark::tree_store_tests::test_spent_leaves_not_restored_by_set_leaves(&store).await;
