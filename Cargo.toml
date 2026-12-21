@@ -109,6 +109,12 @@ debug = false
 [profile.release.package.nip65-publisher]
 debug = "line-tables-only"
 
+# The profile `.cargo/mutants.toml` builds each mutant with. Without debug info,
+# rebuilding `spark` for a mutant takes about half as long.
+[profile.mutants]
+inherits = "test"
+debug = "none"
+
 [workspace]
 resolver = "3"
 members = [

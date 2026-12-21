@@ -577,3 +577,67 @@ class CliRunsOnItsOwn(unittest.TestCase):
         with open(os.path.join(ROOT, ".github/workflows/sync-cli.yml")) as f:
             sync = yaml.safe_load(f)["jobs"]["sync"]["name"]
         self.assertNotEqual(sync, self.cli["jobs"]["check"]["name"])
+
+
+MUTANTS = "mutants.yml"
+
+
+class MutantsShape(unittest.TestCase):
+    def setUp(self):
+        import yaml
+        try:
+            import tomllib
+        except ImportError:
+            self.skipTest("tomllib needs Python 3.11 or later")
+        with open(os.path.join(ROOT, ".github/workflows", MUTANTS)) as f:
+            self.wf = yaml.safe_load(f)
+        self.on = self.wf.get("on") or self.wf[True]
+        with open(os.path.join(ROOT, ".cargo/mutants.toml"), "rb") as f:
+            self.config = tomllib.load(f)
+
+    def test_a_pr_runs_it_only_when_a_mutated_file_changes(self):
+        self.assertEqual(self.on["pull_request"]["paths"], self.config["examine_globs"]
+                         + [".cargo/mutants.toml", ".github/workflows/mutants.yml"])
+
+    def test_every_glob_names_a_file(self):
+        import glob
+        for pattern in self.config["examine_globs"]:
+            self.assertTrue(glob.glob(os.path.join(ROOT, pattern), recursive=True), pattern)
+
+    def test_it_runs_weekly_and_by_hand(self):
+        self.assertEqual(len(self.on["schedule"]), 1)
+        self.assertIn("workflow_dispatch", self.on)
+
+    def test_its_token_only_reads(self):
+        self.assertEqual(self.wf["permissions"], {"contents": "read"})
+        self.assertFalse([j for j in self.wf["jobs"].values() if "permissions" in j])
+
+    def test_only_the_weekly_run_on_main_saves_the_cache(self):
+        changed = step(MUTANTS, "changed", "Setup build environment")["with"]
+        everything = step(MUTANTS, "all", "Setup build environment")["with"]
+        self.assertEqual(changed["rust-cache-shared-key"], everything["rust-cache-shared-key"])
+        self.assertEqual(changed["rust-cache-save"], "false")
+        self.assertEqual(everything["rust-cache-save"],
+                         "${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}")
+
+
+class MutantsMutate(unittest.TestCase):
+    """cargo-mutants exits 2 when it missed a mutant and 3 when one timed out."""
+
+    def status(self, job, name, cargo_exit):
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir = os.path.join(d, "bin")
+            os.mkdir(bin_dir)
+            for tool, code in (("cargo", cargo_exit), ("git", 0)):
+                path = os.path.join(bin_dir, tool)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(f"#!/bin/sh\nexit {code}\n")
+                os.chmod(path, 0o755)
+            env = {"PATH": bin_dir + os.pathsep + os.environ["PATH"], "RUNNER_TEMP": d, "SHARD": "0"}
+            return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                                   script(MUTANTS, job, name)], env=env).returncode
+
+    def test_missed_and_timed_out_mutants_pass_and_errors_fail(self):
+        for job, name in (("changed", "Mutate the changed functions"), ("all", "Mutate every function")):
+            for cargo_exit, want in ((0, 0), (2, 0), (3, 0), (1, 1), (4, 4)):
+                self.assertEqual(self.status(job, name, cargo_exit), want, (job, cargo_exit))
