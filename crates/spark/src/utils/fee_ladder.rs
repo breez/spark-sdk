@@ -181,8 +181,12 @@ pub fn direct_node_ladder_txs(
 #[cfg(test)]
 mod tests {
     use bitcoin::{Txid, hashes::Hash};
+    use macros::test_all;
 
     use super::*;
+
+    #[cfg(feature = "browser-tests")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
     fn p2tr_script() -> ScriptBuf {
         let mut bytes = vec![0x51, 0x20];
@@ -364,7 +368,9 @@ mod tests {
         assert_valid_ladder(&fees, 50_000, signed_key_path_vsize(&rungs[0]));
     }
 
-    #[test]
+    /// Runs on wasm too, whose `f64::powf` is not the host's libm, so a step
+    /// rounded differently there shows up as a different rung.
+    #[test_all]
     fn ladders_have_fixed_rungs() {
         for (value, expected) in [
             (
@@ -423,5 +429,47 @@ mod tests {
         let rungs = direct_node_ladder_txs(&refund, &leaf_script(), 100_000);
         assert_tx_bytes("direct_node_ladder_first_rung", &rungs[0]);
         assert_tx_bytes("direct_node_ladder_last_rung", rungs.last().unwrap());
+    }
+
+    /// The bounds on outputs from dust to the whole supply, on wasm too.
+    #[test_all]
+    fn ladders_stay_in_bounds_across_magnitudes() {
+        for vsize in [1, 111, 222, 1_000, 100_000] {
+            let mut headroom = 0;
+            while headroom <= Amount::MAX_MONEY.to_sat() {
+                let value = vsize + dust() + headroom;
+                assert_valid_ladder(&fees(value, vsize), value, vsize);
+                headroom = headroom * 5 / 4 + 1;
+            }
+        }
+    }
+
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #[test]
+            fn a_ladder_exists_exactly_when_the_output_funds_the_floor_above_dust(
+                (vsize, value) in prop_oneof![0u64..=1_000, 0u64..=1 << 40].prop_flat_map(|vsize| {
+                    let edge = vsize + dust();
+                    let value = prop_oneof![
+                        (-2i64..=2).prop_map(move |d| edge.saturating_add_signed(d)),
+                        0u64..=10_000,
+                        0..=Amount::MAX_MONEY.to_sat(),
+                    ];
+                    (Just(vsize), value)
+                }),
+            ) {
+                let ladder = fees(value, vsize);
+                if vsize > 0 && value >= vsize + dust() {
+                    assert_valid_ladder(&ladder, value, vsize);
+                } else {
+                    prop_assert!(ladder.is_empty(), "{ladder:?}");
+                }
+            }
+        }
     }
 }

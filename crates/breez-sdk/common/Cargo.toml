@@ -78,6 +78,7 @@ mockall = "0.12.1"
 
 # The DoH tests serve an oversized body from a local socket.
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 
 [build-dependencies]
