@@ -862,6 +862,8 @@ impl SynchronousTreeService {
         }
     }
 
+    /// The leaves to return to the pool. When the coordinator cannot be asked,
+    /// every one goes back as stored and the next refresh checks it again.
     async fn verify_leaves_against_coordinator(
         &self,
         reservation: &LeavesReservation,
@@ -937,10 +939,10 @@ impl SynchronousTreeService {
         }
 
         warn!(
-            "leaf_lifecycle cancel_verify_dropped_all: reservation={} reason=query_failed error={:?}",
+            "leaf_lifecycle cancel_verify_kept_all: reservation={} reason=query_failed error={:?}",
             reservation.id, last_err
         );
-        Vec::new()
+        reservation.leaves.clone()
     }
 
     /// The changed leaves every other operator confirms, and the ids dropped.
@@ -2343,6 +2345,45 @@ mod tests {
             ["root", "mid", "leaf-a"]
         );
         assert_eq!(stored_chain(&service, "leaf-b").await, ["root", "leaf-b"]);
+    }
+
+    /// The coordinator is unroutable in `service_over`, so the cancel's check
+    /// fails every attempt.
+    #[async_test_all]
+    async fn a_cancel_the_coordinator_cannot_check_returns_every_leaf() {
+        let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::new());
+        let service = service_over(Arc::clone(&store), None).await;
+
+        let root = create_test_node_with_parent("root", None, TreeNodeStatus::Splitted);
+        let leaf_a = owned_leaf(&service, "leaf-a", Some("root"), TreeNodeStatus::Available).await;
+        let leaf_b = owned_leaf(&service, "leaf-b", Some("root"), TreeNodeStatus::Available).await;
+        let ids = [leaf_a.id.clone(), leaf_b.id.clone()];
+        service
+            .restore_leaves(&[
+                LeafPedigree {
+                    leaf: leaf_a,
+                    ancestors: vec![root.clone()],
+                },
+                LeafPedigree {
+                    leaf: leaf_b,
+                    ancestors: vec![root],
+                },
+            ])
+            .await
+            .unwrap();
+        let reservation = store
+            .try_reserve_leaves_by_ids(&ids, ReservationPurpose::Payment)
+            .await
+            .unwrap();
+
+        service.cancel_reservation(reservation).await.unwrap();
+
+        let leaves = service.list_leaves().await.unwrap();
+        let mut ids: Vec<String> = leaves.available.iter().map(|l| l.id.to_string()).collect();
+        ids.sort();
+        assert_eq!(ids, ["leaf-a", "leaf-b"]);
+        assert_eq!(service.get_available_balance().await.unwrap(), 2_000);
+        assert_eq!(stored_chain(&service, "leaf-a").await, ["root", "leaf-a"]);
     }
 
     #[async_test_all]
