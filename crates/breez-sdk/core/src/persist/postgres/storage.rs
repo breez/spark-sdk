@@ -1820,7 +1820,7 @@ impl Storage for PostgresStorage {
         let rows = client
             .query(
                 "SELECT id, name, payment_identifier, created_at, updated_at
-                 FROM brz_contacts WHERE user_id = $1 ORDER BY name ASC LIMIT $2 OFFSET $3",
+                 FROM brz_contacts WHERE user_id = $1 ORDER BY name ASC, id ASC LIMIT $2 OFFSET $3",
                 &[&self.identity, &limit, &offset],
             )
             .await?;
@@ -2789,6 +2789,12 @@ mod tests {
     async fn test_contacts_crud() {
         let fixture = PostgresTestFixture::new().await;
         crate::persist::tests::test_contacts_crud(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_contacts_with_tied_names() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_paged_contacts_with_tied_names(Box::new(fixture.storage)).await;
     }
 
     #[tokio::test]

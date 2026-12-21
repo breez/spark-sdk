@@ -234,6 +234,13 @@ async fn test_contacts_crud() {
 }
 
 #[wasm_bindgen_test]
+async fn test_paged_contacts_with_tied_names() {
+    let storage = create_test_storage("paged_contacts_with_tied_names").await;
+
+    breez_sdk_spark::storage_tests::test_paged_contacts_with_tied_names(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_cross_chain_swaps_crud() {
     let storage = create_test_storage("cross_chain_swaps_crud").await;
 

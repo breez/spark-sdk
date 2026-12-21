@@ -1341,7 +1341,7 @@ class MysqlStorage {
         `SELECT id, name, payment_identifier, created_at, updated_at
          FROM brz_contacts
          WHERE user_id = ?
-         ORDER BY name ASC
+         ORDER BY name ASC, id ASC
          LIMIT ? OFFSET ?`,
         [this.identity, limit, offset]
       );

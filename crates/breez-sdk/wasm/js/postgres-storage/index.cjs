@@ -1248,7 +1248,7 @@ class PostgresStorage {
         `SELECT id, name, payment_identifier, created_at, updated_at
          FROM brz_contacts
          WHERE user_id = $1
-         ORDER BY name ASC
+         ORDER BY name ASC, id ASC
          LIMIT $2 OFFSET $3`,
         [this.identity, limit, offset]
       );

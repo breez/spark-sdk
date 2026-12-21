@@ -1399,7 +1399,7 @@ impl Storage for SqliteStorage {
         let limit = request.limit.unwrap_or(u32::MAX);
         let offset = request.offset.unwrap_or(0);
         let connection = self.get_connection()?;
-        let query = "SELECT id, name, payment_identifier, created_at, updated_at FROM contacts ORDER BY name ASC LIMIT ? OFFSET ?";
+        let query = "SELECT id, name, payment_identifier, created_at, updated_at FROM contacts ORDER BY name ASC, id ASC LIMIT ? OFFSET ?";
 
         let mut stmt = connection.prepare(query)?;
         let contacts = stmt
@@ -2948,6 +2948,14 @@ mod tests {
         let storage = SqliteStorage::new(&temp_dir).unwrap();
 
         crate::persist::tests::test_contacts_crud(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_contacts_with_tied_names() {
+        let temp_dir = create_temp_dir("paged_contacts_with_tied_names");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_paged_contacts_with_tied_names(Box::new(storage)).await;
     }
 
     /// Migration backfill: an untyped (pre-migration) AMM `conversion_info`

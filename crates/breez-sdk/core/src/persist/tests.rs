@@ -4487,6 +4487,59 @@ pub async fn test_contacts_crud(storage: Box<dyn Storage>) {
     assert_ne!(page1[0].id, page2[0].id);
 }
 
+/// Contacts that share a name are ordered by id, the same way on every page,
+/// so paging lists each contact exactly once.
+pub async fn test_paged_contacts_with_tied_names(storage: Box<dyn Storage>) {
+    use crate::{Contact, ListContactsRequest};
+
+    // Stored out of id order, so an order that falls back to storage order shows.
+    let stored = [
+        ("tie_3", "Bob"),
+        ("tie_carol", "Carol"),
+        ("tie_0", "Bob"),
+        ("tie_4", "Bob"),
+        ("tie_alice", "Alice"),
+        ("tie_1", "Bob"),
+        ("tie_2", "Bob"),
+    ];
+    for (id, name) in stored {
+        storage
+            .insert_contact(Contact {
+                id: id.to_string(),
+                name: name.to_string(),
+                payment_identifier: format!("{id}@example.com"),
+                created_at: 1000,
+                updated_at: 1000,
+            })
+            .await
+            .unwrap();
+    }
+
+    let mut listed = Vec::new();
+    for offset in [0, 3, 6] {
+        let page = storage
+            .list_contacts(ListContactsRequest {
+                offset: Some(offset),
+                limit: Some(3),
+            })
+            .await
+            .unwrap();
+        listed.extend(page.into_iter().map(|c| c.id));
+    }
+    assert_eq!(
+        listed,
+        [
+            "tie_alice",
+            "tie_0",
+            "tie_1",
+            "tie_2",
+            "tie_3",
+            "tie_4",
+            "tie_carol"
+        ]
+    );
+}
+
 /// Storage-layer CRUD for cross-chain swap rows. Exercises the opaque
 /// [`StoredCrossChainSwap`] shape; the encrypt/lift logic is each adapter's
 /// job and is tested there.

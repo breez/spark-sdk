@@ -1984,7 +1984,7 @@ impl Storage for MysqlStorage {
         let rows: Vec<(String, String, String, i64, i64)> = conn
             .exec(
                 "SELECT id, name, payment_identifier, created_at, updated_at
-                 FROM brz_contacts WHERE user_id = ? ORDER BY name ASC LIMIT ? OFFSET ?",
+                 FROM brz_contacts WHERE user_id = ? ORDER BY name ASC, id ASC LIMIT ? OFFSET ?",
                 (self.identity.clone(), limit, offset),
             )
             .await
@@ -2882,6 +2882,12 @@ mod tests {
     async fn test_contacts_crud() {
         let fixture = MysqlTestFixture::new().await;
         crate::persist::tests::test_contacts_crud(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_contacts_with_tied_names() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_paged_contacts_with_tied_names(Box::new(fixture.storage)).await;
     }
 
     #[tokio::test]

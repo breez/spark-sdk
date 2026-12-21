@@ -1638,7 +1638,7 @@ class SqliteStorage {
       const stmt = this.db.prepare(`
         SELECT id, name, payment_identifier AS paymentIdentifier, created_at AS createdAt, updated_at AS updatedAt
         FROM contacts
-        ORDER BY name ASC
+        ORDER BY name ASC, id ASC
         LIMIT ? OFFSET ?
       `);
       const rows = stmt.all(limit, offset);
