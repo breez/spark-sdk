@@ -151,26 +151,36 @@ impl LightningSender {
         // so the send can be recorded under the same id the operators will know it
         // by. Recorded before the call because the operator commit inside it is the
         // first step that moves funds.
-        let transfer_id = match transfer_id {
-            Some(transfer_id) => {
-                if let Some(payment) = self
-                    .resume_if_recorded(&transfer_id, completion_timeout_secs)
+        let (transfer_id, _in_flight) = if let Some(transfer_id) = transfer_id {
+            // The claim is taken before the record lookup and kept through the
+            // fresh payment, so no window lets a second call with this key start
+            // a second send.
+            let Some(claim) = InFlightSend::try_mark(&self.in_flight, &transfer_id.to_string())
+            else {
+                return Err(SdkError::Generic(
+                    "A send with this idempotency key is already in progress".to_string(),
+                ));
+            };
+            if let Some(entry) = self.recorded_send(&transfer_id).await
+                && let Some(payment) = self
+                    .resume_recorded_send(&entry, &transfer_id, completion_timeout_secs)
                     .await?
-                {
-                    return Ok(payment);
-                }
-                transfer_id
+            {
+                return Ok(payment);
             }
-            None => TransferId::generate(),
+            (transfer_id, claim)
+        } else {
+            let transfer_id = TransferId::generate();
+            let claim = InFlightSend::mark(&self.in_flight, &transfer_id.to_string());
+            (transfer_id, claim)
         };
-        let _in_flight = self
-            .record_pending_send(&PendingLightningSend {
-                transfer_id: transfer_id.to_string(),
-                invoice: invoice.to_string(),
-                amount_sats,
-                displayed_amount,
-            })
-            .await;
+        self.write_pending_send(&PendingLightningSend {
+            transfer_id: transfer_id.to_string(),
+            invoice: invoice.to_string(),
+            amount_sats,
+            displayed_amount,
+        })
+        .await;
 
         let payment_response = Box::pin(self.spark_wallet.pay_lightning_invoice(
             invoice,
@@ -233,36 +243,19 @@ impl LightningSender {
         }
     }
 
-    /// Finishes the send recorded under `transfer_id`, if there is one. `None`
-    /// means no send is left to finish and the caller may pay afresh. Fails when
-    /// another call is already sending or resuming it.
-    ///
-    /// The claim on the send is released on return, before the caller records and
-    /// marks the same id for a fresh payment.
-    async fn resume_if_recorded(
-        &self,
-        transfer_id: &TransferId,
-        completion_timeout_secs: u64,
-    ) -> Result<Option<Payment>, SdkError> {
+    /// The send recorded under `transfer_id`, if any. A pending list that cannot
+    /// be loaded counts as no record, as in [`record_pending`].
+    async fn recorded_send(&self, transfer_id: &TransferId) -> Option<PendingLightningSend> {
         let cache = ObjectCacheRepository::new(self.storage.clone());
         let pending = match cache.fetch_pending_lightning_sends().await {
             Ok(pending) => pending,
             Err(e) => {
                 warn!("Failed to load pending lightning sends: {e:?}");
-                return Ok(None);
+                return None;
             }
         };
         let id = transfer_id.to_string();
-        let Some(entry) = pending.into_iter().find(|p| p.transfer_id == id) else {
-            return Ok(None);
-        };
-        let Some(_claim) = InFlightSend::try_mark(&self.in_flight, &id) else {
-            return Err(SdkError::Generic(
-                "A send with this idempotency key is already in progress".to_string(),
-            ));
-        };
-        self.resume_recorded_send(&entry, transfer_id, completion_timeout_secs)
-            .await
+        pending.into_iter().find(|p| p.transfer_id == id)
     }
 
     /// Hands a recorded send back to the wallet and forgets the record once the
@@ -297,9 +290,14 @@ impl LightningSender {
     /// failed before reaching the SSP be resumed later.
     pub(crate) async fn record_pending_send(&self, entry: &PendingLightningSend) -> InFlightSend {
         let guard = InFlightSend::mark(&self.in_flight, &entry.transfer_id);
+        self.write_pending_send(entry).await;
+        guard
+    }
+
+    /// Records the send without marking it, for a caller that already holds the claim.
+    async fn write_pending_send(&self, entry: &PendingLightningSend) {
         let _lock = self.pending_lock.lock().await;
         record_pending(&ObjectCacheRepository::new(self.storage.clone()), entry).await;
-        guard
     }
 
     pub(crate) async fn forget_pending_send(&self, transfer_id: &str) {
@@ -508,6 +506,18 @@ mod tests {
         let in_flight = Arc::new(StdMutex::new(HashSet::new()));
         let _first = InFlightSend::mark(&in_flight, "a");
         assert!(InFlightSend::try_mark(&in_flight, "a").is_none());
+    }
+
+    /// A claim carried through a fresh payment keeps the id taken until the
+    /// payment returns, and a claim moved into a tuple is still one claim.
+    #[test]
+    fn a_claim_held_across_the_send_blocks_every_other_claim() {
+        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        let claim = InFlightSend::try_mark(&in_flight, "a").expect("unmarked id can be claimed");
+        let held = ("a", claim);
+        assert!(InFlightSend::try_mark(&in_flight, "a").is_none());
+        drop(held);
+        assert!(InFlightSend::try_mark(&in_flight, "a").is_some());
     }
 
     #[test]
