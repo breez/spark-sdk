@@ -374,7 +374,6 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError> {
         // Capture the start time before any network calls from the store's clock.
         // This uses the DB server time for database-backed stores to avoid clock skew.
