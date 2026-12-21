@@ -82,8 +82,9 @@ pub(in crate::sdk) async fn send_signed(
 
 /// Recovers the payments of an already-published batch from the one payment id
 /// recorded for its package, `<tx hash>:<vout>`. The operator's copy of the
-/// transaction lists a payment whose write failed at the first publish, and the
-/// stored rows stand in when the operator cannot be reached. Nothing is written:
+/// transaction is the only full list: a row whose write failed at the first
+/// publish is missing from storage, so the replay errors when the operator
+/// cannot be reached rather than return part of the batch. Nothing is written:
 /// sync stores the missing rows and raises their events.
 pub(in crate::sdk) async fn payments_for_published_batch(
     sdk: &BreezSdk,
@@ -94,25 +95,14 @@ pub(in crate::sdk) async fn payments_for_published_batch(
             "Not a token payment id: {payment_id}"
         )));
     };
+    let fetched = fetched_batch_payments(sdk, tx_hash).await;
     let stored = stored_batch_payments(sdk, tx_hash)
         .await
         .unwrap_or_else(|e| {
             warn!("Failed to list the stored payments of batch {tx_hash}: {e:?}");
             Vec::new()
         });
-    let fetched = fetched_batch_payments(sdk, tx_hash)
-        .await
-        .unwrap_or_else(|e| {
-            warn!("Failed to fetch batch {tx_hash} from the operator: {e:?}");
-            Vec::new()
-        });
-    let payments = merge_batch_payments(fetched, stored);
-    if payments.is_empty() {
-        return Err(SdkError::Generic(format!(
-            "No payments found for token transaction {tx_hash}"
-        )));
-    }
-    Ok(payments)
+    replayed_batch_payments(tx_hash, fetched, &stored)
 }
 
 async fn stored_batch_payments(sdk: &BreezSdk, tx_hash: &str) -> Result<Vec<Payment>, SdkError> {
@@ -145,16 +135,32 @@ async fn fetched_batch_payments(sdk: &BreezSdk, tx_hash: &str) -> Result<Vec<Pay
 }
 
 /// Every payment of the batch in recipient order, which is the order of the
-/// outputs. A stored row is taken over the fetched one since it carries the
-/// payment's metadata.
-fn merge_batch_payments(fetched: Vec<Payment>, mut stored: Vec<Payment>) -> Vec<Payment> {
+/// outputs. The operator's list decides which payments there are, and a stored
+/// row is taken over the fetched one since it carries the payment's metadata.
+fn replayed_batch_payments(
+    tx_hash: &str,
+    fetched: Result<Vec<Payment>, SdkError>,
+    stored: &[Payment],
+) -> Result<Vec<Payment>, SdkError> {
+    let fetched = fetched.map_err(|e| {
+        SdkError::Generic(format!(
+            "Could not list the payments of published batch {tx_hash}: {e}"
+        ))
+    })?;
+    if fetched.is_empty() {
+        return Err(SdkError::Generic(format!(
+            "Published batch {tx_hash} not found at the operator"
+        )));
+    }
     let mut payments: Vec<Payment> = fetched
         .into_iter()
-        .filter(|f| !stored.iter().any(|s| s.id == f.id))
+        .map(|f| match stored.iter().find(|s| s.id == f.id) {
+            Some(s) => s.clone(),
+            None => f,
+        })
         .collect();
-    payments.append(&mut stored);
     payments.sort_by_key(|p| vout_of(&p.id));
-    payments
+    Ok(payments)
 }
 
 /// The vout a token payment id ends with, or `u32::MAX` for an id that carries
@@ -193,7 +199,7 @@ mod tests {
     }
 
     #[macros::test_all]
-    fn merge_returns_a_payment_whose_row_is_missing() {
+    fn replay_returns_a_payment_whose_row_is_missing() {
         let fetched = (0..3)
             .map(|vout| payment(vout, PaymentStatus::Completed))
             .collect();
@@ -203,10 +209,10 @@ mod tests {
             payment(0, PaymentStatus::Pending),
         ];
 
-        let merged = merge_batch_payments(fetched, stored);
+        let replayed = replayed_batch_payments("hash", Ok(fetched), &stored).unwrap();
 
-        assert_eq!(ids(&merged), ["hash:0", "hash:1", "hash:2"]);
-        let statuses: Vec<_> = merged.iter().map(|p| p.status).collect();
+        assert_eq!(ids(&replayed), ["hash:0", "hash:1", "hash:2"]);
+        let statuses: Vec<_> = replayed.iter().map(|p| p.status).collect();
         assert_eq!(
             statuses,
             [
@@ -218,14 +224,27 @@ mod tests {
     }
 
     #[macros::test_all]
-    fn merge_falls_back_to_stored_rows_in_vout_order() {
+    fn replay_errors_when_the_operator_cannot_be_reached() {
         let stored = vec![
-            payment(1, PaymentStatus::Pending),
-            payment(0, PaymentStatus::Pending),
+            payment(2, PaymentStatus::Completed),
+            payment(0, PaymentStatus::Completed),
         ];
 
-        let merged = merge_batch_payments(Vec::new(), stored);
+        let replayed = replayed_batch_payments(
+            "hash",
+            Err(SdkError::Generic("unreachable".to_string())),
+            &stored,
+        );
 
-        assert_eq!(ids(&merged), ["hash:0", "hash:1"]);
+        assert!(replayed.is_err());
+    }
+
+    #[macros::test_all]
+    fn replay_errors_when_the_operator_has_no_transaction() {
+        let stored = vec![payment(0, PaymentStatus::Completed)];
+
+        let replayed = replayed_batch_payments("hash", Ok(Vec::new()), &stored);
+
+        assert!(replayed.is_err());
     }
 }
