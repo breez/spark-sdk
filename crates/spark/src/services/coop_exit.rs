@@ -405,8 +405,6 @@ impl CoopExitService {
             )));
         }
 
-        let submitted: Vec<TreeNodeId> =
-            leaf_key_tweaks.iter().map(|l| l.node.id.clone()).collect();
         let res = self
             .submit_coop_exit_transfer(
                 leaf_key_tweaks,
@@ -424,7 +422,7 @@ impl CoopExitService {
             // finished once complete_coop_exit tells the SSP to broadcast the payout.
             Err(e) => {
                 self.transfer_service
-                    .recover_committed_transfer(&unwrapped_transfer_id, &submitted, e)
+                    .recover_committed_transfer(&unwrapped_transfer_id, e)
                     .await?
             }
         };

@@ -265,10 +265,7 @@ impl TransferService {
             Ok(transfer) => Ok(transfer),
             // The transfer id is ours whether the caller supplied it or it was
             // generated here, so a lost response is always recoverable.
-            Err(e) => {
-                self.recover_committed_transfer(transfer_id, leaves.iter().map(|l| &l.node.id), e)
-                    .await
-            }
+            Err(e) => self.recover_committed_transfer(transfer_id, e).await,
         }
     }
 
@@ -282,24 +279,15 @@ impl TransferService {
     /// distinguishable from a pre-commit failure. So the transfer's existence is
     /// the only sound test, and every error is put to it. A transfer id is
     /// single-use, so a probe that finds nothing costs one query and a probe that
-    /// finds something recovers funds that would otherwise be stranded. Only a
-    /// transfer spending the `submitted` leaves is this submission's: another
-    /// one under the same id was committed by an earlier submission.
-    pub(crate) async fn recover_committed_transfer<'a>(
+    /// finds something recovers funds that would otherwise be stranded.
+    pub(crate) async fn recover_committed_transfer(
         &self,
         transfer_id: &TransferId,
-        submitted: impl IntoIterator<Item = &'a TreeNodeId>,
         error: ServiceError,
     ) -> Result<Transfer, ServiceError> {
         match self.query_own_transfer(transfer_id).await {
             Ok(Some(transfer)) => {
                 let transfer: Transfer = transfer.try_into()?;
-                if !transfer.spends(submitted) {
-                    warn!(
-                        "Transfer {transfer_id} was committed with other leaves than this submission's"
-                    );
-                    return Err(error);
-                }
                 debug!("Recovered committed transfer {transfer_id} after a failed submission");
                 Ok(transfer)
             }

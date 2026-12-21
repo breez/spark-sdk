@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{Debug, Display};
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
@@ -513,12 +513,6 @@ impl Transfer {
         self.receivers
             .iter()
             .fold(0u64, |sum, r| sum.saturating_add(r.amount_sats))
-    }
-
-    /// Whether this transfer spends every one of the `submitted` leaves.
-    pub(crate) fn spends<'a>(&self, submitted: impl IntoIterator<Item = &'a TreeNodeId>) -> bool {
-        let spent: HashSet<&TreeNodeId> = self.leaves.iter().map(|l| &l.leaf.id).collect();
-        submitted.into_iter().all(|id| spent.contains(id))
     }
 
     /// Whether `receiver` has claimed its part. A transfer with several
@@ -2369,17 +2363,6 @@ mod transfer_receiver_tests {
     fn the_total_is_every_receivers_part() {
         let full = transfer(vec![receiver("a", 1, 10_000), receiver("b", 2, 200)]);
         assert_eq!(full.total_sats(), 10_200);
-    }
-
-    #[test]
-    fn a_transfer_spends_only_the_leaves_it_carries() {
-        let mut committed = transfer(Vec::new());
-        committed.leaves = vec![leaf("leaf-1", None), leaf("leaf-2", None)];
-        let id = |id: &str| crate::tree::tests::create_test_tree_node(id, 1).id;
-
-        assert!(committed.spends(&[id("leaf-1"), id("leaf-2")]));
-        assert!(committed.spends(&[id("leaf-2")]));
-        assert!(!committed.spends(&[id("leaf-1"), id("leaf-3")]));
     }
 
     #[test]

@@ -876,7 +876,7 @@ impl LightningService {
             // first effectful step, and the invoice it pays exists nowhere server-side.
             Err(e) => {
                 self.transfer_service
-                    .recover_committed_transfer(transfer_id, leaves.iter().map(|l| &l.node.id), e)
+                    .recover_committed_transfer(transfer_id, e)
                     .await?
             }
         };
@@ -1184,11 +1184,7 @@ impl LightningService {
             // response, and only the SSP request below finishes the send.
             Err(e) => {
                 self.transfer_service
-                    .recover_committed_transfer(
-                        &quote.transfer_id,
-                        leaves.iter().map(|(l, _)| &l.node.id),
-                        e.into(),
-                    )
+                    .recover_committed_transfer(&quote.transfer_id, e.into())
                     .await?
             }
         };
