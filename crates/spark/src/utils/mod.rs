@@ -8,6 +8,7 @@ pub(crate) mod preimage_swap;
 pub(crate) mod refund;
 pub(crate) mod secret_sharing;
 pub(crate) mod signing_job;
+pub mod store_clock;
 pub(crate) mod tagged_hasher;
 pub(crate) mod time;
 pub mod transactions;

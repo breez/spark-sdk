@@ -11,8 +11,8 @@ use deadpool_postgres::Pool;
 use macros::async_trait;
 use platform_utils::time::SystemTime;
 use spark_wallet::{
-    GetTokenOutputsFilter, ReservationTarget, SelectionStrategy, TokenMetadata, TokenOutput,
-    TokenOutputServiceError, TokenOutputStore, TokenOutputWithPrevOut, TokenOutputs,
+    GetTokenOutputsFilter, ReservationTarget, SelectionStrategy, StoreInstant, TokenMetadata,
+    TokenOutput, TokenOutputServiceError, TokenOutputStore, TokenOutputWithPrevOut, TokenOutputs,
     TokenOutputsPerStatus, TokenOutputsReservation, TokenOutputsReservationId,
     TokenReservationPurpose, select_token_outputs_from,
 };
@@ -238,10 +238,10 @@ impl TokenOutputStore for PostgresTokenStore {
     async fn set_tokens_outputs(
         &self,
         token_outputs: &TokenOutputs,
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TokenOutputServiceError> {
-        // Convert SystemTime to chrono for PostgreSQL
-        let refresh_timestamp: chrono::DateTime<chrono::Utc> = refresh_started_at.into();
+        let refresh_timestamp: chrono::DateTime<chrono::Utc> =
+            refresh_started_at.to_system_time().into();
 
         let mut client = self.pool.get().await.map_err(map_err)?;
         let tx = client.transaction().await.map_err(map_err)?;
@@ -967,7 +967,7 @@ impl TokenOutputStore for PostgresTokenStore {
         Ok(())
     }
 
-    async fn now(&self) -> Result<SystemTime, TokenOutputServiceError> {
+    async fn read_clock(&self) -> Result<SystemTime, TokenOutputServiceError> {
         let client = self.pool.get().await.map_err(map_err)?;
         let row = client
             .query_one("SELECT NOW()", &[])

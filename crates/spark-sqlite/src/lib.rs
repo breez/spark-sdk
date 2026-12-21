@@ -28,9 +28,9 @@ use platform_utils::tokio::sync::watch;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use spark_wallet::{
     LeafLike, LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
-    PublicKey, ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId,
-    TreeNodeStatus, TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
-    select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
+    PublicKey, ReservationPurpose, ReserveResult, StoreInstant, TargetAmounts, TreeNode,
+    TreeNodeId, TreeNodeStatus, TreeServiceError, TreeStore, VerifiedLeafKeys,
+    assemble_exit_chains, select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
 use uuid::Uuid;
 
@@ -912,9 +912,9 @@ impl TreeStore for SqliteTreeStore {
         &self,
         leaves: &[TreeNode],
         missing_operators_leaves: &[TreeNode],
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TreeServiceError> {
-        let refresh_ms = system_time_to_millis(refresh_started_at);
+        let refresh_ms = system_time_to_millis(refresh_started_at.to_system_time());
         let mut conn = self.get_connection()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1218,7 +1218,7 @@ impl TreeStore for SqliteTreeStore {
         ))
     }
 
-    async fn now(&self) -> Result<SystemTime, TreeServiceError> {
+    async fn read_clock(&self) -> Result<SystemTime, TreeServiceError> {
         Ok(SystemTime::now())
     }
 

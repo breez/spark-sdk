@@ -29,8 +29,8 @@ use mysql_async::{Conn, Params, Pool, Value};
 use platform_utils::time::{Instant, SystemTime};
 use spark_wallet::{
     LeafLike, LeafPedigree, LeafSelection, Leaves, LeavesReservation, LeavesReservationId,
-    ReservationPurpose, ReserveResult, TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus,
-    TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
+    ReservationPurpose, ReserveResult, StoreInstant, TargetAmounts, TreeNode, TreeNodeId,
+    TreeNodeStatus, TreeServiceError, TreeStore, VerifiedLeafKeys, assemble_exit_chains,
     select_leaves_by_minimum_amount, select_leaves_by_target_amounts,
 };
 use tokio::sync::watch;
@@ -641,9 +641,9 @@ impl TreeStore for MysqlTreeStore {
         &self,
         leaves: &[TreeNode],
         missing_operators_leaves: &[TreeNode],
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TreeServiceError> {
-        let refresh_timestamp: DateTime<Utc> = refresh_started_at.into();
+        let refresh_timestamp: DateTime<Utc> = refresh_started_at.to_system_time().into();
 
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
         self.acquire_write_lock(&mut conn).await?;
@@ -813,7 +813,7 @@ impl TreeStore for MysqlTreeStore {
         Ok(reservation)
     }
 
-    async fn now(&self) -> Result<SystemTime, TreeServiceError> {
+    async fn read_clock(&self) -> Result<SystemTime, TreeServiceError> {
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
         let row: Option<NaiveDateTime> = conn
             .query_first("SELECT UTC_TIMESTAMP(6)")
@@ -2994,7 +2994,7 @@ mod tests {
         drop(conn);
 
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        let refresh_start = SystemTime::now();
+        let refresh_start = fixture.store.now().await.unwrap();
         let refresh_leaves = vec![
             create_test_tree_node("node1", 100),
             create_test_tree_node("node2", 200),
@@ -3313,7 +3313,7 @@ mod tests {
 
         // Call set_leaves - should NOT clean up fresh reservation
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        let refresh_start = SystemTime::now();
+        let refresh_start = fixture.store.now().await.unwrap();
         let refresh_leaves = vec![
             create_test_tree_node("node1", 100),
             create_test_tree_node("node2", 200),
@@ -3376,7 +3376,7 @@ mod tests {
         // and the reservation lingers forever. Post-fix: cleanup runs first, the
         // stale reservation is dropped, has_active_swap is false, set_leaves applies.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        let refresh_start = SystemTime::now();
+        let refresh_start = fixture.store.now().await.unwrap();
         let refresh_leaves = vec![
             create_test_tree_node("node1", 100),
             create_test_tree_node("node2", 200),
@@ -3482,7 +3482,7 @@ mod tests {
         for i in 0..2 {
             let store_clone = Arc::clone(&store);
             join_set.spawn(async move {
-                let refresh_start = SystemTime::now();
+                let refresh_start = store_clone.now().await.unwrap();
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
                 let mut new_leaves = Vec::new();
@@ -3761,7 +3761,7 @@ mod tests {
         );
 
         // --- set_leaves on A must not touch B's data ---
-        let refresh_start = SystemTime::now();
+        let refresh_start = fx.a.now().await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         let refresh_a = vec![create_test_tree_node("a_only_post_refresh", 42)];
         fx.a.set_leaves(&refresh_a, &[], refresh_start)
