@@ -12,7 +12,10 @@ use crate::{
     sdk::BreezSdk,
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
-    utils::{bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out},
+    utils::{
+        bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out,
+        payments::store_sent_payment,
+    },
 };
 
 /// A quote within this buffer of expiry is treated as already dead and refetched.
@@ -83,7 +86,7 @@ pub(super) async fn send(
 
     let payment: Payment = response.try_into()?;
 
-    sdk.storage.apply_payment_update(payment.clone()).await?;
+    store_sent_payment(&sdk.storage, &payment).await;
 
     Ok(SendPaymentResponse { payment })
 }
@@ -165,7 +168,7 @@ pub(super) async fn send_signed(
         )
         .await?;
     let payment: Payment = transfer.try_into()?;
-    sdk.storage.apply_payment_update(payment.clone()).await?;
+    store_sent_payment(&sdk.storage, &payment).await;
     Ok(SendPaymentResponse { payment })
 }
 

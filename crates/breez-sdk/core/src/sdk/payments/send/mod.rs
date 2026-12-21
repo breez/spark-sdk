@@ -112,9 +112,10 @@ pub(in crate::sdk) async fn publish_signed_package(
                 )
                 .await;
             }
-            if let Ok(Some(payment_id)) = cache.fetch_published_package(&package_id).await
-                && let Ok(payments) = batch::payments_for_published_batch(sdk, payment_id).await
-            {
+            // A published package is never broadcast again: its outputs are spent,
+            // so a failed replay returns its own error.
+            if let Ok(Some(payment_id)) = cache.fetch_published_package(&package_id).await {
+                let payments = batch::payments_for_published_batch(sdk, payment_id).await?;
                 return Ok(PublishOutcome::Replayed(payments));
             }
             let payments = batch::send_signed(sdk, token_context, signed).await?;

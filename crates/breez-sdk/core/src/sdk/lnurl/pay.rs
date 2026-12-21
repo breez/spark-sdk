@@ -2,7 +2,7 @@ use breez_sdk_common::lnurl::{
     error::LnurlError,
     pay::{CallbackResponse, ValidatedCallbackResponse, validate_lnurl_pay},
 };
-use tracing::info;
+use tracing::{info, warn};
 use utils::amount::sat_to_msat;
 
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
         helpers::process_success_action,
         payments::{client_signing, conversion, send, validation},
     },
-    utils::fees,
+    utils::{fees, payments::insert_payment_metadata_with_cache_fallback},
 };
 
 /// Validates an LNURL pay request and returns the (possibly upgraded) fee policy.
@@ -384,39 +384,50 @@ async fn finalize_lnurl_pay(
     };
     let lnurl_description = lnurl_info.extract_description();
 
-    match &mut payment.details {
+    // The cache key is the identifier the next sync looks cached metadata up by.
+    let cache_key = match &mut payment.details {
         Some(crate::PaymentDetails::Lightning {
             lnurl_pay_info,
             description,
+            invoice,
             ..
         }) => {
             *lnurl_pay_info = Some(lnurl_info.clone());
             description.clone_from(&lnurl_description);
+            invoice.clone()
         }
         // When the LNURL server includes a Spark routing hint, the payment
         // is routed via Spark transfer. The Spark variant doesn't carry
         // lnurl fields, so we just persist the metadata separately below.
-        Some(crate::PaymentDetails::Spark { .. }) => {}
+        Some(crate::PaymentDetails::Spark { .. }) => payment.id.clone(),
         _ => {
             return Err(SdkError::Generic(
                 "Expected Lightning or Spark payment details".to_string(),
             ));
         }
-    }
+    };
 
     // Persist the metadata unconditionally: it is an idempotent upsert, so a
     // replay still heals a first attempt that crashed after the payment was
-    // stored but before its LNURL metadata was persisted.
-    sdk.storage
-        .insert_payment_metadata(
-            payment.id.clone(),
-            PaymentMetadata {
-                lnurl_pay_info: Some(lnurl_info),
-                lnurl_description,
-                ..Default::default()
-            },
-        )
-        .await?;
+    // stored but before its LNURL metadata was persisted. The payment has gone
+    // out, so a failed write is logged rather than returned.
+    if let Err(e) = insert_payment_metadata_with_cache_fallback(
+        &sdk.storage,
+        payment.id.clone(),
+        &cache_key,
+        PaymentMetadata {
+            lnurl_pay_info: Some(lnurl_info),
+            lnurl_description,
+            ..Default::default()
+        },
+    )
+    .await
+    {
+        warn!(
+            "Failed to store LNURL metadata for payment {}: {e:?}",
+            payment.id
+        );
+    }
 
     // Only emit on a fresh send; a replay must not re-emit the success event.
     if emit {
@@ -797,7 +808,8 @@ mod tests {
             EventListener, FeePolicy, LnurlPayRequest, Network, Payment, PaymentDetails,
             PaymentMethod, PaymentStatus, PaymentType, PrepareLnurlPayResponse, SdkEvent, Seed,
             SparkConfig, SparkHtlcDetails, SparkHtlcStatus, SparkSigningOperator, SparkSspConfig,
-            default_server_config, sdk::BreezSdk, sdk_builder::SdkBuilder,
+            default_server_config, persist::ObjectCacheRepository, sdk::BreezSdk,
+            sdk_builder::SdkBuilder,
         };
 
         const PAYMENT_ID: &str = "019b1f8e-5e0b-7b5c-9d43-2a1f3c4d5e6f";
@@ -819,6 +831,20 @@ mod tests {
         }
 
         async fn offline_sdk() -> BreezSdk {
+            offline_sdk_in(temp_storage_dir()).await
+        }
+
+        fn temp_storage_dir() -> String {
+            std::env::temp_dir()
+                .join(format!(
+                    "breez-sdk-test-lnurl-replay-{}",
+                    uuid::Uuid::new_v4()
+                ))
+                .to_string_lossy()
+                .into_owned()
+        }
+
+        async fn offline_sdk_in(storage_dir: String) -> BreezSdk {
             let identifier = format!("{:064x}", 1);
             let public_key = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
             let mut config = default_server_config(Network::Signet);
@@ -847,13 +873,6 @@ mod tests {
                     .to_string(),
                 passphrase: None,
             };
-            let storage_dir = std::env::temp_dir()
-                .join(format!(
-                    "breez-sdk-test-lnurl-replay-{}",
-                    uuid::Uuid::new_v4()
-                ))
-                .to_string_lossy()
-                .into_owned();
             SdkBuilder::new(config, seed)
                 .with_rest_chain_service(
                     "https://signet-chain.invalid/api".to_string(),
@@ -933,6 +952,58 @@ mod tests {
             assert_eq!(lnurl_pay_info.comment.as_deref(), Some("thanks"));
             assert_eq!(lnurl_pay_info.domain.as_deref(), Some("example.com"));
             assert_eq!(events.load(Ordering::SeqCst), 0, "a replay emits no event");
+            sdk.disconnect().await.unwrap();
+        }
+
+        /// The payment has gone out by the time its LNURL metadata is written,
+        /// so a failed write still returns it and emits its event, and leaves
+        /// the metadata cached for the next sync.
+        #[tokio::test]
+        async fn failed_metadata_write_still_returns_the_payment() {
+            let storage_dir = temp_storage_dir();
+            let sdk = offline_sdk_in(storage_dir.clone()).await;
+            let db_path = crate::default_storage_path(
+                &storage_dir,
+                &Network::Signet,
+                &sdk.spark_wallet.get_identity_public_key(),
+            )
+            .unwrap()
+            .join("storage.sql");
+            rusqlite::Connection::open(db_path)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER fail_metadata BEFORE INSERT ON payment_metadata
+                     BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+                )
+                .unwrap();
+            sdk.storage
+                .apply_payment_update(sent_payment())
+                .await
+                .unwrap();
+            let events = Arc::new(AtomicUsize::new(0));
+            sdk.add_event_listener(Box::new(PaymentEvents(events.clone())))
+                .await;
+
+            let response = super::super::finalize_lnurl_pay(
+                &sdk,
+                sent_payment(),
+                pay_request_details(),
+                Some("thanks".to_string()),
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(response.payment.id, PAYMENT_ID);
+            assert_eq!(events.load(Ordering::SeqCst), 1, "a fresh send emits");
+            let cached = ObjectCacheRepository::new(sdk.storage.clone())
+                .fetch_payment_metadata(BOLT11)
+                .await
+                .unwrap()
+                .expect("metadata cached under the invoice");
+            let lnurl_pay_info = cached.lnurl_pay_info.expect("lnurl pay info cached");
+            assert_eq!(lnurl_pay_info.comment.as_deref(), Some("thanks"));
             sdk.disconnect().await.unwrap();
         }
 

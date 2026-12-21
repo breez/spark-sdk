@@ -45,6 +45,16 @@ pub(crate) async fn record_payment_update(
     }
 }
 
+/// Stores a payment the wallet has already sent. A storage failure is logged,
+/// not returned: the funds have moved, and an error would show the caller a
+/// paid send as failed, which a send without an idempotency key would pay
+/// again on retry. The next sync stores the row.
+pub(crate) async fn store_sent_payment(storage: &Arc<dyn Storage>, payment: &Payment) {
+    if let Err(e) = storage.apply_payment_update(payment.clone()).await {
+        warn!("Failed to store sent payment {}: {e:?}", payment.id);
+    }
+}
+
 /// Gets the payment from storage to include already stored metadata and conversion details.
 /// Emits the appropriate event based on its status. Falls back to the provided
 /// payment if the storage lookup fails.
