@@ -258,14 +258,11 @@ async fn prepare_token_denominated(
         invoice.amount_msat.map(invoice_amount_sats),
         lightning_fee_sats,
     )?;
-    // With the fee on top, it is paid from sats the wallet already holds. Send
-    // checks again for the route its options pick.
+    // The fee on top is paid from sats the wallet already holds. Send picks
+    // the route and checks its fee, so check the cheapest route here.
     if fee_policy == FeePolicy::FeesExcluded {
-        let (_, fee_sats) = fees::bolt11_route_fee(
-            sdk.config.prefer_spark_over_lightning,
-            spark_transfer_fee_sats,
-            lightning_fee_sats,
-        );
+        let fee_sats =
+            spark_transfer_fee_sats.map_or(lightning_fee_sats, |fee| fee.min(lightning_fee_sats));
         fees::ensure_sats_cover_fee(sdk.spark_wallet.get_balance().await?, fee_sats)?;
     }
 
