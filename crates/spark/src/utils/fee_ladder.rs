@@ -453,8 +453,15 @@ mod tests {
         proptest! {
             #[test]
             fn a_ladder_exists_exactly_when_the_output_funds_the_floor_above_dust(
-                vsize in prop_oneof![0u64..=1_000, 0u64..=1 << 40],
-                value in prop_oneof![0u64..=10_000, 0..=Amount::MAX_MONEY.to_sat()],
+                (vsize, value) in prop_oneof![0u64..=1_000, 0u64..=1 << 40].prop_flat_map(|vsize| {
+                    let edge = vsize + dust();
+                    let value = prop_oneof![
+                        (-2i64..=2).prop_map(move |d| edge.saturating_add_signed(d)),
+                        0u64..=10_000,
+                        0..=Amount::MAX_MONEY.to_sat(),
+                    ];
+                    (Just(vsize), value)
+                }),
             ) {
                 let ladder = fees(value, vsize);
                 if vsize > 0 && value >= vsize + dust() {
