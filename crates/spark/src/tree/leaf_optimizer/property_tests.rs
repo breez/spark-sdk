@@ -90,7 +90,8 @@ proptest! {
     }
 
     /// The optimizer plans again after each pass until a plan has no swaps.
-    /// One that never runs out would swap forever.
+    /// One that never runs out would swap forever. At the default limit the
+    /// wallet settles on the target; a smaller limit can stop short of it.
     #[test]
     fn replanning_settles_and_keeps_the_balance(
         wallet in wallet(),
@@ -102,6 +103,16 @@ proptest! {
         for _ in 0..100 {
             let plan = calculate_optimization_swaps(&current, multiplicity, max);
             if plan.swaps.is_empty() {
+                if max == DEFAULT_MAX_LEAVES_PER_SWAP {
+                    let mut target = if multiplicity == 0 {
+                        greedy_leaves(balance)
+                    } else {
+                        swap_minimizing_leaves(balance, multiplicity)
+                    };
+                    target.sort_unstable();
+                    current.sort_unstable();
+                    prop_assert_eq!(current, target);
+                }
                 return Ok(());
             }
             let next = after(&current, &plan);
