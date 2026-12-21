@@ -5,7 +5,8 @@
 //! have to duplicate it — and so every LN-send path consistently benefits
 //! from SSP-side polling and event emission.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
@@ -49,42 +50,65 @@ pub(crate) struct PendingLightningSend {
 /// finish, for the life of the process.
 #[must_use = "dropping this immediately unmarks the send"]
 pub(crate) struct InFlightSend {
-    in_flight: Arc<StdMutex<HashSet<String>>>,
+    in_flight: Arc<StdMutex<HashMap<String, usize>>>,
     transfer_id: String,
 }
 
 impl InFlightSend {
     /// Marking and unmarking both belong to the guard, so a send cannot be
     /// marked without something responsible for unmarking it.
-    fn mark(in_flight: &Arc<StdMutex<HashSet<String>>>, transfer_id: &str) -> Self {
-        lock_in_flight(in_flight).insert(transfer_id.to_string());
+    fn mark(in_flight: &Arc<StdMutex<HashMap<String, usize>>>, transfer_id: &str) -> Self {
+        let mut ids = lock_in_flight(in_flight);
+        let holders = ids.entry(transfer_id.to_string()).or_default();
+        *holders = holders.saturating_add(1);
+        drop(ids);
         Self {
             in_flight: in_flight.clone(),
             transfer_id: transfer_id.to_string(),
         }
     }
 
-    /// Marks the send unless it is already marked. Check and insert share one
-    /// lock, so two callers cannot both claim the same send.
-    fn try_mark(in_flight: &Arc<StdMutex<HashSet<String>>>, transfer_id: &str) -> Option<Self> {
-        lock_in_flight(in_flight)
-            .insert(transfer_id.to_string())
-            .then(|| Self {
-                in_flight: in_flight.clone(),
-                transfer_id: transfer_id.to_string(),
-            })
+    /// Marks the send unless anything already holds it. Check and insert share
+    /// one lock, so two callers cannot both claim the same send.
+    fn try_mark(
+        in_flight: &Arc<StdMutex<HashMap<String, usize>>>,
+        transfer_id: &str,
+    ) -> Option<Self> {
+        let mut ids = lock_in_flight(in_flight);
+        let Entry::Vacant(slot) = ids.entry(transfer_id.to_string()) else {
+            return None;
+        };
+        slot.insert(1);
+        drop(ids);
+        Some(Self {
+            in_flight: in_flight.clone(),
+            transfer_id: transfer_id.to_string(),
+        })
     }
 }
 
+/// Counts holders rather than removing the id outright: a client-signed send
+/// marks its id even while a sync's resume holds it, and the first guard to end
+/// must not unmark the send the other is still running.
 impl Drop for InFlightSend {
     fn drop(&mut self) {
-        lock_in_flight(&self.in_flight).remove(&self.transfer_id);
+        let mut ids = lock_in_flight(&self.in_flight);
+        if let Entry::Occupied(mut holders) = ids.entry(self.transfer_id.clone()) {
+            let left = holders.get().saturating_sub(1);
+            if left == 0 {
+                holders.remove();
+            } else {
+                holders.insert(left);
+            }
+        }
     }
 }
 
-/// The set is only ever inserted into, removed from and queried, never held
-/// across an await, so a poisoned lock carries no half-written state.
-fn lock_in_flight(in_flight: &StdMutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+/// The map is only ever updated and queried under the lock, never held across
+/// an await, so a poisoned lock carries no half-written state.
+fn lock_in_flight(
+    in_flight: &StdMutex<HashMap<String, usize>>,
+) -> MutexGuard<'_, HashMap<String, usize>> {
     in_flight.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -99,12 +123,13 @@ pub(crate) struct LightningSender {
     /// Serializes the read-modify-write of the pending-send list, which is one
     /// cache entry shared by every concurrent send.
     pending_lock: Mutex<()>,
-    /// Transfer ids this process is currently sending or resuming. A resume skips
-    /// these: the call that marked them is still running and will finish or fail
-    /// on its own, and resuming underneath it would persist the payment and start
-    /// a second completion poll for the same send. Empty after a restart, which is
-    /// exactly when the recorded sends do need resuming.
-    in_flight: Arc<StdMutex<HashSet<String>>>,
+    /// Transfer ids this process is currently sending or resuming, each with the
+    /// number of [`InFlightSend`] guards holding it. A resume skips these: the
+    /// call that marked them is still running and will finish or fail on its own,
+    /// and resuming underneath it would persist the payment and start a second
+    /// completion poll for the same send. Empty after a restart, which is exactly
+    /// when the recorded sends do need resuming.
+    in_flight: Arc<StdMutex<HashMap<String, usize>>>,
 }
 
 impl LightningSender {
@@ -120,7 +145,7 @@ impl LightningSender {
             event_emitter,
             shutdown_sender,
             pending_lock: Mutex::new(()),
-            in_flight: Arc::new(StdMutex::new(HashSet::new())),
+            in_flight: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
@@ -483,12 +508,12 @@ mod tests {
 
     #[test]
     fn the_guard_unmarks_on_drop() {
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        let in_flight = Arc::new(StdMutex::new(HashMap::new()));
         {
             let _guard = InFlightSend::mark(&in_flight, "a");
-            assert!(lock_in_flight(&in_flight).contains("a"));
+            assert!(lock_in_flight(&in_flight).contains_key("a"));
         }
-        assert!(!lock_in_flight(&in_flight).contains("a"));
+        assert!(!lock_in_flight(&in_flight).contains_key("a"));
     }
 
     /// The case that a paired release call got wrong: a `?` between marking the
@@ -497,42 +522,56 @@ mod tests {
     #[test]
     fn the_guard_unmarks_when_the_send_never_starts() {
         fn fails_before_sending(
-            in_flight: &Arc<StdMutex<HashSet<String>>>,
+            in_flight: &Arc<StdMutex<HashMap<String, usize>>>,
         ) -> Result<(), &'static str> {
             let _guard = InFlightSend::mark(in_flight, "a");
             Err("prepared transfer was unusable")?;
             unreachable!()
         }
 
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        let in_flight = Arc::new(StdMutex::new(HashMap::new()));
         assert!(fails_before_sending(&in_flight).is_err());
-        assert!(!lock_in_flight(&in_flight).contains("a"));
+        assert!(!lock_in_flight(&in_flight).contains_key("a"));
     }
 
     #[test]
     fn a_marked_send_cannot_be_claimed_again() {
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        let in_flight = Arc::new(StdMutex::new(HashMap::new()));
         let _first = InFlightSend::mark(&in_flight, "a");
         assert!(InFlightSend::try_mark(&in_flight, "a").is_none());
     }
 
     #[test]
     fn a_claim_comes_off_when_dropped() {
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        let in_flight = Arc::new(StdMutex::new(HashMap::new()));
         drop(InFlightSend::try_mark(&in_flight, "a").expect("unmarked id can be claimed"));
         assert!(InFlightSend::try_mark(&in_flight, "a").is_some());
     }
 
+    /// A client-signed send marks its id even while a sync's resume holds it.
+    /// Ending the resume must leave the send marked, or the next sync resumes
+    /// underneath it.
+    #[test]
+    fn a_mark_outlives_an_overlapping_claim() {
+        let in_flight = Arc::default();
+        let claim = InFlightSend::try_mark(&in_flight, "a").expect("unmarked id can be claimed");
+        let _send = InFlightSend::mark(&in_flight, "a");
+
+        drop(claim);
+
+        assert!(InFlightSend::try_mark(&in_flight, "a").is_none());
+    }
+
     #[test]
     fn concurrent_sends_are_marked_independently() {
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        let in_flight = Arc::new(StdMutex::new(HashMap::new()));
         let first = InFlightSend::mark(&in_flight, "a");
         let _second = InFlightSend::mark(&in_flight, "b");
 
         drop(first);
 
-        assert!(!lock_in_flight(&in_flight).contains("a"));
-        assert!(lock_in_flight(&in_flight).contains("b"));
+        assert!(!lock_in_flight(&in_flight).contains_key("a"));
+        assert!(lock_in_flight(&in_flight).contains_key("b"));
     }
 }
 
