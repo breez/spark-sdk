@@ -1654,6 +1654,7 @@ dependencies = [
  "macros",
  "p256 0.13.2",
  "platform-utils",
+ "proptest",
  "rcgen",
  "rusqlite",
  "rusqlite_migration",
