@@ -31,11 +31,12 @@ async fn build_sender(
     seed: [u8; 32],
     backend: BackendChoice,
     ssp_base_url: &str,
+    sync_interval_secs: u32,
 ) -> Result<SdkInstance> {
     let mut config = default_config(Network::Regtest);
     config.api_key = None;
     config.prefer_spark_over_lightning = false;
-    config.sync_interval_secs = 1;
+    config.sync_interval_secs = sync_interval_secs;
     config
         .spark_config
         .as_mut()
@@ -113,8 +114,14 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
     let ssp = SspFaultProxy::start(&regtest_ssp_base_url(), LIGHTNING_SEND_OPERATION).await?;
 
     // Fund the sender and prepare while the SSP works end to end.
-    let mut sender =
-        build_sender(&sender_path, sender_seed, backend.clone(), &ssp.base_url()).await?;
+    let mut sender = build_sender(
+        &sender_path,
+        sender_seed,
+        backend.clone(),
+        &ssp.base_url(),
+        1,
+    )
+    .await?;
     ensure_funded(&mut sender, 10_000).await?;
 
     let invoice = receiver
@@ -151,7 +158,14 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
     // Lose the send request before the SSP sees it. The operators still commit
     // the leaves, so the invoice is unpaid and only a resume can settle it.
     ssp.start_failing();
-    let sender = build_sender(&sender_path, sender_seed, backend.clone(), &ssp.base_url()).await?;
+    let sender = build_sender(
+        &sender_path,
+        sender_seed,
+        backend.clone(),
+        &ssp.base_url(),
+        1,
+    )
+    .await?;
     let orphaned = sender
         .sdk
         .send_payment(SendPaymentRequest {
@@ -177,7 +191,7 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
 
     // Restart with the SSP working again. Only a resume can pay the invoice now.
     ssp.stop_failing();
-    let sender = build_sender(&sender_path, sender_seed, backend, &ssp.base_url()).await?;
+    let sender = build_sender(&sender_path, sender_seed, backend, &ssp.base_url(), 1).await?;
     info!("Waiting for the resumed send to reach the receiver");
     wait_for(
         || async {
@@ -199,6 +213,119 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
         completed_lightning_sends(&sender.sdk).await?,
         1,
         "the resumed send must be recorded as a completed payment"
+    );
+
+    sender.sdk.disconnect().await?;
+    receiver.sdk.disconnect().await?;
+    Ok(())
+}
+
+/// The retry must finish the send its key recorded: paying afresh would select
+/// leaves again while the first ones are still committed. The long sync
+/// interval keeps a sync from resuming the send before the retry does.
+#[rstest]
+#[test_log::test(tokio::test)]
+async fn test_same_key_retry_resumes_the_recorded_send() -> Result<()> {
+    let receiver_dir = tempfile::Builder::new()
+        .prefix("breez-sdk-retry-receiver")
+        .tempdir()?;
+    let sender_dir = tempfile::Builder::new()
+        .prefix("breez-sdk-retry-sender")
+        .tempdir()?;
+    let sender_path = sender_dir.path().to_string_lossy().to_string();
+
+    let mut receiver_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut receiver_seed);
+    let mut sender_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut sender_seed);
+
+    let receiver = build_sdk_with_dir(
+        receiver_dir.path().to_string_lossy().to_string(),
+        receiver_seed,
+        Some(receiver_dir),
+    )
+    .await?;
+    let backend = resolve_backend_choice().await?;
+    let ssp = SspFaultProxy::start(&regtest_ssp_base_url(), LIGHTNING_SEND_OPERATION).await?;
+
+    let mut sender =
+        build_sender(&sender_path, sender_seed, backend, &ssp.base_url(), 3600).await?;
+    ensure_funded(&mut sender, 10_000).await?;
+
+    let invoice = receiver
+        .sdk
+        .receive_payment(ReceivePaymentRequest {
+            payment_method: ReceivePaymentMethod::Bolt11Invoice {
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "retry a send with the same key".to_string(),
+                },
+                amount_sats: Some(SEND_SATS),
+                expiry_secs: None,
+                payment_hash: None,
+                receiver_identity_public_key: None,
+                preimage: None,
+            },
+        })
+        .await?
+        .payment_request;
+
+    let prepare = sender
+        .sdk
+        .prepare_send_payment(PrepareSendPaymentRequest {
+            payment_request: PaymentRequest::Input {
+                input: invoice.clone(),
+            },
+            amount: None,
+            token_identifier: None,
+            conversion_options: None,
+            fee_policy: None,
+        })
+        .await?;
+
+    let key = uuid::Uuid::now_v7().to_string();
+    let request = || SendPaymentRequest {
+        prepare_response: prepare.clone(),
+        options: Some(SendPaymentOptions::Bolt11Invoice {
+            prefer_spark: false,
+            completion_timeout_secs: Some(10),
+        }),
+        idempotency_key: Some(key.clone()),
+    };
+
+    ssp.start_failing();
+    let first = sender.sdk.send_payment(request()).await;
+    assert!(
+        first.is_err(),
+        "the send must fail while its SSP request is lost, got {first:?}"
+    );
+    // Only the receiver is synced: syncing the sender would resume the send.
+    let receiver_before = balance_of(&receiver.sdk).await?;
+    ssp.stop_failing();
+
+    let retry = sender.sdk.send_payment(request()).await?;
+    assert_eq!(retry.payment.id, key);
+
+    info!("Waiting for the retried send to reach the receiver");
+    wait_for(
+        || async {
+            sender.sdk.sync_wallet(SyncWalletRequest {}).await?;
+            let balance = balance_of(&receiver.sdk).await?;
+            if balance >= receiver_before + SEND_SATS {
+                return Ok(balance);
+            }
+            bail!(
+                "receiver still at {balance}, want {}",
+                receiver_before + SEND_SATS
+            );
+        },
+        120,
+    )
+    .await?;
+
+    assert_eq!(
+        completed_lightning_sends(&sender.sdk).await?,
+        1,
+        "the retried send must be recorded as a completed payment"
     );
 
     sender.sdk.disconnect().await?;
@@ -236,7 +363,7 @@ async fn test_repeated_send_requests_resolve_to_one() -> Result<()> {
     let backend = resolve_backend_choice().await?;
     let ssp = SspFaultProxy::start(&regtest_ssp_base_url(), LIGHTNING_SEND_OPERATION).await?;
 
-    let mut sender = build_sender(&sender_path, sender_seed, backend, &ssp.base_url()).await?;
+    let mut sender = build_sender(&sender_path, sender_seed, backend, &ssp.base_url(), 1).await?;
     ensure_funded(&mut sender, 10_000).await?;
 
     let invoice = receiver
