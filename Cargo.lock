@@ -1567,6 +1567,7 @@ dependencies = [
  "macros",
  "mockall",
  "platform-utils",
+ "proptest",
  "prost",
  "rand 0.8.6",
  "regex-lite",
