@@ -270,7 +270,7 @@ pub(super) async fn send(
 
         // Reconcile the prepare-time fee against the re-estimated fee, overpaying
         // by the difference to respect the prepared amount.
-        let overpayment = fees::fee_overpayment(fees_included_fee, current_fee)?;
+        let overpayment = fees::fee_overpayment(fees_included_fee, current_fee, 0)?;
 
         if overpayment > 0 {
             tracing::info!(

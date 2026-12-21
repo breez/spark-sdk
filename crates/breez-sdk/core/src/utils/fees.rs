@@ -7,8 +7,13 @@ use utils::amount::{msat_to_sat_ceil, msat_to_sat_floor};
 /// Given the fee stored at prepare time and the fee re-estimated at send time,
 /// returns the allowed overpayment (`stored - current`). Fails if the fee
 /// increased since prepare, or if the overpayment exceeds the cap of
-/// `current_fee.max(1)` (allow up to 100% of the actual fee, minimum 1 sat).
-pub(crate) fn fee_overpayment(stored_fee: u64, current_fee: u64) -> Result<u64, SdkError> {
+/// `current_fee.max(1)` (allow up to 100% of the actual fee, minimum 1 sat)
+/// plus `allowance`, the part of `stored_fee` added on top of the prepared fee.
+pub(crate) fn fee_overpayment(
+    stored_fee: u64,
+    current_fee: u64,
+    allowance: u64,
+) -> Result<u64, SdkError> {
     if current_fee > stored_fee {
         return Err(SdkError::Generic(
             "Fee increased since prepare. Please retry.".to_string(),
@@ -16,7 +21,7 @@ pub(crate) fn fee_overpayment(stored_fee: u64, current_fee: u64) -> Result<u64, 
     }
 
     let overpayment = stored_fee.saturating_sub(current_fee);
-    let max_allowed_overpayment = current_fee.max(1);
+    let max_allowed_overpayment = current_fee.max(1).saturating_add(allowance);
     if overpayment > max_allowed_overpayment {
         return Err(SdkError::Generic(format!(
             "Fee overpayment ({overpayment} sats) exceeds allowed maximum ({max_allowed_overpayment} sats)"
@@ -258,17 +263,17 @@ mod tests {
     fn test_fee_overpayment_fee_decreased() {
         // Fee dropped from 100 → 60: overpayment is the 40 sat difference,
         // within the cap of current_fee.max(1) = 60.
-        assert_eq!(fee_overpayment(100, 60).unwrap(), 40);
+        assert_eq!(fee_overpayment(100, 60, 0).unwrap(), 40);
     }
 
     #[test_all]
     fn test_fee_overpayment_fee_unchanged() {
-        assert_eq!(fee_overpayment(100, 100).unwrap(), 0);
+        assert_eq!(fee_overpayment(100, 100, 0).unwrap(), 0);
     }
 
     #[test_all]
     fn test_fee_overpayment_fee_increased_fails() {
-        let result = fee_overpayment(100, 101);
+        let result = fee_overpayment(100, 101, 0);
         assert!(result.is_err(), "Should fail when fee increased");
         if let Err(SdkError::Generic(msg)) = result {
             assert!(
@@ -283,7 +288,7 @@ mod tests {
     #[test_all]
     fn test_fee_overpayment_exceeds_cap_fails() {
         // current_fee = 1 → cap = max(1, 1) = 1, but overpayment = 100 - 1 = 99 > 1.
-        let result = fee_overpayment(100, 1);
+        let result = fee_overpayment(100, 1, 0);
         assert!(result.is_err(), "Should fail when overpayment exceeds cap");
         if let Err(SdkError::Generic(msg)) = result {
             assert!(
@@ -298,15 +303,26 @@ mod tests {
     #[test_all]
     fn test_fee_overpayment_at_cap_succeeds() {
         // current_fee = 50 → cap = 50, overpayment = 100 - 50 = 50 == cap → allowed.
-        assert_eq!(fee_overpayment(100, 50).unwrap(), 50);
+        assert_eq!(fee_overpayment(100, 50, 0).unwrap(), 50);
     }
 
     #[test_all]
     fn test_fee_overpayment_zero_current_fee_min_cap() {
         // current_fee = 0 → cap = max(0, 1) = 1. stored_fee = 1 → overpayment 1 == cap.
-        assert_eq!(fee_overpayment(1, 0).unwrap(), 1);
+        assert_eq!(fee_overpayment(1, 0, 0).unwrap(), 1);
         // stored_fee = 2, current = 0 → overpayment 2 > cap 1 → fails.
-        assert!(fee_overpayment(2, 0).is_err());
+        assert!(fee_overpayment(2, 0, 0).is_err());
+    }
+
+    #[test_all]
+    fn test_fee_overpayment_allowance_raises_cap() {
+        // current_fee = 1 → cap = max(1, 1) + 1 = 2.
+        assert_eq!(fee_overpayment(3, 1, 1).unwrap(), 2);
+        assert!(fee_overpayment(4, 1, 1).is_err());
+        assert_eq!(
+            fee_overpayment(u64::MAX, 1, u64::MAX).unwrap(),
+            u64::MAX - 1
+        );
     }
 
     #[test_all]
@@ -336,11 +352,38 @@ mod tests {
         let prepared_fee = fee(floor);
 
         let receiver = fees_included_receiver_amount(delivered, prepared_fee).unwrap();
-        assert!(fee_overpayment(prepared_fee, fee(receiver)).is_err());
+        assert!(fee_overpayment(prepared_fee, fee(receiver), 0).is_err());
 
         let accepted_fee = conversion_fee_for_delivered(prepared_fee, floor, delivered);
         let receiver = fees_included_receiver_amount(delivered, accepted_fee).unwrap();
-        let overpayment = fee_overpayment(accepted_fee, fee(receiver)).unwrap();
+        let overpayment =
+            fee_overpayment(accepted_fee, fee(receiver), accepted_fee - prepared_fee).unwrap();
+        let amount_to_send = fees_included_amount_to_send(
+            receiver,
+            accepted_fee,
+            overpayment,
+            fee(receiver + overpayment),
+        );
+        assert!(amount_to_send + fee(amount_to_send) <= delivered);
+    }
+
+    /// Scaling a 2 sat fee to the delivered sats rounds it up to 3, which the
+    /// cap alone counts as overpayment. The allowance accepts the scale-up.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[test_all]
+    fn test_conversion_fee_for_delivered_small_fee() {
+        // 0.1% with no base fee, rounded up.
+        let fee = |amount: u64| amount.div_ceil(1_000);
+        let floor = 1_001;
+        let delivered = 1_002;
+        let prepared_fee = fee(floor);
+        assert_eq!(prepared_fee, 2);
+
+        let accepted_fee = conversion_fee_for_delivered(prepared_fee, floor, delivered);
+        assert_eq!(accepted_fee, 3);
+        let receiver = fees_included_receiver_amount(delivered, accepted_fee).unwrap();
+        let overpayment =
+            fee_overpayment(accepted_fee, fee(receiver), accepted_fee - prepared_fee).unwrap();
         let amount_to_send = fees_included_amount_to_send(
             receiver,
             accepted_fee,

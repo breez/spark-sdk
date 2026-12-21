@@ -71,6 +71,7 @@ pub(super) async fn send(
                 &invoice_details.invoice.bolt11,
                 total_sats,
                 fee_sats,
+                fee_sats.saturating_sub(lightning_fee_sats),
             )
             .await?
         };
@@ -134,7 +135,7 @@ pub(super) async fn send_signed(
     completion_timeout_secs: Option<u32>,
 ) -> Result<SendPaymentResponse, SdkError> {
     let amount_to_send = if fee_policy == FeePolicy::FeesIncluded {
-        receiver_amount_with_overpayment(sdk, bolt11, amount_sat, fee_sat).await?
+        receiver_amount_with_overpayment(sdk, bolt11, amount_sat, fee_sat, 0).await?
     } else {
         amount_sat
     };
@@ -175,14 +176,16 @@ pub(super) async fn send_signed(
 
 /// For `FeesIncluded` + amountless Bolt11: calculates the amount to send
 /// (`receiver_amount` + any overpayment from fee decrease).
+/// `fee_allowance` is the part of `stored_fee` above the prepared fee.
 async fn calculate_fees_included_amount(
     sdk: &BreezSdk,
     invoice: &str,
     user_amount: u64,
     stored_fee: u64,
+    fee_allowance: u64,
 ) -> Result<u64, SdkError> {
     let receiver_amount = fees_included_receiver_amount(user_amount, stored_fee)?;
-    receiver_amount_with_overpayment(sdk, invoice, receiver_amount, stored_fee).await
+    receiver_amount_with_overpayment(sdk, invoice, receiver_amount, stored_fee, fee_allowance).await
 }
 
 async fn receiver_amount_with_overpayment(
@@ -190,13 +193,14 @@ async fn receiver_amount_with_overpayment(
     invoice: &str,
     receiver_amount: u64,
     stored_fee: u64,
+    fee_allowance: u64,
 ) -> Result<u64, SdkError> {
     let current_fee = sdk
         .spark_wallet
         .fetch_lightning_send_fee_estimate(invoice, Some(receiver_amount))
         .await?;
 
-    let overpayment = fee_overpayment(stored_fee, current_fee)?;
+    let overpayment = fee_overpayment(stored_fee, current_fee, fee_allowance)?;
     if overpayment == 0 {
         return Ok(receiver_amount);
     }
