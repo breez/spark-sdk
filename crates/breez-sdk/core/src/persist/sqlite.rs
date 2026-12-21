@@ -448,6 +448,9 @@ impl SqliteStorage {
             // Clear the lnurl_metadata_updated_after setting so the SDK fetches the
             // Lightning address of payments it already synced.
             "DELETE FROM settings WHERE key = 'lnurl_metadata_updated_after';",
+            // Lets list_payments read a page in its timestamp, then id, order
+            // instead of sorting every payment.
+            "CREATE INDEX IF NOT EXISTS idx_payments_timestamp_id ON payments(timestamp, id);",
         ]
     }
 }
