@@ -63,6 +63,17 @@ impl InFlightSend {
             transfer_id: transfer_id.to_string(),
         }
     }
+
+    /// Marks the send unless it is already marked. Check and insert share one
+    /// lock, so two callers cannot both claim the same send.
+    fn try_mark(in_flight: &Arc<StdMutex<HashSet<String>>>, transfer_id: &str) -> Option<Self> {
+        lock_in_flight(in_flight)
+            .insert(transfer_id.to_string())
+            .then(|| Self {
+                in_flight: in_flight.clone(),
+                transfer_id: transfer_id.to_string(),
+            })
+    }
 }
 
 impl Drop for InFlightSend {
@@ -88,10 +99,10 @@ pub(crate) struct LightningSender {
     /// Serializes the read-modify-write of the pending-send list, which is one
     /// cache entry shared by every concurrent send.
     pending_lock: Mutex<()>,
-    /// Transfer ids this process is currently sending. A resume skips these: the
-    /// send that recorded them is still running and will finish or fail on its
-    /// own, and resuming underneath it would persist the payment and start a
-    /// second completion poll for the same send. Empty after a restart, which is
+    /// Transfer ids this process is currently sending or resuming. A resume skips
+    /// these: the call that marked them is still running and will finish or fail
+    /// on its own, and resuming underneath it would persist the payment and start
+    /// a second completion poll for the same send. Empty after a restart, which is
     /// exactly when the recorded sends do need resuming.
     in_flight: Arc<StdMutex<HashSet<String>>>,
 }
@@ -140,7 +151,18 @@ impl LightningSender {
         // so the send can be recorded under the same id the operators will know it
         // by. Recorded before the call because the operator commit inside it is the
         // first step that moves funds.
-        let transfer_id = transfer_id.unwrap_or_else(TransferId::generate);
+        let transfer_id = match transfer_id {
+            Some(transfer_id) => {
+                if let Some(payment) = self
+                    .resume_if_recorded(&transfer_id, completion_timeout_secs)
+                    .await?
+                {
+                    return Ok(payment);
+                }
+                transfer_id
+            }
+            None => TransferId::generate(),
+        };
         let _in_flight = self
             .record_pending_send(&PendingLightningSend {
                 transfer_id: transfer_id.to_string(),
@@ -188,45 +210,85 @@ impl LightningSender {
             );
         }
         for entry in pending {
-            let still_sending = { lock_in_flight(&self.in_flight).contains(&entry.transfer_id) };
-            if still_sending {
+            let Some(_claim) = InFlightSend::try_mark(&self.in_flight, &entry.transfer_id) else {
                 continue;
-            }
+            };
             let Ok(transfer_id) = TransferId::from_str(&entry.transfer_id) else {
                 error!("Discarding pending lightning send with unparsable transfer id");
                 self.forget_pending_send(&entry.transfer_id).await;
                 continue;
             };
-            match self
-                .spark_wallet
-                .resume_lightning_send(&transfer_id, &entry.invoice, entry.amount_sats)
-                .await
-            {
-                Ok(Some(payment_response)) => {
-                    info!("Resumed lightning send {}", entry.transfer_id);
-                    self.forget_pending_send(&entry.transfer_id).await;
-                    if let Err(e) = self
-                        .payment_from_pay_result(payment_response, entry.displayed_amount, 0)
-                        .await
-                    {
-                        error!("Failed to persist resumed lightning send: {e:?}");
-                    }
-                }
-                // Nothing left to pay: the transfer settled, was released, or was
-                // never a Lightning send in the first place.
-                Ok(None) => {
-                    info!(
-                        "Dropping pending lightning send {}: nothing left to pay",
-                        entry.transfer_id
-                    );
-                    self.forget_pending_send(&entry.transfer_id).await;
-                }
-                // Keep the entry so the next sync tries again.
+            match self.resume_recorded_send(&entry, &transfer_id, 0).await {
+                Ok(Some(_)) => info!("Resumed lightning send {}", entry.transfer_id),
+                Ok(None) => info!(
+                    "Dropping pending lightning send {}: nothing left to pay",
+                    entry.transfer_id
+                ),
+                // The entry is kept, so the next sync tries again.
                 Err(e) => warn!(
                     "Failed to resume lightning send {}: {e:?}",
                     entry.transfer_id
                 ),
             }
+        }
+    }
+
+    /// Finishes the send recorded under `transfer_id`, if there is one. `None`
+    /// means no send is left to finish and the caller may pay afresh. Fails when
+    /// another call is already sending or resuming it.
+    ///
+    /// The claim on the send is released on return, before the caller records and
+    /// marks the same id for a fresh payment.
+    async fn resume_if_recorded(
+        &self,
+        transfer_id: &TransferId,
+        completion_timeout_secs: u64,
+    ) -> Result<Option<Payment>, SdkError> {
+        let cache = ObjectCacheRepository::new(self.storage.clone());
+        let pending = match cache.fetch_pending_lightning_sends().await {
+            Ok(pending) => pending,
+            Err(e) => {
+                warn!("Failed to load pending lightning sends: {e:?}");
+                return Ok(None);
+            }
+        };
+        let id = transfer_id.to_string();
+        let Some(entry) = pending.into_iter().find(|p| p.transfer_id == id) else {
+            return Ok(None);
+        };
+        let Some(_claim) = InFlightSend::try_mark(&self.in_flight, &id) else {
+            return Err(SdkError::Generic(
+                "A send with this idempotency key is already in progress".to_string(),
+            ));
+        };
+        self.resume_recorded_send(&entry, transfer_id, completion_timeout_secs)
+            .await
+    }
+
+    /// Hands a recorded send back to the wallet and forgets the record once the
+    /// wallet has settled it. An error keeps the record so a later call can retry.
+    async fn resume_recorded_send(
+        &self,
+        entry: &PendingLightningSend,
+        transfer_id: &TransferId,
+        completion_timeout_secs: u64,
+    ) -> Result<Option<Payment>, SdkError> {
+        let resumed = self
+            .spark_wallet
+            .resume_lightning_send(transfer_id, &entry.invoice, entry.amount_sats)
+            .await?;
+        self.forget_pending_send(&entry.transfer_id).await;
+        // `None`: the transfer settled, was released, or was never a Lightning send.
+        match resumed {
+            Some(payment_response) => self
+                .payment_from_pay_result(
+                    payment_response,
+                    entry.displayed_amount,
+                    completion_timeout_secs,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
         }
     }
 
@@ -439,6 +501,20 @@ mod tests {
         let in_flight = Arc::new(StdMutex::new(HashSet::new()));
         assert!(fails_before_sending(&in_flight).is_err());
         assert!(!lock_in_flight(&in_flight).contains("a"));
+    }
+
+    #[test]
+    fn a_marked_send_cannot_be_claimed_again() {
+        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        let _first = InFlightSend::mark(&in_flight, "a");
+        assert!(InFlightSend::try_mark(&in_flight, "a").is_none());
+    }
+
+    #[test]
+    fn a_claim_comes_off_when_dropped() {
+        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
+        drop(InFlightSend::try_mark(&in_flight, "a").expect("unmarked id can be claimed"));
+        assert!(InFlightSend::try_mark(&in_flight, "a").is_some());
     }
 
     #[test]
