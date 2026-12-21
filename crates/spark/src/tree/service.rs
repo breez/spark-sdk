@@ -425,9 +425,7 @@ impl TreeService for SynchronousTreeService {
             .map(|(id, res)| match res {
                 Ok(leaves) => (id, Some(leaves)),
                 Err(e) => {
-                    warn!(
-                        "Failed to query operator {id}, holding back the leaves it would confirm: {e:?}"
-                    );
+                    warn!("Failed to query operator {id}, refreshing without it: {e:?}");
                     (id, None)
                 }
             })
@@ -927,7 +925,10 @@ impl SynchronousTreeService {
         let leaves = match self.state.get_leaves().await {
             Ok(leaves) => leaves,
             Err(e) => {
-                warn!("leaf_lifecycle cancel_read_reserved_failed: error={e:?}");
+                warn!(
+                    "leaf_lifecycle cancel_read_reserved_failed: reservation={} error={e:?}",
+                    reservation.id
+                );
                 return reservation.leaves.clone();
             }
         };
@@ -1446,17 +1447,22 @@ fn leaves_missing_from_operators(
 
     for (operator_id, operator_leaves) in replies {
         let Some(operator_leaves) = operator_leaves else {
+            let mut unconfirmed: Vec<&TreeNodeId> = Vec::new();
             for leaf in coordinator_leaves {
                 let already_held = stored_by_id
                     .get(&leaf.id)
                     .is_some_and(|stored_leaf| !leaf_copies_disagree(leaf, stored_leaf));
                 if !already_held {
-                    warn!(
-                        "Ignoring leaf unconfirmed by unreachable operator {operator_id}: {:?}",
-                        leaf.id
-                    );
+                    unconfirmed.push(&leaf.id);
                     held_back.insert(leaf.id.clone(), leaf.clone());
                 }
+            }
+            if !unconfirmed.is_empty() {
+                warn!(
+                    "Ignoring {} leaves unconfirmed by unreachable operator {operator_id}",
+                    unconfirmed.len()
+                );
+                debug!("Unconfirmed by operator {operator_id}: {unconfirmed:?}");
             }
             continue;
         };
@@ -1755,14 +1761,23 @@ mod tests {
         let reserved = available_leaf("reserved");
         let exiting =
             create_test_node_with_parent("exiting", Some("root"), TreeNodeStatus::TransferLocked);
+        let swapping = available_leaf("swapping");
         let stored = Leaves {
             available: vec![spendable.clone()],
             reserved_for_payment: vec![reserved.clone()],
+            reserved_for_swap: vec![swapping.clone()],
             not_available: vec![exiting.clone()],
             ..empty_leaves()
         };
 
-        assert!(held_back(&[spendable, reserved, exiting], &[(1, None)], Some(&stored)).is_empty());
+        assert!(
+            held_back(
+                &[spendable, reserved, swapping, exiting],
+                &[(1, None)],
+                Some(&stored)
+            )
+            .is_empty()
+        );
     }
 
     #[test_all]
@@ -2622,10 +2637,7 @@ mod tests {
             .await
             .unwrap();
         let payment = store
-            .try_reserve_leaves_by_ids(
-                &[leaf_a.id, leaf_b.id.clone()],
-                ReservationPurpose::Payment,
-            )
+            .try_reserve_leaves_by_ids(&[leaf_a.id, leaf_b.id.clone()], ReservationPurpose::Payment)
             .await
             .unwrap();
         let swap = store
