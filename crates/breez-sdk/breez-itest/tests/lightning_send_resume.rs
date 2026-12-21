@@ -255,7 +255,9 @@ async fn test_same_key_retry_resumes_the_recorded_send() -> Result<()> {
 
     let mut sender =
         build_sender(&sender_path, sender_seed, backend, &ssp.base_url(), 3600).await?;
-    ensure_funded(&mut sender, 10_000).await?;
+    // The long sync interval holds off the full sync that emits `ClaimedDeposits`,
+    // so funding polls with explicit syncs. They all run before the first send.
+    ensure_funded_via_polling(&mut sender, 10_000).await?;
 
     let invoice = receiver
         .sdk
