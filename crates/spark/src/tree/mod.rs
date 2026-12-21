@@ -43,6 +43,7 @@ pub use store::{
 use tracing::trace;
 
 use crate::services::LeafKeyTweak;
+use crate::utils::store_clock::StoreInstant;
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -879,7 +880,7 @@ pub trait TreeStore: Send + Sync {
         &self,
         leaves: &[TreeNode],
         missing_operators_leaves: &[TreeNode],
-        refresh_started_at: platform_utils::time::SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TreeServiceError>;
 
     /// Cancels a leaf reservation, replacing its leaves with the given keep-list.
@@ -979,12 +980,15 @@ pub trait TreeStore: Send + Sync {
         target_amounts: Option<&TargetAmounts>,
     ) -> Result<LeafSelection, TreeServiceError>;
 
-    /// Returns the current time from the store's clock.
-    ///
-    /// For in-memory stores this returns `SystemTime::now()`. For database-backed
-    /// stores this queries the database server time, avoiding clock skew between
-    /// the application and database servers.
-    async fn now(&self) -> Result<platform_utils::time::SystemTime, TreeServiceError>;
+    /// Reads the clock the store stamps its rows with: the local clock for an
+    /// in-memory store, the server's for a database store. Callers use
+    /// [`Self::now`].
+    async fn read_clock(&self) -> Result<platform_utils::time::SystemTime, TreeServiceError>;
+
+    /// The current time on the store's clock, which [`Self::set_leaves`] takes.
+    async fn now(&self) -> Result<StoreInstant, TreeServiceError> {
+        Ok(StoreInstant::from_store_clock(self.read_clock().await?))
+    }
 
     /// Subscribe to balance change notifications.
     ///

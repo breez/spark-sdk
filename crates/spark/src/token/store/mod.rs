@@ -12,6 +12,7 @@ use crate::token::{
     TokenOutputsPerStatus, TokenOutputsReservation, TokenOutputsReservationId,
     select_token_outputs_from,
 };
+use crate::utils::store_clock::StoreInstant;
 
 const SPENT_MARKER_CLEANUP_THRESHOLD: Duration = Duration::from_secs(5 * 60);
 
@@ -135,8 +136,9 @@ impl TokenOutputStore for InMemoryTokenOutputStore {
     async fn set_tokens_outputs(
         &self,
         token_outputs: &TokenOutputs,
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TokenOutputServiceError> {
+        let refresh_started_at = refresh_started_at.to_system_time();
         let mut state = self.token_outputs.lock().await;
 
         // Skip if swap is active or completed during this refresh
@@ -675,7 +677,7 @@ impl TokenOutputStore for InMemoryTokenOutputStore {
         Ok(())
     }
 
-    async fn now(&self) -> Result<SystemTime, TokenOutputServiceError> {
+    async fn read_clock(&self) -> Result<SystemTime, TokenOutputServiceError> {
         Ok(SystemTime::now())
     }
 }

@@ -137,7 +137,6 @@ mod tests {
 
     use bitcoin::secp256k1::PublicKey;
     use macros::{async_test_all, test_all};
-    use platform_utils::time::SystemTime;
 
     use crate::Network;
     use crate::operator::testing::unroutable_operator_pool;
@@ -282,7 +281,10 @@ mod tests {
         }
         metadata.issuer_public_key = identity;
         store
-            .set_tokens_outputs(&TokenOutputs::single(metadata, outputs), SystemTime::now())
+            .set_tokens_outputs(
+                &TokenOutputs::single(metadata, outputs),
+                store.now().await.unwrap(),
+            )
             .await
             .unwrap();
 

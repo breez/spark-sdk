@@ -664,8 +664,9 @@ async fn import_exit_state_keeps_the_operator_mark_of_a_leaf_it_leaves_alone() {
         .await,
     ];
     let missing_leaves: Vec<TreeNode> = missing.iter().map(|p| p.leaf.clone()).collect();
+    let refresh_started_at = store.now().await.unwrap();
     store
-        .set_leaves(&[], &missing_leaves, SystemTime::now())
+        .set_leaves(&[], &missing_leaves, refresh_started_at)
         .await
         .unwrap();
     store.store_ancestors(&missing).await.unwrap();

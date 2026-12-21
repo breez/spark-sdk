@@ -6,8 +6,8 @@ use macros::async_trait;
 use platform_utils::time::{Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use spark_wallet::{
-    GetTokenOutputsFilter, ReservationTarget, SelectionStrategy, TokenMetadata, TokenOutput,
-    TokenOutputServiceError, TokenOutputStore, TokenOutputWithPrevOut, TokenOutputs,
+    GetTokenOutputsFilter, ReservationTarget, SelectionStrategy, StoreInstant, TokenMetadata,
+    TokenOutput, TokenOutputServiceError, TokenOutputStore, TokenOutputWithPrevOut, TokenOutputs,
     TokenOutputsPerStatus, TokenOutputsReservation, TokenOutputsReservationId,
     TokenReservationPurpose,
 };
@@ -333,7 +333,7 @@ impl TokenOutputStore for WasmTokenStore {
     async fn set_tokens_outputs(
         &self,
         token_outputs: &TokenOutputs,
-        refresh_started_at: SystemTime,
+        refresh_started_at: StoreInstant,
     ) -> Result<(), TokenOutputServiceError> {
         let wasm_outputs: WasmTokenOutputs = token_outputs.into();
         let js_value = serde_wasm_bindgen::to_value(&wasm_outputs)
@@ -341,6 +341,7 @@ impl TokenOutputStore for WasmTokenStore {
         // Convert SystemTime to milliseconds since epoch for JS
         #[allow(clippy::cast_precision_loss)]
         let refresh_started_at_ms = refresh_started_at
+            .to_system_time()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as f64;
@@ -650,7 +651,7 @@ impl TokenOutputStore for WasmTokenStore {
         Ok(())
     }
 
-    async fn now(&self) -> Result<SystemTime, TokenOutputServiceError> {
+    async fn read_clock(&self) -> Result<SystemTime, TokenOutputServiceError> {
         let promise = self.token_store.now().map_err(js_error_to_token_error)?;
         let result = JsFuture::from(promise)
             .await

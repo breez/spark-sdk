@@ -12,12 +12,12 @@ use bitcoin::{
     secp256k1::PublicKey, transaction::Version,
 };
 use frost_secp256k1_tr::Identifier;
-use platform_utils::time::SystemTime;
 
 use crate::tree::{
     LeafPedigree, LeafSelection, Leaves, LeavesReservation, ReservationPurpose, ReserveResult,
     TargetAmounts, TreeNode, TreeNodeId, TreeNodeStatus, TreeServiceError, TreeStore,
 };
+use crate::utils::store_clock::StoreInstant;
 
 /// The reference model and its traces, which every store replays with
 /// [`test_model_traces`].
@@ -927,19 +927,17 @@ pub async fn reserve_leaves(
 
 /// Returns a refresh start 10s in the future relative to the store's clock,
 /// ensuring that leaves added "now" are treated as old relative to it.
-///
-/// Sourced from `store.now()` rather than `SystemTime::now()` so the boundary
-/// shares a clock with the DB-stamped `added_at` values it is compared against
-/// (the application and DB-server clocks can differ, e.g. a Docker VM clock).
-async fn future_refresh_start(store: &dyn TreeStore) -> SystemTime {
-    store.now().await.unwrap() + Duration::from_secs(10)
+async fn future_refresh_start(store: &dyn TreeStore) -> StoreInstant {
+    let now = store.now().await.unwrap();
+    now.checked_add(Duration::from_secs(10)).unwrap()
 }
 
 /// Returns a refresh start 60s in the past relative to the store's clock,
 /// ensuring that leaves/spends recorded "now" are treated as new relative to
-/// it. See [`future_refresh_start`] for why this uses `store.now()`.
-async fn past_refresh_start(store: &dyn TreeStore) -> SystemTime {
-    store.now().await.unwrap() - Duration::from_secs(60)
+/// it.
+async fn past_refresh_start(store: &dyn TreeStore) -> StoreInstant {
+    let now = store.now().await.unwrap();
+    now.checked_sub(Duration::from_secs(60)).unwrap()
 }
 
 /// Asserts that `get_leaves()` returns `expected` available leaves.

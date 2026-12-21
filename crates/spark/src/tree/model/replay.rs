@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use platform_utils::time::SystemTime;
+use crate::utils::store_clock::StoreInstant;
 
 use super::{Command, ErrorKind, Leaf, Outcome, Purpose, Snapshot, Target, Trace, Traces};
 use crate::tree::tests::create_test_tree_node;
@@ -62,7 +62,7 @@ struct Replay<'a> {
     store: &'a dyn TreeStore,
     /// The store's id for each reservation the trace made, in order.
     reservations: Vec<LeavesReservationId>,
-    readings: Vec<SystemTime>,
+    readings: Vec<StoreInstant>,
 }
 
 impl Replay<'_> {
@@ -184,7 +184,7 @@ impl Replay<'_> {
 /// A refresh start between the calls before it and the calls after it: later
 /// than the store's clock now, and passed by it before this returns. Stores that
 /// keep milliseconds see the same order.
-async fn read_clock(store: &dyn TreeStore) -> Result<SystemTime, TreeServiceError> {
+async fn read_clock(store: &dyn TreeStore) -> Result<StoreInstant, TreeServiceError> {
     let reading = store
         .now()
         .await?

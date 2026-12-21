@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use super::*;
 use macros::async_test_all;
 
@@ -19,13 +17,6 @@ fn merge_token_outputs(sets: impl IntoIterator<Item = TokenOutputs>) -> TokenOut
 
 fn create_token_outputs(identifier_no: u8, output_amounts: Vec<u128>) -> TokenOutputs {
     shared_tests::create_token_outputs(identifier_no, output_amounts)
-}
-
-// The in-memory store has no DB clock — its `now()` is just `SystemTime::now()`
-// — so there is no host/DB clock skew to guard against and we can build the
-// refresh boundary from the host clock directly.
-fn future_refresh_start() -> SystemTime {
-    SystemTime::now() + Duration::from_secs(10)
 }
 
 // ==================== InMemory-specific tests ====================
@@ -54,7 +45,7 @@ async fn test_reserve_token_outputs_and_set_add_output() {
     let result = store
         .set_tokens_outputs(
             &merge_token_outputs([token1.clone(), token2.clone()]),
-            future_refresh_start(),
+            shared_tests::future_refresh_start(&store).await,
         )
         .await;
     assert!(result.is_ok());
@@ -78,7 +69,10 @@ async fn test_reserve_token_outputs_and_set_add_output() {
 
     let token1_updated = create_token_outputs(1, vec![100, 200, 300, 400]);
     let result = store
-        .set_tokens_outputs(&token1_updated, future_refresh_start())
+        .set_tokens_outputs(
+            &token1_updated,
+            shared_tests::future_refresh_start(&store).await,
+        )
         .await;
     assert!(result.is_ok());
 
@@ -106,7 +100,7 @@ async fn test_reserve_token_outputs_and_set_remove_reserved_output() {
     let result = store
         .set_tokens_outputs(
             &merge_token_outputs([token1.clone(), token2.clone()]),
-            future_refresh_start(),
+            shared_tests::future_refresh_start(&store).await,
         )
         .await;
     assert!(result.is_ok());
@@ -130,7 +124,10 @@ async fn test_reserve_token_outputs_and_set_remove_reserved_output() {
 
     let token1_updated = create_token_outputs(1, vec![100, 200, 400]);
     let result = store
-        .set_tokens_outputs(&token1_updated, future_refresh_start())
+        .set_tokens_outputs(
+            &token1_updated,
+            shared_tests::future_refresh_start(&store).await,
+        )
         .await;
     assert!(result.is_ok());
 
@@ -166,7 +163,10 @@ async fn test_reserve_token_outputs_and_set_remove_reserved_output() {
 
     let token1_updated = create_token_outputs(1, vec![100, 400]);
     let result = store
-        .set_tokens_outputs(&token1_updated, future_refresh_start())
+        .set_tokens_outputs(
+            &token1_updated,
+            shared_tests::future_refresh_start(&store).await,
+        )
         .await;
     assert!(result.is_ok());
 
