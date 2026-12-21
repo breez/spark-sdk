@@ -106,9 +106,9 @@ class ReviewAsAStage(unittest.TestCase):
         self.assertEqual(self.wf["jobs"]["claude-review"]["permissions"],
                          {"contents": "read", "pull-requests": "read", "issues": "read"})
 
-    def test_only_the_publish_job_files_issues(self):
+    def test_the_publish_job_writes_only_to_the_pr(self):
         self.assertEqual(self.wf["jobs"]["publish"]["permissions"],
-                         {"contents": "read", "pull-requests": "write", "issues": "write"})
+                         {"contents": "read", "pull-requests": "write"})
 
     def test_a_called_review_is_posted(self):
         s = step(REVIEW, "publish", "Publish the review")

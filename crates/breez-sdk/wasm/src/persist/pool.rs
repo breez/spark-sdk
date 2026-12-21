@@ -15,6 +15,10 @@ extern "C" {
     /// JS type representing a `pg.Pool` / `mysql2.Pool` instance.
     pub type JsPool;
 
+    /// Closes the pool's connections. The pool can't be used afterwards.
+    #[wasm_bindgen(method, catch)]
+    pub async fn end(this: &JsPool) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(js_name = "createPostgresPool", catch)]
     pub fn create_postgres_pool(config: PostgresStorageConfig) -> Result<JsPool, JsValue>;
 
@@ -86,4 +90,12 @@ extern "C" {
         logger: Option<&Logger>,
         run_migration: bool,
     ) -> Result<SessionStore, JsValue>;
+}
+
+/// Ends a `mysql2.Pool` the SDK opened for itself. mysql2 runs an idle-check
+/// timer until the pool ends, which keeps the pool alive and Node.js running.
+pub(crate) async fn end_owned_pool(pool: JsPool) {
+    if let Err(e) = pool.end().await {
+        tracing::warn!("Failed to end the MySQL pool: {e:?}");
+    }
 }

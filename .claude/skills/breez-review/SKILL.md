@@ -59,8 +59,9 @@ the intent catch code that does something else.
 
 4. **Merge.** Merge findings with the same root cause into one, keeping the clearest
    wording and the best fix. Drop findings on files under `docs/planning/`: they hold
-   the change's spec and plan, which the passes may read as context. Read the code
-   behind every Blocking and Should-fix finding and drop what does not hold. Do not run
+   the change's spec and plan, which the passes may read as context. Drop a problem
+   the change does not cause, in code it does not change: it is not this review's,
+   however real. Read the code behind every Blocking and Should-fix finding and drop what does not hold. Do not run
    a separate verifier per finding.
    When the change is a PR, only now read `existing-comments.json`, and do not give it to
    the passes. CI writes it. Locally, write it with main's copy of the script, never the

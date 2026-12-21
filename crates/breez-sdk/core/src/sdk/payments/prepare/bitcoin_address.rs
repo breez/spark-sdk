@@ -4,9 +4,9 @@ use crate::{
     error::SdkError,
     models::{PrepareSendPaymentRequest, PrepareSendPaymentResponse},
     sdk::BreezSdk,
-    sdk::payments::{conversion, validation},
+    sdk::payments::{conversion, send::bitcoin_address::ensure_sats_cover_fee, validation},
     token_conversion::ConversionAmount,
-    utils::bitcoin_dust::get_dust_limit_sats,
+    utils::{bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out},
 };
 
 // A wallet with nothing to price against cannot be quoted by the provider, which
@@ -181,9 +181,11 @@ async fn prepare_sats_denominated(
         request.conversion_options.as_ref(),
         &purpose,
         token_identifier.as_ref(),
-        ConversionAmount::MinAmountOut(
-            amount.saturating_add(u128::from(fee_quote.speed_fast.total_fee_sat())),
-        ),
+        ConversionAmount::MinAmountOut(conversion_min_amount_out(
+            amount,
+            fee_quote.speed_fast.total_fee_sat(),
+            fee_policy == FeePolicy::FeesIncluded,
+        )),
     )
     .await?;
 
@@ -247,7 +249,8 @@ async fn prepare_token_denominated(
     // Estimate only when the wallet holds nothing to price against. Any balance
     // at all, as a send-all wallet holding both tokens and sats has, gives a
     // real quote: the fee does not vary with what is selected.
-    let fee_quote: SendOnchainFeeQuote = if sdk.spark_wallet.get_balance().await? == 0 {
+    let balance_sats = sdk.spark_wallet.get_balance().await?;
+    let fee_quote: SendOnchainFeeQuote = if balance_sats == 0 {
         estimate_coop_exit_fee_quote(sdk).await?
     } else {
         sdk.spark_wallet
@@ -256,14 +259,11 @@ async fn prepare_token_denominated(
             .into()
     };
 
-    // Token-denominated converts the input into sats; fees come out of the
-    // converted output, which is the FeesIncluded shape.
-    validate_dust(
-        total_u64,
-        dust_limit_sats,
-        FeePolicy::FeesIncluded,
-        fee_quote.speed_slow.total_fee_sat(),
-    )?;
+    let min_fee_sats = fee_quote.speed_slow.total_fee_sat();
+    validate_dust(total_u64, dust_limit_sats, fee_policy, min_fee_sats)?;
+    if fee_policy == FeePolicy::FeesExcluded {
+        ensure_sats_cover_fee(balance_sats, min_fee_sats)?;
+    }
 
     Ok(PrepareSendPaymentResponse {
         payment_method: SendPaymentMethod::BitcoinAddress {
@@ -358,7 +358,10 @@ fn validate_dust(
 #[cfg(test)]
 mod tests {
     use super::super::test_helpers::*;
-    use super::{estimate_from_rate, sats_from_conversion, validate_dust, validate_request};
+    use super::{
+        ensure_sats_cover_fee, estimate_from_rate, sats_from_conversion, validate_dust,
+        validate_request,
+    };
     use crate::{
         ConversionOptions, ConversionType, FeePolicy, OnchainConfirmationSpeed,
         SendOnchainFeeQuote, error::SdkError,
@@ -412,6 +415,49 @@ mod tests {
         } else {
             panic!("Expected InvalidInput error");
         }
+    }
+
+    // ---- Token amount ----
+
+    fn token_amount_request(fee_policy: Option<FeePolicy>) -> crate::PrepareSendPaymentRequest {
+        let mut request = create_token_amount_request(2000, "token123");
+        request.conversion_options = Some(ConversionOptions {
+            conversion_type: ConversionType::ToBitcoin {
+                from_token_identifier: "token123".to_string(),
+            },
+            max_slippage_bps: None,
+            completion_timeout_secs: None,
+        });
+        request.fee_policy = fee_policy;
+        request
+    }
+
+    #[test_all]
+    fn test_validate_bitcoin_address_token_amount_accepts_every_fee_policy() {
+        for fee_policy in [
+            None,
+            Some(FeePolicy::FeesExcluded),
+            Some(FeePolicy::FeesIncluded),
+        ] {
+            let request = token_amount_request(fee_policy);
+            assert_eq!(validate_request(&request).unwrap(), 2000, "{fee_policy:?}");
+        }
+    }
+
+    #[test_all]
+    fn test_ensure_sats_cover_fee() {
+        assert!(ensure_sats_cover_fee(500, 500).is_ok());
+        assert!(ensure_sats_cover_fee(501, 500).is_ok());
+        assert!(matches!(
+            ensure_sats_cover_fee(499, 500),
+            Err(SdkError::InsufficientFunds {
+                token_identifier: None
+            })
+        ));
+        assert!(matches!(
+            ensure_sats_cover_fee(0, 500),
+            Err(SdkError::InsufficientFunds { .. })
+        ));
     }
 
     // ---- FeesIncluded ----

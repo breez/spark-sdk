@@ -92,9 +92,9 @@ pub async fn default_session_store(
     )))
 }
 
-/// File-based `SQLite` storage rooted at `storage_dir` — the default for
-/// mobile and desktop apps. Each tenant gets its own database file under the
-/// directory.
+/// File-based `SQLite` storage rooted at `storage_dir`, for apps with a single
+/// wallet such as a mobile or desktop wallet. A service that holds a wallet per
+/// user must use the `PostgreSQL` or `MySQL` storage instead.
 #[cfg(feature = "sqlite")]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 #[must_use]

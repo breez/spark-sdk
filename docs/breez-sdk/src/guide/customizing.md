@@ -22,6 +22,8 @@ The shared-pool, shared-chain-service, and shared-connection-manager components 
 
 When using the SDK Builder, you either have to provide a Storage implementation or use the default storage from the SDK.
 
+The default storage is file-based and meant for a single wallet. A service that holds a wallet per user must use the [PostgreSQL](#with-postgres-backend) or [MySQL](#with-mysql-backend) backend instead. See [Multi-user configuration](server_mode.md#storage).
+
 <h2 id="with-postgres-backend">
     <a class="header" href="#with-postgres-backend">With PostgreSQL Backend</a>
 </h2>

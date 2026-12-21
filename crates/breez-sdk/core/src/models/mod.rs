@@ -2799,6 +2799,8 @@ pub struct PrepareSendPaymentRequest {
     pub amount: Option<u128>,
     /// Optional token identifier for token payments.
     /// Absence indicates that the payment is a Bitcoin payment.
+    /// A token amount sent to a Bitcoin address with `FeesExcluded` needs sats
+    /// already in the wallet to pay the on-chain fee.
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub token_identifier: Option<String>,
     /// If provided, the payment will include a conversion step before sending the payment
@@ -2807,10 +2809,11 @@ pub struct PrepareSendPaymentRequest {
     /// How fees are handled. See [`FeePolicy`]. Defaults to `FeesExcluded`.
     ///
     /// Ignored on cross-chain AMM-conversion sends (whether the conversion was
-    /// explicitly requested or auto-injected by stable balance) — fees come
+    /// explicitly requested or auto-injected by stable balance): fees come
     /// out of the converted sats. Bolt11 and Bitcoin AMM-conversion sends
-    /// still respect this field by sizing the conversion to cover fees. The
-    /// prepare response's `fee_policy` reflects what was actually applied.
+    /// respect this field: the conversion covers the amount, plus the fees
+    /// with `FeesExcluded`. The prepare response's `fee_policy` reflects what
+    /// was actually applied.
     #[cfg_attr(feature = "uniffi", uniffi(default=None))]
     pub fee_policy: Option<FeePolicy>,
 }

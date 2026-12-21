@@ -1,6 +1,6 @@
 ---
 name: breez-implement
-description: Use when asked to implement an approved plan in the Breez SDK repo, "/breez-implement <pr>". Runs the plan from the PR task by task, with a reviewer per task and a final review.
+description: Use when asked to implement an approved plan in the Breez SDK repo, "/breez-implement <plan path or pr>". Runs the plan task by task, with a reviewer per task and a final review.
 ---
 
 # Subagent-Driven Development

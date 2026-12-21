@@ -13,7 +13,7 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 
 **Context:** If working in an isolated worktree, it should have been created via the `using-git-worktrees.md` in this skill's folder at execution time.
 
-**Save plans to:** `docs/planning/plans/YYYY-MM-DD-<feature-name>.md`
+**Save plans to:** `.breez-plan/plans/YYYY-MM-DD-<feature-name>.md`, which git ignores. Never commit it.
 - (User preferences for plan location override this default)
 
 ## Scope Check
@@ -56,7 +56,7 @@ independently testable deliverable.
 ```markdown
 # [Feature Name] Implementation Plan
 
-> **For agentic workers:** REQUIRED: run `/breez-implement <pr>` in a new session to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED: run `/breez-implement <plan path>` in a new session to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** [One sentence describing what this builds]
 
@@ -182,4 +182,4 @@ If you find issues, fix them inline. No need to re-review. Just fix and move on.
 After saving and self-reviewing the plan, link it for your human partner to
 read, and ask them to review it and confirm it captures what they want. When
 they approve it, read `breez/finish.md` in this skill's folder and follow it.
-The plan runs later with `/breez-implement <pr>` in a new session.
+The plan runs later with `/breez-implement <plan path>` in a new session.

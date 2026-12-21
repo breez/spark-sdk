@@ -606,6 +606,11 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
      * Leaves out payments nested under another (with a `parentPaymentId`),
      * unless a `paymentDetailsFilter` entry has the `conversionFilter`
      * `"ammUnsettled"`: then nested payments are listed too.
+     *
+     * Payments are ordered by timestamp, then by id in the same direction, so a
+     * page boundary never splits payments that share a timestamp differently.
+     * `offset` and `limit` count only the payments this call lists, as SQL
+     * applies `OFFSET` after `WHERE`.
      */
     listPayments: (request: StorageListPaymentsRequest) => Promise<Payment[]>;
     /**

@@ -7,7 +7,8 @@ import {
   defaultMysqlStorageConfig,
   mysqlStorage,
   defaultStorage,
-  defaultSessionStore
+  defaultSessionStore,
+  newSharedSdkContext
 } from '@breeztech/breez-sdk-spark'
 import type {
   BreezSdk,
@@ -75,10 +76,10 @@ const exampleWithPostgresStorage = async () => {
   config.apiKey = '<breez api key>'
 
   // Configure PostgreSQL backend
-  // Connection string format: "host=localhost user=postgres password=secret dbname=spark"
-  // Or URI format: "postgres://user:password@host:port/dbname?sslmode=require"
+  // Connection string format (URI only):
+  //   "postgres://user:password@host:port/dbname?sslmode=require"
   // TLS: "sslmode=require" encrypts and verifies the server certificate
-  const pgConfig = defaultPostgresStorageConfig('host=localhost user=postgres dbname=spark')
+  const pgConfig = defaultPostgresStorageConfig('postgres://postgres@localhost/spark')
   // Optionally pool settings can be adjusted. Some examples:
   pgConfig.maxPoolSize = 8 // Max connections in pool
   pgConfig.createTimeoutSecs = 30 // Timeout for establishing a new connection
@@ -158,12 +159,20 @@ const exampleInitSdkServer = async () => {
   const config = defaultServerConfig('mainnet')
   config.apiKey = '<breez api key>'
 
-  // Typically server-mode SDKs are built per request and share infrastructure
-  // (DB pool, REST chain service, SSP/Connection Manager) across instances.
-  // Pass the shared resources via the builder; see the "Customizing the SDK"
-  // page for each component.
+  // At startup, create one shared SDK context. It holds the PostgreSQL (or
+  // MySQL) pool that every wallet's SDK uses, the SSP HTTP client and the
+  // gRPC channels to the Spark operators. See the "Customizing the SDK" page
+  // for the other shared resources, such as a REST chain service.
+  const sdkContext = await newSharedSdkContext({
+    network: config.network,
+    apiKey: config.apiKey,
+    postgresConfig: defaultPostgresStorageConfig('postgres://postgres@localhost/spark')
+  })
+
+  // Per request, build the SDK from the shared context. The storage comes
+  // from the context, so do not set one on the builder.
   let builder = SdkBuilder.new(config, seed)
-  builder = await builder.withDefaultStorage('./.data')
+  builder = builder.withSharedContext(sdkContext)
   const sdk = await builder.build()
   // ANCHOR_END: init-sdk-server
   return sdk

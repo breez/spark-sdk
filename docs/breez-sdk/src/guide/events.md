@@ -20,6 +20,11 @@ The SDK emits several events to provide the application with an up-to-date state
 | {{#enum SdkEvent::UnilateralExitStateChanged}} | none | An exit state exported earlier is now out of date. Export it again. See [backing up the exit data](recover_funds.md#back-up-the-exit-data). |
 | {{#enum SdkEvent::StableBalanceConversionFailed}} | {{#name StableBalanceConversionKind}}, {{#name error}}, {{#name retry_in_secs}} | A Stable Balance conversion failed. When {{#name retry_in_secs}} is set, the SDK retries after it. See [stable balance](stable_balance.md). |
 
+A payment event can repeat with the same status. When the SDK cannot store a payment it
+just sent, it still emits the event, and the sync that later stores the payment emits it
+again. Match payment events by the payment's {{#name id}} and treat a repeat as an update,
+so the user is not notified twice.
+
 The fields of {{#name Payment}} are described in [listing payments](list_payments.md). For
 the order in which these events arrive during a receive, see
 [receiving payments](receive_payment.md).

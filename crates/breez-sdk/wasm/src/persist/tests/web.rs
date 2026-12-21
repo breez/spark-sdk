@@ -137,6 +137,21 @@ async fn test_sort_order() {
 }
 
 #[wasm_bindgen_test]
+async fn test_paged_payments_with_tied_timestamps() {
+    let storage = create_test_storage("paged_payments_with_tied_timestamps").await;
+
+    breez_sdk_spark::storage_tests::test_paged_payments_with_tied_timestamps(Box::new(storage))
+        .await;
+}
+
+#[wasm_bindgen_test]
+async fn test_filtered_payments_offset() {
+    let storage = create_test_storage("filtered_payments_offset").await;
+
+    breez_sdk_spark::storage_tests::test_filtered_payments_offset(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_payment_metadata() {
     let storage = create_test_storage("test_payment_metadata").await;
 
@@ -216,6 +231,13 @@ async fn test_contacts_crud() {
     let storage = create_test_storage("contacts_crud").await;
 
     breez_sdk_spark::storage_tests::test_contacts_crud(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_paged_contacts_with_tied_names() {
+    let storage = create_test_storage("paged_contacts_with_tied_names").await;
+
+    breez_sdk_spark::storage_tests::test_paged_contacts_with_tied_names(Box::new(storage)).await;
 }
 
 #[wasm_bindgen_test]

@@ -51,6 +51,49 @@ pub(crate) fn bolt11_deducts_fees(
     fee_policy == FeePolicy::FeesIncluded && (invoice_amount_msat.is_none() || has_amount_override)
 }
 
+/// The least a token conversion must deliver for a send of `amount` with a
+/// fee of `fee_sats`. A send that takes the fee out of the amount needs only
+/// the amount; converting the fee on top leaves it unspent in the wallet.
+pub(crate) fn conversion_min_amount_out(amount: u128, fee_sats: u64, deducts_fees: bool) -> u128 {
+    if deducts_fees {
+        amount
+    } else {
+        amount.saturating_add(u128::from(fee_sats))
+    }
+}
+
+/// The least a token conversion must deliver for a Bolt11 send of `amount`,
+/// shared by prepare and send so both size the conversion the same way.
+pub(crate) fn bolt11_conversion_min_amount_out(
+    amount: u128,
+    fee_sats: u64,
+    fee_policy: FeePolicy,
+    invoice_amount_msat: Option<u64>,
+) -> u128 {
+    conversion_min_amount_out(
+        amount,
+        fee_sats,
+        bolt11_deducts_fees(fee_policy, invoice_amount_msat, false),
+    )
+}
+
+/// What a `FeesIncluded` Bolt11 send pays once the fee dropped since prepare:
+/// the receiver amount plus the overpayment, unless the fee on that larger
+/// amount, `overpaid_fee`, takes the send over the prepared total.
+pub(crate) fn fees_included_amount_to_send(
+    receiver_amount: u64,
+    stored_fee: u64,
+    overpayment: u64,
+    overpaid_fee: u64,
+) -> u64 {
+    let overpaid_amount = receiver_amount.saturating_add(overpayment);
+    if overpaid_amount.saturating_add(overpaid_fee) > receiver_amount.saturating_add(stored_fee) {
+        receiver_amount
+    } else {
+        overpaid_amount
+    }
+}
+
 /// What the receiver gets under `FeesIncluded`: the total less the fee, which
 /// must leave at least one sat.
 pub(crate) fn fees_included_receiver_amount(
@@ -180,10 +223,11 @@ pub(crate) fn lnurl_receiver_amount_sats(
 #[cfg(test)]
 mod tests {
     use super::{
-        bolt11_deducts_fees, bolt11_route_fee, check_bolt11_amount_covers_fee,
-        check_conversion_covers_bolt11, check_lnurl_fee_not_increased, check_lnurl_sendable_range,
-        fee_overpayment, fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
-        lnurl_receiver_amount_sats,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
+        check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
+        check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_min_amount_out,
+        fee_overpayment, fees_included_amount_to_send, fees_included_receiver_amount,
+        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -307,6 +351,51 @@ mod tests {
     }
 
     #[test_all]
+    fn test_conversion_min_amount_out_table() {
+        // (case, deducts_fees, expected) for 10,000 sats and a 30 sat fee
+        let cases = [
+            ("fee taken out of the amount", true, 10_000),
+            ("fee added to the amount", false, 10_030),
+        ];
+        for (case, deducts_fees, expected) in cases {
+            assert_eq!(
+                conversion_min_amount_out(10_000, 30, deducts_fees),
+                expected,
+                "{case}"
+            );
+        }
+        assert_eq!(conversion_min_amount_out(u128::MAX, 30, false), u128::MAX);
+    }
+
+    #[test_all]
+    fn test_bolt11_conversion_min_amount_out_table() {
+        // (case, fee_policy, invoice_amount_msat, expected) for 10,000 sats and a 30 sat fee
+        let cases = [
+            ("included, amountless", FeesIncluded, None, 10_000),
+            (
+                "included, fixed amount",
+                FeesIncluded,
+                Some(10_000_000),
+                10_030,
+            ),
+            ("excluded, amountless", FeesExcluded, None, 10_030),
+            (
+                "excluded, fixed amount",
+                FeesExcluded,
+                Some(10_000_000),
+                10_030,
+            ),
+        ];
+        for (case, fee_policy, invoice_msat, expected) in cases {
+            assert_eq!(
+                bolt11_conversion_min_amount_out(10_000, 30, fee_policy, invoice_msat),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test_all]
     fn test_bolt11_deducts_fees_table() {
         // (case, fee_policy, invoice_amount_msat, has_amount_override, expected)
         let cases = [
@@ -358,6 +447,27 @@ mod tests {
         for (case, fee_policy, invoice_msat, has_override, expected) in cases {
             assert_eq!(
                 bolt11_deducts_fees(fee_policy, invoice_msat, has_override),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_fees_included_amount_to_send_table() {
+        // (case, receiver_amount, stored_fee, overpayment, overpaid_fee, expected)
+        // A 0.25% fee rounded up: 10,026 sats prepared with a 26 sat fee leave
+        // 10,000 for the receiver, whose fee is 25, but 10,001 costs 26 again.
+        let cases = [
+            ("overpaid fee unchanged", 10_000, 26, 1, 25, 10_001),
+            ("overpaid fee over the total", 10_000, 26, 1, 26, 10_000),
+            ("overpaid fee lands on the total", 10_000, 30, 5, 25, 10_005),
+            ("no overpayment", 10_000, 26, 0, 26, 10_000),
+            ("saturates", u64::MAX, 2, 1, 1, u64::MAX),
+        ];
+        for (case, receiver, stored, overpayment, overpaid_fee, expected) in cases {
+            assert_eq!(
+                fees_included_amount_to_send(receiver, stored, overpayment, overpaid_fee),
                 expected,
                 "{case}"
             );

@@ -1,6 +1,6 @@
 ---
 name: breez-plan
-description: Use when asked to plan an issue in the Breez SDK repo, "/breez-plan <issue>". Designs the change with the developer, writes a spec and a plan, and opens a draft PR that holds them.
+description: Use when asked to plan an issue in the Breez SDK repo, "/breez-plan <issue>". Designs the change with the developer, writes a spec and a plan, and keeps them local, uncommitted.
 ---
 
 # Brainstorming
@@ -245,7 +245,8 @@ or two each and goes straight to your human partner, without the
 builder check.
 
 **Where it goes:** in a software repo,
-`docs/planning/specs/YYYY-MM-DD-<topic>-design.md`, committed.
+`.breez-plan/specs/YYYY-MM-DD-<topic>-design.md`, which git ignores.
+Never commit it.
 Otherwise, pick a sensible place and say where. Your human partner's
 preferences override both.
 

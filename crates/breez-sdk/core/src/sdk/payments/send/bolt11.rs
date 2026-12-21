@@ -11,7 +11,8 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_deducts_fees, bolt11_route_fee, fee_overpayment, fees_included_receiver_amount,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee, fee_overpayment,
+        fees_included_amount_to_send, fees_included_receiver_amount,
     },
 };
 
@@ -186,22 +187,36 @@ async fn receiver_amount_with_overpayment(
         .await?;
 
     let overpayment = fee_overpayment(stored_fee, current_fee)?;
-    if overpayment > 0 {
-        info!(
-            overpayment_sats = overpayment,
-            stored_fee_sats = stored_fee,
-            current_fee_sats = current_fee,
-            "FeesIncluded fee overpayment applied for Bolt11"
-        );
+    if overpayment == 0 {
+        return Ok(receiver_amount);
     }
 
-    Ok(receiver_amount.saturating_add(overpayment))
+    // The fee grows with the amount, so the overpaid amount can cost more than
+    // `current_fee` and take the send over the total it was prepared with.
+    let overpaid_fee = sdk
+        .spark_wallet
+        .fetch_lightning_send_fee_estimate(
+            invoice,
+            Some(receiver_amount.saturating_add(overpayment)),
+        )
+        .await?;
+    let amount_to_send =
+        fees_included_amount_to_send(receiver_amount, stored_fee, overpayment, overpaid_fee);
+    info!(
+        overpayment_sats = amount_to_send.saturating_sub(receiver_amount),
+        stored_fee_sats = stored_fee,
+        current_fee_sats = current_fee,
+        overpaid_fee_sats = overpaid_fee,
+        "FeesIncluded fee overpayment for Bolt11"
+    );
+
+    Ok(amount_to_send)
 }
 
 /// Runs the token conversion for a Bolt11 send, returning the conversion response
-/// and its `OngoingPayment` purpose. `AmountIn` passes through; `MinAmountOut` is
-/// expanded to cover the routing fee (Spark transfer when preferred and available,
-/// otherwise Lightning) so the converter delivers enough to complete the send.
+/// and its `OngoingPayment` purpose. `AmountIn` passes through; `MinAmountOut` adds
+/// the routing fee (Spark transfer when preferred and available, otherwise
+/// Lightning), unless the send takes the fee out of the amount.
 #[expect(clippy::too_many_arguments)]
 pub(in crate::sdk::payments) async fn convert_token(
     sdk: &BreezSdk,
@@ -230,8 +245,12 @@ pub(in crate::sdk::payments) async fn convert_token(
             );
             let (_, fee_sats) =
                 bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
-            // The absolute minimum amount out is the lightning invoice amount plus fee
-            ConversionAmount::MinAmountOut(amount.saturating_add(u128::from(fee_sats)))
+            ConversionAmount::MinAmountOut(bolt11_conversion_min_amount_out(
+                amount,
+                fee_sats,
+                request.prepare_response.fee_policy,
+                invoice_details.amount_msat,
+            ))
         }
     };
 

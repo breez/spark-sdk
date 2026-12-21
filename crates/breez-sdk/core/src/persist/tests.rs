@@ -3599,6 +3599,135 @@ pub async fn test_sort_order(storage: Box<dyn Storage>) {
     assert_eq!(desc_explicit[2].id, "sort_1");
 }
 
+/// Payments that share a timestamp are ordered by id, the same way on every
+/// page, so paging lists each payment exactly once.
+pub async fn test_paged_payments_with_tied_timestamps(storage: Box<dyn Storage>) {
+    // Stored out of id order, so an order that falls back to storage order shows.
+    let stored = [
+        ("tie_3", 2_000),
+        ("tie_newer", 3_000),
+        ("tie_0", 2_000),
+        ("tie_5", 2_000),
+        ("tie_older", 1_000),
+        ("tie_1", 2_000),
+        ("tie_4", 2_000),
+        ("tie_2", 2_000),
+    ];
+    for (id, timestamp) in stored {
+        storage
+            .apply_payment_update(Payment {
+                id: id.to_string(),
+                payment_type: PaymentType::Send,
+                status: PaymentStatus::Completed,
+                amount: 1_000,
+                fees: 0,
+                timestamp,
+                method: PaymentMethod::Spark,
+                details: Some(PaymentDetails::Spark {
+                    invoice_details: None,
+                    htlc_details: None,
+                    conversion_info: None,
+                }),
+                conversion_details: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let newest_first = [
+        "tie_newer",
+        "tie_5",
+        "tie_4",
+        "tie_3",
+        "tie_2",
+        "tie_1",
+        "tie_0",
+        "tie_older",
+    ];
+    for sort_ascending in [false, true] {
+        let mut listed = Vec::new();
+        for offset in [0, 3, 6] {
+            let page = storage
+                .list_payments(StorageListPaymentsRequest {
+                    sort_ascending: Some(sort_ascending),
+                    offset: Some(offset),
+                    limit: Some(3),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            listed.extend(page.into_iter().map(|p| p.id));
+        }
+        let mut expected = newest_first.to_vec();
+        if sort_ascending {
+            expected.reverse();
+        }
+        assert_eq!(listed, expected, "sort_ascending: {sort_ascending}");
+    }
+}
+
+/// The offset skips payments that match the filter, not every stored payment.
+pub async fn test_filtered_payments_offset(storage: Box<dyn Storage>) {
+    // Five Spark payments sit newer than ten Lightning ones.
+    for i in 0..15u64 {
+        let details = if i < 10 {
+            PaymentDetails::Lightning {
+                invoice: format!("lnbc_offset_{i}"),
+                destination_pubkey: "pubkey".to_string(),
+                htlc_details: test_lightning_htlc(&format!("offset_hash_{i}")),
+                description: None,
+                lnurl_pay_info: None,
+                lnurl_withdraw_info: None,
+                lnurl_receive_metadata: None,
+                conversion_info: None,
+            }
+        } else {
+            PaymentDetails::Spark {
+                invoice_details: None,
+                htlc_details: None,
+                conversion_info: None,
+            }
+        };
+        let method = if i < 10 {
+            PaymentMethod::Lightning
+        } else {
+            PaymentMethod::Spark
+        };
+        storage
+            .apply_payment_update(Payment {
+                id: format!("offset_{i}"),
+                payment_type: PaymentType::Send,
+                status: PaymentStatus::Completed,
+                amount: 1_000,
+                fees: 0,
+                timestamp: 1_000_u64.saturating_add(i),
+                method,
+                details: Some(details),
+                conversion_details: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let lightning_page = |offset| StorageListPaymentsRequest {
+        payment_details_filter: Some(vec![crate::StoragePaymentDetailsFilter::Lightning {
+            htlc_status: None,
+            conversion_filter: None,
+        }]),
+        offset: Some(offset),
+        limit: Some(3),
+        ..Default::default()
+    };
+    let ids = |payments: Vec<Payment>| payments.into_iter().map(|p| p.id).collect::<Vec<_>>();
+
+    let page1 = ids(storage.list_payments(lightning_page(0)).await.unwrap());
+    let page2 = ids(storage.list_payments(lightning_page(3)).await.unwrap());
+    let last = ids(storage.list_payments(lightning_page(9)).await.unwrap());
+    assert_eq!(page1, ["offset_9", "offset_8", "offset_7"]);
+    assert_eq!(page2, ["offset_6", "offset_5", "offset_4"]);
+    assert_eq!(last, ["offset_0"]);
+}
+
 pub async fn test_payment_metadata(storage: Box<dyn Storage>) {
     let cache = ObjectCacheRepository::new(storage.into());
 
@@ -4356,6 +4485,59 @@ pub async fn test_contacts_crud(storage: Box<dyn Storage>) {
         .unwrap();
     assert_eq!(page2.len(), 2);
     assert_ne!(page1[0].id, page2[0].id);
+}
+
+/// Contacts that share a name are ordered by id, the same way on every page,
+/// so paging lists each contact exactly once.
+pub async fn test_paged_contacts_with_tied_names(storage: Box<dyn Storage>) {
+    use crate::{Contact, ListContactsRequest};
+
+    // Stored out of id order, so an order that falls back to storage order shows.
+    let stored = [
+        ("tie_3", "Bob"),
+        ("tie_carol", "Carol"),
+        ("tie_0", "Bob"),
+        ("tie_4", "Bob"),
+        ("tie_alice", "Alice"),
+        ("tie_1", "Bob"),
+        ("tie_2", "Bob"),
+    ];
+    for (id, name) in stored {
+        storage
+            .insert_contact(Contact {
+                id: id.to_string(),
+                name: name.to_string(),
+                payment_identifier: format!("{id}@example.com"),
+                created_at: 1000,
+                updated_at: 1000,
+            })
+            .await
+            .unwrap();
+    }
+
+    let mut listed = Vec::new();
+    for offset in [0, 3, 6] {
+        let page = storage
+            .list_contacts(ListContactsRequest {
+                offset: Some(offset),
+                limit: Some(3),
+            })
+            .await
+            .unwrap();
+        listed.extend(page.into_iter().map(|c| c.id));
+    }
+    assert_eq!(
+        listed,
+        [
+            "tie_alice",
+            "tie_0",
+            "tie_1",
+            "tie_2",
+            "tie_3",
+            "tie_4",
+            "tie_carol"
+        ]
+    );
 }
 
 /// Storage-layer CRUD for cross-chain swap rows. Exercises the opaque

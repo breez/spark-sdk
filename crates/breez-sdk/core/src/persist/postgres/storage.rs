@@ -577,6 +577,14 @@ impl PostgresStorage {
                 // Lightning address of payments it already synced.
                 "DELETE FROM brz_settings WHERE key = 'lnurl_metadata_updated_after'".to_string(),
             ],
+            // Migration 28: Lets list_payments read a page in its timestamp, then id,
+            // order. Without id in the index, Postgres 12 and older sort every payment.
+            vec![
+                "CREATE INDEX IF NOT EXISTS brz_idx_payments_user_timestamp_id \
+                 ON brz_payments(user_id, timestamp, id)"
+                    .to_string(),
+                "DROP INDEX IF EXISTS brz_idx_payments_user_timestamp".to_string(),
+            ],
         ]
     }
 }
@@ -1240,7 +1248,7 @@ impl Storage for PostgresStorage {
 
         let offset_idx = param_idx + 1;
         let query = format!(
-            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction} LIMIT ${param_idx} OFFSET ${offset_idx}"
+            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction}, p.id {order_direction} LIMIT ${param_idx} OFFSET ${offset_idx}"
         );
 
         params.push(Box::new(limit));
@@ -1820,7 +1828,7 @@ impl Storage for PostgresStorage {
         let rows = client
             .query(
                 "SELECT id, name, payment_identifier, created_at, updated_at
-                 FROM brz_contacts WHERE user_id = $1 ORDER BY name ASC LIMIT $2 OFFSET $3",
+                 FROM brz_contacts WHERE user_id = $1 ORDER BY name ASC, id ASC LIMIT $2 OFFSET $3",
                 &[&self.identity, &limit, &offset],
             )
             .await?;
@@ -2733,6 +2741,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_paged_payments_with_tied_timestamps() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_paged_payments_with_tied_timestamps(Box::new(fixture.storage))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_filtered_payments_offset() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_filtered_payments_offset(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
     async fn test_payment_metadata() {
         let fixture = PostgresTestFixture::new().await;
         crate::persist::tests::test_payment_metadata(Box::new(fixture.storage)).await;
@@ -2776,6 +2797,12 @@ mod tests {
     async fn test_contacts_crud() {
         let fixture = PostgresTestFixture::new().await;
         crate::persist::tests::test_contacts_crud(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_contacts_with_tied_names() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_paged_contacts_with_tied_names(Box::new(fixture.storage)).await;
     }
 
     #[tokio::test]
@@ -3708,7 +3735,7 @@ mod tests {
             .await
             .unwrap()
             .get(0);
-        assert_eq!(version, 27, "migration version must advance to 27");
+        assert_eq!(version, 28, "migration version must advance to 28");
 
         // Seed payment row is preserved on the renamed table — proves the
         // table + PK constraint rename worked and the columns line up.
@@ -4004,7 +4031,7 @@ mod tests {
             .await
             .unwrap()
             .get(0);
-        assert_eq!(version, 27, "migration must advance to 27");
+        assert_eq!(version, 28, "migration must advance to 28");
 
         // Seed data preserved (multi-tenant backfilled user_id to current tenant).
         let payment_count: i64 = client

@@ -31,7 +31,7 @@ try {
     mysql = require("mysql2/promise");
   } catch (fallbackError) {
     const loadError = new Error(
-      `mysql2 not found. Please install it in your project: npm install mysql2@^3.11.0\n` +
+      `mysql2 not found. Please install it in your project: npm install mysql2@^3.11.1\n` +
         `Original error: ${error.message}\nFallback error: ${fallbackError.message}`
     );
     loadError.code = fallbackError.code;
@@ -475,7 +475,7 @@ class MysqlStorage {
         whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
 
       const orderDirection = request.sortAscending ? "ASC" : "DESC";
-      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection} LIMIT ? OFFSET ?`;
+      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection}, p.id ${orderDirection} LIMIT ? OFFSET ?`;
 
       params.push(actualLimit, actualOffset);
       const [rows] = await this.pool.query(query, params);
@@ -1341,7 +1341,7 @@ class MysqlStorage {
         `SELECT id, name, payment_identifier, created_at, updated_at
          FROM brz_contacts
          WHERE user_id = ?
-         ORDER BY name ASC
+         ORDER BY name ASC, id ASC
          LIMIT ? OFFSET ?`,
         [this.identity, limit, offset]
       );
@@ -2012,6 +2012,10 @@ function createMysqlPool(config) {
     connectionLimit: config.maxPoolSize,
     connectTimeout: (config.createTimeoutSecs || 0) * 1000 || 10000,
     idleTimeout: (config.recycleTimeoutSecs || 0) * 1000 || 10000,
+    // mysql2 runs its idle check only while maxIdle is below connectionLimit,
+    // so a pool of one keeps its connection open. Not 0, which closes every
+    // free connection within a second.
+    maxIdle: Math.max(config.maxPoolSize - 1, 1),
     waitForConnections: true,
     // Serialize JS `Date` parameters as UTC strings rather than host-local
     // time. Paired with explicit `UTC_TIMESTAMP(6)` on the server side, this

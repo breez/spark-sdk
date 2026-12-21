@@ -13,7 +13,7 @@ JS/WASM, Swift, Kotlin, Python, Go, C#, React Native and Flutter.
 - `crates/spark`, `crates/spark-wallet`: the Spark protocol and the wallet built on it
 - `crates/xtask`: build automation behind every `make` target
 - `docs/breez-sdk/`: the public guide (mdbook) and its snippets
-- `docs/planning/`: specs and plans written by `breez-plan`
+- `docs/planning/`: older specs and plans; `breez-plan` now keeps them local in `.breez-plan/`
 
 More in [docs/dev/architecture.md](docs/dev/architecture.md).
 
@@ -63,4 +63,4 @@ Using the SDK as an integrator (API key, quick start, errors, LNURL, tokens):
 ## Planning and implementing
 
 To plan a change, use the `breez-plan` skill and ask for the issue if there is none. To
-implement a plan, use `breez-implement` with the plan's PR. Skills live in `.claude/skills/`.
+implement a plan, use `breez-implement` with the plan's path. Skills live in `.claude/skills/`.
