@@ -21,10 +21,9 @@ fn multiplicity() -> impl Strategy<Value = u8> {
     0u8..=16
 }
 
-/// Small limits make the planners split their swaps. A swap of one leaf for
-/// one leaf of the same value changes nothing, so a limit of 1 is left out.
+/// Small limits make the planners split their swaps.
 fn max_leaves_per_swap() -> impl Strategy<Value = u32> {
-    prop_oneof![2u32..=8, Just(DEFAULT_MAX_LEAVES_PER_SWAP)]
+    prop_oneof![1u32..=8, Just(DEFAULT_MAX_LEAVES_PER_SWAP)]
 }
 
 fn counts(values: &[u64]) -> BTreeMap<u64, usize> {
