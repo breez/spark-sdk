@@ -1431,7 +1431,7 @@ fn confirm_changed_leaves(
 /// The coordinator's leaves held back from the spendable pool, by id: any an
 /// operator reports differently or not at all, and for an operator that did
 /// not answer (`None`), any `stored` does not already hold exactly as reported
-/// outside its missing-from-operators bucket.
+/// in `available`, the one bucket no store puts a flagged leaf in.
 fn leaves_missing_from_operators(
     coordinator_leaves: &[TreeNode],
     replies: &[(usize, Option<Vec<TreeNode>>)],
@@ -1439,13 +1439,7 @@ fn leaves_missing_from_operators(
 ) -> HashMap<TreeNodeId, TreeNode> {
     let stored_by_id: HashMap<&TreeNodeId, &TreeNode> = stored
         .into_iter()
-        .flat_map(|s| {
-            s.available
-                .iter()
-                .chain(&s.not_available)
-                .chain(&s.reserved_for_payment)
-                .chain(&s.reserved_for_swap)
-        })
+        .flat_map(|s| &s.available)
         .map(|leaf| (&leaf.id, leaf))
         .collect();
     let mut held_back: HashMap<TreeNodeId, TreeNode> = HashMap::new();
@@ -1761,7 +1755,7 @@ mod tests {
     }
 
     #[test_all]
-    fn an_unreachable_operator_leaves_a_stored_copy_as_it_is() {
+    fn an_unreachable_operator_leaves_only_a_spendable_stored_copy_as_it_is() {
         let spendable = available_leaf("spendable");
         let reserved = available_leaf("reserved");
         let exiting =
@@ -1775,13 +1769,13 @@ mod tests {
             ..empty_leaves()
         };
 
-        assert!(
+        assert_eq!(
             held_back(
                 &[spendable, reserved, swapping, exiting],
                 &[(1, None)],
                 Some(&stored)
-            )
-            .is_empty()
+            ),
+            ["exiting", "reserved", "swapping"]
         );
     }
 
