@@ -10,8 +10,9 @@ examine_globs = [
     "crates/spark/src/tree/select_helper.rs",
     "crates/spark/src/utils/**",
 ]
-# Test helpers, which the `test-utils` feature also compiles.
-exclude_globs = ["**/tests.rs"]
+# Test helpers, which the `test-utils` feature also compiles, and a call to the
+# operators.
+exclude_globs = ["**/tests.rs", "crates/spark/src/utils/preimage_swap.rs"]
 # The optimizer's run loop, which calls the operators. Its planners stay in.
 exclude_re = ["LeafOptimizer::", "RunningGuard", "lock_state"]
 
