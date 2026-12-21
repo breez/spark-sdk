@@ -12,7 +12,7 @@ use crate::services::models::{
     LeafKeyTweak, Transfer, convert_page, map_signing_nonce_commitments,
     split_signing_commitments_by_variant,
 };
-use crate::services::{TransferId, TransferObserver};
+use crate::services::{TransferId, TransferObserver, TransferStatus};
 use crate::signer::EncryptedSecret;
 use crate::signer::{FrostAdaptor, LeafSigningKey};
 use crate::utils::backoff_delay_ms;
@@ -804,9 +804,9 @@ impl TransferService {
         transfer_id: &TransferId,
     ) -> Option<Vec<TreeNode>> {
         let our_pubkey = self.spark_signer.get_identity_public_key().await.ok()?;
-        let completed = match self.query_transfer(transfer_id).await {
-            Ok(Some(t)) if t.claimed_by(&our_pubkey) => t.scoped_to(&our_pubkey),
-            Ok(_) => return None,
+        let completed = match self.claimed_transfer(transfer_id, &our_pubkey).await {
+            Ok(Some(t)) => t.scoped_to(&our_pubkey),
+            Ok(None) => return None,
             Err(e) => {
                 warn!("Failed to check if transfer {transfer_id} was claimed concurrently: {e:?}");
                 return None;
@@ -832,6 +832,27 @@ impl TransferService {
             })
             .collect();
         Some(leaves)
+    }
+
+    /// The transfer once `receiver`'s part of it is claimed, `None` before.
+    ///
+    /// The coordinator reads a transfer's leaves before its receivers, so a
+    /// read racing the claim can show the receiver claimed beside its leaves
+    /// from before the claim. The transfer's own status is read ahead of both,
+    /// so only a claim seen on the receiver alone is read again.
+    async fn claimed_transfer(
+        &self,
+        transfer_id: &TransferId,
+        receiver: &PublicKey,
+    ) -> Result<Option<Transfer>, ServiceError> {
+        match self.query_transfer(transfer_id).await? {
+            Some(t) if t.status == TransferStatus::Completed => Ok(Some(t)),
+            Some(t) if t.claimed_by(receiver) => Ok(self
+                .query_transfer(transfer_id)
+                .await?
+                .filter(|t| t.claimed_by(receiver))),
+            _ => Ok(None),
+        }
     }
 
     /// Pairs each leaf of `transfer` with the key it arrives under.
