@@ -10,6 +10,9 @@ use tracing::info;
 
 const SEND_SATS: u64 = 1_000;
 
+/// Large enough that a funded wallet cannot commit a second send of this size.
+const RETRY_SEND_SATS: u64 = 7_000;
+
 /// The SSP mutation that asks for the invoice to be paid. Losing just this one
 /// is the whole point: the operators have already committed the leaves by the
 /// time it is sent.
@@ -222,7 +225,9 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
 
 /// The retry must finish the send its key recorded: paying afresh would select
 /// leaves again while the first ones are still committed. The long sync
-/// interval keeps a sync from resuming the send before the retry does.
+/// interval holds off the periodic sync, so it cannot resume the send before
+/// the retry does. The send is 7_000 of the 10_000 funded, so a retry that
+/// selected new leaves would have under 3_000 left and fail.
 #[rstest]
 #[test_log::test(tokio::test)]
 async fn test_same_key_retry_resumes_the_recorded_send() -> Result<()> {
@@ -259,7 +264,7 @@ async fn test_same_key_retry_resumes_the_recorded_send() -> Result<()> {
                 description: Bolt11InvoiceDescription::Memo {
                     memo: "retry a send with the same key".to_string(),
                 },
-                amount_sats: Some(SEND_SATS),
+                amount_sats: Some(RETRY_SEND_SATS),
                 expiry_secs: None,
                 payment_hash: None,
                 receiver_identity_public_key: None,
@@ -310,12 +315,12 @@ async fn test_same_key_retry_resumes_the_recorded_send() -> Result<()> {
         || async {
             sender.sdk.sync_wallet(SyncWalletRequest {}).await?;
             let balance = balance_of(&receiver.sdk).await?;
-            if balance >= receiver_before + SEND_SATS {
+            if balance >= receiver_before + RETRY_SEND_SATS {
                 return Ok(balance);
             }
             bail!(
                 "receiver still at {balance}, want {}",
-                receiver_before + SEND_SATS
+                receiver_before + RETRY_SEND_SATS
             );
         },
         120,
