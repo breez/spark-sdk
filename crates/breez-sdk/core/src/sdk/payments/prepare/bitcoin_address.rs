@@ -4,9 +4,12 @@ use crate::{
     error::SdkError,
     models::{PrepareSendPaymentRequest, PrepareSendPaymentResponse},
     sdk::BreezSdk,
-    sdk::payments::{conversion, send::bitcoin_address::ensure_sats_cover_fee, validation},
+    sdk::payments::{conversion, validation},
     token_conversion::ConversionAmount,
-    utils::{bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out},
+    utils::{
+        bitcoin_dust::get_dust_limit_sats,
+        fees::{conversion_min_amount_out, ensure_sats_cover_fee},
+    },
 };
 
 // A wallet with nothing to price against cannot be quoted by the provider, which
@@ -358,10 +361,7 @@ fn validate_dust(
 #[cfg(test)]
 mod tests {
     use super::super::test_helpers::*;
-    use super::{
-        ensure_sats_cover_fee, estimate_from_rate, sats_from_conversion, validate_dust,
-        validate_request,
-    };
+    use super::{estimate_from_rate, sats_from_conversion, validate_dust, validate_request};
     use crate::{
         ConversionOptions, ConversionType, FeePolicy, OnchainConfirmationSpeed,
         SendOnchainFeeQuote, error::SdkError,
@@ -442,22 +442,6 @@ mod tests {
             let request = token_amount_request(fee_policy);
             assert_eq!(validate_request(&request).unwrap(), 2000, "{fee_policy:?}");
         }
-    }
-
-    #[test_all]
-    fn test_ensure_sats_cover_fee() {
-        assert!(ensure_sats_cover_fee(500, 500).is_ok());
-        assert!(ensure_sats_cover_fee(501, 500).is_ok());
-        assert!(matches!(
-            ensure_sats_cover_fee(499, 500),
-            Err(SdkError::InsufficientFunds {
-                token_identifier: None
-            })
-        ));
-        assert!(matches!(
-            ensure_sats_cover_fee(0, 500),
-            Err(SdkError::InsufficientFunds { .. })
-        ));
     }
 
     // ---- FeesIncluded ----

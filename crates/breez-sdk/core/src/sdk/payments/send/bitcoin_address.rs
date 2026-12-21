@@ -12,7 +12,10 @@ use crate::{
     sdk::BreezSdk,
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
-    utils::{bitcoin_dust::get_dust_limit_sats, fees::conversion_min_amount_out},
+    utils::{
+        bitcoin_dust::get_dust_limit_sats,
+        fees::{conversion_min_amount_out, ensure_sats_cover_fee},
+    },
 };
 
 /// A quote within this buffer of expiry is treated as already dead and refetched.
@@ -264,20 +267,6 @@ fn affordable_speed(
         "The onchain fee rose to {slowest_fee_sats} sats at the slowest speed, above the \
          {budget_sats} sats quoted for this payment. Please re-prepare the payment."
     )))
-}
-
-/// Fails when the sats the wallet holds cannot pay an on-chain fee charged on
-/// top of a token amount.
-pub(in crate::sdk::payments) fn ensure_sats_cover_fee(
-    balance_sats: u64,
-    fee_sats: u64,
-) -> Result<(), SdkError> {
-    if balance_sats < fee_sats {
-        return Err(SdkError::InsufficientFunds {
-            token_identifier: None,
-        });
-    }
-    Ok(())
 }
 
 fn fee_for_speed(fee_quote: &SendOnchainFeeQuote, speed: &OnchainConfirmationSpeed) -> u64 {

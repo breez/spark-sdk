@@ -144,7 +144,7 @@ pub(crate) fn check_conversion_covers_bolt11(
 }
 
 /// Fails when the sats the wallet holds cannot pay a fee charged on top of a
-/// token amount. Checked before the conversion, which cannot be undone.
+/// token amount, which a send has to check before the conversion.
 pub(crate) fn ensure_sats_cover_fee(balance_sats: u64, fee_sats: u64) -> Result<(), SdkError> {
     if balance_sats < fee_sats {
         return Err(SdkError::InsufficientFunds {
@@ -258,6 +258,7 @@ mod tests {
                 token_identifier: None
             })
         ));
+        assert!(ensure_sats_cover_fee(0, 500).is_err());
     }
 
     #[test_all]
