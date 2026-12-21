@@ -2888,12 +2888,10 @@ pub async fn test_update_reservation_change_stays_reserved(store: &dyn TreeStore
     let reservation =
         reserve_then_refresh_swap_outputs(store, &[swap_output.clone(), change.clone()]).await;
 
-    // A second payment takes the change the refresh stored.
+    // A swap takes the change the refresh stored. Reserved for a swap, so the
+    // two reservations read apart in `get_leaves`.
     store
-        .try_reserve_leaves_by_ids(
-            std::slice::from_ref(&change.id),
-            ReservationPurpose::Payment,
-        )
+        .try_reserve_leaves_by_ids(std::slice::from_ref(&change.id), ReservationPurpose::Swap)
         .await
         .unwrap();
 
@@ -2909,12 +2907,10 @@ pub async fn test_update_reservation_change_stays_reserved(store: &dyn TreeStore
     let all = get_all(store).await;
     assert!(
         all.available.is_empty(),
-        "A leaf another payment reserved should not be available again"
+        "A leaf another reservation holds should not be available again"
     );
-    assert_eq!(
-        sorted_ids(&all.reserved_for_payment),
-        ["change", "swap_output"]
-    );
+    assert_eq!(sorted_ids(&all.reserved_for_swap), ["change"]);
+    assert_eq!(sorted_ids(&all.reserved_for_payment), ["swap_output"]);
 }
 
 pub async fn test_update_reservation_takes_leaf_from_pool(store: &dyn TreeStore) {
