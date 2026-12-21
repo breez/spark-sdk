@@ -989,4 +989,8 @@ fn parse_silent_payment_address(
 }
 
 #[cfg(test)]
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+mod property_tests;
+
+#[cfg(test)]
 mod tests;
