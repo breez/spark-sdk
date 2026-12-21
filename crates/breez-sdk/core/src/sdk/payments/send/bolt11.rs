@@ -227,8 +227,9 @@ async fn receiver_amount_with_overpayment(
 }
 
 /// Runs the token conversion for a Bolt11 send, returning the conversion response
-/// and its `OngoingPayment` purpose. `AmountIn` is floored at what a fixed-amount
-/// invoice and its fee need; `MinAmountOut` adds the routing fee (Spark transfer when preferred and available, otherwise
+/// and its `OngoingPayment` purpose. For a fixed-amount invoice, `AmountIn` becomes
+/// `AmountInWithMinOut`, floored at the invoice plus the route fee. `MinAmountOut`
+/// adds the routing fee (Spark transfer when preferred and available, otherwise
 /// Lightning), unless the send takes the fee out of the amount.
 #[expect(clippy::too_many_arguments)]
 pub(in crate::sdk::payments) async fn convert_token(

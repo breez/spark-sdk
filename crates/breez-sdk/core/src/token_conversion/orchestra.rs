@@ -578,7 +578,8 @@ impl OrchestraTokenConverter {
     /// Quotes the priced input. A quote can come in a little under the
     /// estimate it was sized from, so a required output it falls short of is
     /// re-sized from the quote's own rate and quoted once more, as long as the
-    /// larger input stays within the slippage tolerance.
+    /// larger input stays within the slippage tolerance. An exact input with a
+    /// floor is refused instead when the quote's expected output is under it.
     async fn quote_conversion(
         &self,
         route: &SparkRoute,
@@ -598,9 +599,11 @@ impl OrchestraTokenConverter {
             ConversionAmount::MinAmountOut(amount_out) => amount_out,
             ConversionAmount::AmountInWithMinOut { min_amount_out, .. } => {
                 let quoted = estimated_from_quote(route, priced.amount_in, &quote)?;
-                let floor = worst_case_out(quoted.unrounded_out, keep_bps, quantum);
-                if floor < min_amount_out {
-                    return Err(price_moved(floor, min_amount_out));
+                if quoted.estimated_out < min_amount_out {
+                    return Err(price_moved_below_expected(
+                        quoted.estimated_out,
+                        min_amount_out,
+                    ));
                 }
                 return Ok((quote, priced));
             }
@@ -2321,6 +2324,12 @@ fn price_moved(floor: u128, amount_out: u128) -> ConversionError {
     ))
 }
 
+fn price_moved_below_expected(estimated_out: u128, required: u128) -> ConversionError {
+    ConversionError::ConversionFailed(format!(
+        "The price moved: the quote is expected to deliver {estimated_out}, below the {required} required"
+    ))
+}
+
 /// Reads an Orchestra estimate's or quote's output and fee.
 fn estimated_from(
     route: &SparkRoute,
@@ -3454,6 +3463,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .amount_out;
+        assert_eq!(floor, 22_403);
         let amount = amount(floor);
         let route = converter
             .resolve_route(&options.conversion_type, None)
@@ -3486,14 +3496,16 @@ mod tests {
         (quoted_in, quotes)
     }
 
+    /// 10 USDB estimates 22426 sats and the floor from `validate` is 22403
+    /// (net of slippage), so a quote 23 under its estimate still expects the floor.
     #[tokio::test]
-    async fn an_exact_in_quote_at_its_floor_is_kept() {
+    async fn an_exact_in_quote_expected_to_meet_its_floor_is_kept() {
         let (quoted_in, quotes) = quote_exact_in_short_by(
             |floor| ConversionAmount::AmountInWithMinOut {
                 amount_in: 10_000_000,
                 min_amount_out: floor,
             },
-            0,
+            23,
         )
         .await;
 
@@ -3502,13 +3514,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_exact_in_quote_under_its_floor_is_refused() {
+    async fn an_exact_in_quote_expected_under_its_floor_is_refused() {
         let (quoted_in, quotes) = quote_exact_in_short_by(
             |floor| ConversionAmount::AmountInWithMinOut {
                 amount_in: 10_000_000,
                 min_amount_out: floor,
             },
-            1,
+            24,
         )
         .await;
 
