@@ -11,7 +11,8 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee, fee_overpayment,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fees_included_total,
+        bolt11_route_fee, conversion_fee_for_delivered, fee_overpayment,
         fees_included_amount_to_send, fees_included_receiver_amount,
     },
 };
@@ -34,33 +35,42 @@ pub(super) async fn send(
         }) => (prefer_spark, completion_timeout_secs),
         _ => (sdk.config.prefer_spark_over_lightning, None),
     };
-    let (is_spark_route, fee_sats) =
+    let (is_spark_route, mut fee_sats) =
         bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
 
-    // Handle FeesIncluded: deduct fees from the total balance.
-    // Applies to both amountless invoices and fixed-amount invoices with amount_override
-    // (send-all-with-conversion via LNURL — overpays the invoice to drain the wallet).
+    // Handle FeesIncluded: deduct fees from the total balance. Applies to
+    // amountless invoices, and to fixed-amount invoices with amount_override
+    // (a conversion run on its input, as an LNURL payment in tokens does).
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
     let amount_to_send = if bolt11_deducts_fees(
         request.prepare_response.fee_policy,
         invoice_details.amount_msat,
         amount_override.is_some(),
     ) {
-        let total_sats: u64 = match amount_override {
-            Some(sat_balance) => sat_balance,
-            None => amount.try_into()?,
-        };
+        let prepared_sats: u64 = amount.try_into()?;
+        let total_sats = bolt11_fees_included_total(
+            amount_override.unwrap_or(prepared_sats),
+            prepared_sats,
+            invoice_details.amount_msat,
+        );
         // Spark route: deduct known fee directly (often 0).
         // Lightning route: re-estimate fees via calculate_fees_included_amount
         // which handles fee changes between prepare and send.
         let amt = if is_spark_route {
             total_sats.saturating_sub(fee_sats)
         } else {
+            // On an amountless invoice a conversion can deliver more sats than
+            // prepare quoted the fee on. The accepted fee is also the most the
+            // payment may pay.
+            if request.prepare_response.conversion_estimate.is_some() {
+                fee_sats = conversion_fee_for_delivered(fee_sats, prepared_sats, total_sats);
+            }
             calculate_fees_included_amount(
                 sdk,
                 &invoice_details.invoice.bolt11,
                 total_sats,
                 fee_sats,
+                fee_sats.saturating_sub(lightning_fee_sats),
             )
             .await?
         };
@@ -124,7 +134,7 @@ pub(super) async fn send_signed(
     completion_timeout_secs: Option<u32>,
 ) -> Result<SendPaymentResponse, SdkError> {
     let amount_to_send = if fee_policy == FeePolicy::FeesIncluded {
-        receiver_amount_with_overpayment(sdk, bolt11, amount_sat, fee_sat).await?
+        receiver_amount_with_overpayment(sdk, bolt11, amount_sat, fee_sat, 0).await?
     } else {
         amount_sat
     };
@@ -165,14 +175,16 @@ pub(super) async fn send_signed(
 
 /// For `FeesIncluded` + amountless Bolt11: calculates the amount to send
 /// (`receiver_amount` + any overpayment from fee decrease).
+/// `fee_allowance` is the part of `stored_fee` above the prepared fee.
 async fn calculate_fees_included_amount(
     sdk: &BreezSdk,
     invoice: &str,
     user_amount: u64,
     stored_fee: u64,
+    fee_allowance: u64,
 ) -> Result<u64, SdkError> {
     let receiver_amount = fees_included_receiver_amount(user_amount, stored_fee)?;
-    receiver_amount_with_overpayment(sdk, invoice, receiver_amount, stored_fee).await
+    receiver_amount_with_overpayment(sdk, invoice, receiver_amount, stored_fee, fee_allowance).await
 }
 
 async fn receiver_amount_with_overpayment(
@@ -180,13 +192,14 @@ async fn receiver_amount_with_overpayment(
     invoice: &str,
     receiver_amount: u64,
     stored_fee: u64,
+    fee_allowance: u64,
 ) -> Result<u64, SdkError> {
     let current_fee = sdk
         .spark_wallet
         .fetch_lightning_send_fee_estimate(invoice, Some(receiver_amount))
         .await?;
 
-    let overpayment = fee_overpayment(stored_fee, current_fee)?;
+    let overpayment = fee_overpayment(stored_fee, current_fee, fee_allowance)?;
     if overpayment == 0 {
         return Ok(receiver_amount);
     }

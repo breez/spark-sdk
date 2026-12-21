@@ -7,8 +7,13 @@ use utils::amount::{msat_to_sat_ceil, msat_to_sat_floor};
 /// Given the fee stored at prepare time and the fee re-estimated at send time,
 /// returns the allowed overpayment (`stored - current`). Fails if the fee
 /// increased since prepare, or if the overpayment exceeds the cap of
-/// `current_fee.max(1)` (allow up to 100% of the actual fee, minimum 1 sat).
-pub(crate) fn fee_overpayment(stored_fee: u64, current_fee: u64) -> Result<u64, SdkError> {
+/// `current_fee.max(1)` (allow up to 100% of the actual fee, minimum 1 sat)
+/// plus `allowance`, the part of `stored_fee` added on top of the prepared fee.
+pub(crate) fn fee_overpayment(
+    stored_fee: u64,
+    current_fee: u64,
+    allowance: u64,
+) -> Result<u64, SdkError> {
     if current_fee > stored_fee {
         return Err(SdkError::Generic(
             "Fee increased since prepare. Please retry.".to_string(),
@@ -16,7 +21,7 @@ pub(crate) fn fee_overpayment(stored_fee: u64, current_fee: u64) -> Result<u64, 
     }
 
     let overpayment = stored_fee.saturating_sub(current_fee);
-    let max_allowed_overpayment = current_fee.max(1);
+    let max_allowed_overpayment = current_fee.max(1).saturating_add(allowance);
     if overpayment > max_allowed_overpayment {
         return Err(SdkError::Generic(format!(
             "Fee overpayment ({overpayment} sats) exceeds allowed maximum ({max_allowed_overpayment} sats)"
@@ -92,6 +97,40 @@ pub(crate) fn fees_included_amount_to_send(
     } else {
         overpaid_amount
     }
+}
+
+/// The sats a `FeesIncluded` Bolt11 send takes its fee out of, from the
+/// `available` sats a conversion left for it. A fixed-amount invoice is paid
+/// its amount at the prepared fee, so a conversion that delivered more than
+/// prepare quoted sends only the prepared sats and the rest stays in the wallet.
+pub(crate) fn bolt11_fees_included_total(
+    available_sats: u64,
+    prepared_sats: u64,
+    invoice_amount_msat: Option<u64>,
+) -> u64 {
+    if invoice_amount_msat.is_some() {
+        available_sats.min(prepared_sats)
+    } else {
+        available_sats
+    }
+}
+
+/// The fee a `FeesIncluded` Bolt11 send accepts once its token conversion
+/// delivered `delivered_total` sats. Prepare quoted the fee on the conversion's
+/// output net of slippage, so a larger delivery scales the fee at the rate
+/// prepare showed. A smaller one keeps the prepared fee, which already covers it.
+pub(crate) fn conversion_fee_for_delivered(
+    prepared_fee: u64,
+    prepared_total: u64,
+    delivered_total: u64,
+) -> u64 {
+    if delivered_total <= prepared_total || prepared_total == 0 {
+        return prepared_fee;
+    }
+    let scaled = u128::from(prepared_fee)
+        .saturating_mul(u128::from(delivered_total))
+        .div_ceil(u128::from(prepared_total));
+    u64::try_from(scaled).unwrap_or(u64::MAX)
 }
 
 /// What the receiver gets under `FeesIncluded`: the total less the fee, which
@@ -223,11 +262,12 @@ pub(crate) fn lnurl_receiver_amount_sats(
 #[cfg(test)]
 mod tests {
     use super::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
-        check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
-        check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_min_amount_out,
-        fee_overpayment, fees_included_amount_to_send, fees_included_receiver_amount,
-        lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fees_included_total,
+        bolt11_route_fee, check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
+        check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_fee_for_delivered,
+        conversion_min_amount_out, fee_overpayment, fees_included_amount_to_send,
+        fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
+        lnurl_receiver_amount_sats,
     };
     use crate::{FeePolicy, error::SdkError};
     use macros::test_all;
@@ -239,17 +279,17 @@ mod tests {
     fn test_fee_overpayment_fee_decreased() {
         // Fee dropped from 100 → 60: overpayment is the 40 sat difference,
         // within the cap of current_fee.max(1) = 60.
-        assert_eq!(fee_overpayment(100, 60).unwrap(), 40);
+        assert_eq!(fee_overpayment(100, 60, 0).unwrap(), 40);
     }
 
     #[test_all]
     fn test_fee_overpayment_fee_unchanged() {
-        assert_eq!(fee_overpayment(100, 100).unwrap(), 0);
+        assert_eq!(fee_overpayment(100, 100, 0).unwrap(), 0);
     }
 
     #[test_all]
     fn test_fee_overpayment_fee_increased_fails() {
-        let result = fee_overpayment(100, 101);
+        let result = fee_overpayment(100, 101, 0);
         assert!(result.is_err(), "Should fail when fee increased");
         if let Err(SdkError::Generic(msg)) = result {
             assert!(
@@ -264,7 +304,7 @@ mod tests {
     #[test_all]
     fn test_fee_overpayment_exceeds_cap_fails() {
         // current_fee = 1 → cap = max(1, 1) = 1, but overpayment = 100 - 1 = 99 > 1.
-        let result = fee_overpayment(100, 1);
+        let result = fee_overpayment(100, 1, 0);
         assert!(result.is_err(), "Should fail when overpayment exceeds cap");
         if let Err(SdkError::Generic(msg)) = result {
             assert!(
@@ -279,15 +319,141 @@ mod tests {
     #[test_all]
     fn test_fee_overpayment_at_cap_succeeds() {
         // current_fee = 50 → cap = 50, overpayment = 100 - 50 = 50 == cap → allowed.
-        assert_eq!(fee_overpayment(100, 50).unwrap(), 50);
+        assert_eq!(fee_overpayment(100, 50, 0).unwrap(), 50);
     }
 
     #[test_all]
     fn test_fee_overpayment_zero_current_fee_min_cap() {
         // current_fee = 0 → cap = max(0, 1) = 1. stored_fee = 1 → overpayment 1 == cap.
-        assert_eq!(fee_overpayment(1, 0).unwrap(), 1);
+        assert_eq!(fee_overpayment(1, 0, 0).unwrap(), 1);
         // stored_fee = 2, current = 0 → overpayment 2 > cap 1 → fails.
-        assert!(fee_overpayment(2, 0).is_err());
+        assert!(fee_overpayment(2, 0, 0).is_err());
+    }
+
+    #[test_all]
+    fn test_fee_overpayment_allowance_raises_cap() {
+        // current_fee = 1 → cap = max(1, 1) + 1 = 2.
+        assert_eq!(fee_overpayment(3, 1, 1).unwrap(), 2);
+        assert!(fee_overpayment(4, 1, 1).is_err());
+        assert_eq!(
+            fee_overpayment(u64::MAX, 1, u64::MAX).unwrap(),
+            u64::MAX - 1
+        );
+    }
+
+    #[test_all]
+    fn test_conversion_fee_for_delivered() {
+        assert_eq!(conversion_fee_for_delivered(1_995, 995_000, 995_000), 1_995);
+        assert_eq!(conversion_fee_for_delivered(1_995, 995_000, 990_000), 1_995);
+        // 1,995 * 1,000,000 / 995,000 = 2,005.03, rounded up.
+        assert_eq!(
+            conversion_fee_for_delivered(1_995, 995_000, 1_000_000),
+            2_006
+        );
+        assert_eq!(conversion_fee_for_delivered(0, 995_000, 1_000_000), 0);
+        assert_eq!(conversion_fee_for_delivered(1, 0, 1_000), 1);
+        assert_eq!(conversion_fee_for_delivered(u64::MAX, 1, 2), u64::MAX);
+    }
+
+    /// A conversion that delivers more than the slippage floor prepare quoted
+    /// on re-quotes a higher fee for the larger receiver amount. The fee scaled
+    /// to the delivered sats still covers it, where the prepared fee did not.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[test_all]
+    fn test_conversion_fee_for_delivered_covers_the_requote() {
+        // A 5 sat base fee plus 0.2%, rounded up.
+        let fee = |amount: u64| 5 + amount.div_ceil(500);
+        let floor = 995_000;
+        let delivered = 1_000_000;
+        let prepared_fee = fee(floor);
+
+        let receiver = fees_included_receiver_amount(delivered, prepared_fee).unwrap();
+        assert!(fee_overpayment(prepared_fee, fee(receiver), 0).is_err());
+
+        let accepted_fee = conversion_fee_for_delivered(prepared_fee, floor, delivered);
+        let receiver = fees_included_receiver_amount(delivered, accepted_fee).unwrap();
+        let overpayment =
+            fee_overpayment(accepted_fee, fee(receiver), accepted_fee - prepared_fee).unwrap();
+        let amount_to_send = fees_included_amount_to_send(
+            receiver,
+            accepted_fee,
+            overpayment,
+            fee(receiver + overpayment),
+        );
+        assert!(amount_to_send + fee(amount_to_send) <= delivered);
+    }
+
+    /// Scaling a 2 sat fee to the delivered sats rounds it up to 3, which the
+    /// cap alone counts as overpayment. The allowance accepts the scale-up.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[test_all]
+    fn test_conversion_fee_for_delivered_small_fee() {
+        // 0.1% with no base fee, rounded up.
+        let fee = |amount: u64| amount.div_ceil(1_000);
+        let floor = 1_001;
+        let delivered = 1_002;
+        let prepared_fee = fee(floor);
+        assert_eq!(prepared_fee, 2);
+
+        let accepted_fee = conversion_fee_for_delivered(prepared_fee, floor, delivered);
+        assert_eq!(accepted_fee, 3);
+        let receiver = fees_included_receiver_amount(delivered, accepted_fee).unwrap();
+        let overpayment =
+            fee_overpayment(accepted_fee, fee(receiver), accepted_fee - prepared_fee).unwrap();
+        let amount_to_send = fees_included_amount_to_send(
+            receiver,
+            accepted_fee,
+            overpayment,
+            fee(receiver + overpayment),
+        );
+        assert!(amount_to_send + fee(amount_to_send) <= delivered);
+    }
+
+    #[test_all]
+    fn test_bolt11_fees_included_total() {
+        let invoice_msat = Some(993_005_000);
+        assert_eq!(
+            bolt11_fees_included_total(1_000_000, 995_000, invoice_msat),
+            995_000
+        );
+        assert_eq!(
+            bolt11_fees_included_total(990_000, 995_000, invoice_msat),
+            990_000
+        );
+        assert_eq!(
+            bolt11_fees_included_total(1_000_000, 995_000, None),
+            1_000_000
+        );
+    }
+
+    /// An LNURL payment in tokens holds an invoice for the slippage floor less
+    /// the fee. A conversion that delivers more still pays that invoice, at no
+    /// more than the prepared fee, and the rest of its sats stay in the wallet.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[test_all]
+    fn test_fixed_invoice_after_conversion_pays_the_invoice() {
+        // A 5 sat base fee plus 0.2%, rounded up.
+        let fee = |amount: u64| 5 + amount.div_ceil(500);
+        let floor = 995_000;
+        let delivered = 1_000_000;
+        let prepared_fee = fee(floor);
+        let invoice_amount = lnurl_fees_included_invoice_amount(floor, prepared_fee, 1).unwrap();
+
+        let total = bolt11_fees_included_total(delivered, floor, Some(invoice_amount * 1_000));
+        let accepted_fee = conversion_fee_for_delivered(prepared_fee, floor, total);
+        assert_eq!(accepted_fee, prepared_fee);
+        let receiver = fees_included_receiver_amount(total, accepted_fee).unwrap();
+        assert_eq!(receiver, invoice_amount);
+
+        let overpayment = fee_overpayment(accepted_fee, fee(receiver), 0).unwrap();
+        let amount_to_send = fees_included_amount_to_send(
+            receiver,
+            accepted_fee,
+            overpayment,
+            fee(receiver + overpayment),
+        );
+        assert!(fee(amount_to_send) <= prepared_fee);
+        assert!(amount_to_send + fee(amount_to_send) <= floor);
     }
 
     use FeePolicy::{FeesExcluded, FeesIncluded};
