@@ -1150,7 +1150,7 @@ mod property_tests {
                 .prop_flat_map(|(min, max)| (Just(min), Just(max), min.div_ceil(1000)..=max / 1000))
                 .prop_flat_map(|(min, max, amount)| {
                     let room = amount - min.div_ceil(1000);
-                    let fee = prop_oneof![Just(room), 0..=room, room + 1..=u64::MAX];
+                    let fee = prop_oneof![Just(room), Just(room + 1), 0..=room, room + 1..=u64::MAX];
                     (Just(min), Just(max), Just(amount), fee)
                 }),
         ) {
