@@ -11,9 +11,9 @@ use crate::{
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer},
     token_conversion::{ConversionAmount, TokenConversionResponse},
     utils::fees::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
-        conversion_fee_for_delivered, fee_overpayment, fees_included_amount_to_send,
-        fees_included_receiver_amount,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fees_included_total,
+        bolt11_route_fee, conversion_fee_for_delivered, fee_overpayment,
+        fees_included_amount_to_send, fees_included_receiver_amount,
     },
 };
 
@@ -38,33 +38,32 @@ pub(super) async fn send(
     let (is_spark_route, mut fee_sats) =
         bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
 
-    // Handle FeesIncluded: deduct fees from the total balance.
-    // Applies to both amountless invoices and fixed-amount invoices with amount_override
-    // (send-all-with-conversion via LNURL — overpays the invoice to drain the wallet).
+    // Handle FeesIncluded: deduct fees from the total balance. Applies to
+    // amountless invoices, and to fixed-amount invoices with amount_override
+    // (a conversion run on its input, as an LNURL payment in tokens does).
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
     let amount_to_send = if bolt11_deducts_fees(
         request.prepare_response.fee_policy,
         invoice_details.amount_msat,
         amount_override.is_some(),
     ) {
-        let total_sats: u64 = match amount_override {
-            Some(sat_balance) => sat_balance,
-            None => amount.try_into()?,
-        };
+        let prepared_sats: u64 = amount.try_into()?;
+        let total_sats = bolt11_fees_included_total(
+            amount_override.unwrap_or(prepared_sats),
+            prepared_sats,
+            invoice_details.amount_msat,
+        );
         // Spark route: deduct known fee directly (often 0).
         // Lightning route: re-estimate fees via calculate_fees_included_amount
         // which handles fee changes between prepare and send.
         let amt = if is_spark_route {
             total_sats.saturating_sub(fee_sats)
         } else {
-            // A conversion can deliver more sats than prepare quoted the fee
-            // on. The accepted fee is also the most the payment may pay.
+            // On an amountless invoice a conversion can deliver more sats than
+            // prepare quoted the fee on. The accepted fee is also the most the
+            // payment may pay.
             if request.prepare_response.conversion_estimate.is_some() {
-                fee_sats = conversion_fee_for_delivered(
-                    fee_sats,
-                    request.prepare_response.amount.try_into()?,
-                    total_sats,
-                );
+                fee_sats = conversion_fee_for_delivered(fee_sats, prepared_sats, total_sats);
             }
             calculate_fees_included_amount(
                 sdk,

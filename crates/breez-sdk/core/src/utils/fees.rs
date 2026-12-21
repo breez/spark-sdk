@@ -99,6 +99,22 @@ pub(crate) fn fees_included_amount_to_send(
     }
 }
 
+/// The sats a `FeesIncluded` Bolt11 send takes its fee out of, from the
+/// `available` sats a conversion left for it. A fixed-amount invoice is paid
+/// its amount at the prepared fee, so a conversion that delivered more than
+/// prepare quoted sends only the prepared sats and the rest stays in the wallet.
+pub(crate) fn bolt11_fees_included_total(
+    available_sats: u64,
+    prepared_sats: u64,
+    invoice_amount_msat: Option<u64>,
+) -> u64 {
+    if invoice_amount_msat.is_some() {
+        available_sats.min(prepared_sats)
+    } else {
+        available_sats
+    }
+}
+
 /// The fee a `FeesIncluded` Bolt11 send accepts once its token conversion
 /// delivered `delivered_total` sats. Prepare quoted the fee on the conversion's
 /// output net of slippage, so a larger delivery scales the fee at the rate
@@ -246,8 +262,8 @@ pub(crate) fn lnurl_receiver_amount_sats(
 #[cfg(test)]
 mod tests {
     use super::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
-        check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fees_included_total,
+        bolt11_route_fee, check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
         check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_fee_for_delivered,
         conversion_min_amount_out, fee_overpayment, fees_included_amount_to_send,
         fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
@@ -391,6 +407,53 @@ mod tests {
             fee(receiver + overpayment),
         );
         assert!(amount_to_send + fee(amount_to_send) <= delivered);
+    }
+
+    #[test_all]
+    fn test_bolt11_fees_included_total() {
+        let invoice_msat = Some(993_005_000);
+        assert_eq!(
+            bolt11_fees_included_total(1_000_000, 995_000, invoice_msat),
+            995_000
+        );
+        assert_eq!(
+            bolt11_fees_included_total(990_000, 995_000, invoice_msat),
+            990_000
+        );
+        assert_eq!(
+            bolt11_fees_included_total(1_000_000, 995_000, None),
+            1_000_000
+        );
+    }
+
+    /// An LNURL payment in tokens holds an invoice for the slippage floor less
+    /// the fee. A conversion that delivers more still pays that invoice, at no
+    /// more than the prepared fee, and the rest of its sats stay in the wallet.
+    #[allow(clippy::arithmetic_side_effects)]
+    #[test_all]
+    fn test_fixed_invoice_after_conversion_pays_the_invoice() {
+        // A 5 sat base fee plus 0.2%, rounded up.
+        let fee = |amount: u64| 5 + amount.div_ceil(500);
+        let floor = 995_000;
+        let delivered = 1_000_000;
+        let prepared_fee = fee(floor);
+        let invoice_amount = lnurl_fees_included_invoice_amount(floor, prepared_fee, 1).unwrap();
+
+        let total = bolt11_fees_included_total(delivered, floor, Some(invoice_amount * 1_000));
+        let accepted_fee = conversion_fee_for_delivered(prepared_fee, floor, total);
+        assert_eq!(accepted_fee, prepared_fee);
+        let receiver = fees_included_receiver_amount(total, accepted_fee).unwrap();
+        assert_eq!(receiver, invoice_amount);
+
+        let overpayment = fee_overpayment(accepted_fee, fee(receiver), 0).unwrap();
+        let amount_to_send = fees_included_amount_to_send(
+            receiver,
+            accepted_fee,
+            overpayment,
+            fee(receiver + overpayment),
+        );
+        assert!(fee(amount_to_send) <= prepared_fee);
+        assert!(amount_to_send + fee(amount_to_send) <= floor);
     }
 
     use FeePolicy::{FeesExcluded, FeesIncluded};
