@@ -262,11 +262,15 @@ pub(in crate::sdk::payments) async fn convert_token(
                 .conversion_estimate
                 .as_ref()
                 .map_or(prepared, |estimate| estimate.amount_out);
+            // The sats held at prepare may have been spent or converted since.
+            // The payment guard keeps stable balance from converting them now.
+            let balance = u128::from(sdk.spark_wallet.get_balance().await?);
             match bolt11_conversion_floor(
                 invoice_details.amount_msat,
                 fee_sats,
                 prepared,
                 estimated_out,
+                balance,
             ) {
                 Some(min_amount_out) => ConversionAmount::AmountInWithMinOut {
                     amount_in,

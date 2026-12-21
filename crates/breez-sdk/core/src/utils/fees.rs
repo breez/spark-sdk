@@ -261,17 +261,21 @@ pub(crate) fn lnurl_receiver_amount_sats(
 
 /// The fewest sats a token swap paying a fixed-amount Bolt11 invoice may
 /// deliver: the invoice plus the route fee, less the `prepared_sats` held
-/// beyond `estimated_out`. `None` for an amountless invoice, which pays
-/// whatever the swap delivers.
+/// beyond `estimated_out`, counting only those still in `balance_sats`.
+/// `None` for an amountless invoice, which pays whatever the swap delivers.
 pub(crate) fn bolt11_conversion_floor(
     invoice_amount_msat: Option<u64>,
     fee_sats: u64,
     prepared_sats: u128,
     estimated_out: u128,
+    balance_sats: u128,
 ) -> Option<u128> {
     let needed =
         u128::from(msat_to_sat_ceil(invoice_amount_msat?)).saturating_add(u128::from(fee_sats));
-    Some(needed.saturating_sub(prepared_sats.saturating_sub(estimated_out)))
+    let held = prepared_sats
+        .saturating_sub(estimated_out)
+        .min(balance_sats);
+    Some(needed.saturating_sub(held))
 }
 
 #[cfg(test)]
@@ -550,32 +554,76 @@ mod tests {
 
     #[test_all]
     fn test_bolt11_conversion_floor_table() {
-        // (case, invoice_amount_msat, fee_sats, prepared_sats, estimated_out, expected)
+        // (case, invoice_amount_msat, fee_sats, prepared_sats, estimated_out, balance_sats, expected)
         let cases = [
-            ("amountless", None, 20, 9_990, 9_990, None),
+            ("amountless", None, 20, 9_990, 9_990, 0, None),
             (
                 "fixed amount",
                 Some(9_970_000),
                 20,
                 9_990,
                 9_990,
+                0,
                 Some(9_990),
             ),
-            ("spark route", Some(9_970_000), 0, 9_990, 9_990, Some(9_970)),
-            ("send-all", Some(9_970_000), 20, 10_490, 9_990, Some(9_490)),
+            (
+                "spark route",
+                Some(9_970_000),
+                0,
+                9_990,
+                9_990,
+                0,
+                Some(9_970),
+            ),
+            (
+                "send-all",
+                Some(9_970_000),
+                20,
+                10_490,
+                9_990,
+                500,
+                Some(9_490),
+            ),
+            (
+                "send-all, held sats partly gone",
+                Some(9_970_000),
+                20,
+                10_490,
+                9_990,
+                200,
+                Some(9_790),
+            ),
+            (
+                "send-all, held sats gone",
+                Some(9_970_000),
+                20,
+                10_490,
+                9_990,
+                0,
+                Some(9_990),
+            ),
             (
                 "msat rounds up",
                 Some(9_970_001),
                 20,
                 9_990,
                 9_990,
+                0,
                 Some(9_991),
             ),
-            ("held sats cover it", Some(100_000), 0, 1_000, 500, Some(0)),
+            (
+                "held sats cover it",
+                Some(100_000),
+                0,
+                1_000,
+                500,
+                1_000,
+                Some(0),
+            ),
         ];
-        for (case, invoice_msat, fee, prepared, estimated_out, expected) in cases {
+        for (case, invoice_msat, fee, prepared, estimated_out, balance, expected) in cases {
             assert_eq!(
-                bolt11_conversion_floor(invoice_msat, fee, prepared, estimated_out),
+                bolt11_conversion_floor(invoice_msat, fee, prepared, estimated_out, balance),
                 expected,
                 "{case}"
             );
