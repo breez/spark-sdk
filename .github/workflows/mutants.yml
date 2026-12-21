@@ -51,12 +51,13 @@ jobs:
       - name: Install cargo-mutants
         run: make mutants-tool
 
+      # CARGO_INCREMENTAL=1: rust-cache turns it off, which triples a mutant's build.
       - name: Mutate the changed functions
         run: |
           git diff HEAD^1 HEAD > "$RUNNER_TEMP/changes.diff"
           status=0
-          cargo mutants --in-place --in-diff "$RUNNER_TEMP/changes.diff" --annotations github \
-            --output "$RUNNER_TEMP" || status=$?
+          CARGO_INCREMENTAL=1 cargo mutants --in-place --in-diff "$RUNNER_TEMP/changes.diff" \
+            --annotations github --output "$RUNNER_TEMP" || status=$?
           # 2 and 3 mean a mutant was missed or timed out, which the summary reports.
           case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
 
@@ -108,8 +109,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           status=0
-          cargo mutants --in-place --shard "$SHARD/4" --sharding round-robin --annotations none \
-            --output "$RUNNER_TEMP" || status=$?
+          CARGO_INCREMENTAL=1 cargo mutants --in-place --shard "$SHARD/4" --sharding round-robin \
+            --annotations none --output "$RUNNER_TEMP" || status=$?
           case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
 
       - name: Upload the outcomes
