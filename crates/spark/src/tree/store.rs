@@ -929,7 +929,9 @@ impl InMemoryTreeStore {
         let purpose = old_entry.purpose;
         let permit = old_entry.permit;
         // The pre-swap reserved leaves are consumed; their chains go with them.
+        let now = SystemTime::now();
         for stored in &old_entry.leaves {
+            state.spent_leaf_ids.insert(stored.node.id.clone(), now);
             state.ancestors.remove(&stored.node.id);
         }
 
@@ -937,7 +939,6 @@ impl InMemoryTreeStore {
         // payment can reserve one from there. A change leaf that payment holds
         // stays with it. A leaf this reservation keeps is taken out of the pool
         // and out of any other reservation, as the SQL stores do by row.
-        let now = SystemTime::now();
         for leaf in change_leaves {
             if let Some(holder) = Self::update_reserved_leaf(state, leaf) {
                 info!(

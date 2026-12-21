@@ -2391,6 +2391,10 @@ pub async fn test_change_leaves_from_swap_protected(store: &dyn TreeStore) {
         available.iter().any(|l| l.id.to_string() == "change"),
         "Change leaf from swap should be preserved"
     );
+    assert!(
+        !available.iter().any(|l| l.id.to_string() == "node1"),
+        "The leaf given up in the swap should not come back"
+    );
 }
 
 pub async fn test_finalize_with_new_leaves_protected(store: &dyn TreeStore) {
