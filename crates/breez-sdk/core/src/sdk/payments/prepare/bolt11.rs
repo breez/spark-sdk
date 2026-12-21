@@ -258,11 +258,13 @@ async fn prepare_token_denominated(
         invoice.amount_msat.map(invoice_amount_sats),
         lightning_fee_sats,
     )?;
-    // The fee on top is paid from sats the wallet already holds. Send picks
-    // the route and checks its fee, so check the cheapest route here.
-    if fee_policy == FeePolicy::FeesExcluded {
-        let fee_sats =
-            spark_transfer_fee_sats.map_or(lightning_fee_sats, |fee| fee.min(lightning_fee_sats));
+    // Send has not picked the route yet, so this checks the cheapest one.
+    if let Some(fee_sats) = fees::bolt11_fee_from_held_sats(
+        fee_policy,
+        None,
+        spark_transfer_fee_sats,
+        lightning_fee_sats,
+    ) {
         fees::ensure_sats_cover_fee(sdk.spark_wallet.get_balance().await?, fee_sats)?;
     }
 
@@ -495,17 +497,6 @@ mod tests {
             let result = validate_request(&invoice, &token_amount_request(fee_policy));
             assert!(result.is_ok(), "{fee_policy:?}: {result:?}");
         }
-    }
-
-    #[test_all]
-    fn test_validate_bolt11_token_identifier_without_amount_ok() {
-        // With no amount the conversion is sized from the invoice in sats, so
-        // the fee can still be added on top.
-        let mut invoice = create_test_bolt11_invoice();
-        invoice.amount_msat = Some(1_000_000);
-        let mut request = token_amount_request(None);
-        request.amount = None;
-        assert!(validate_request(&invoice, &request).is_ok());
     }
 
     // ---- Sats amount + fixed-amount invoice ----

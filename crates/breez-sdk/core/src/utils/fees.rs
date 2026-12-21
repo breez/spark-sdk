@@ -40,6 +40,29 @@ pub(crate) fn bolt11_route_fee(
     }
 }
 
+/// The fee a Bolt11 send of a token amount pays from sats the wallet already
+/// holds, or `None` when the fee comes out of the converted amount. With no
+/// route picked yet (`prefer_spark` is `None`), as at prepare, it is the
+/// cheapest route's fee: send picks the route and checks that route's fee.
+pub(crate) fn bolt11_fee_from_held_sats(
+    fee_policy: FeePolicy,
+    prefer_spark: Option<bool>,
+    spark_transfer_fee_sats: Option<u64>,
+    lightning_fee_sats: u64,
+) -> Option<u64> {
+    if fee_policy != FeePolicy::FeesExcluded {
+        return None;
+    }
+    Some(match prefer_spark {
+        Some(prefer_spark) => {
+            bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats).1
+        }
+        None => {
+            spark_transfer_fee_sats.map_or(lightning_fee_sats, |fee| fee.min(lightning_fee_sats))
+        }
+    })
+}
+
 /// Whether a Bolt11 send takes its fee out of the amount. `FeesIncluded` does
 /// so on an amountless invoice, and on a fixed-amount invoice when the caller
 /// overrides the amount to send the whole balance.
@@ -234,8 +257,8 @@ pub(crate) fn lnurl_receiver_amount_sats(
 #[cfg(test)]
 mod tests {
     use super::{
-        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_route_fee,
-        check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
+        bolt11_conversion_min_amount_out, bolt11_deducts_fees, bolt11_fee_from_held_sats,
+        bolt11_route_fee, check_bolt11_amount_covers_fee, check_conversion_covers_bolt11,
         check_lnurl_fee_not_increased, check_lnurl_sendable_range, conversion_min_amount_out,
         ensure_sats_cover_fee, fee_overpayment, fees_included_amount_to_send,
         fees_included_receiver_amount, lnurl_fees_included_invoice_amount,
@@ -370,6 +393,85 @@ mod tests {
         for (case, prefer_spark, spark_fee, lightning_fee, expected) in cases {
             assert_eq!(
                 bolt11_route_fee(prefer_spark, spark_fee, lightning_fee),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn test_bolt11_fee_from_held_sats_table() {
+        // (case, fee_policy, prefer_spark, spark_transfer_fee_sats, expected) for a 50 sat
+        // Lightning fee. A `None` route is prepare's, before send picks one.
+        let cases = [
+            (
+                "prepare, spark address",
+                FeesExcluded,
+                None,
+                Some(0),
+                Some(0),
+            ),
+            (
+                "prepare, spark fee above lightning",
+                FeesExcluded,
+                None,
+                Some(80),
+                Some(50),
+            ),
+            (
+                "prepare, no spark address",
+                FeesExcluded,
+                None,
+                None,
+                Some(50),
+            ),
+            (
+                "send spark, spark address",
+                FeesExcluded,
+                Some(true),
+                Some(0),
+                Some(0),
+            ),
+            (
+                "send spark, no spark address",
+                FeesExcluded,
+                Some(true),
+                None,
+                Some(50),
+            ),
+            (
+                "send lightning, spark address",
+                FeesExcluded,
+                Some(false),
+                Some(0),
+                Some(50),
+            ),
+            (
+                "send lightning, no spark address",
+                FeesExcluded,
+                Some(false),
+                None,
+                Some(50),
+            ),
+            ("included, prepare", FeesIncluded, None, Some(0), None),
+            (
+                "included, send spark",
+                FeesIncluded,
+                Some(true),
+                Some(0),
+                None,
+            ),
+            (
+                "included, send lightning",
+                FeesIncluded,
+                Some(false),
+                None,
+                None,
+            ),
+        ];
+        for (case, fee_policy, prefer_spark, spark_fee, expected) in cases {
+            assert_eq!(
+                bolt11_fee_from_held_sats(fee_policy, prefer_spark, spark_fee, 50),
                 expected,
                 "{case}"
             );
