@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use generate::{Choices, RecordedChoices, generate_trace};
+pub use generate::{Choices, RecordedChoices, SplitMix64, generate_trace};
 pub use replay::{committed_traces, replay_model_traces, replay_trace};
 
 use crate::tree::{

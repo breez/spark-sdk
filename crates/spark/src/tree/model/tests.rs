@@ -1,10 +1,9 @@
 use proptest::collection::vec;
 use proptest::prelude::*;
-use rand::{SeedableRng, rngs::StdRng};
 
 use super::{
-    Command, Leaf, Model, Purpose, RecordedChoices, Step, Target, Trace, Traces, generate_trace,
-    replay_trace,
+    Command, Leaf, Model, Purpose, RecordedChoices, SplitMix64, Step, Target, Trace, Traces,
+    generate_trace, replay_trace,
 };
 use crate::tree::{InMemoryTreeStore, TreeNodeStatus};
 
@@ -194,7 +193,7 @@ fn fixed_traces() -> Vec<Trace> {
 
 fn generate_traces() -> Traces {
     let mut traces = fixed_traces();
-    let mut rng = StdRng::seed_from_u64(0x7ee5);
+    let mut rng = SplitMix64::new(0x7ee5);
     for i in 0..RANDOM_TRACES {
         traces.push(generate_trace(
             &format!("random {i}"),
