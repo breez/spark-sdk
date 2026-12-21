@@ -394,18 +394,30 @@ impl InMemoryTreeStore {
         }
     }
 
+    /// Writes `leaf` over the copy a reservation holds, and returns that
+    /// reservation's id. A leaf lives in the pool or in one reservation, so a
+    /// caller that gets an id back must not insert the leaf into the pool.
+    fn update_reserved_leaf(
+        state: &mut LeavesState,
+        leaf: &TreeNode,
+    ) -> Option<LeavesReservationId> {
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "a leaf is in at most one reservation, so the order cannot change the result"
+        )]
+        for (res_id, entry) in &mut state.leaves_reservations {
+            if let Some(stored) = entry.leaves.iter_mut().find(|s| s.node.id == leaf.id) {
+                stored.node = leaf.clone();
+                return Some(res_id.clone());
+            }
+        }
+        None
+    }
+
     fn process_add_leaves(state: &mut LeavesState, leaves: &[TreeNode]) {
         let now = SystemTime::now();
         for leaf in leaves {
-            let mut updated_in_reservation: Option<LeavesReservationId> = None;
-            for (res_id, entry) in &mut state.leaves_reservations {
-                if let Some(stored) = entry.leaves.iter_mut().find(|s| s.node.id == leaf.id) {
-                    stored.node = leaf.clone();
-                    updated_in_reservation = Some(res_id.clone());
-                    break;
-                }
-            }
-            if let Some(res_id) = updated_in_reservation {
+            if let Some(res_id) = Self::update_reserved_leaf(state, leaf) {
                 info!(
                     "leaf_lifecycle add_leaves: leaf={} value={} updated in reservation={} (skipped re-insert)",
                     leaf.id, leaf.value, res_id
@@ -801,8 +813,8 @@ impl InMemoryTreeStore {
 
     /// Cancel a reservation. The reservation entry and all of its currently-held leaves
     /// are removed; the supplied `leaves_to_keep` are inserted into the available pool
-    /// with a fresh `added_at`. To release the original leaves unchanged, callers pass
-    /// them as `leaves_to_keep`.
+    /// with a fresh `added_at`, except one another reservation holds, which stays with
+    /// it. To release the original leaves unchanged, callers pass them as `leaves_to_keep`.
     fn process_cancel_reservation(
         state: &mut LeavesState,
         id: &LeavesReservationId,
@@ -829,8 +841,17 @@ impl InMemoryTreeStore {
             state.ancestors.remove(*dropped);
         }
 
+        // A swap update can take a leaf this reservation held into its own
+        // reservation, and that one keeps it.
         let now = SystemTime::now();
         for leaf in leaves_to_keep {
+            if let Some(holder) = Self::update_reserved_leaf(state, leaf) {
+                info!(
+                    "leaf_lifecycle cancel: kept leaf={} value={} reservation={} updated in reservation={} (skipped re-insert)",
+                    leaf.id, leaf.value, id, holder
+                );
+                continue;
+            }
             state
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
@@ -866,6 +887,16 @@ impl InMemoryTreeStore {
         if let Some(resulting_leaves) = new_leaves {
             let now = SystemTime::now();
             for leaf in resulting_leaves {
+                // A refresh can store a swap output before the swap's
+                // reservation settles, and another payment can reserve it
+                // from there.
+                if let Some(holder) = Self::update_reserved_leaf(state, leaf) {
+                    info!(
+                        "leaf_lifecycle finalize: new leaf={} value={} reservation={} updated in reservation={} (skipped re-insert)",
+                        leaf.id, leaf.value, id, holder
+                    );
+                    continue;
+                }
                 trace!(
                     "leaf_lifecycle finalize: adding new leaf={} value={} reservation={}",
                     leaf.id, leaf.value, id
@@ -879,8 +910,9 @@ impl InMemoryTreeStore {
     }
 
     /// Updates a reservation after a swap operation.
-    /// Replaces the reservation's leaves with `reserved_leaves` and adds
-    /// `change_leaves` to the available pool.
+    /// Replaces the reservation's leaves with `reserved_leaves`, taken from the
+    /// pool or any other reservation, and adds `change_leaves` to the available
+    /// pool unless another reservation holds them.
     /// The permit is preserved from the original reservation.
     fn process_update_reservation(
         state: &mut LeavesState,
@@ -898,12 +930,24 @@ impl InMemoryTreeStore {
         let purpose = old_entry.purpose;
         let permit = old_entry.permit;
         // The pre-swap reserved leaves are consumed; their chains go with them.
+        let now = SystemTime::now();
         for stored in &old_entry.leaves {
+            state.spent_leaf_ids.insert(stored.node.id.clone(), now);
             state.ancestors.remove(&stored.node.id);
         }
 
-        let now = SystemTime::now();
+        // A refresh can store the swap's outputs before this update, and another
+        // payment can reserve one from there. A change leaf that payment holds
+        // stays with it. A leaf this reservation keeps is taken out of the pool
+        // and out of any other reservation, as the SQL stores do by row.
         for leaf in change_leaves {
+            if let Some(holder) = Self::update_reserved_leaf(state, leaf) {
+                info!(
+                    "leaf_lifecycle update_reservation: change leaf={} value={} reservation={} updated in reservation={} (skipped re-insert)",
+                    leaf.id, leaf.value, reservation_id, holder
+                );
+                continue;
+            }
             trace!(
                 "leaf_lifecycle update_reservation: adding change leaf={} value={} reservation={}",
                 leaf.id, leaf.value, reservation_id
@@ -911,6 +955,16 @@ impl InMemoryTreeStore {
             state
                 .leaves
                 .insert(leaf.id.clone(), StoredLeaf::from_node(leaf, now));
+        }
+        for leaf in reserved_leaves {
+            state.leaves.remove(&leaf.id);
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "removes the leaf from every reservation, so the order does not matter"
+            )]
+            for entry in state.leaves_reservations.values_mut() {
+                entry.leaves.retain(|stored| stored.node.id != leaf.id);
+            }
         }
 
         // Re-insert the reservation with updated leaves but same permit
@@ -1666,6 +1720,36 @@ mod tests {
     #[async_test_all]
     async fn test_update_reservation_preserves_purpose() {
         shared_tests::test_update_reservation_preserves_purpose(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_finalize_new_leaf_stays_reserved() {
+        shared_tests::test_finalize_new_leaf_stays_reserved(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_update_reservation_change_stays_reserved() {
+        shared_tests::test_update_reservation_change_stays_reserved(&InMemoryTreeStore::new())
+            .await;
+    }
+
+    #[async_test_all]
+    async fn test_update_reservation_takes_leaf_from_pool() {
+        shared_tests::test_update_reservation_takes_leaf_from_pool(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_update_reservation_takes_leaf_from_reservation() {
+        shared_tests::test_update_reservation_takes_leaf_from_reservation(
+            &InMemoryTreeStore::new(),
+        )
+        .await;
+    }
+
+    #[async_test_all]
+    async fn test_cancel_keeps_leaf_another_reservation_holds() {
+        shared_tests::test_cancel_keeps_leaf_another_reservation_holds(&InMemoryTreeStore::new())
+            .await;
     }
 
     #[async_test_all]

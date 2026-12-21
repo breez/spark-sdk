@@ -10,6 +10,7 @@ use tracing::debug;
 use crate::{
     Payment, PaymentDetails, PaymentMethod, PaymentStatus, PaymentType, SdkError, Storage,
     TokenMetadata, TokenTransactionType, persist::ObjectCacheRepository,
+    utils::payments::store_sent_payment,
 };
 
 /// Returns the metadata for the given token identifiers.
@@ -332,7 +333,7 @@ pub(crate) async fn map_and_persist_token_transaction_payments(
         token_transaction_to_payments(spark_wallet, &object_repository, token_transaction, true)
             .await?;
     for payment in &payments {
-        storage.apply_payment_update(payment.clone()).await?;
+        store_sent_payment(storage, payment).await;
     }
 
     if payments.is_empty() {

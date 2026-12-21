@@ -475,7 +475,7 @@ class MysqlStorage {
         whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
 
       const orderDirection = request.sortAscending ? "ASC" : "DESC";
-      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection} LIMIT ? OFFSET ?`;
+      const query = `${SELECT_PAYMENT_SQL} ${whereSql} ORDER BY p.timestamp ${orderDirection}, p.id ${orderDirection} LIMIT ? OFFSET ?`;
 
       params.push(actualLimit, actualOffset);
       const [rows] = await this.pool.query(query, params);
@@ -1341,7 +1341,7 @@ class MysqlStorage {
         `SELECT id, name, payment_identifier, created_at, updated_at
          FROM brz_contacts
          WHERE user_id = ?
-         ORDER BY name ASC
+         ORDER BY name ASC, id ASC
          LIMIT ? OFFSET ?`,
         [this.identity, limit, offset]
       );

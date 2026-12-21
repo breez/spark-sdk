@@ -2349,6 +2349,9 @@ pub enum SendPaymentMethod {
     Bolt11Invoice {
         invoice_details: Bolt11InvoiceDetails,
         spark_transfer_fee_sats: Option<u64>,
+        /// The fee in sats to pay the invoice over Lightning. On an amountless
+        /// invoice paid with a conversion, the fee paid can be higher, at the
+        /// same rate on the sats the conversion delivers.
         lightning_fee_sats: u64,
     }, // should be replaced with the parsed invoice
     SparkAddress {

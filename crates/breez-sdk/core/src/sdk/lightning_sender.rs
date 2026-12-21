@@ -20,8 +20,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    Payment, PaymentDetails, PaymentStatus, Storage, error::SdkError, events::EventEmitter,
-    persist::ObjectCacheRepository, utils::payments::record_payment_update,
+    Payment, PaymentDetails, PaymentStatus, Storage,
+    error::SdkError,
+    events::EventEmitter,
+    persist::ObjectCacheRepository,
+    utils::payments::{record_payment_update, store_sent_payment},
 };
 
 /// A Lightning send that has been recorded but not yet handed to the SSP.
@@ -273,7 +276,7 @@ impl LightningSender {
                 let completion_rx = self.spawn_poll(&payment, ssp_id);
                 // Save the send before waiting, so that get_payment and
                 // list_payments return it while it is in flight.
-                self.storage.apply_payment_update(payment.clone()).await?;
+                store_sent_payment(&self.storage, &payment).await;
                 if completion_timeout_secs == 0 {
                     payment
                 } else {
@@ -301,7 +304,7 @@ impl LightningSender {
             // already has.
             None => payment_response.transfer.try_into()?,
         };
-        self.storage.apply_payment_update(payment.clone()).await?;
+        store_sent_payment(&self.storage, &payment).await;
         Ok(payment)
     }
 

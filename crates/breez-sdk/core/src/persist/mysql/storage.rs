@@ -1355,7 +1355,7 @@ impl Storage for MysqlStorage {
         let offset = i64::from(request.offset.unwrap_or(0));
 
         let query = format!(
-            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction} LIMIT ? OFFSET ?"
+            "{SELECT_PAYMENT_SQL} {where_sql} ORDER BY p.timestamp {order_direction}, p.id {order_direction} LIMIT ? OFFSET ?"
         );
 
         params.push(Value::from(limit));
@@ -1984,7 +1984,7 @@ impl Storage for MysqlStorage {
         let rows: Vec<(String, String, String, i64, i64)> = conn
             .exec(
                 "SELECT id, name, payment_identifier, created_at, updated_at
-                 FROM brz_contacts WHERE user_id = ? ORDER BY name ASC LIMIT ? OFFSET ?",
+                 FROM brz_contacts WHERE user_id = ? ORDER BY name ASC, id ASC LIMIT ? OFFSET ?",
                 (self.identity.clone(), limit, offset),
             )
             .await
@@ -2885,6 +2885,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_paged_contacts_with_tied_names() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_paged_contacts_with_tied_names(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
     async fn test_cross_chain_swaps_crud() {
         let fixture = MysqlTestFixture::new().await;
         crate::persist::tests::test_cross_chain_swaps_crud(Box::new(fixture.storage)).await;
@@ -2940,6 +2946,13 @@ mod tests {
     async fn test_sort_order() {
         let fixture = MysqlTestFixture::new().await;
         crate::persist::tests::test_sort_order(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_paged_payments_with_tied_timestamps() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_paged_payments_with_tied_timestamps(Box::new(fixture.storage))
+            .await;
     }
 
     #[tokio::test]

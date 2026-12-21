@@ -15,6 +15,7 @@ use crate::{
     utils::{
         bitcoin_dust::get_dust_limit_sats,
         fees::{conversion_min_amount_out, ensure_sats_cover_fee},
+        payments::store_sent_payment,
     },
 };
 
@@ -86,7 +87,7 @@ pub(super) async fn send(
 
     let payment: Payment = response.try_into()?;
 
-    sdk.storage.apply_payment_update(payment.clone()).await?;
+    store_sent_payment(&sdk.storage, &payment).await;
 
     Ok(SendPaymentResponse { payment })
 }
@@ -168,7 +169,7 @@ pub(super) async fn send_signed(
         )
         .await?;
     let payment: Payment = transfer.try_into()?;
-    sdk.storage.apply_payment_update(payment.clone()).await?;
+    store_sent_payment(&sdk.storage, &payment).await;
     Ok(SendPaymentResponse { payment })
 }
 
