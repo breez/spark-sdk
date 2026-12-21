@@ -258,6 +258,15 @@ async fn prepare_token_denominated(
         invoice.amount_msat.map(invoice_amount_sats),
         lightning_fee_sats,
     )?;
+    // Send has not picked the route yet, so this checks the cheapest one.
+    if let Some(fee_sats) = fees::bolt11_fee_from_held_sats(
+        fee_policy,
+        None,
+        spark_transfer_fee_sats,
+        lightning_fee_sats,
+    ) {
+        fees::ensure_sats_cover_fee(sdk.spark_wallet.get_balance().await?, fee_sats)?;
+    }
 
     Ok(PrepareSendPaymentResponse {
         payment_method: SendPaymentMethod::Bolt11Invoice {
@@ -277,7 +286,7 @@ async fn prepare_token_denominated(
 mod tests {
     use super::super::test_helpers::*;
     use super::{invoice_amount_sats, validate_request};
-    use crate::{ConversionOptions, ConversionType, error::SdkError};
+    use crate::{ConversionOptions, ConversionType, FeePolicy, error::SdkError};
     use macros::test_all;
 
     #[cfg(feature = "browser-tests")]
@@ -459,6 +468,34 @@ mod tests {
             );
         } else {
             panic!("Expected InvalidInput error");
+        }
+    }
+
+    // ---- Token amount ----
+
+    fn token_amount_request(fee_policy: Option<FeePolicy>) -> crate::PrepareSendPaymentRequest {
+        let mut request = create_token_amount_request(2000, "token123");
+        request.conversion_options = Some(ConversionOptions {
+            conversion_type: ConversionType::ToBitcoin {
+                from_token_identifier: "token123".to_string(),
+            },
+            max_slippage_bps: None,
+            completion_timeout_secs: None,
+        });
+        request.fee_policy = fee_policy;
+        request
+    }
+
+    #[test_all]
+    fn test_validate_bolt11_token_amount_accepts_every_fee_policy() {
+        let invoice = create_test_bolt11_invoice();
+        for fee_policy in [
+            None,
+            Some(FeePolicy::FeesExcluded),
+            Some(FeePolicy::FeesIncluded),
+        ] {
+            let result = validate_request(&invoice, &token_amount_request(fee_policy));
+            assert!(result.is_ok(), "{fee_policy:?}: {result:?}");
         }
     }
 
