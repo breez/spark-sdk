@@ -448,4 +448,104 @@ mod tests {
         };
         assert_eq!(height.value(), 0);
     }
+
+    /// All 65,536 block-height timelocks, with the spark flag and without. Few
+    /// enough to check them all, so the tests below cover every timelock rather
+    /// than a sample.
+    fn every_height_sequence() -> impl Iterator<Item = Sequence> {
+        [0, SPARK_SEQUENCE_FLAG].into_iter().flat_map(|flag| {
+            (0..=u16::MAX).map(move |timelock| Sequence::from_consensus(u32::from(timelock) | flag))
+        })
+    }
+
+    fn timelock_of(sequence: Sequence) -> u16 {
+        (sequence.to_consensus_u32() & TIMELOCK_MASK) as u16
+    }
+
+    /// `built` must hold exactly `timelock` and the spark flag `from` had.
+    #[track_caller]
+    fn assert_sequence(name: &str, from: Sequence, built: Sequence, timelock: u16) {
+        let from_timelock = timelock_of(from);
+        let flag = spark_sequence_flag(from);
+        let flag_state = if flag == 0 { "off" } else { "on" };
+        assert_eq!(
+            spark_sequence_flag(built),
+            flag,
+            "{name} built from timelock {from_timelock} with the spark flag {flag_state} has the wrong flag"
+        );
+        assert_eq!(
+            built.to_consensus_u32() & !SPARK_SEQUENCE_FLAG,
+            u32::from(timelock),
+            "{name} built from timelock {from_timelock} with the spark flag {flag_state} has the wrong timelock"
+        );
+    }
+
+    #[test_all]
+    fn every_timelock_steps_down_one_interval_with_its_spark_flag() {
+        for sequence in every_height_sequence() {
+            let timelock = timelock_of(sequence);
+            let Some(next) = timelock.checked_sub(TIME_LOCK_INTERVAL) else {
+                assert!(
+                    next_sequence(sequence).is_none(),
+                    "cpfp and direct stepped below zero from timelock {timelock}"
+                );
+                assert!(
+                    next_lightning_htlc_sequence(sequence).is_none(),
+                    "htlc cpfp and direct stepped below zero from timelock {timelock}"
+                );
+                continue;
+            };
+            let (cpfp, direct) = next_sequence(sequence)
+                .unwrap_or_else(|| panic!("no cpfp and direct step from timelock {timelock}"));
+            assert_sequence("cpfp", sequence, cpfp, next);
+            assert_sequence("direct", sequence, direct, next + DIRECT_TIME_LOCK_OFFSET);
+            let (htlc_cpfp, htlc_direct) = next_lightning_htlc_sequence(sequence)
+                .unwrap_or_else(|| panic!("no htlc step from timelock {timelock}"));
+            assert_sequence(
+                "htlc cpfp",
+                sequence,
+                htlc_cpfp,
+                next + HTLC_TIME_LOCK_OFFSET,
+            );
+            assert_sequence(
+                "htlc direct",
+                sequence,
+                htlc_direct,
+                next + DIRECT_HTLC_TIME_LOCK_OFFSET,
+            );
+        }
+    }
+
+    #[test_all]
+    fn every_timelock_gets_a_direct_sequence_with_its_spark_flag() {
+        for sequence in every_height_sequence() {
+            let timelock = timelock_of(sequence);
+            let Some(direct_timelock) = timelock.checked_add(DIRECT_TIME_LOCK_OFFSET) else {
+                assert!(
+                    current_sequence(sequence).is_none(),
+                    "the direct offset wrapped from timelock {timelock}"
+                );
+                continue;
+            };
+            let (cpfp, direct) = current_sequence(sequence)
+                .unwrap_or_else(|| panic!("no current sequence for timelock {timelock}"));
+            assert_eq!(cpfp, sequence, "cpfp changed from timelock {timelock}");
+            assert_sequence("current direct", sequence, direct, direct_timelock);
+        }
+    }
+
+    #[test_all]
+    fn every_timelock_enforces_down_to_an_interval_with_its_spark_flag() {
+        for sequence in every_height_sequence() {
+            let timelock = timelock_of(sequence);
+            let enforced = enforce_timelock(sequence);
+            let aligned = timelock - timelock % TIME_LOCK_INTERVAL;
+            assert_sequence("enforced", sequence, enforced, aligned);
+            assert_eq!(
+                enforce_timelock(enforced),
+                enforced,
+                "enforcing twice moved timelock {timelock}"
+            );
+        }
+    }
 }
