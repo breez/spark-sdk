@@ -762,14 +762,10 @@ fn minimize_transfer_swap(
                 fully_converges = false;
                 for chunk in to_give_batch.chunks(max_leaves) {
                     let chunk_sum: u64 = chunk.iter().sum();
-                    let leaves_to_receive = greedy_leaves(chunk_sum);
-                    // A chunk already in greedy form would come back unchanged.
-                    if leaves_to_receive != chunk {
-                        swaps.push(SwapPlan {
-                            leaves_to_give: chunk.to_vec(),
-                            leaves_to_receive,
-                        });
-                    }
+                    swaps.push(SwapPlan {
+                        leaves_to_give: chunk.to_vec(),
+                        leaves_to_receive: greedy_leaves(chunk_sum),
+                    });
                 }
             } else if to_receive_batch.len() > max_leaves {
                 // Find a valid cutoff for receive batch
@@ -1040,19 +1036,6 @@ mod tests {
             !plan.fully_converges,
             "receive-too-big fallback in minimize_transfer_swap must not claim convergence"
         );
-    }
-
-    /// More leaves to give than one swap takes are cut into chunks, and the
-    /// last chunk here is one 32 sat leaf, whose greedy form is itself.
-    #[test_all]
-    fn test_minimize_transfer_swap_skips_a_chunk_it_would_get_back() {
-        let mut wallet = vec![5; 63];
-        wallet.extend([32, 32, 32]);
-        let plan = minimize_transfer_swap(&wallet, 1, DEFAULT_MAX_LEAVES_PER_SWAP);
-        assert!(!plan.swaps.is_empty());
-        for swap in &plan.swaps {
-            assert_ne!(swap.leaves_to_give, swap.leaves_to_receive, "{plan:?}");
-        }
     }
 
     #[test_all]
