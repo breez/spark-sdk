@@ -46,7 +46,7 @@ pub(super) async fn estimate_conversion(
     conversion_amount: ConversionAmount,
 ) -> Result<Option<ConversionEstimate>, SdkError> {
     match conversion_amount {
-        ConversionAmount::AmountIn(_) => sdk
+        ConversionAmount::AmountIn(_) | ConversionAmount::AmountInWithMinOut { .. } => sdk
             .token_converter
             .validate(
                 request_options,
@@ -331,6 +331,7 @@ async fn execute_pre_send_conversion(
     } else {
         ConversionAmount::MinAmountOut(amount)
     };
+    let held_sats = checked_held_sats(sdk, request, uses_amount_in).await?;
 
     match &request.prepare_response.payment_method {
         SendPaymentMethod::SparkAddress { address, .. } => {
@@ -373,6 +374,7 @@ async fn execute_pre_send_conversion(
                 request,
                 from_token_identifier.as_ref(),
                 conversion_amount,
+                held_sats,
             )
             .await?;
             Ok((response, purpose, uses_amount_in))
@@ -402,6 +404,26 @@ async fn execute_pre_send_conversion(
             Ok((response, purpose, uses_amount_in))
         }
     }
+}
+
+/// The [`held_sats`] of an `AmountIn` send, refusing it when they left the
+/// balance after prepare. Runs before the conversion, which cannot be undone.
+async fn checked_held_sats(
+    sdk: &BreezSdk,
+    request: &SendPaymentRequest,
+    uses_amount_in: bool,
+) -> Result<u128, SdkError> {
+    if !uses_amount_in {
+        return Ok(0);
+    }
+    let held = held_sats(
+        request.prepare_response.amount,
+        request.prepare_response.conversion_estimate.as_ref(),
+    );
+    if held > 0 {
+        ensure_held_sats_remain(held, sdk.spark_wallet.get_balance().await?)?;
+    }
+    Ok(held)
 }
 
 /// The token a send-with-conversion swaps against, whichever direction it runs.
@@ -668,6 +690,21 @@ pub(in crate::sdk) fn uses_amount_in(
     })
 }
 
+/// The sats a send-all prepare added to the conversion's estimated output. Zero
+/// for an `AmountIn` send that isn't a send-all.
+fn held_sats(prepared_amount: u128, conversion_estimate: Option<&ConversionEstimate>) -> u128 {
+    conversion_estimate.map_or(0, |e| prepared_amount.saturating_sub(e.amount_out))
+}
+
+fn ensure_held_sats_remain(held_sats: u128, balance_sats: u64) -> Result<(), SdkError> {
+    if u128::from(balance_sats) < held_sats {
+        return Err(SdkError::InsufficientFunds {
+            token_identifier: None,
+        });
+    }
+    Ok(())
+}
+
 /// Computes the amount override for the actual send after a token conversion.
 ///
 /// - A caller-provided override (e.g. the LNURL flow, which runs its own fee
@@ -700,10 +737,12 @@ fn compute_amount_override(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_amount_override, conversion_purpose_for_identity, is_to_bitcoin,
-        is_token_denominated, response_token_identifier, uses_amount_in,
+        compute_amount_override, conversion_purpose_for_identity, ensure_held_sats_remain,
+        held_sats, is_to_bitcoin, is_token_denominated, response_token_identifier, uses_amount_in,
     };
-    use crate::{ConversionEstimate, ConversionOptions, ConversionPurpose, ConversionType};
+    use crate::{
+        ConversionEstimate, ConversionOptions, ConversionPurpose, ConversionType, error::SdkError,
+    };
     use macros::test_all;
 
     #[cfg(feature = "browser-tests")]
@@ -864,6 +903,33 @@ mod tests {
             ..from_bitcoin_estimate()
         };
         assert!(!uses_amount_in(1_000_000, Some(&estimate)));
+    }
+
+    // ============ held_sats ============
+
+    #[test_all]
+    fn test_held_sats_must_remain_table() {
+        // (case, prepared_amount, balance_sats, held, accepted) for a 9,990 sat estimate
+        let cases = [
+            ("not send-all", 9_990, 0, 0, true),
+            ("estimate exceeds prepared", 9_980, 0, 0, true),
+            ("held sats remain", 10_490, 500, 500, true),
+            ("balance grew", 10_490, 700, 500, true),
+            ("held sats partly gone", 10_490, 499, 500, false),
+            ("held sats gone", 10_490, 0, 500, false),
+        ];
+        let estimate = estimate_with_amount_out(9_990);
+        for (case, prepared, balance, held, accepted) in cases {
+            assert_eq!(held_sats(prepared, Some(&estimate)), held, "{case}");
+            match ensure_held_sats_remain(held, balance) {
+                Ok(()) => assert!(accepted, "{case}"),
+                Err(SdkError::InsufficientFunds {
+                    token_identifier: None,
+                }) => assert!(!accepted, "{case}"),
+                Err(e) => panic!("{case}: {e:?}"),
+            }
+        }
+        assert_eq!(held_sats(10_490, None), 0);
     }
 
     // ============ compute_amount_override ============

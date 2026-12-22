@@ -2056,10 +2056,11 @@ impl MysqlTreeStore {
             params.push(Value::from(self.identity.clone()));
             params.push(Value::from(id.clone()));
         }
-        // Suppress duplicate-PK errors only — unlike INSERT IGNORE, real
+        // A leaf spent again keeps the later time: a refresh that started
+        // between the two spends still reports it. Unlike INSERT IGNORE, real
         // problems (FK violations, NOT NULL violations, type errors) still
         // propagate.
-        sql.push_str(" ON DUPLICATE KEY UPDATE leaf_id = leaf_id");
+        sql.push_str(" ON DUPLICATE KEY UPDATE spent_at = UTC_TIMESTAMP(6)");
 
         tx.exec_drop(&sql, Params::Positional(params))
             .await
@@ -2870,6 +2871,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_spent_marker_lasts_five_minutes() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_spent_marker_lasts_five_minutes(&fixture.store).await;
+    }
+
+    #[tokio::test]
     async fn test_spent_leaves_not_restored_by_set_leaves() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
         shared_tests::test_spent_leaves_not_restored_by_set_leaves(&fixture.store).await;
@@ -2957,6 +2964,12 @@ mod tests {
     async fn test_cancel_keeps_leaf_another_reservation_holds() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
         shared_tests::test_cancel_keeps_leaf_another_reservation_holds(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_model_traces() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_model_traces(&fixture.store).await;
     }
 
     // ==================== `MySQL`-Specific Tests ====================

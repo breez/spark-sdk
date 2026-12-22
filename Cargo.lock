@@ -7351,6 +7351,7 @@ dependencies = [
  "async-trait",
  "macros",
  "platform-utils",
+ "proptest",
  "rusqlite",
  "serde_json",
  "spark-wallet",

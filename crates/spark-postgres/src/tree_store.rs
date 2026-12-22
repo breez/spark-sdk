@@ -1671,7 +1671,9 @@ impl PostgresTreeStore {
         Ok(())
     }
 
-    /// Batch inserts spent leaf markers using UNNEST.
+    /// Batch inserts spent leaf markers using UNNEST. A leaf spent again keeps
+    /// the later time: a refresh that started between the two spends still
+    /// reports it.
     async fn batch_insert_spent_leaves(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
@@ -1685,7 +1687,7 @@ impl PostgresTreeStore {
             r"
             INSERT INTO brz_tree_spent_leaves (user_id, leaf_id)
             SELECT $2, leaf_id FROM UNNEST($1::text[]) AS t(leaf_id)
-            ON CONFLICT DO NOTHING
+            ON CONFLICT (user_id, leaf_id) DO UPDATE SET spent_at = NOW()
             ",
             &[&leaf_ids, &self.identity],
         )
@@ -2389,6 +2391,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_spent_marker_lasts_five_minutes() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_spent_marker_lasts_five_minutes(&fixture.store).await;
+    }
+
+    #[tokio::test]
     async fn test_add_leaves_not_deleted_by_set_leaves() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         shared_tests::test_add_leaves_not_deleted_by_set_leaves(&fixture.store).await;
@@ -2496,6 +2504,12 @@ mod tests {
     async fn test_cancel_keeps_leaf_another_reservation_holds() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         shared_tests::test_cancel_keeps_leaf_another_reservation_holds(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_model_traces() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_model_traces(&fixture.store).await;
     }
 
     #[tokio::test]

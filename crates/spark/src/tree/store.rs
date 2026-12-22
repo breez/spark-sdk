@@ -21,6 +21,11 @@ pub const DEFAULT_MAX_CONCURRENT_RESERVATIONS: usize = 30;
 /// Default timeout for acquiring a reservation permit.
 pub const DEFAULT_RESERVATION_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A refresh drops spent markers older than this before its start, as the SQL
+/// stores do. Refreshes are not serialized, so one that started before a spend
+/// can land after a later one, and the marker must still keep the leaf out.
+const SPENT_MARKER_LIFETIME: Duration = Duration::from_secs(5 * 60);
+
 /// A leaf bundled with the timestamp it was added/returned to the pool. A leaf is
 /// spendable whenever its status is `Available` and every operator reports it;
 /// its ancestor chain matters only at exit time, not for balance or selection.
@@ -77,8 +82,7 @@ struct LeavesState {
     ancestors: HashMap<TreeNodeId, Vec<TreeNode>>,
     leaves_reservations: HashMap<LeavesReservationId, ReservationEntry>,
     /// Leaf IDs that have been finalized (spent) with their spent timestamp.
-    /// Prevents re-adding during refresh. Cleaned up when leaf is no longer
-    /// in refresh data AND was spent before the refresh started.
+    /// A refresh that started before the spend skips the leaf.
     spent_leaf_ids: HashMap<TreeNodeId, SystemTime>,
     /// Timestamp of when the most recent swap finalization completed.
     /// Used to detect if a refresh started before a swap finished,
@@ -418,14 +422,14 @@ impl InMemoryTreeStore {
     fn process_add_leaves(state: &mut LeavesState, leaves: &[TreeNode]) {
         let now = SystemTime::now();
         for leaf in leaves {
+            let was_spent = state.spent_leaf_ids.remove(&leaf.id).is_some();
             if let Some(res_id) = Self::update_reserved_leaf(state, leaf) {
                 info!(
-                    "leaf_lifecycle add_leaves: leaf={} value={} updated in reservation={} (skipped re-insert)",
-                    leaf.id, leaf.value, res_id
+                    "leaf_lifecycle add_leaves: leaf={} value={} updated in reservation={} (skipped re-insert) cleared_spent_marker={}",
+                    leaf.id, leaf.value, res_id, was_spent
                 );
                 continue;
             }
-            let was_spent = state.spent_leaf_ids.remove(&leaf.id).is_some();
             trace!(
                 "leaf_lifecycle add_leaves: leaf={} value={} cleared_spent_marker={}",
                 leaf.id, leaf.value, was_spent
@@ -563,6 +567,22 @@ impl InMemoryTreeStore {
         pedigrees
     }
 
+    fn drop_expired_spent_markers(state: &mut LeavesState, refresh_started_at: SystemTime) {
+        let Some(expired_before) = refresh_started_at.checked_sub(SPENT_MARKER_LIFETIME) else {
+            return;
+        };
+        state.spent_leaf_ids.retain(|id, spent_at| {
+            let keep = *spent_at >= expired_before;
+            if !keep {
+                info!(
+                    "leaf_lifecycle set_leaves: clearing spent marker for leaf={} spent_at={:?} refresh_started_at={:?}",
+                    id, spent_at, refresh_started_at
+                );
+            }
+            keep
+        });
+    }
+
     fn process_set_leaves(
         state: &mut LeavesState,
         leaves: &[TreeNode],
@@ -593,28 +613,20 @@ impl InMemoryTreeStore {
             state.spent_leaf_ids.len()
         );
 
-        let cleared_spent: Vec<(TreeNodeId, SystemTime)> = state
-            .spent_leaf_ids
-            .iter()
-            .filter(|(_, spent_at)| **spent_at < refresh_started_at)
-            .map(|(id, ts)| (id.clone(), *ts))
-            .collect();
-        for (id, spent_at) in &cleared_spent {
-            info!(
-                "leaf_lifecycle set_leaves: clearing spent marker for leaf={} spent_at={:?} refresh_started_at={:?}",
-                id, spent_at, refresh_started_at
-            );
-        }
-        state
-            .spent_leaf_ids
-            .retain(|_, spent_at| *spent_at >= refresh_started_at);
+        Self::drop_expired_spent_markers(state, refresh_started_at);
+        let spent_since_start = |state: &LeavesState, id: &TreeNodeId| {
+            state
+                .spent_leaf_ids
+                .get(id)
+                .is_some_and(|spent_at| *spent_at >= refresh_started_at)
+        };
 
         let old_leaves = std::mem::take(&mut state.leaves);
         let old_leaf_ids: Vec<TreeNodeId> = old_leaves.keys().cloned().collect();
 
         let now = SystemTime::now();
         for leaf in leaves {
-            if state.spent_leaf_ids.contains_key(&leaf.id) {
+            if spent_since_start(state, &leaf.id) {
                 trace!(
                     "leaf_lifecycle set_leaves: skipped leaf={} (in spent_leaf_ids)",
                     leaf.id
@@ -636,7 +648,7 @@ impl InMemoryTreeStore {
         // reports in both lists ends up flagged missing, matching the upsert
         // order of the SQL stores.
         for leaf in missing_operators_leaves {
-            if !state.spent_leaf_ids.contains_key(&leaf.id) {
+            if !spent_since_start(state, &leaf.id) {
                 state
                     .leaves
                     .insert(leaf.id.clone(), StoredLeaf::from_node_missing(leaf, now));
@@ -1650,6 +1662,11 @@ mod tests {
     }
 
     #[async_test_all]
+    async fn test_spent_marker_lasts_five_minutes() {
+        shared_tests::test_spent_marker_lasts_five_minutes(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
     async fn test_add_leaves_not_deleted_by_set_leaves() {
         shared_tests::test_add_leaves_not_deleted_by_set_leaves(&InMemoryTreeStore::new()).await;
     }
@@ -1721,6 +1738,11 @@ mod tests {
     #[async_test_all]
     async fn test_update_reservation_preserves_purpose() {
         shared_tests::test_update_reservation_preserves_purpose(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_model_traces() {
+        shared_tests::test_model_traces(&InMemoryTreeStore::new()).await;
     }
 
     #[async_test_all]

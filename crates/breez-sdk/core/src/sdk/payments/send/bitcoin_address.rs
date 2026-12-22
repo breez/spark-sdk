@@ -119,7 +119,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     let fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
 
     let conversion_amount = match conversion_amount {
-        ConversionAmount::AmountIn(_) => {
+        ConversionAmount::AmountIn(_) | ConversionAmount::AmountInWithMinOut { .. } => {
             // The converted sats are the amount sent, so a fee on top has to
             // come from sats the wallet already holds. Checked before the
             // conversion, which cannot be undone.

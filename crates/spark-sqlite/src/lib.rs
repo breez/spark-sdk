@@ -408,11 +408,14 @@ impl SqliteTreeStore {
         .map_err(|e| generic("query reservation", e))
     }
 
+    /// A leaf spent again keeps the later time: a refresh that started between
+    /// the two spends still reports it.
     fn insert_spent(conn: &Connection, ids: &[String]) -> Result<(), TreeServiceError> {
         let now = now_millis();
         for id in ids {
             conn.execute(
-                "INSERT OR IGNORE INTO brz_tree_spent (id, spent_at) VALUES (?1, ?2)",
+                "INSERT INTO brz_tree_spent (id, spent_at) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET spent_at = excluded.spent_at",
                 params![id, now],
             )
             .map_err(|e| generic("insert spent marker", e))?;
@@ -1337,6 +1340,7 @@ mod tests {
         test_spent_leaves_not_restored_by_set_leaves,
         test_set_leaves_skips_chains_of_spent_leaves,
         test_spent_ids_cleaned_up_when_no_longer_in_refresh,
+        test_spent_marker_lasts_five_minutes,
         test_add_leaves_clears_spent_status,
         test_change_leaves_from_swap_protected,
         test_finalize_with_new_leaves_protected,
@@ -1394,6 +1398,32 @@ mod tests {
         test_update_reservation_takes_leaf_from_reservation,
         test_cancel_keeps_leaf_another_reservation_holds,
     );
+
+    #[tokio::test]
+    async fn test_model_traces() {
+        shared::test_model_traces(&*store()).await;
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn store_follows_the_model(
+            choices in proptest::collection::vec(proptest::prelude::any::<u32>(), 0..400)
+        ) {
+            let mut choices = shared::model::RecordedChoices::new(choices);
+            let trace = shared::model::generate_trace("random", "", &mut choices, 60);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let result =
+                runtime.block_on(async { shared::model::replay_trace(&*store(), &trace).await });
+            if let Err(e) = result {
+                proptest::prop_assert!(false, "{e}\n{}", trace.describe());
+            }
+        }
+    }
 
     #[test]
     fn test_leaves_with_status_reads_through_indexes() {

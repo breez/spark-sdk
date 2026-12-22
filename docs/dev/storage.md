@@ -36,6 +36,12 @@ store (`crates/spark/src/token/tests.rs`) and the session store
 harnesses of all four suites in `SHARED_SUITES` and fails when one of them skips a
 shared test.
 
+A reference model of the tree store (`crates/spark/src/tree/tests/model.rs`, test
+code only) builds traces: store calls with the result and leaf buckets the model
+expects after each one. Every tree store, Rust and JS, replays the same traces in the
+shared `test_model_traces`, and property tests run fresh random traces on the
+in-memory and SQLite stores. A case worth keeping goes in `tests/model/cases.rs`.
+
 A refresh of the tree or token store keeps what was added after it started, so the
 store compares the refresh's start with the times it stamps on rows. Both come from
 the store's own clock, the server's for Postgres and MySQL: `set_leaves` and

@@ -1321,12 +1321,12 @@ class MysqlTreeStore {
     for (const id of leafIds) {
       params.push(this.identity, id);
     }
-    // Suppress duplicate-PK errors only — unlike INSERT IGNORE, real
-    // problems (FK violations, NOT NULL violations, type errors) still
-    // propagate.
+    // A leaf spent again keeps the later time: a refresh that started between
+    // the two spends still reports it. Unlike INSERT IGNORE, real problems
+    // (FK violations, NOT NULL violations, type errors) still propagate.
     await conn.query(
       `INSERT INTO brz_tree_spent_leaves (user_id, leaf_id, spent_at) VALUES ${valueClauses}
-       ON DUPLICATE KEY UPDATE leaf_id = leaf_id`,
+       ON DUPLICATE KEY UPDATE spent_at = UTC_TIMESTAMP(6)`,
       params
     );
   }

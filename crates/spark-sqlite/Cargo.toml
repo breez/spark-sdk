@@ -17,5 +17,6 @@ spark-wallet.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 spark-wallet = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

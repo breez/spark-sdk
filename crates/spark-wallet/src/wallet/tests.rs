@@ -1,5 +1,7 @@
 use super::*;
 
+use std::cell::Cell;
+
 use bitcoin::{OutPoint, ScriptBuf, secp256k1::SecretKey};
 use frost_secp256k1_tr::Identifier;
 use spark::{
@@ -1046,15 +1048,18 @@ async fn an_exiting_selection_takes_only_the_leaves_whose_exit_started() {
     assert_eq!(filter, UnilateralExitLeafFilter::ProfitableOnly);
 }
 
+fn test_public_key(n: u8) -> PublicKey {
+    SecretKey::from_slice(&[n; 32])
+        .unwrap()
+        .public_key(&Secp256k1::new())
+}
+
 /// An incoming transfer that is not claimed yet.
 fn claimable_transfer(transfer_type: TransferType, created_time: Option<u64>) -> Transfer {
-    let secp = Secp256k1::new();
-    let [sender, receiver] =
-        [1u8, 2].map(|n| SecretKey::from_slice(&[n; 32]).unwrap().public_key(&secp));
     Transfer {
         id: TransferId::generate(),
-        sender_identity_public_key: sender,
-        receiver_identity_public_key: receiver,
+        sender_identity_public_key: test_public_key(1),
+        receiver_identity_public_key: test_public_key(2),
         status: TransferStatus::SenderKeyTweaked,
         total_value: 1_000,
         expiry_time: None,
@@ -1066,40 +1071,48 @@ fn claimable_transfer(transfer_type: TransferType, created_time: Option<u64>) ->
     }
 }
 
-/// A page of incoming transfers that are not claimed yet, as the lookup of
-/// their details returns it.
-fn claimable_transfers(count: usize) -> PagingResult<WalletTransfer> {
-    let ssp = SecretKey::from_slice(&[3; 32])
-        .unwrap()
-        .public_key(&Secp256k1::new());
-    let transfers = (0..count)
-        .map(|_| {
-            let transfer = claimable_transfer(TransferType::Transfer, None);
-            let receiver = transfer.receiver_identity_public_key;
-            WalletTransfer::from_transfer(transfer, None, None, receiver, ssp)
-        })
-        .collect();
-    PagingResult::complete(transfers)
+fn claimable_transfers(count: usize) -> Vec<Transfer> {
+    (0..count)
+        .map(|_| claimable_transfer(TransferType::Transfer, None))
+        .collect()
+}
+
+/// What a lookup that finds no extra details returns for `transfers`.
+fn looked_up(transfers: Vec<Transfer>) -> PagingResult<WalletTransfer> {
+    PagingResult::complete(transfers).map(|transfer| {
+        WalletTransfer::from_transfer(transfer, None, None, test_public_key(2), test_public_key(3))
+    })
 }
 
 #[macros::async_test_all]
 async fn transfer_details_are_looked_up_while_the_claims_run() {
     let transfers = claimable_transfers(2);
-    let claimed_id = transfers.items[0].id.clone();
+    let claimed_id = transfers[0].id.clone();
+    let (claims_started, wait_for_claims) = tokio::sync::oneshot::channel();
     let (lookup_started, wait_for_lookup) = tokio::sync::oneshot::channel();
 
+    // Each side finishes only after the other has started.
     let claims = async {
+        claims_started.send(()).unwrap();
         wait_for_lookup.await.unwrap();
         HashSet::from([claimed_id.clone()])
     };
-    let lookup = async {
-        lookup_started.send(()).unwrap();
-        Ok(transfers)
+    let channels = Cell::new(Some((lookup_started, wait_for_claims)));
+    let look_up = |transfers| {
+        let (lookup_started, wait_for_claims) = channels.take().unwrap();
+        async move {
+            lookup_started.send(()).unwrap();
+            wait_for_claims.await.unwrap();
+            Ok(looked_up(transfers))
+        }
     };
-    let claimed = tokio::time::timeout(Duration::from_secs(5), claimed_transfers(claims, lookup))
-        .await
-        .expect("the lookup waited for the claims")
-        .unwrap();
+    let claimed = tokio::time::timeout(
+        Duration::from_secs(5),
+        claimed_transfers(transfers, claims, look_up),
+    )
+    .await
+    .expect("the claims and the lookup did not run at the same time")
+    .unwrap();
 
     // The transfer that failed to claim is left out.
     assert_eq!(claimed.len(), 1);
@@ -1111,17 +1124,40 @@ async fn transfer_details_are_looked_up_while_the_claims_run() {
 #[macros::async_test_all]
 async fn a_failed_lookup_does_not_cut_the_claims_short() {
     let mut claims_finished = false;
+    let transfers = claimable_transfers(1);
+    let claimed_id = transfers[0].id.clone();
     let claims = async {
         tokio::task::yield_now().await;
         claims_finished = true;
-        HashSet::new()
+        HashSet::from([claimed_id])
     };
-    let lookup = future::ready(Err(SparkWalletError::Generic("lookup failed".to_string())));
+    let look_up = |_| future::ready(Err(SparkWalletError::Generic("lookup failed".to_string())));
 
-    let result = claimed_transfers(claims, lookup).await;
+    let result = claimed_transfers(transfers, claims, look_up).await;
 
     assert!(matches!(result, Err(SparkWalletError::Generic(_))));
     assert!(claims_finished);
+}
+
+#[macros::async_test_all]
+async fn an_unclaimed_transfer_that_fails_the_lookup_does_not_hide_the_claimed_ones() {
+    let transfers = claimable_transfers(2);
+    let claimed_id = transfers[0].id.clone();
+    let unclaimed_id = transfers[1].id.clone();
+    let look_up = |transfers: Vec<Transfer>| {
+        future::ready(if transfers.iter().any(|t| t.id == unclaimed_id) {
+            Err(SparkWalletError::Generic("lookup failed".to_string()))
+        } else {
+            Ok(looked_up(transfers))
+        })
+    };
+
+    let claims = future::ready(HashSet::from([claimed_id.clone()]));
+    let claimed = claimed_transfers(transfers, claims, look_up).await.unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, claimed_id);
+    assert_eq!(claimed[0].status, TransferStatus::Completed);
 }
 
 /// Lists `pages` and returns the listed ids with the claim count after each page.
@@ -1229,9 +1265,7 @@ async fn a_page_of_recent_counter_swaps_does_not_end_the_list() {
 
 #[macros::async_test_all]
 async fn the_claim_count_drops_only_for_claimed_transfers() {
-    let transfers: Vec<Transfer> = (0..3)
-        .map(|_| claimable_transfer(TransferType::Transfer, None))
-        .collect();
+    let transfers = claimable_transfers(3);
     let [first, failing, last] = [0, 1, 2].map(|i: usize| transfers[i].id.clone());
     let count = ClaimCount::default();
     count.set(transfers.len());

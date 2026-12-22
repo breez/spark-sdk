@@ -2310,8 +2310,11 @@ impl FromSql for U128SqlWrapper {
 #[cfg(test)]
 mod tests {
 
-    use crate::SqliteStorage;
-    use std::path::PathBuf;
+    use crate::{
+        SqliteStorage, Storage,
+        persist::{ObjectCacheRepository, PaymentMetadata},
+    };
+    use std::{path::PathBuf, sync::Arc};
 
     /// Helper function to create a temporary directory for tests
     /// Uses std library to avoid external dependency
@@ -2482,6 +2485,53 @@ mod tests {
         let storage = SqliteStorage::new(&temp_dir).unwrap();
 
         crate::persist::tests::test_payment_metadata(Box::new(storage)).await;
+    }
+
+    /// Not in the shared suite: a `MySQL` settings key cannot hold a whole invoice.
+    #[tokio::test]
+    async fn test_payment_metadata_saved_under_the_whole_invoice() {
+        let temp_dir = create_temp_dir("sqlite_storage_payment_metadata_whole_invoice");
+        let storage: Arc<dyn Storage> = Arc::new(SqliteStorage::new(&temp_dir).unwrap());
+        let cache = ObjectCacheRepository::new(Arc::clone(&storage));
+        let invoice = "s".repeat(300);
+        let whole_invoice_key = format!("payment_metadata-{invoice}");
+        let metadata = |description: &str| PaymentMetadata {
+            lnurl_description: Some(description.to_string()),
+            ..Default::default()
+        };
+        storage
+            .set_cached_item(
+                whole_invoice_key.clone(),
+                serde_json::to_string(&metadata("older")).unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let fetched = cache.fetch_payment_metadata(&invoice).await.unwrap();
+        assert_eq!(fetched.unwrap().lnurl_description.as_deref(), Some("older"));
+
+        cache
+            .save_payment_metadata(&invoice, &metadata("newer"))
+            .await
+            .unwrap();
+        let fetched = cache.fetch_payment_metadata(&invoice).await.unwrap();
+        assert_eq!(fetched.unwrap().lnurl_description.as_deref(), Some("newer"));
+
+        cache.delete_payment_metadata(&invoice).await.unwrap();
+        assert!(
+            cache
+                .fetch_payment_metadata(&invoice)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            storage
+                .get_cached_item(whole_invoice_key)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

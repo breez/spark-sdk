@@ -57,6 +57,8 @@ const PENDING_CONVERSIONS_KEY: &str = "pending_conversions";
 const PENDING_LIGHTNING_SENDS_KEY: &str = "pending_lightning_sends";
 const CONVERSION_BACKOFF_KEY: &str = "conversion_backoff";
 const RECOVERABLE_FUNDS_KEY: &str = "recoverable_funds";
+/// The longest key every storage accepts: `MySQL` keeps it in a `VARCHAR(255)`.
+const MAX_SETTINGS_KEY_LEN: usize = 255;
 
 /// Wrapper stored in the cache that carries context about whether the value
 /// was written as part of a recovery or a client-initiated change.
@@ -807,6 +809,23 @@ fn conversion_delivery_metadata_key(invoice: &str) -> String {
     )
 }
 
+/// The key a payment's pending metadata is cached under, and an older key it
+/// may still be under. A BOLT11 invoice can make the key longer than a `MySQL`
+/// settings key allows, so a long identifier goes in as its SHA-256. The other
+/// storages can hold a record an older SDK saved under the whole identifier.
+fn payment_metadata_keys(identifier: &str) -> (String, Option<String>) {
+    use bitcoin::hashes::{Hash, sha256};
+    let key = format!("{PAYMENT_METADATA_KEY_PREFIX}-{identifier}");
+    if key.len() <= MAX_SETTINGS_KEY_LEN {
+        return (key, None);
+    }
+    let hashed_key = format!(
+        "{PAYMENT_METADATA_KEY_PREFIX}-{}",
+        sha256::Hash::hash(identifier.as_bytes())
+    );
+    (hashed_key, Some(key))
+}
+
 impl ObjectCacheRepository {
     pub(crate) fn new(storage: Arc<dyn Storage>) -> Self {
         ObjectCacheRepository { storage }
@@ -1012,11 +1031,9 @@ impl ObjectCacheRepository {
         identifier: &str,
         value: &PaymentMetadata,
     ) -> Result<(), StorageError> {
+        let (key, _) = payment_metadata_keys(identifier);
         self.storage
-            .set_cached_item(
-                format!("{PAYMENT_METADATA_KEY_PREFIX}-{identifier}"),
-                serde_json::to_string(value)?,
-            )
+            .set_cached_item(key, serde_json::to_string(value)?)
             .await?;
         Ok(())
     }
@@ -1025,10 +1042,13 @@ impl ObjectCacheRepository {
         &self,
         identifier: &str,
     ) -> Result<Option<PaymentMetadata>, StorageError> {
-        let value = self
-            .storage
-            .get_cached_item(format!("{PAYMENT_METADATA_KEY_PREFIX}-{identifier}"))
-            .await?;
+        let (key, older_key) = payment_metadata_keys(identifier);
+        let mut value = self.storage.get_cached_item(key).await?;
+        if value.is_none()
+            && let Some(older_key) = older_key
+        {
+            value = self.storage.get_cached_item(older_key).await?;
+        }
         match value {
             Some(value) => Ok(Some(serde_json::from_str(&value)?)),
             None => Ok(None),
@@ -1039,9 +1059,11 @@ impl ObjectCacheRepository {
         &self,
         identifier: &str,
     ) -> Result<(), StorageError> {
-        self.storage
-            .delete_cached_item(format!("{PAYMENT_METADATA_KEY_PREFIX}-{identifier}"))
-            .await?;
+        let (key, older_key) = payment_metadata_keys(identifier);
+        self.storage.delete_cached_item(key).await?;
+        if let Some(older_key) = older_key {
+            self.storage.delete_cached_item(older_key).await?;
+        }
         Ok(())
     }
 
