@@ -8,7 +8,7 @@ Once connected, you can retrieve the current state of the SDK at any time using 
 - **Recoverable funds** - Funds that left the balance and wait to be recovered on-chain, see [Recovering funds](recover_funds.md)
 - **Last sync error** - Why the latest sync couldn't refresh the balances, if it failed
 - **Last synced at** - When a sync last refreshed the balances
-- **Pending claims** - How many incoming transfers are not claimed yet, so not in the balance
+- **Pending claims** - How many incoming transfers are not in the balance yet
 
 {{#tabs getting_started:fetch-balance}}
 
@@ -27,7 +27,7 @@ The recommended pattern is:
 
 When the latest sync fails, the cached balance may be out of date and {{#name last_sync_error}} is set. {{#enum SyncError::Network}} means the network couldn't be reached, so you can ask the user to check their connection. {{#enum SyncError::Generic}} covers any other failure. Both carry a message meant for logs, not for display. While either is set, show the balance as unconfirmed. {{#name last_synced_at}} tells you how old it is, for example to show when it was last updated.
 
-An incoming transfer counts toward the balance once the SDK has claimed it in the background, and {{#name pending_claims}} tells how many are still waiting. While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments". Once it's zero, the next sync completes the balance, so read the balance again on each {{#enum SdkEvent::Synced}} event. While many transfers are waiting, the payment list is refreshed only every 5 minutes, so a claimed payment can show as pending until then. {{#name pending_claims}} is also zero after {{#name connect}}, until the SDK first looks for incoming transfers.
+An incoming transfer counts toward the balance once the SDK has claimed it in the background, and {{#name pending_claims}} tells how many are still waiting. While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments". Once it's zero, the balance holds all of them. Read both again on each {{#enum SdkEvent::Synced}} event. While many transfers are waiting, the payment list is refreshed only every 5 minutes, so a claimed payment can show as pending until then. Transfers that arrived before {{#name connect}} are counted once the SDK has looked for them.
 
 <div class="warning">
 <h4>Developer note</h4>
@@ -45,4 +45,4 @@ When the SDK is built with the [multi-user configuration](server_mode.md), {{#na
 - {{#name ensure_synced}} = **true** is rejected with an invalid-input error. The SDK has no initial-sync watcher to await; call {{#name sync_wallet}} explicitly if you need to refresh state first.
 - The returned balance reflects whatever is currently in the local tree store. If you need the freshest possible balance after an external state change (an incoming Spark transfer claimed elsewhere, an on-chain deposit confirmed, etc.), call {{#name sync_wallet}} first.
 - {{#name sync_wallet}} returns {{#name last_sync_error}} for its own sync, and {{#name last_synced_at}} for the last sync that succeeded.
-- {{#name sync_wallet}} waits for every claim before it returns, so it takes longer when many transfers are waiting.
+- {{#name sync_wallet}} waits for every claim before it returns, so it takes longer when many transfers are waiting. {{#name pending_claims}} is zero until this SDK instance has run {{#name sync_wallet}}, so read it from that response.

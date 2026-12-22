@@ -109,6 +109,7 @@ impl RuntimeProfile for ClientRuntime {
 
         let cache = ObjectCacheRepository::new(sdk.storage.clone());
         let account_info = cache.fetch_account_info().await?.unwrap_or_default();
+        let pending_claims = account_info.claims_missing(sdk.spark_wallet.pending_claims());
 
         Ok(GetInfoResponse {
             identity_pubkey: sdk.spark_wallet.get_identity_public_key().to_string(),
@@ -117,7 +118,7 @@ impl RuntimeProfile for ClientRuntime {
             recoverable_funds_sats: sdk.recoverable_funds_sats().await?,
             last_sync_error: sdk.last_sync_error.lock().await.clone(),
             last_synced_at: cache.get_last_synced_at().await?,
-            pending_claims: sdk.spark_wallet.pending_claims(),
+            pending_claims,
         })
     }
 
