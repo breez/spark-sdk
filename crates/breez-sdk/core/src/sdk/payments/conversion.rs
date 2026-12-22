@@ -259,7 +259,7 @@ pub(super) async fn convert_token_send_payment_internal(
     };
 
     // Step 1: Execute the token conversion
-    let (conversion_response, conversion_purpose, uses_amount_in, held_sats) =
+    let (conversion_response, conversion_purpose, uses_amount_in) =
         execute_pre_send_conversion(sdk, conversion_options, request).await?;
 
     // A successful conversion proves that token's pool works, so clear the
@@ -278,7 +278,6 @@ pub(super) async fn convert_token_send_payment_internal(
         &conversion_purpose,
         request,
         uses_amount_in,
-        held_sats,
         caller_amount_override,
         suppress_payment_event,
     )
@@ -289,9 +288,8 @@ pub(super) async fn convert_token_send_payment_internal(
 /// Executes the token conversion for the given payment method.
 ///
 /// Returns the conversion response, purpose (self-transfer vs ongoing payment),
-/// whether the conversion used `AmountIn`, and the sats the send adds to its
-/// output (see [`held_sats`]). `complete_conversion_and_send` needs the last two
-/// to compute the amount override.
+/// and whether the conversion used `AmountIn` (needed by `complete_conversion_and_send`
+/// to compute the amount override).
 ///
 /// Chooses the conversion direction based on whether the prepare used `AmountIn`
 /// (user specified token amount, `amount == estimate.amount_out`) or `MinAmountOut`
@@ -302,7 +300,7 @@ async fn execute_pre_send_conversion(
     sdk: &BreezSdk,
     conversion_options: &ConversionOptions,
     request: &SendPaymentRequest,
-) -> Result<(TokenConversionResponse, ConversionPurpose, bool, u64), SdkError> {
+) -> Result<(TokenConversionResponse, ConversionPurpose, bool), SdkError> {
     let amount = request.prepare_response.amount;
 
     // Extract the token identifier for the conversion.
@@ -333,7 +331,7 @@ async fn execute_pre_send_conversion(
     } else {
         ConversionAmount::MinAmountOut(amount)
     };
-    let held_sats = held_sats_before_conversion(sdk, request, uses_amount_in).await?;
+    let held_sats = checked_held_sats(sdk, request, uses_amount_in).await?;
 
     match &request.prepare_response.payment_method {
         SendPaymentMethod::SparkAddress { address, .. } => {
@@ -345,7 +343,7 @@ async fn execute_pre_send_conversion(
                 from_token_identifier.as_ref(),
             )
             .await?;
-            Ok((response, purpose, uses_amount_in, held_sats))
+            Ok((response, purpose, uses_amount_in))
         }
         SendPaymentMethod::SparkInvoice {
             spark_invoice_details,
@@ -359,7 +357,7 @@ async fn execute_pre_send_conversion(
                 from_token_identifier.as_ref(),
             )
             .await?;
-            Ok((response, purpose, uses_amount_in, held_sats))
+            Ok((response, purpose, uses_amount_in))
         }
         SendPaymentMethod::Bolt11Invoice {
             spark_transfer_fee_sats,
@@ -379,7 +377,7 @@ async fn execute_pre_send_conversion(
                 held_sats,
             )
             .await?;
-            Ok((response, purpose, uses_amount_in, held_sats))
+            Ok((response, purpose, uses_amount_in))
         }
         SendPaymentMethod::BitcoinAddress { address, fee_quote } => {
             let (response, purpose) = send::bitcoin_address::convert_token(
@@ -392,7 +390,7 @@ async fn execute_pre_send_conversion(
                 conversion_amount,
             )
             .await?;
-            Ok((response, purpose, uses_amount_in, held_sats))
+            Ok((response, purpose, uses_amount_in))
         }
         SendPaymentMethod::CrossChainAddress { .. } => {
             let (response, purpose) = send::cross_chain::convert_token(
@@ -403,28 +401,29 @@ async fn execute_pre_send_conversion(
                 conversion_amount,
             )
             .await?;
-            Ok((response, purpose, uses_amount_in, held_sats))
+            Ok((response, purpose, uses_amount_in))
         }
     }
 }
 
-/// The [`held_sats`] of an `AmountIn` send, read before the conversion adds its
-/// sats to the balance. The payment guard keeps stable balance from converting
-/// them before the send.
-async fn held_sats_before_conversion(
+/// The [`held_sats`] of an `AmountIn` send, refusing it when they left the
+/// balance after prepare. Runs before the conversion, which cannot be undone.
+async fn checked_held_sats(
     sdk: &BreezSdk,
     request: &SendPaymentRequest,
     uses_amount_in: bool,
-) -> Result<u64, SdkError> {
-    let amount = request.prepare_response.amount;
-    match &request.prepare_response.conversion_estimate {
-        Some(estimate) if uses_amount_in && amount > estimate.amount_out => Ok(held_sats(
-            amount,
-            estimate.amount_out,
-            sdk.spark_wallet.get_balance().await?,
-        )),
-        _ => Ok(0),
+) -> Result<u128, SdkError> {
+    if !uses_amount_in {
+        return Ok(0);
     }
+    let held = held_sats(
+        request.prepare_response.amount,
+        request.prepare_response.conversion_estimate.as_ref(),
+    );
+    if held > 0 {
+        ensure_held_sats_remain(held, sdk.spark_wallet.get_balance().await?)?;
+    }
+    Ok(held)
 }
 
 /// The token a send-with-conversion swaps against, whichever direction it runs.
@@ -444,9 +443,9 @@ fn conversion_token_identifier(
 ///
 /// For self-transfers, returns immediately after conversion completes.
 /// For ongoing payments, sends the actual payment and links any remaining children.
-/// For `AmountIn` conversions, computes `amount_override = converted_sats + held_sats`,
-/// where `held_sats` are the sats prepare added to the conversion's estimated output
-/// that are still in the balance (see [`held_sats`]).
+/// For `AmountIn` conversions, computes `amount_override = converted_sats + sats_change`
+/// where `sats_change` is the difference between the prepare amount and the estimated
+/// conversion output (representing any existing sat balance included at prepare time).
 /// If `caller_amount_override` is provided (e.g. from the LNURL flow which handles
 /// its own fee logic), it takes precedence over the computed override.
 #[allow(clippy::too_many_arguments)]
@@ -457,7 +456,6 @@ async fn complete_conversion_and_send(
     conversion_purpose: &ConversionPurpose,
     request: &SendPaymentRequest,
     uses_amount_in: bool,
-    held_sats: u64,
     caller_amount_override: Option<u64>,
     suppress_payment_event: &mut bool,
 ) -> Result<SendPaymentResponse, SdkError> {
@@ -500,27 +498,37 @@ async fn complete_conversion_and_send(
 
     // Determine the amount to use for the actual send (see compute_amount_override
     // for the caller-override / AmountIn / MinAmountOut logic). The fallible
-    // u128→u64 conversion is only needed (and only performed) on the AmountIn
+    // u128→u64 conversions are only needed (and only performed) on the AmountIn
     // path with no caller override, matching the original short-circuit.
-    let converted_sats = if caller_amount_override.is_none() && uses_amount_in {
-        payment
-            .amount
-            .try_into()
-            .map_err(|e| SdkError::Generic(format!("Converted sats too large for u64: {e}")))?
-    } else {
-        0
-    };
+    let (converted_sats, estimated_conversion_out) =
+        if caller_amount_override.is_none() && uses_amount_in {
+            let converted_sats: u64 = payment
+                .amount
+                .try_into()
+                .map_err(|_| SdkError::Generic("Converted sats too large for u64".to_string()))?;
+            let estimated_conversion_out: u64 = request
+                .prepare_response
+                .conversion_estimate
+                .as_ref()
+                .map_or(0, |e| e.amount_out)
+                .try_into()
+                .map_err(|_| SdkError::Generic("Estimated sats too large for u64".to_string()))?;
+            (converted_sats, estimated_conversion_out)
+        } else {
+            (0, 0)
+        };
     let amount_override = compute_amount_override(
         caller_amount_override,
         uses_amount_in,
-        held_sats,
+        request.prepare_response.amount,
+        estimated_conversion_out,
         converted_sats,
     );
     tracing::trace!(
         ?amount_override,
         uses_amount_in,
         converted_sats,
-        held_sats,
+        estimated_conversion_out,
         prepared_amount = request.prepare_response.amount,
         fee_policy = ?request.prepare_response.fee_policy,
         "complete_conversion_and_send: computed amount_override"
@@ -682,12 +690,19 @@ pub(in crate::sdk) fn uses_amount_in(
     })
 }
 
-/// The sats a send-all prepare added to the conversion's `estimated_out`,
-/// counting only those still in `balance_sats`: the rest may have been spent
-/// or converted since prepare. Zero when the send isn't a send-all.
-fn held_sats(prepared_amount: u128, estimated_out: u128, balance_sats: u64) -> u64 {
-    let held = prepared_amount.saturating_sub(estimated_out);
-    u64::try_from(held).map_or(balance_sats, |held| held.min(balance_sats))
+/// The sats a send-all prepare added to the conversion's estimated output. Zero
+/// for an `AmountIn` send that isn't a send-all.
+fn held_sats(prepared_amount: u128, conversion_estimate: Option<&ConversionEstimate>) -> u128 {
+    conversion_estimate.map_or(0, |e| prepared_amount.saturating_sub(e.amount_out))
+}
+
+fn ensure_held_sats_remain(held_sats: u128, balance_sats: u64) -> Result<(), SdkError> {
+    if u128::from(balance_sats) < held_sats {
+        return Err(SdkError::InsufficientFunds {
+            token_identifier: None,
+        });
+    }
+    Ok(())
 }
 
 /// Computes the amount override for the actual send after a token conversion.
@@ -695,16 +710,17 @@ fn held_sats(prepared_amount: u128, estimated_out: u128, balance_sats: u64) -> u
 /// - A caller-provided override (e.g. the LNURL flow, which runs its own fee
 ///   logic) takes precedence.
 /// - For `AmountIn` conversions the prepare amount bundled the estimated
-///   conversion output plus any existing sat balance; at send time we use the
-///   *actual* converted sats plus the `held_sats` of that balance still there,
-///   honoring the prepare estimate while accounting for slippage. This unifies
-///   send-all (`held_sats > 0`) and non-send-all (`held_sats == 0`).
+///   conversion output plus any existing sat balance (`sats_change`); at send
+///   time we use the *actual* converted sats plus that change, honoring the
+///   prepare estimate while accounting for slippage. This unifies send-all
+///   (`sats_change > 0`) and non-send-all (`sats_change == 0`).
 /// - For `MinAmountOut` conversions the conversion guarantees ≥ the requested
-///   sats, so no override is needed: send exactly the prepared amount.
+///   sats, so no override is needed — send exactly the prepared amount.
 fn compute_amount_override(
     caller_override: Option<u64>,
     uses_amount_in: bool,
-    held_sats: u64,
+    prepared_amount: u128,
+    estimated_out: u64,
     converted_sats: u64,
 ) -> Option<u64> {
     if let Some(override_amount) = caller_override {
@@ -713,18 +729,19 @@ fn compute_amount_override(
     if !uses_amount_in {
         return None;
     }
-    Some(converted_sats.saturating_add(held_sats))
+    let sats_change =
+        u64::try_from(prepared_amount).map_or(0, |amount| amount.saturating_sub(estimated_out));
+    Some(converted_sats.saturating_add(sats_change))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_amount_override, conversion_purpose_for_identity, held_sats, is_to_bitcoin,
-        is_token_denominated, response_token_identifier, uses_amount_in,
+        compute_amount_override, conversion_purpose_for_identity, ensure_held_sats_remain,
+        held_sats, is_to_bitcoin, is_token_denominated, response_token_identifier, uses_amount_in,
     };
     use crate::{
-        ConversionEstimate, ConversionOptions, ConversionPurpose, ConversionType,
-        utils::fees::bolt11_conversion_floor,
+        ConversionEstimate, ConversionOptions, ConversionPurpose, ConversionType, error::SdkError,
     };
     use macros::test_all;
 
@@ -891,29 +908,28 @@ mod tests {
     // ============ held_sats ============
 
     #[test_all]
-    fn test_held_sats_table() {
-        // (case, prepared_amount, estimated_out, balance_sats, expected)
+    fn test_held_sats_must_remain_table() {
+        // (case, prepared_amount, balance_sats, held, accepted) for a 9,990 sat estimate
         let cases = [
-            ("not send-all", 800, 800, 1_000, 0),
-            ("send-all", 1_200, 800, 1_000, 400),
-            ("send-all, held sats partly gone", 1_200, 800, 150, 150),
-            ("send-all, held sats gone", 1_200, 800, 0, 0),
-            ("estimate exceeds prepared", 700, 800, 1_000, 0),
-            (
-                "prepared exceeds u64",
-                u128::from(u64::MAX) + 1,
-                0,
-                500,
-                500,
-            ),
+            ("not send-all", 9_990, 0, 0, true),
+            ("estimate exceeds prepared", 9_980, 0, 0, true),
+            ("held sats remain", 10_490, 500, 500, true),
+            ("balance grew", 10_490, 700, 500, true),
+            ("held sats partly gone", 10_490, 499, 500, false),
+            ("held sats gone", 10_490, 0, 500, false),
         ];
-        for (case, prepared, estimated_out, balance, expected) in cases {
-            assert_eq!(
-                held_sats(prepared, estimated_out, balance),
-                expected,
-                "{case}"
-            );
+        let estimate = estimate_with_amount_out(9_990);
+        for (case, prepared, balance, held, accepted) in cases {
+            assert_eq!(held_sats(prepared, Some(&estimate)), held, "{case}");
+            match ensure_held_sats_remain(held, balance) {
+                Ok(()) => assert!(accepted, "{case}"),
+                Err(SdkError::InsufficientFunds {
+                    token_identifier: None,
+                }) => assert!(!accepted, "{case}"),
+                Err(e) => panic!("{case}: {e:?}"),
+            }
         }
+        assert_eq!(held_sats(10_490, None), 0);
     }
 
     // ============ compute_amount_override ============
@@ -924,10 +940,13 @@ mod tests {
     fn test_compute_amount_override_caller_override_wins() {
         // Caller override takes precedence regardless of the other inputs.
         assert_eq!(
-            compute_amount_override(Some(1234), true, 400, 4200),
+            compute_amount_override(Some(1234), true, 5000, 4000, 4200),
             Some(1234)
         );
-        assert_eq!(compute_amount_override(Some(1234), false, 0, 0), Some(1234));
+        assert_eq!(
+            compute_amount_override(Some(1234), false, 0, 0, 0),
+            Some(1234)
+        );
     }
 
     // ---- MinAmountOut: no override needed ----
@@ -935,39 +954,52 @@ mod tests {
     #[test_all]
     fn test_compute_amount_override_min_amount_out_no_override() {
         // MinAmountOut conversion (uses_amount_in = false) → no override.
-        assert_eq!(compute_amount_override(None, false, 200, 900), None);
+        assert_eq!(compute_amount_override(None, false, 1000, 800, 900), None);
     }
 
-    // ---- AmountIn: actual sats + held sats ----
+    // ---- AmountIn: actual sats + sats_change ----
 
     #[test_all]
-    fn test_compute_amount_override_amount_in_no_held_sats() {
-        // AmountIn, non-send-all: no held sats, so the override is the actual
-        // converted sats.
-        assert_eq!(compute_amount_override(None, true, 0, 790), Some(790));
+    fn test_compute_amount_override_amount_in_no_change() {
+        // AmountIn, non-send-all: prepared_amount == estimated_out → sats_change 0,
+        // override is the actual converted sats.
+        assert_eq!(
+            compute_amount_override(None, true, 800, 800, 790),
+            Some(790)
+        );
     }
 
     #[test_all]
     fn test_compute_amount_override_amount_in_send_all() {
-        // AmountIn, send-all: 400 held sats added to the actual converted
-        // sats (810) → 1210.
-        assert_eq!(compute_amount_override(None, true, 400, 810), Some(1210));
+        // AmountIn, send-all: prepared_amount (1200) > estimated_out (800) →
+        // sats_change 400 added to actual converted sats (810) → 1210.
+        assert_eq!(
+            compute_amount_override(None, true, 1200, 800, 810),
+            Some(1210)
+        );
     }
 
-    /// A Bolt11 send-all whose held sats left the balance after prepare: the
-    /// swap is floored at the full invoice plus fee, and the send pays that
-    /// without counting the missing sats.
+    // ---- Defensive: saturation/overflow paths ----
+
     #[test_all]
-    fn test_send_all_with_held_sats_gone_stays_within_balance() {
-        let held = held_sats(10_490, 9_990, 0);
-        let floor = bolt11_conversion_floor(Some(9_970_000), 20, held).unwrap();
-        let converted = u64::try_from(floor).unwrap();
-        let amount = compute_amount_override(None, true, held, converted).unwrap();
-        assert!(
-            amount <= converted,
-            "sends {amount} with {converted} in the balance"
+    fn test_compute_amount_override_estimated_out_exceeds_prepared() {
+        // Defensive: if the estimate somehow exceeds the prepared amount,
+        // sats_change saturates to 0 (no underflow) → override is the converted sats.
+        assert_eq!(
+            compute_amount_override(None, true, 700, 800, 790),
+            Some(790)
         );
-        assert!(amount >= 9_970 + 20);
+    }
+
+    #[test_all]
+    fn test_compute_amount_override_prepared_amount_exceeds_u64() {
+        // prepared_amount > u64::MAX → the u64 conversion fails and sats_change
+        // defaults to 0, so the override is just the converted sats.
+        let prepared = u128::from(u64::MAX) + 1;
+        assert_eq!(
+            compute_amount_override(None, true, prepared, 0, 500),
+            Some(500)
+        );
     }
 
     // ============ response_token_identifier ============

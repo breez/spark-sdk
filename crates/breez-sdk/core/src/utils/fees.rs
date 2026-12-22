@@ -300,11 +300,11 @@ pub(crate) fn lnurl_receiver_amount_sats(
 pub(crate) fn bolt11_conversion_floor(
     invoice_amount_msat: Option<u64>,
     fee_sats: u64,
-    held_sats: u64,
+    held_sats: u128,
 ) -> Option<u128> {
     let needed =
         u128::from(msat_to_sat_ceil(invoice_amount_msat?)).saturating_add(u128::from(fee_sats));
-    Some(needed.saturating_sub(u128::from(held_sats)))
+    Some(needed.saturating_sub(held_sats))
 }
 
 #[cfg(test)]
