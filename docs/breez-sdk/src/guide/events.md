@@ -25,6 +25,11 @@ just sent, it still emits the event, and the sync that later stores the payment 
 again. Match payment events by the payment's {{#name id}} and treat a repeat as an update,
 so the user is not notified twice.
 
+Many transfers can wait to be claimed at once, for example after restoring a wallet. Each
+sends a {{#enum SdkEvent::PaymentPending}} event and later a
+{{#enum SdkEvent::PaymentSucceeded}} event. While {{#name pending_claims}} in
+{{#name get_info}} is above zero, group them in your UI instead of announcing each one.
+
 The fields of {{#name Payment}} are described in [listing payments](list_payments.md). For
 the order in which these events arrive during a receive, see
 [receiving payments](receive_payment.md).

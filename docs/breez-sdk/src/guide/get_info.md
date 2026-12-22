@@ -27,12 +27,12 @@ The recommended pattern is:
 
 When the latest sync fails, the cached balance may be out of date and {{#name last_sync_error}} is set. {{#enum SyncError::Network}} means the network couldn't be reached, so you can ask the user to check their connection. {{#enum SyncError::Generic}} covers any other failure. Both carry a message meant for logs, not for display. While either is set, show the balance as unconfirmed. {{#name last_synced_at}} tells you how old it is, for example to show when it was last updated.
 
-An incoming transfer counts toward the balance once the SDK has claimed it, and {{#name pending_claims}} tells how many are still waiting. While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments". The SDK keeps claiming in the background, and the balance grows with each {{#enum SdkEvent::Synced}} event. Once {{#name pending_claims}} is zero, the balance is complete from the next {{#enum SdkEvent::Synced}} event at the latest. It's also zero after {{#name connect}}, until the SDK first looks for incoming transfers.
+An incoming transfer counts toward the balance once the SDK has claimed it in the background, and {{#name pending_claims}} tells how many are still waiting. While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments". Once it's zero, the next sync completes the balance, so read the balance again on each {{#enum SdkEvent::Synced}} event. While many transfers are waiting, the payment list is refreshed only every 5 minutes, so a claimed payment can show as pending until then. {{#name pending_claims}} is also zero after {{#name connect}}, until the SDK first looks for incoming transfers.
 
 <div class="warning">
 <h4>Developer note</h4>
 
-{{#name ensure_synced}} = **true** blocks until the SDK's **initial** sync after {{#name connect}} completes. This is useful for short-lived scripts that connect, read the balance once, and disconnect. If that sync fails, the call still returns, with {{#name last_sync_error}} set. It is **not** a "force a fresh sync now" call. In long-running applications, prefer {{#name ensure_synced}} = **false** combined with the {{#enum SdkEvent::Synced}} event listener pattern above.
+{{#name ensure_synced}} = **true** blocks until the SDK's **initial** sync after {{#name connect}} completes. This is useful for short-lived scripts that connect, read the balance once, and disconnect. If that sync fails, the call still returns, with {{#name last_sync_error}} set. Check that {{#name pending_claims}} is zero before you rely on that balance, because {{#name disconnect}} stops the claims. It is **not** a "force a fresh sync now" call. In long-running applications, prefer {{#name ensure_synced}} = **false** combined with the {{#enum SdkEvent::Synced}} event listener pattern above.
 
 </div>
 
