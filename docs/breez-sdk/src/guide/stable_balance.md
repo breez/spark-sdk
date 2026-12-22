@@ -91,7 +91,7 @@ The same approach works with {{#name prepare_lnurl_pay}} for [LNURL payments](./
 <div class="warning">
 <h4>Developer note</h4>
 
-The actual sats received from conversion may differ slightly from the estimate due to price movement. The SDK handles this by querying the actual balance after conversion completes and sending the full available amount.
+The actual sats received from conversion may differ slightly from the estimate due to price movement. The SDK sends what the conversion delivered plus the bitcoin balance counted at prepare. If that bitcoin was spent or converted since, the send fails with {{#enum SdkError::InsufficientFunds}} before any tokens are converted: prepare the payment again.
 
 </div>
 
