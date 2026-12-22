@@ -1084,23 +1084,30 @@ fn looked_up(transfers: Vec<Transfer>) -> PagingResult<WalletTransfer> {
 async fn transfer_details_are_looked_up_while_the_claims_run() {
     let transfers = claimable_transfers(2);
     let claimed_id = transfers[0].id.clone();
+    let (claims_started, wait_for_claims) = tokio::sync::oneshot::channel();
     let (lookup_started, wait_for_lookup) = tokio::sync::oneshot::channel();
 
+    // Each side finishes only after the other has started.
     let claims = async {
+        claims_started.send(()).unwrap();
         wait_for_lookup.await.unwrap();
         HashSet::from([claimed_id.clone()])
     };
-    let lookup_started = Cell::new(Some(lookup_started));
+    let channels = Cell::new(Some((lookup_started, wait_for_claims)));
     let look_up = |transfers| {
-        lookup_started.take().unwrap().send(()).unwrap();
-        future::ready(Ok(looked_up(transfers)))
+        let (lookup_started, wait_for_claims) = channels.take().unwrap();
+        async move {
+            lookup_started.send(()).unwrap();
+            wait_for_claims.await.unwrap();
+            Ok(looked_up(transfers))
+        }
     };
     let claimed = tokio::time::timeout(
         Duration::from_secs(5),
         claimed_transfers(transfers, claims, look_up),
     )
     .await
-    .expect("the lookup waited for the claims")
+    .expect("the claims and the lookup did not run at the same time")
     .unwrap();
 
     // The transfer that failed to claim is left out.
