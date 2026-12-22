@@ -7378,6 +7378,7 @@ name = "spark-wallet"
 version = "0.1.0"
 dependencies = [
  "bitcoin",
+ "chrono",
  "frost-secp256k1-tr",
  "futures",
  "hex",

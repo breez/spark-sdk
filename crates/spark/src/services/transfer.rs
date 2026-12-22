@@ -1508,6 +1508,53 @@ impl TransferService {
         Ok(transfers)
     }
 
+    /// Queries the HTLCs this wallet receives that still wait for their preimage.
+    /// The pending queries leave these out: they are not claimable yet.
+    pub async fn query_held_receiver_transfers(
+        &self,
+    ) -> Result<PagingResult<Transfer>, ServiceError> {
+        pager(
+            |f| self.query_held_receiver_transfers_inner(f),
+            PagingFilter::default(),
+        )
+        .await
+    }
+
+    async fn query_held_receiver_transfers_inner(
+        &self,
+        paging: PagingFilter,
+    ) -> Result<PagingResult<Transfer>, ServiceError> {
+        let resp = self
+            .operator_pool
+            .get_coordinator()
+            .client
+            .query_all_transfers(TransferFilter {
+                participant: Some(Participant::ReceiverIdentityPublicKey(
+                    self.spark_signer
+                        .get_identity_public_key()
+                        .await?
+                        .serialize()
+                        .to_vec(),
+                )),
+                network: self.network.to_proto_network().into(),
+                limit: paging.limit_i64(),
+                offset: paging.offset_i64(),
+                types: vec![operator_rpc::spark::TransferType::PreimageSwap.into()],
+                statuses: vec![
+                    operator_rpc::spark::TransferStatus::SenderKeyTweakPending.into(),
+                    operator_rpc::spark::TransferStatus::SenderInitiatedCoordinator.into(),
+                ],
+                include_all_participants: true,
+                ..Default::default()
+            })
+            .await?;
+
+        Ok(PagingResult {
+            items: convert_page(resp.transfers, "transfer")?,
+            next: paging.next_from_offset(resp.offset),
+        })
+    }
+
     pub async fn query_transfer(
         &self,
         transfer_id: &TransferId,

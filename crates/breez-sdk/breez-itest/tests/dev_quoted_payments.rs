@@ -658,15 +658,20 @@ async fn a_receive_quoted_for_another_wallet_completes_for_its_payee(
     check_fee_shares(dev, &payment.id, fee).await
 }
 
-/// A quoted HODL invoice for 10,000 sats net: the payer pays, the HTLC is
-/// held, and the payee releases the preimage.
-async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
-    dev: &DevEnv,
+/// `creator`'s quoted HODL invoice for 10,000 sats net, paid by `payer` and held.
+struct HeldReceive {
+    preimage: String,
+    payment_hash: String,
+    fee_sats: u64,
+}
+
+async fn held_receive(
+    creator: &SdkInstance,
     payer: &SdkInstance,
-) -> Result<()> {
-    let mut payee = dev.wallet(quoting()).await?;
+    receiver_identity_public_key: Option<String>,
+) -> Result<HeldReceive> {
     let (preimage, payment_hash) = generate_preimage_hash_pair();
-    let response = payee
+    let response = creator
         .sdk
         .receive_payment(ReceivePaymentRequest {
             payment_method: ReceivePaymentMethod::Bolt11Invoice {
@@ -675,18 +680,18 @@ async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
                 },
                 amount_sats: Some(10_000),
                 expiry_secs: None,
-                payment_hash: Some(payment_hash),
-                receiver_identity_public_key: None,
+                payment_hash: Some(payment_hash.clone()),
+                receiver_identity_public_key,
                 preimage: None,
                 fee_policy: None,
             },
         })
         .await?;
-    let fee = fixed_fee(&response.fee);
-    assert!(fee > 0, "the HODL invoice was not quoted");
+    let fee_sats = fixed_fee(&response.fee);
+    assert!(fee_sats > 0, "the HODL invoice was not quoted");
 
     let prepare_response = prepare(payer, &response.payment_request, None).await?;
-    assert_eq!(invoice_amount_sats(&prepare_response), 10_000 + fee);
+    assert_eq!(invoice_amount_sats(&prepare_response), 10_000 + fee_sats);
     let sent = payer
         .sdk
         .send_payment(SendPaymentRequest {
@@ -700,8 +705,15 @@ async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
         .await?
         .payment;
     assert_eq!(sent.status, PaymentStatus::Pending, "the HTLC was not held");
+    Ok(HeldReceive {
+        preimage,
+        payment_hash,
+        fee_sats,
+    })
+}
 
-    // The SSP hands over the leaves once it holds the HTLC.
+/// The receive as `payee` lists it once the SSP, holding the HTLC, hands over the leaves.
+async fn pending_receive(payee: &SdkInstance) -> Result<Payment> {
     wait_for(
         || async {
             payee.sdk.sync_wallet(SyncWalletRequest {}).await?;
@@ -721,26 +733,48 @@ async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
         },
         90,
     )
-    .await?;
-    payee
+    .await
+}
+
+async fn claim(
+    wallet: &SdkInstance,
+    held: &HeldReceive,
+    transfer_id: Option<String>,
+) -> Result<Payment, SdkError> {
+    Ok(wallet
         .sdk
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
-            preimage,
-            transfer_id: None,
+            preimage: held.preimage.clone(),
+            transfer_id,
         })
-        .await?;
+        .await?
+        .payment)
+}
+
+/// The payer pays, the HTLC is held, and the payee releases the preimage.
+async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
+    dev: &DevEnv,
+    payer: &SdkInstance,
+) -> Result<()> {
+    let mut payee = dev.wallet(quoting()).await?;
+    let held = held_receive(&payee, payer, None).await?;
+    pending_receive(&payee).await?;
+    claim(&payee, &held, None).await?;
 
     let payment = received(&mut payee).await?;
     assert_eq!(payment.amount, 10_000);
-    assert_eq!(u64::try_from(payment.fees)?, fee);
-    check_fee_shares(dev, &payment.id, fee).await
+    assert_eq!(u64::try_from(payment.fees)?, held.fee_sats);
+    check_fee_shares(dev, &payment.id, held.fee_sats).await
 }
 
-/// Only the wallet that creates a quoted receive can release its preimage, so a
-/// HODL invoice is always the creator's own.
-async fn a_hodl_receive_for_another_wallet_is_rejected(dev: &DevEnv) -> Result<()> {
+/// The payee of a HODL invoice another wallet quoted for it claims the payment.
+/// The invoice's creator, which receives nothing, neither sees nor claims it.
+async fn a_hodl_receive_quoted_for_another_wallet_is_claimed_by_its_payee(
+    dev: &DevEnv,
+    payer: &SdkInstance,
+) -> Result<()> {
     let creator = dev.wallet(quoting()).await?;
-    let payee = dev.wallet(DevWalletOptions::default()).await?;
+    let mut payee = dev.wallet(DevWalletOptions::default()).await?;
     let payee_key = payee
         .sdk
         .get_info(GetInfoRequest {
@@ -748,31 +782,52 @@ async fn a_hodl_receive_for_another_wallet_is_rejected(dev: &DevEnv) -> Result<(
         })
         .await?
         .identity_pubkey;
-    let (_, payment_hash) = generate_preimage_hash_pair();
+    let held = held_receive(&creator, payer, Some(payee_key)).await?;
+    let pending = pending_receive(&payee).await?;
 
-    let result = creator
-        .sdk
-        .receive_payment(ReceivePaymentRequest {
-            payment_method: ReceivePaymentMethod::Bolt11Invoice {
-                description: Bolt11InvoiceDescription::Memo {
-                    memo: "dev delegated hodl".to_string(),
-                },
-                amount_sats: Some(10_000),
-                expiry_secs: None,
-                payment_hash: Some(payment_hash),
-                receiver_identity_public_key: Some(payee_key),
-                preimage: None,
-                fee_policy: None,
-            },
-        })
-        .await;
-
+    let by_creator = claim(&creator, &held, None).await;
     assert!(
-        matches!(result, Err(SdkError::InvalidInput(_))),
-        "{:?}",
-        result.map(|r| r.payment_request)
+        matches!(by_creator, Err(SdkError::InvalidInput(_))),
+        "{by_creator:?}"
     );
-    Ok(())
+    let another_id = "00000000-0000-7000-8000-000000000001".to_string();
+    let of_another_payment = claim(&payee, &held, Some(another_id)).await;
+    assert!(
+        matches!(of_another_payment, Err(SdkError::InvalidInput(_))),
+        "{of_another_payment:?}"
+    );
+    let claimed = claim(&payee, &held, Some(pending.id.clone())).await?;
+    assert_eq!(claimed.id, pending.id);
+    assert_eq!(claimed.amount, 10_000);
+    assert_eq!(u64::try_from(claimed.fees)?, held.fee_sats);
+    let Some(PaymentDetails::Lightning { htlc_details, .. }) = claimed.details else {
+        bail!("expected Lightning details, got {:?}", claimed.details);
+    };
+    assert_eq!(htlc_details.status, SparkHtlcStatus::PreimageShared);
+    assert_eq!(htlc_details.preimage.as_ref(), Some(&held.preimage));
+
+    let payment = received(&mut payee).await?;
+    assert_eq!(payment.id, pending.id);
+    assert_eq!(payment.amount, 10_000);
+    // A leaf being swapped is briefly out of the balance.
+    wait_for_balance(&payee.sdk, Some(10_000), Some(10_000), 120).await?;
+
+    creator.sdk.sync_wallet(SyncWalletRequest {}).await?;
+    let listed = creator
+        .sdk
+        .list_payments(ListPaymentsRequest::default())
+        .await?
+        .payments;
+    assert!(listed.is_empty(), "{listed:?}");
+    let htlcs = creator
+        .sdk
+        .fetch_htlc_payments(FetchHtlcPaymentsRequest {
+            payment_hash: held.payment_hash.clone(),
+        })
+        .await?
+        .payments;
+    assert!(htlcs.is_empty(), "{htlcs:?}");
+    check_fee_shares(dev, &payment.id, held.fee_sats).await
 }
 
 #[test_log::test(tokio::test)]
@@ -789,7 +844,7 @@ async fn quoted_receives_on_dev() -> Result<()> {
     a_receive_with_a_spark_address_is_not_quoted(&dev).await?;
     a_quoted_hodl_receive_is_claimed_by_its_payee(&dev, &payer).await?;
     a_receive_quoted_for_another_wallet_completes_for_its_payee(&dev, &payer).await?;
-    a_hodl_receive_for_another_wallet_is_rejected(&dev).await
+    a_hodl_receive_quoted_for_another_wallet_is_claimed_by_its_payee(&dev, &payer).await
 }
 
 #[test_log::test(tokio::test)]

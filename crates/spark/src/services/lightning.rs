@@ -584,13 +584,6 @@ impl LightningService {
 
         let own_identity_pubkey = self.spark_signer.get_identity_public_key().await?;
         let identity_pubkey = identity_pubkey.unwrap_or(own_identity_pubkey);
-        // The wallet that attests a quoted receive is the one that releases its
-        // preimage, so a HODL invoice is always this wallet's.
-        if matches!(preimage, InvoicePreimage::Hodl(_)) && identity_pubkey != own_identity_pubkey {
-            return Err(ServiceError::InvalidInput(
-                "a HODL invoice cannot pay another wallet".to_string(),
-            ));
-        }
 
         let (payment_hash, encrypted_preimage_shares) = match preimage {
             // The signer generates the preimage in-enclave (it never leaves),
@@ -2699,26 +2692,49 @@ mod quoted_payment_tests {
     }
 
     #[async_test_all]
-    async fn a_hodl_invoice_cannot_pay_another_wallet() {
-        let (service, ssp, _) = service(Box::new(|op, _, _| panic!("unexpected {op}"))).await;
+    async fn a_quoted_hodl_receive_can_pay_another_wallet() {
+        let payee = key(0x61);
+        let (service, ssp, me) = service(Box::new(move |op, body, _| match op {
+            "LightningReceiveQuote" => {
+                quote_response(&quote_paying(payee, ProtoNetwork::Regtest, 98_000))
+            }
+            "RequestLightningReceive" => receive_response(body),
+            other => panic!("unexpected {other}"),
+        }))
+        .await;
+        let payment_hash = sha256::Hash::hash(b"the payee's preimage");
 
-        let result = service
+        service
             .create_lightning_invoice(
                 100_000,
                 None,
-                InvoicePreimage::Hodl(sha256::Hash::hash(b"another wallet's")),
+                InvoicePreimage::Hodl(payment_hash),
                 None,
                 false,
-                Some(key(0x61)),
-                Some(ReceiveAmountBasis::Net),
+                Some(payee),
+                Some(ReceiveAmountBasis::Gross),
             )
-            .await;
+            .await
+            .unwrap();
 
-        assert!(
-            matches!(result, Err(ServiceError::InvalidInput(_))),
-            "{result:?}"
+        let operations = ssp.operations();
+        assert_eq!(operations.len(), 2, "{operations:?}");
+        let payee_hex = hex::encode(payee.serialize());
+        assert_eq!(
+            operations[0].1["receiver_identity_pubkey"],
+            payee_hex.as_str()
         );
-        assert!(ssp.operations().is_empty());
+        let (_, request) = &operations[1];
+        assert_eq!(request["receiver_identity_pubkey"], payee_hex.as_str());
+        assert_eq!(request["payment_hash"], payment_hash.to_string());
+        let committed = &request["committed_quote"];
+        let manifest = hex::decode(committed["serialized_manifest"].as_str().unwrap()).unwrap();
+        verify_identity_signature(
+            &receive_attestation_digest(&manifest, &payment_hash.to_byte_array()).unwrap(),
+            &hex::decode(committed["attestor_signature"].as_str().unwrap()).unwrap(),
+            &me,
+        )
+        .expect("the creator, not the payee, signs the attestation");
     }
 
     #[async_test_all]

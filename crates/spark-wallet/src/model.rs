@@ -172,6 +172,56 @@ impl WalletTransfer {
             .map(|r| r.amount_sats)
     }
 
+    /// Whether `wallet` sends or receives any of this transfer. A wallet that only
+    /// created the HODL invoice it pays does neither.
+    pub(crate) fn involves(&self, wallet: &PublicKey) -> bool {
+        self.sender_id == *wallet
+            || self.receiver_id == *wallet
+            || self.raw.receiver(wallet).is_some()
+    }
+
+    pub(crate) fn with_preimage_request(
+        mut self,
+        payment_hash: sha256::Hash,
+        status: PreimageRequestStatus,
+        preimage: Option<Preimage>,
+    ) -> Self {
+        self.htlc_preimage_request = Some(PreimageRequest {
+            payment_hash,
+            status,
+            created_time: self.created_at.unwrap_or(UNIX_EPOCH),
+            expiry_time: self.expiry_time.unwrap_or(UNIX_EPOCH),
+            preimage,
+        });
+        self
+    }
+
+    /// This transfer as an HTLC, when it is a Lightning receive the SSP reports
+    /// under `payment_hash` that still waits for its preimage.
+    pub(crate) fn into_held_receive(self, payment_hash: &str) -> Option<Self> {
+        let Some(SspUserRequest::LightningReceiveRequest(request)) = &self.user_request else {
+            return None;
+        };
+        let held = self.direction == TransferDirection::Incoming
+            && matches!(
+                self.status,
+                TransferStatus::SenderKeyTweakPending | TransferStatus::SenderInitiatedCoordinator
+            )
+            && request
+                .invoice
+                .payment_hash
+                .eq_ignore_ascii_case(payment_hash);
+        if !held {
+            return None;
+        }
+        let payment_hash = payment_hash.parse().ok()?;
+        Some(self.with_preimage_request(
+            payment_hash,
+            PreimageRequestStatus::WaitingForPreimage,
+            None,
+        ))
+    }
+
     /// The same transfer at the status a successful claim leaves it in. Promotes
     /// the underlying `Transfer` alongside the projection, since that is what a
     /// caller re-claims from.
@@ -526,8 +576,15 @@ pub(crate) struct WithdrawInnerParams<'a> {
 #[cfg(test)]
 mod tests {
     use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
+    use chrono::Utc;
     use macros::test_all;
-    use spark::services::{Transfer, TransferId, TransferReceiver, TransferStatus, TransferType};
+    use spark::services::{
+        PreimageRequestStatus, Transfer, TransferId, TransferReceiver, TransferStatus, TransferType,
+    };
+    use spark::ssp::{
+        BitcoinNetwork, CurrencyAmount, CurrencyUnit, LightningInvoice, LightningReceiveRequest,
+        LightningReceiveRequestStatus, SspTransfer, SspUserRequest,
+    };
 
     use super::{TransferShare, WalletTransfer};
 
@@ -580,5 +637,80 @@ mod tests {
             transfer.claimed().own_share.map(|share| share.claimed),
             Some(true)
         );
+    }
+
+    const PAYMENT_HASH: &str = "0001020304050607080900010203040506070809000102030405060708090102";
+
+    fn lightning_receive(status: TransferStatus) -> WalletTransfer {
+        let (ssp, ours, partner) = (pk(2), pk(1), pk(3));
+        let mut raw = split_transfer(ssp, ours, partner);
+        raw.status = status;
+        raw.expiry_time = Some(1_800_000_000);
+        let amount = CurrencyAmount {
+            original_value: 10_200,
+            original_unit: CurrencyUnit::Satoshi,
+            preferred_currency_unit: CurrencyUnit::Satoshi,
+            preferred_currency_value_rounded: 10_200,
+        };
+        let request = LightningReceiveRequest {
+            id: String::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            network: BitcoinNetwork::Regtest,
+            lightning_request_status: LightningReceiveRequestStatus::InvoiceCreated,
+            invoice: LightningInvoice {
+                encoded_invoice: String::new(),
+                bitcoin_network: BitcoinNetwork::Regtest,
+                payment_hash: PAYMENT_HASH.to_string(),
+                amount: amount.clone(),
+                created_at: Utc::now(),
+                invoice_expired_at: Utc::now(),
+                memo: None,
+            },
+            transfer: None,
+            lightning_receive_payment_preimage: None,
+        };
+        let ssp_transfer = SspTransfer {
+            total_amount: amount,
+            spark_id: None,
+            user_request: Some(SspUserRequest::LightningReceiveRequest(request)),
+        };
+        WalletTransfer::from_transfer(raw, Some(ssp_transfer), None, ours, ssp)
+    }
+
+    #[test_all]
+    fn a_receive_waiting_for_its_preimage_is_found_by_payment_hash() {
+        let held = lightning_receive(TransferStatus::SenderKeyTweakPending)
+            .into_held_receive(PAYMENT_HASH)
+            .unwrap();
+
+        let request = held.htlc_preimage_request.unwrap();
+        assert_eq!(request.payment_hash.to_string(), PAYMENT_HASH);
+        assert_eq!(request.status, PreimageRequestStatus::WaitingForPreimage);
+        assert_eq!(Some(request.expiry_time), held.expiry_time);
+    }
+
+    #[test_all]
+    fn only_a_waiting_receive_with_the_payment_hash_is_held() {
+        assert!(
+            lightning_receive(TransferStatus::SenderKeyTweakPending)
+                .into_held_receive(&"11".repeat(32))
+                .is_none()
+        );
+        assert!(
+            lightning_receive(TransferStatus::SenderKeyTweaked)
+                .into_held_receive(PAYMENT_HASH)
+                .is_none()
+        );
+    }
+
+    #[test_all]
+    fn a_wallet_that_only_created_the_invoice_is_not_involved() {
+        let transfer = lightning_receive(TransferStatus::SenderKeyTweakPending);
+
+        for wallet in [pk(1), pk(2), pk(3)] {
+            assert!(transfer.involves(&wallet));
+        }
+        assert!(!transfer.involves(&pk(9)));
     }
 }

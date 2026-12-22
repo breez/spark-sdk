@@ -2229,12 +2229,11 @@ pub enum ReceivePaymentMethod {
         /// `claim_htlc_payment` or the HTLC expires. `amount_sats` is the least this
         /// wallet claims for the payment hash, unless the claim sets another minimum or
         /// runs with other storage. The highest amount counts when several invoices
-        /// share a payment hash. A HODL invoice is always for the
-        /// connected wallet, so it cannot name another receiver.
+        /// share a payment hash. Only the wallet that
+        /// receives the payment can claim it.
         payment_hash: Option<String>,
         /// Spark identity public key that will receive the payment.
         /// If absent, the connected wallet's identity public key is used.
-        /// Another wallet's key cannot be combined with `payment_hash`.
         receiver_identity_public_key: Option<String>,
         /// If set, creates an invoice for the hash of this preimage (hex-encoded)
         /// instead of one the SDK generates. The SSP settles the payment without
@@ -3495,7 +3494,8 @@ pub struct HtlcPayment {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FetchHtlcPaymentsResponse {
     /// The payments this wallet sent or received that are locked to the payment hash, newest
-    /// first. Claimed and returned ones are included.
+    /// first. Claimed and returned ones are included. A payment to a HODL invoice that
+    /// another wallet created for this one is missing when a partner fee applies to it.
     pub payments: Vec<HtlcPayment>,
 }
 

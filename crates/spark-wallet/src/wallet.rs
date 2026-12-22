@@ -1398,26 +1398,7 @@ impl SparkWallet {
             .provide_preimage(preimage, transfer_id)
             .await?;
 
-        // Fetch HTLC preimage request data
-        let preimage_request = self
-            .htlc_service
-            .query_htlc(
-                QueryHtlcFilter {
-                    payment_hashes: vec![preimage.compute_hash().to_string()],
-                    identity_public_key: self.identity_public_key,
-                    status: None,
-                    transfer_ids: vec![transfer.id.to_string()],
-                    match_role: PreimageRequestRole::Receiver,
-                },
-                None,
-            )
-            .await?
-            .items
-            .first()
-            .cloned()
-            .ok_or(SparkWalletError::Generic("HTLC not found".to_string()))?;
-
-        // Also fetch SSP transfer data so Lightning payments get user_request
+        // Fetch SSP transfer data so Lightning payments get user_request
         let ssp_transfer = self
             .ssp_client
             .get_transfers(vec![transfer.id.to_string()])
@@ -1425,31 +1406,64 @@ impl SparkWallet {
             .into_iter()
             .next();
 
+        // The operators took the preimage, so the request is known without reading it
+        // back. They would not list it to the payee of another wallet's quoted invoice.
         Ok(WalletTransfer::from_transfer(
             transfer,
             ssp_transfer,
-            Some(preimage_request.into()),
+            None,
             self.identity_public_key,
             self.config.service_provider_config.identity_public_key,
+        )
+        .with_preimage_request(
+            preimage.compute_hash(),
+            PreimageRequestStatus::PreimageShared,
+            Some(preimage.clone()),
         ))
     }
 
+    /// The HTLCs this wallet can claim. One held for a quoted invoice that another
+    /// wallet created for this one is found only by its `payment_hash`.
     pub async fn list_claimable_htlc_transfers(
         &self,
         payment_hash: Option<&str>,
         paging: Option<PagingFilter>,
     ) -> Result<Vec<WalletTransfer>, SparkWalletError> {
-        self.query_htlc_transfers(
-            QueryHtlcFilter {
-                identity_public_key: self.identity_public_key,
-                status: Some(PreimageRequestStatus::WaitingForPreimage),
-                transfer_ids: Vec::new(),
-                payment_hashes: payment_hash.map(ToString::to_string).into_iter().collect(),
-                match_role: PreimageRequestRole::Receiver,
-            },
-            paging,
+        let claimable = self
+            .query_htlc_transfers(
+                QueryHtlcFilter {
+                    identity_public_key: self.identity_public_key,
+                    status: Some(PreimageRequestStatus::WaitingForPreimage),
+                    transfer_ids: Vec::new(),
+                    payment_hashes: payment_hash.map(ToString::to_string).into_iter().collect(),
+                    match_role: PreimageRequestRole::Receiver,
+                },
+                paging,
+            )
+            .await?;
+        let Some(payment_hash) = payment_hash.filter(|_| claimable.is_empty()) else {
+            return Ok(claimable);
+        };
+
+        // The operators list a quoted invoice's HTLC to the wallet that created the
+        // invoice, not to its payee, though they take the preimage from the payee.
+        // The payee does see the transfer, and the SSP knows its payment hash.
+        let held = self
+            .transfer_service
+            .query_held_receiver_transfers()
+            .await?;
+        Ok(create_transfers(
+            held,
+            &self.ssp_client,
+            &self.htlc_service,
+            self.identity_public_key,
+            self.config.service_provider_config.identity_public_key,
         )
-        .await
+        .await?
+        .items
+        .into_iter()
+        .filter_map(|transfer| transfer.into_held_receive(payment_hash))
+        .collect())
     }
 
     /// Queries the operators for the HTLC transfers this wallet sent or received for a payment hash.
@@ -1470,6 +1484,8 @@ impl SparkWallet {
         .await
     }
 
+    /// Leaves out the HTLCs this wallet neither sends nor receives: the operators
+    /// also list those of the quoted invoices it created for other wallets.
     async fn query_htlc_transfers(
         &self,
         filter: QueryHtlcFilter,
@@ -1486,6 +1502,11 @@ impl SparkWallet {
                     self.identity_public_key,
                     self.config.service_provider_config.identity_public_key,
                 )
+            })
+            .filter(|transfer| {
+                transfer
+                    .as_ref()
+                    .map_or(true, |t| t.involves(&self.identity_public_key))
             })
             .collect()
     }

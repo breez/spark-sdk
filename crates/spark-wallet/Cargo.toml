@@ -26,6 +26,7 @@ tonic-types.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
 macros.workspace = true
 spark = { workspace = true, features = ["test-utils"] }
 
