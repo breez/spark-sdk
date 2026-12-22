@@ -1,6 +1,9 @@
 use std::{collections::HashSet, str::FromStr, sync::Arc};
 
-use platform_utils::time::Duration;
+use platform_utils::{
+    time::{Duration, Instant},
+    tokio::sync::Mutex,
+};
 use spark_wallet::{
     ListTokenTransactionsRequest, ListTransfersRequest, Order, PagingFilter, PublicKey,
     SparkWallet, TokenInputs, TokenTransaction, TransferId,
@@ -36,9 +39,39 @@ const MAX_RECONCILE_AGE_SECS: u64 = 60;
 /// time since the last read, unset if there was none. A read goes over every
 /// unclaimed transfer again, so with more than a page of them left it is too
 /// slow to repeat in every sync.
-pub(crate) fn should_read_transfers(left_to_claim: u32, since_last_read: Option<Duration>) -> bool {
+fn should_read_transfers(left_to_claim: u32, since_last_read: Option<Duration>) -> bool {
     u64::from(left_to_claim) <= PAYMENT_SYNC_BATCH_SIZE
         || since_last_read.is_none_or(|elapsed| elapsed >= BACKLOG_READ_INTERVAL)
+}
+
+/// When a sync last read the transfers into the payment list, which decides
+/// whether the next one reads them again.
+#[derive(Default)]
+pub(crate) struct TransferReads {
+    /// When the last read ended. Unset until the first one since `connect`.
+    last_read: Mutex<Option<Instant>>,
+}
+
+impl TransferReads {
+    /// Runs `read` if it is due, and returns whether it ran. A failed read does
+    /// not count, so the next sync tries again.
+    async fn read_if_due(
+        &self,
+        left_to_claim: u32,
+        read: impl Future<Output = Result<(), SdkError>>,
+    ) -> Result<bool, SdkError> {
+        let since_last_read = self
+            .last_read
+            .lock()
+            .await
+            .map(|last_read| last_read.elapsed());
+        if !should_read_transfers(left_to_claim, since_last_read) {
+            return Ok(false);
+        }
+        read.await?;
+        *self.last_read.lock().await = Some(Instant::now());
+        Ok(true)
+    }
 }
 
 pub(crate) struct SparkSyncService {
@@ -70,7 +103,29 @@ impl SparkSyncService {
         self
     }
 
-    pub async fn sync_bitcoin_payments_to_storage(
+    /// Brings the stored payments up to date. All but the token payments can lag
+    /// behind while many transfers are left to claim, see [`should_read_transfers`].
+    pub async fn sync_payments(
+        &self,
+        transfer_reads: &TransferReads,
+        initial_sync_complete: bool,
+    ) -> Result<(), SdkError> {
+        let object_repository = ObjectCacheRepository::new(self.storage.clone());
+        let left_to_claim = self.spark_wallet.pending_claims();
+        let was_read = transfer_reads
+            .read_if_due(
+                left_to_claim,
+                self.sync_bitcoin_payments_to_storage(&object_repository, initial_sync_complete),
+            )
+            .await?;
+        if !was_read {
+            debug!("Not reading the transfers again yet, {left_to_claim} are left to claim");
+        }
+        self.sync_token_payments_to_storage(&object_repository, initial_sync_complete)
+            .await
+    }
+
+    async fn sync_bitcoin_payments_to_storage(
         &self,
         object_repository: &ObjectCacheRepository,
         initial_sync_complete: bool,
@@ -276,7 +331,7 @@ impl SparkSyncService {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub async fn sync_token_payments_to_storage(
+    async fn sync_token_payments_to_storage(
         &self,
         object_repository: &ObjectCacheRepository,
         initial_sync_complete: bool,
@@ -549,7 +604,7 @@ enum TokenTxSkip {
 
 #[cfg(test)]
 mod tests {
-    use macros::test_all;
+    use macros::{async_test_all, test_all};
 
     use super::*;
     use crate::{PaymentMethod, PaymentType};
@@ -587,6 +642,43 @@ mod tests {
         assert!(!should_read_transfers(51, JUST_NOW));
         assert!(!should_read_transfers(6_500, ALMOST_FIVE_MINUTES_AGO));
         assert!(should_read_transfers(6_500, FIVE_MINUTES_AGO));
+    }
+
+    /// Whether a sync with `left_to_claim` transfers left reads them.
+    async fn reads(transfer_reads: &TransferReads, left_to_claim: u32) -> bool {
+        let mut ran = false;
+        let was_read = transfer_reads
+            .read_if_due(left_to_claim, async {
+                ran = true;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(was_read, ran);
+        ran
+    }
+
+    #[async_test_all]
+    async fn a_read_is_not_repeated_while_many_transfers_are_left_to_claim() {
+        let transfer_reads = TransferReads::default();
+
+        assert!(reads(&transfer_reads, 6_600).await);
+        assert!(!reads(&transfer_reads, 6_500).await);
+        assert!(reads(&transfer_reads, 50).await);
+    }
+
+    #[async_test_all]
+    async fn a_failed_read_is_tried_again_by_the_next_sync() {
+        let transfer_reads = TransferReads::default();
+
+        let failed = transfer_reads
+            .read_if_due(6_600, async {
+                Err(SdkError::Generic("operators unreachable".to_string()))
+            })
+            .await;
+
+        assert!(failed.is_err());
+        assert!(reads(&transfer_reads, 6_600).await);
     }
 
     #[test_all]

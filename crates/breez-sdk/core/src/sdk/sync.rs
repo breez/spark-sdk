@@ -20,7 +20,7 @@ use crate::{
     lnurl::ListMetadataRequest,
     models::{Payment, SyncWalletRequest, SyncWalletResponse},
     persist::{ObjectCacheRepository, UpdateDepositPayload},
-    sync::{SparkSyncService, should_read_transfers},
+    sync::SparkSyncService,
     utils::{
         deposit_chain_syncer::{DepositChainSyncer, TxOutput},
         payments::update_balances,
@@ -309,8 +309,7 @@ impl BreezSdk {
     }
 
     /// Synchronizes wallet state to persistent storage, making sure we have the latest balances
-    /// and token payments. The other payments can lag behind while many transfers are left to
-    /// claim, see [`should_read_transfers`].
+    /// and payments, as far as [`SparkSyncService::sync_payments`] reads them.
     pub(super) async fn sync_wallet_state_to_storage(&self) -> Result<(), SdkError> {
         let account_info = update_balances(self.spark_wallet.clone(), self.storage.clone()).await?;
         if let Some(rewards_delegator) = &self.rewards_delegator {
@@ -324,24 +323,8 @@ impl BreezSdk {
             self.event_emitter.clone(),
         )
         .with_sync_interval_secs(self.config.sync_interval_secs);
-        let cache = ObjectCacheRepository::new(self.storage.clone());
-
-        let left_to_claim = self.spark_wallet.pending_claims();
-        let since_last_read = self
-            .last_transfers_read
-            .lock()
-            .await
-            .map(|last_read| last_read.elapsed());
-        if should_read_transfers(left_to_claim, since_last_read) {
-            sync_service
-                .sync_bitcoin_payments_to_storage(&cache, initial_sync_complete)
-                .await?;
-            *self.last_transfers_read.lock().await = Some(Instant::now());
-        } else {
-            debug!("Not reading the transfers again yet, {left_to_claim} are left to claim");
-        }
         sync_service
-            .sync_token_payments_to_storage(&cache, initial_sync_complete)
+            .sync_payments(&self.transfer_reads, initial_sync_complete)
             .await?;
 
         Ok(())
