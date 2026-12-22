@@ -21,6 +21,10 @@ use crate::{
 
 const PAYMENT_SYNC_BATCH_SIZE: u64 = 50;
 
+/// How many payments one reconcile request names. The operators get the whole
+/// list of ids again with each page of the answer.
+const RECONCILE_BATCH_SIZE: usize = 100;
+
 /// How often the transfers are read while many of them are left to claim.
 const BACKLOG_READ_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
@@ -59,8 +63,8 @@ impl SparkSyncService {
     }
 
     /// Re-fetches a pending payment once it is one sync interval old, at most a
-    /// minute, unless the sync just read it: until then the SDK picks it up in its
-    /// next offset-based sync.
+    /// minute: until then the SDK picks it up in its next offset-based sync. A
+    /// payment that sync just read is not fetched again.
     pub fn with_sync_interval_secs(mut self, sync_interval_secs: u32) -> Self {
         self.reconcile_age_secs = u64::from(sync_interval_secs).min(MAX_RECONCILE_AGE_SECS);
         self
@@ -197,46 +201,50 @@ impl SparkSyncService {
             "Reconciling {} locally-pending bitcoin payments against server",
             transfer_ids.len()
         );
-        let transfers_response = match self
-            .spark_wallet
-            .list_transfers(ListTransfersRequest {
-                transfer_ids,
-                ..Default::default()
-            })
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                error!("Failed to fetch pending payments for reconciliation: {e:?}");
-                return;
-            }
-        };
-
-        for transfer in &transfers_response.items {
-            let payment = match Payment::try_from(transfer.clone()) {
-                Ok(p) => p,
+        for batch in transfer_ids.chunks(RECONCILE_BATCH_SIZE) {
+            let transfers_response = match self
+                .spark_wallet
+                .list_transfers(ListTransfersRequest {
+                    transfer_ids: batch.to_vec(),
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(r) => r,
                 Err(e) => {
-                    error!("Failed to convert transfer to payment during reconciliation: {e:?}");
-                    continue;
+                    error!("Failed to fetch pending payments for reconciliation: {e:?}");
+                    return;
                 }
             };
 
-            if payment.status == PaymentStatus::Pending {
-                continue;
+            for transfer in &transfers_response.items {
+                let payment = match Payment::try_from(transfer.clone()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        error!(
+                            "Failed to convert transfer to payment during reconciliation: {e:?}"
+                        );
+                        continue;
+                    }
+                };
+
+                if payment.status == PaymentStatus::Pending {
+                    continue;
+                }
+
+                info!(
+                    "Reconciliation: payment {} status changed from Pending to {:?}",
+                    payment.id, payment.status
+                );
+
+                record_payment_update(
+                    &self.storage,
+                    &self.event_emitter,
+                    payment.clone(),
+                    initial_sync_complete,
+                )
+                .await;
             }
-
-            info!(
-                "Reconciliation: payment {} status changed from Pending to {:?}",
-                payment.id, payment.status
-            );
-
-            record_payment_update(
-                &self.storage,
-                &self.event_emitter,
-                payment.clone(),
-                initial_sync_complete,
-            )
-            .await;
         }
     }
 
