@@ -938,11 +938,22 @@ impl SynchronousTreeService {
             }
         }
 
+        let keep = self.current_reserved_copies(reservation).await;
+        let kept_ids: HashSet<&TreeNodeId> = keep.iter().map(|leaf| &leaf.id).collect();
+        let dropped: Vec<&TreeNodeId> = reservation
+            .leaves
+            .iter()
+            .map(|leaf| &leaf.id)
+            .filter(|id| !kept_ids.contains(id))
+            .collect();
         warn!(
-            "leaf_lifecycle cancel_verify_kept_all: reservation={} reason=query_failed error={:?}",
-            reservation.id, last_err
+            "leaf_lifecycle cancel_verify_kept_stored: reservation={} reason=query_failed kept={} dropped={:?} error={:?}",
+            reservation.id,
+            keep.len(),
+            dropped,
+            last_err
         );
-        self.current_reserved_copies(reservation).await
+        keep
     }
 
     /// The reservation's own copy can be out of date: a refresh rewrites a
