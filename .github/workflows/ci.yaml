@@ -339,8 +339,22 @@ jobs:
         with:
           registry-token: ${{ secrets.ITEST_REGISTRY_TOKEN }}
 
+      # rtsync, in this shard, starts the lnurl server. Without the cached image
+      # it compiles the server inside the test.
+      - name: Restore lnurl server image
+        if: matrix.shard == 'breez-1'
+        id: lnurl-image
+        uses: ./.github/actions/lnurl-image-cache
+
       - name: Run Tests
         run: make ${{ matrix.backend.target }} SHARD=${{ matrix.shard }}
+
+      - name: Export lnurl server image for caching
+        if: matrix.shard == 'breez-1' && steps.lnurl-image.outputs.cache-hit != 'true'
+        run: |
+          docker image inspect breez-lnurl-built:latest > /dev/null 2>&1 \
+            && docker save breez-lnurl-built:latest -o /tmp/breez-lnurl-built.tar \
+            || echo "lnurl image was not built in this run"
 
   itest-sql:
     name: Integration test (${{ matrix.backend.name }}, ${{ matrix.shard }})
