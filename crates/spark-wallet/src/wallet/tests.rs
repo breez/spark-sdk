@@ -1,10 +1,13 @@
 use super::*;
 
-use bitcoin::{OutPoint, ScriptBuf};
+use std::cell::Cell;
+
+use bitcoin::{OutPoint, ScriptBuf, secp256k1::SecretKey};
 use frost_secp256k1_tr::Identifier;
 use spark::{
     Network,
     operator::{OperatorConfig, OperatorPoolConfig},
+    services::TransferStatus,
     signer::{DefaultSigner, LeafSigningKey, SparkSignerAdapter},
     tree::{
         TreeNodeStatus,
@@ -1043,4 +1046,112 @@ async fn an_exiting_selection_takes_only_the_leaves_whose_exit_started() {
     expected.sort();
     assert_eq!(leaf_ids, expected);
     assert_eq!(filter, UnilateralExitLeafFilter::ProfitableOnly);
+}
+
+fn test_public_key(n: u8) -> PublicKey {
+    SecretKey::from_slice(&[n; 32])
+        .unwrap()
+        .public_key(&Secp256k1::new())
+}
+
+/// Incoming transfers that are not claimed yet.
+fn claimable_transfers(count: usize) -> Vec<Transfer> {
+    (0..count)
+        .map(|_| Transfer {
+            id: TransferId::generate(),
+            sender_identity_public_key: test_public_key(1),
+            receiver_identity_public_key: test_public_key(2),
+            status: TransferStatus::SenderKeyTweaked,
+            total_value: 1_000,
+            expiry_time: None,
+            leaves: Vec::new(),
+            created_time: None,
+            updated_time: None,
+            transfer_type: TransferType::Transfer,
+            spark_invoice: None,
+        })
+        .collect()
+}
+
+/// What a lookup that finds no extra details returns for `transfers`.
+fn looked_up(transfers: Vec<Transfer>) -> PagingResult<WalletTransfer> {
+    PagingResult::complete(transfers).map(|transfer| {
+        WalletTransfer::from_transfer(transfer, None, None, test_public_key(2), test_public_key(3))
+    })
+}
+
+#[macros::async_test_all]
+async fn transfer_details_are_looked_up_while_the_claims_run() {
+    let transfers = claimable_transfers(2);
+    let claimed_id = transfers[0].id.clone();
+    let (claims_started, wait_for_claims) = tokio::sync::oneshot::channel();
+    let (lookup_started, wait_for_lookup) = tokio::sync::oneshot::channel();
+
+    // Each side finishes only after the other has started.
+    let claims = async {
+        claims_started.send(()).unwrap();
+        wait_for_lookup.await.unwrap();
+        HashSet::from([claimed_id.clone()])
+    };
+    let channels = Cell::new(Some((lookup_started, wait_for_claims)));
+    let look_up = |transfers| {
+        let (lookup_started, wait_for_claims) = channels.take().unwrap();
+        async move {
+            lookup_started.send(()).unwrap();
+            wait_for_claims.await.unwrap();
+            Ok(looked_up(transfers))
+        }
+    };
+    let claimed = tokio::time::timeout(
+        Duration::from_secs(5),
+        claimed_transfers(transfers, claims, look_up),
+    )
+    .await
+    .expect("the claims and the lookup did not run at the same time")
+    .unwrap();
+
+    // The transfer that failed to claim is left out.
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, claimed_id);
+    assert_eq!(claimed[0].status, TransferStatus::Completed);
+    assert_eq!(claimed[0].raw().status, TransferStatus::Completed);
+}
+
+#[macros::async_test_all]
+async fn a_failed_lookup_does_not_cut_the_claims_short() {
+    let mut claims_finished = false;
+    let transfers = claimable_transfers(1);
+    let claimed_id = transfers[0].id.clone();
+    let claims = async {
+        tokio::task::yield_now().await;
+        claims_finished = true;
+        HashSet::from([claimed_id])
+    };
+    let look_up = |_| future::ready(Err(SparkWalletError::Generic("lookup failed".to_string())));
+
+    let result = claimed_transfers(transfers, claims, look_up).await;
+
+    assert!(matches!(result, Err(SparkWalletError::Generic(_))));
+    assert!(claims_finished);
+}
+
+#[macros::async_test_all]
+async fn an_unclaimed_transfer_that_fails_the_lookup_does_not_hide_the_claimed_ones() {
+    let transfers = claimable_transfers(2);
+    let claimed_id = transfers[0].id.clone();
+    let unclaimed_id = transfers[1].id.clone();
+    let look_up = |transfers: Vec<Transfer>| {
+        future::ready(if transfers.iter().any(|t| t.id == unclaimed_id) {
+            Err(SparkWalletError::Generic("lookup failed".to_string()))
+        } else {
+            Ok(looked_up(transfers))
+        })
+    };
+
+    let claims = future::ready(HashSet::from([claimed_id.clone()]));
+    let claimed = claimed_transfers(transfers, claims, look_up).await.unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, claimed_id);
+    assert_eq!(claimed[0].status, TransferStatus::Completed);
 }

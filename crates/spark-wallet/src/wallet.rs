@@ -49,7 +49,10 @@ use bitcoin::{
     transaction::Version,
 };
 
-use futures::stream::{self, StreamExt};
+use futures::{
+    future,
+    stream::{self, StreamExt},
+};
 use platform_utils::time::{SystemTime, UNIX_EPOCH};
 use platform_utils::tokio;
 use spark::bitcoin::sighash_from_multi_input_tx;
@@ -82,8 +85,8 @@ use spark::{
         LightningService, PayLightningResult, Preimage, PreimageRequestStatus,
         PreimageRequestWithTransfer, QueryHtlcFilter, QueryTokenTransactionsFilter, ServiceError,
         StaticDepositQuote, Swap, TimelockManager, TokenTransaction, Transfer, TransferId,
-        TransferObserver, TransferService, TransferStatus, TransferType, UnilateralExitLeafFilter,
-        Utxo, WatchtowerRecoveryService, WithdrawalAddress, WithdrawalAddressError,
+        TransferObserver, TransferService, TransferType, UnilateralExitLeafFilter, Utxo,
+        WatchtowerRecoveryService, WithdrawalAddress, WithdrawalAddressError,
     },
     session_store::{InMemorySessionStore, SessionStore},
     signer::{PrepareTransferRequest, PreparedTransfer, SparkSigner},
@@ -2790,56 +2793,72 @@ async fn claim_pending_transfers(
         .cloned()
         .collect();
 
-    let claim_results: Vec<_> = stream::iter(transfers_to_claim)
+    let claims = stream::iter(transfers_to_claim.clone())
         .enumerate()
         .map(|(i, transfer)| {
             let transfer_service = Arc::clone(transfer_service);
             let tree_service = Arc::clone(tree_service);
             async move {
                 debug!("Claiming transfer {}: {}", i.saturating_add(1), transfer.id);
-                let result = claim_transfer(&transfer, &transfer_service, &tree_service).await;
-                match &result {
-                    Ok(_) => debug!("Successfully claimed transfer: {}", transfer.id),
-                    Err(e) => warn!("Failed to claim transfer {}: {:?}", transfer.id, e),
+                match claim_transfer(&transfer, &transfer_service, &tree_service).await {
+                    Ok(_) => {
+                        debug!("Successfully claimed transfer: {}", transfer.id);
+                        Some(transfer.id)
+                    }
+                    Err(e) => {
+                        warn!("Failed to claim transfer {}: {:?}", transfer.id, e);
+                        None
+                    }
                 }
-                (transfer, result)
             }
         })
         .buffer_unordered(max_concurrent_claims as usize)
-        .collect()
-        .await;
+        .filter_map(future::ready)
+        .collect();
 
-    // Collect successful claims, log failures (best-effort).
-    let mut successful_items = Vec::new();
+    claimed_transfers(transfers_to_claim, claims, |transfers| {
+        create_transfers(
+            PagingResult::complete(transfers),
+            ssp_client,
+            htlc_service,
+            our_pubkey,
+            ssp_client.identity_public_key(),
+        )
+    })
+    .await
+}
 
-    for (transfer, result) in claim_results {
-        if result.is_ok() {
-            let mut completed = transfer;
-            completed.status = TransferStatus::Completed;
-            successful_items.push(completed);
+/// Runs `claims` while `look_up` reads the details of `transfers`, and returns
+/// the ones that were claimed. The claims always run to the end: a failed
+/// lookup is reported only after them.
+async fn claimed_transfers<L>(
+    mut transfers: Vec<Transfer>,
+    claims: impl Future<Output = HashSet<TransferId>>,
+    look_up: impl Fn(Vec<Transfer>) -> L,
+) -> Result<Vec<WalletTransfer>, SparkWalletError>
+where
+    L: Future<Output = Result<PagingResult<WalletTransfer>, SparkWalletError>>,
+{
+    let (claimed_ids, looked_up) = tokio::join!(claims, look_up(transfers.clone()));
+    debug!("Claimed {} transfers", claimed_ids.len());
+
+    let wallet_transfers = match looked_up {
+        // One transfer can fail the lookup of all of them, so a transfer that
+        // was not claimed must not hide the ones that were.
+        Err(e) if claimed_ids.len() < transfers.len() => {
+            warn!("Failed to look up transfers, retrying with the claimed ones: {e:?}");
+            transfers.retain(|transfer| claimed_ids.contains(&transfer.id));
+            look_up(transfers).await?
         }
-        // Failures already logged above, continue with others
-    }
-
-    debug!(
-        "Claimed {} transfers, creating wallet transfers",
-        successful_items.len()
-    );
-
-    let successful_transfers = PagingResult {
-        items: successful_items,
-        next: transfers.next.clone(),
+        looked_up => looked_up?,
     };
 
-    Ok(create_transfers(
-        successful_transfers,
-        ssp_client,
-        htlc_service,
-        our_pubkey,
-        ssp_client.identity_public_key(),
-    )
-    .await?
-    .items)
+    Ok(wallet_transfers
+        .items
+        .into_iter()
+        .filter(|transfer| claimed_ids.contains(&transfer.id))
+        .map(WalletTransfer::claimed)
+        .collect())
 }
 
 async fn create_transfers(
