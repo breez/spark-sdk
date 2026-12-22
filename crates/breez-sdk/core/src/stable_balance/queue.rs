@@ -849,7 +849,7 @@ mod tests {
             queue,
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
-            last_batch_at: AtomicU64::new(0),
+            last_backlog_batch_at: AtomicU64::new(0),
         });
         let signer = Arc::new(spark_wallet::SparkSignerAdapter::new(Arc::new(
             spark_wallet::DefaultSigner::new(&[7u8; 32], spark_wallet::Network::Regtest).unwrap(),
@@ -896,10 +896,11 @@ mod tests {
         assert!(stable_balance.core.queue.retry_delay().await.is_some());
     }
 
-    /// A payment made before the last batch conversion may have had its sats
-    /// converted by it, so converting its amount again would fail.
+    /// A batch conversion that runs while transfers are left to claim may have
+    /// converted the sats of a payment reported after it, so converting that amount
+    /// again would fail. With none left, every payment it converted was reported.
     #[tokio::test]
-    async fn a_payment_made_before_the_last_batch_is_not_taken_per_receive() {
+    async fn a_payment_made_before_a_batch_amid_claims_is_not_taken_per_receive() {
         let stable_balance = stable_balance("made-before-batch").await;
         let core = &stable_balance.core;
         *core.active_token.write().await = Some(crate::StableBalanceToken {
@@ -931,7 +932,16 @@ mod tests {
 
         // The sats can be gone even when the conversion fails, as here.
         assert!(stable_balance.auto_convert().await.is_err());
+        assert!(core.should_trigger_per_receive(&before).await);
 
+        ObjectCacheRepository::new(core.storage.clone())
+            .save_account_info(&crate::persist::CachedAccountInfo {
+                pending_claims: 1,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(stable_balance.auto_convert().await.is_err());
         assert!(!core.should_trigger_per_receive(&before).await);
         let after = made_at(now_secs().saturating_add(60));
         assert!(core.should_trigger_per_receive(&after).await);
