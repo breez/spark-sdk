@@ -1046,27 +1046,36 @@ async fn an_exiting_selection_takes_only_the_leaves_whose_exit_started() {
     assert_eq!(filter, UnilateralExitLeafFilter::ProfitableOnly);
 }
 
+/// An incoming transfer that is not claimed yet.
+fn claimable_transfer(transfer_type: TransferType, created_time: Option<u64>) -> Transfer {
+    let secp = Secp256k1::new();
+    let [sender, receiver] =
+        [1u8, 2].map(|n| SecretKey::from_slice(&[n; 32]).unwrap().public_key(&secp));
+    Transfer {
+        id: TransferId::generate(),
+        sender_identity_public_key: sender,
+        receiver_identity_public_key: receiver,
+        status: TransferStatus::SenderKeyTweaked,
+        total_value: 1_000,
+        expiry_time: None,
+        leaves: Vec::new(),
+        created_time,
+        updated_time: None,
+        transfer_type,
+        spark_invoice: None,
+    }
+}
+
 /// A page of incoming transfers that are not claimed yet, as the lookup of
 /// their details returns it.
 fn claimable_transfers(count: usize) -> PagingResult<WalletTransfer> {
-    let secp = Secp256k1::new();
-    let [sender, receiver, ssp] =
-        [1u8, 2, 3].map(|n| SecretKey::from_slice(&[n; 32]).unwrap().public_key(&secp));
+    let ssp = SecretKey::from_slice(&[3; 32])
+        .unwrap()
+        .public_key(&Secp256k1::new());
     let transfers = (0..count)
         .map(|_| {
-            let transfer = Transfer {
-                id: TransferId::generate(),
-                sender_identity_public_key: sender,
-                receiver_identity_public_key: receiver,
-                status: TransferStatus::SenderKeyTweaked,
-                total_value: 1_000,
-                expiry_time: None,
-                leaves: Vec::new(),
-                created_time: None,
-                updated_time: None,
-                transfer_type: TransferType::Transfer,
-                spark_invoice: None,
-            };
+            let transfer = claimable_transfer(TransferType::Transfer, None);
+            let receiver = transfer.receiver_identity_public_key;
             WalletTransfer::from_transfer(transfer, None, None, receiver, ssp)
         })
         .collect();
@@ -1113,4 +1122,152 @@ async fn a_failed_lookup_does_not_cut_the_claims_short() {
 
     assert!(matches!(result, Err(SparkWalletError::Generic(_))));
     assert!(claims_finished);
+}
+
+/// Lists `pages` and returns the listed ids with the claim count after each page.
+async fn list_pages(pages: Vec<Vec<Transfer>>) -> (Vec<TransferId>, Vec<u32>) {
+    let count = ClaimCount::default();
+    let count_at_each_query = std::sync::Mutex::new(Vec::new());
+    let query_page = |filter: PagingFilter| {
+        count_at_each_query.lock().unwrap().push(count.get());
+        let page = usize::try_from(filter.offset / filter.limit).unwrap();
+        let next = (page + 1 < pages.len()).then(|| filter.next());
+        future::ready(Ok(PagingResult {
+            items: pages[page].clone(),
+            next,
+        }))
+    };
+
+    let listed = list_claimable(query_page, &count).await.unwrap();
+
+    let mut counts = count_at_each_query.into_inner().unwrap();
+    assert_eq!(
+        counts.remove(0),
+        0,
+        "nothing is counted before a page is read"
+    );
+    counts.push(count.get());
+    (listed.into_iter().map(|t| t.id).collect(), counts)
+}
+
+fn counter_swap_created(seconds_ago: u64) -> Transfer {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    claimable_transfer(TransferType::CounterSwapV3, Some(now - seconds_ago))
+}
+
+#[macros::async_test_all]
+async fn the_claim_count_grows_with_each_page_and_leaves_out_recent_counter_swaps() {
+    let transfer = claimable_transfer(TransferType::Transfer, None);
+    let recent_swap = counter_swap_created(0);
+    let old_swap = counter_swap_created(COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS + 60);
+    let expected = vec![transfer.id.clone(), old_swap.id.clone()];
+
+    let (listed, counts) = list_pages(vec![vec![transfer, recent_swap], vec![old_swap]]).await;
+
+    assert_eq!(listed, expected);
+    assert_eq!(counts, [1, 2]);
+}
+
+#[macros::async_test_all]
+async fn a_page_of_recent_counter_swaps_does_not_end_the_list() {
+    let transfer = claimable_transfer(TransferType::Transfer, None);
+    let expected = vec![transfer.id.clone()];
+
+    let (listed, counts) = list_pages(vec![vec![counter_swap_created(0)], vec![transfer]]).await;
+
+    assert_eq!(listed, expected);
+    assert_eq!(counts, [0, 1]);
+}
+
+#[macros::async_test_all]
+async fn the_claim_count_drops_only_for_claimed_transfers() {
+    let transfers: Vec<Transfer> = (0..3)
+        .map(|_| claimable_transfer(TransferType::Transfer, None))
+        .collect();
+    let [first, failing, last] = [0, 1, 2].map(|i: usize| transfers[i].id.clone());
+    let count = ClaimCount::default();
+    count.set(transfers.len());
+
+    let claim = |transfer: Transfer| {
+        future::ready(if transfer.id == failing {
+            Err(SparkWalletError::Generic("claim failed".to_string()))
+        } else {
+            Ok(())
+        })
+    };
+    let claimed = claim_each(transfers, 2, claim, &count).await;
+
+    assert_eq!(claimed, HashSet::from([first, last]));
+    assert_eq!(count.get(), 1);
+}
+
+/// A claim pass that reads its list and then never ends.
+struct EndlessPass;
+
+#[macros::async_trait]
+impl ClaimPass for EndlessPass {
+    async fn run(&self, count: &ClaimCount) -> ClaimResult {
+        count.set(6_600);
+        future::pending().await
+    }
+}
+
+#[macros::async_test_all]
+async fn a_reconnect_is_reported_while_a_long_pass_goes_on() {
+    let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
+    let (_cancel, cancellation_token) = watch::channel(());
+    let pending_claims = Arc::new(PendingClaims::new(
+        Arc::new(EndlessPass),
+        Duration::from_millis(20),
+    ));
+    pending_claims.start_job(cancellation_token);
+    let processor = BackgroundProcessor::new(
+        Arc::clone(&wallet.operator_pool),
+        Arc::clone(&wallet.event_manager),
+        wallet.identity_public_key,
+        Duration::from_secs(1),
+        Arc::clone(&wallet.tree_service),
+        Arc::clone(&wallet.ssp_client),
+        Arc::clone(&wallet.transfer_service),
+        Arc::clone(&wallet.htlc_service),
+        Arc::clone(&wallet.leaf_optimizer),
+        false,
+        wallet.exit_state_changed_rx.clone(),
+        Arc::clone(&wallet.token_service),
+        wallet.config.token_outputs_optimization_options.clone(),
+        pending_claims,
+    );
+    let mut events = wallet.subscribe_events();
+
+    tokio::time::timeout(Duration::from_secs(5), processor.process_connected_event())
+        .await
+        .expect("the reconnect waited for the whole pass")
+        .unwrap();
+
+    assert!(matches!(
+        events.try_recv(),
+        Ok(WalletEvent::StreamConnected)
+    ));
+    assert!(matches!(events.try_recv(), Ok(WalletEvent::Synced)));
+}
+
+#[macros::async_test_all]
+async fn background_processing_runs_claims_on_a_job_that_stops_with_the_wallet() {
+    let mut wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
+    wallet.start_background_processing().await;
+
+    drop(wallet.cancel.take());
+
+    let claimed =
+        tokio::time::timeout(Duration::from_secs(5), wallet.claim_pending_transfers()).await;
+    assert!(
+        matches!(
+            &claimed,
+            Ok(Err(SparkWalletError::Generic(m))) if m.contains("claiming has stopped")
+        ),
+        "{claimed:?}"
+    );
 }

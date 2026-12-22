@@ -11,10 +11,12 @@ browser-tests = []                    # Enable browser wasm-pack tests
 test-utils = ["spark/test-utils"]     # Expose shared test helpers for downstream crates
 
 [dependencies]
+async-trait.workspace = true
 bitcoin = { workspace = true, features = ["serde"] }
 frost-secp256k1-tr.workspace = true
 futures.workspace = true
 hex.workspace = true
+macros.workspace = true
 serde = { workspace = true, features = ["derive"] }
 platform-utils.workspace = true
 spark.workspace = true
@@ -25,7 +27,6 @@ tonic-types.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-macros.workspace = true
 spark = { workspace = true, features = ["test-utils"] }
 
 # Non-Wasm dependencies
