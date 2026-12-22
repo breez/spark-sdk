@@ -19,6 +19,15 @@ use crate::tree::{
 };
 use crate::utils::store_clock::StoreInstant;
 
+/// The reference model and its traces, which every store replays with
+/// [`test_model_traces`].
+pub mod model;
+
+/// Every trace of the reference model, replayed on `store`.
+pub async fn test_model_traces(store: &dyn TreeStore) {
+    model::replay_model_traces(store).await;
+}
+
 /// Creates a test `TreeNode` with the given ID and value.
 pub fn create_test_tree_node(id: &str, value: u64) -> TreeNode {
     TreeNode {
@@ -2281,6 +2290,53 @@ pub async fn test_spent_ids_cleaned_up_when_no_longer_in_refresh(store: &dyn Tre
     let available = get_available(store).await;
     assert_eq!(available.len(), 1);
     assert!(available.iter().any(|l| l.id.to_string() == "node2"));
+}
+
+/// A refresh drops a spent marker more than 5 minutes older than its start.
+/// Until then the marker keeps out the leaf that a refresh from before the
+/// spend reports, whatever refreshes landed in between.
+pub async fn test_spent_marker_lasts_five_minutes(store: &dyn TreeStore) {
+    let leaf = create_test_tree_node("node1", 100);
+    store.add_leaves(std::slice::from_ref(&leaf)).await.unwrap();
+    let reservation = store
+        .try_reserve_leaves_by_ids(std::slice::from_ref(&leaf.id), ReservationPurpose::Payment)
+        .await
+        .unwrap();
+    store
+        .finalize_reservation(&reservation.id, None)
+        .await
+        .unwrap();
+    let spent_at = store.now().await.unwrap();
+    let after_spend = |minutes: u64| {
+        spent_at
+            .checked_add(Duration::from_secs(minutes * 60))
+            .unwrap()
+    };
+    let stale_refresh = || async {
+        let refresh_start = past_refresh_start(store).await;
+        store
+            .set_leaves(std::slice::from_ref(&leaf), &[], refresh_start)
+            .await
+            .unwrap();
+        get_available(store)
+            .await
+            .iter()
+            .map(|l| l.id.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    store.set_leaves(&[], &[], after_spend(4)).await.unwrap();
+    assert!(
+        stale_refresh().await.is_empty(),
+        "a refresh 4 minutes after the spend dropped its marker"
+    );
+
+    store.set_leaves(&[], &[], after_spend(6)).await.unwrap();
+    assert_eq!(
+        stale_refresh().await,
+        vec!["node1".to_string()],
+        "a refresh 6 minutes after the spend kept its marker"
+    );
 }
 
 pub async fn test_add_leaves_not_deleted_by_set_leaves(store: &dyn TreeStore) {

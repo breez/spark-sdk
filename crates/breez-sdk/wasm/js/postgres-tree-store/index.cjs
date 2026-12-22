@@ -1356,7 +1356,8 @@ class PostgresTreeStore {
   }
 
   /**
-   * Batch insert spent leaf markers.
+   * Batch insert spent leaf markers. A leaf spent again keeps the later time:
+   * a refresh that started between the two spends still reports it.
    */
   async _batchInsertSpentLeaves(client, leafIds) {
     if (leafIds.length === 0) return;
@@ -1364,7 +1365,7 @@ class PostgresTreeStore {
     await client.query(
       `INSERT INTO brz_tree_spent_leaves (user_id, leaf_id)
        SELECT $2, leaf_id FROM UNNEST($1::text[]) AS t(leaf_id)
-       ON CONFLICT DO NOTHING`,
+       ON CONFLICT (user_id, leaf_id) DO UPDATE SET spent_at = NOW()`,
       [leafIds, this.identity]
     );
   }
