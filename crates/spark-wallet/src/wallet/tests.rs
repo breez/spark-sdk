@@ -1,10 +1,11 @@
 use super::*;
 
-use bitcoin::{OutPoint, ScriptBuf};
+use bitcoin::{OutPoint, ScriptBuf, secp256k1::SecretKey};
 use frost_secp256k1_tr::Identifier;
 use spark::{
     Network,
     operator::{OperatorConfig, OperatorPoolConfig},
+    services::TransferStatus,
     signer::{DefaultSigner, LeafSigningKey, SparkSignerAdapter},
     tree::{
         TreeNodeStatus,
@@ -1043,4 +1044,73 @@ async fn an_exiting_selection_takes_only_the_leaves_whose_exit_started() {
     expected.sort();
     assert_eq!(leaf_ids, expected);
     assert_eq!(filter, UnilateralExitLeafFilter::ProfitableOnly);
+}
+
+/// A page of incoming transfers that are not claimed yet, as the lookup of
+/// their details returns it.
+fn claimable_transfers(count: usize) -> PagingResult<WalletTransfer> {
+    let secp = Secp256k1::new();
+    let [sender, receiver, ssp] =
+        [1u8, 2, 3].map(|n| SecretKey::from_slice(&[n; 32]).unwrap().public_key(&secp));
+    let transfers = (0..count)
+        .map(|_| {
+            let transfer = Transfer {
+                id: TransferId::generate(),
+                sender_identity_public_key: sender,
+                receiver_identity_public_key: receiver,
+                status: TransferStatus::SenderKeyTweaked,
+                total_value: 1_000,
+                expiry_time: None,
+                leaves: Vec::new(),
+                created_time: None,
+                updated_time: None,
+                transfer_type: TransferType::Transfer,
+                spark_invoice: None,
+            };
+            WalletTransfer::from_transfer(transfer, None, None, receiver, ssp)
+        })
+        .collect();
+    PagingResult::complete(transfers)
+}
+
+#[macros::async_test_all]
+async fn transfer_details_are_looked_up_while_the_claims_run() {
+    let transfers = claimable_transfers(2);
+    let claimed_id = transfers.items[0].id.clone();
+    let (lookup_started, wait_for_lookup) = tokio::sync::oneshot::channel();
+
+    let claims = async {
+        wait_for_lookup.await.unwrap();
+        HashSet::from([claimed_id.clone()])
+    };
+    let lookup = async {
+        lookup_started.send(()).unwrap();
+        Ok(transfers)
+    };
+    let claimed = tokio::time::timeout(Duration::from_secs(5), claimed_transfers(claims, lookup))
+        .await
+        .expect("the lookup waited for the claims")
+        .unwrap();
+
+    // The transfer that failed to claim is left out.
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, claimed_id);
+    assert_eq!(claimed[0].status, TransferStatus::Completed);
+    assert_eq!(claimed[0].raw().status, TransferStatus::Completed);
+}
+
+#[macros::async_test_all]
+async fn a_failed_lookup_does_not_cut_the_claims_short() {
+    let mut claims_finished = false;
+    let claims = async {
+        tokio::task::yield_now().await;
+        claims_finished = true;
+        HashSet::new()
+    };
+    let lookup = future::ready(Err(SparkWalletError::Generic("lookup failed".to_string())));
+
+    let result = claimed_transfers(claims, lookup).await;
+
+    assert!(matches!(result, Err(SparkWalletError::Generic(_))));
+    assert!(claims_finished);
 }
