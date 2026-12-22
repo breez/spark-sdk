@@ -11,7 +11,7 @@ use tracing::{debug, info, warn};
 
 use crate::events::EventEmitter;
 use crate::models::{ConversionStatus, Payment};
-use crate::persist::{ObjectCacheRepository, PaymentMetadata};
+use crate::persist::PaymentMetadata;
 use crate::token_conversion::{
     ConversionAmount, ConversionError, ConversionOptions, ConversionPurpose, ConversionType,
     FetchConversionLimitsRequest, TokenConversionResponse,
@@ -321,15 +321,13 @@ impl StableBalance {
         // This prevents a payment from starting between the check and the read,
         // which could inflate the balance with in-flight conversion funds.
         // The lock is released after reading — the captured balance is a clean snapshot.
-        let (balance_sats, claims_missing) = {
+        let balance_sats = {
             let _lock = self.payment_lock.lock().await;
             if self.payment_counter.load(Ordering::Relaxed) > 0 {
                 debug!("Auto-conversion skipped: payments in flight");
                 return Ok(false);
             }
-            // Before the balance, which a claim adds to before it lowers the count.
-            let claims_missing = self.claims_missing().await?;
-            (self.spark_wallet.get_balance().await?, claims_missing)
+            self.spark_wallet.get_balance().await?
         };
         // After the read, so every payment in this balance was made before it.
         let balance_read_at = now_secs();
@@ -369,11 +367,9 @@ impl StableBalance {
         }
 
         // Before converting, because the sats leave the balance before it returns.
-        if claims_missing > 0 {
-            self.core
-                .last_backlog_batch_at
-                .store(balance_read_at, Ordering::Relaxed);
-        }
+        self.core
+            .last_batch_at
+            .store(balance_read_at, Ordering::Relaxed);
         info!(
             "Auto-conversion triggered: converting {balance_sats} sats to {active_token_identifier}",
         );
@@ -422,16 +418,6 @@ impl StableBalance {
         .await?;
 
         Ok(true)
-    }
-
-    /// How many transfers were left to claim at the last sync or are left now. At
-    /// zero, every payment in the balance was reported by that sync.
-    async fn claims_missing(&self) -> Result<u32, ConversionError> {
-        let account_info = ObjectCacheRepository::new(self.core.storage.clone())
-            .fetch_account_info()
-            .await?
-            .unwrap_or_default();
-        Ok(account_info.claims_missing(self.spark_wallet.pending_claims()))
     }
 
     /// Converts the full token balance back to BTC on deactivation.
