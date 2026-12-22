@@ -154,8 +154,8 @@ const BACKOFF_MAX_DELAY_MS: u64 = 3000;
 /// Generous to absorb clock skew between the server (`created_time`) and the local clock.
 const COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS: u64 = 300;
 /// The longest wait for pending transfers to be claimed before the rest is left
-/// to the background job. A wait also lasts until the first page of their list
-/// has been read.
+/// to the background job. The first wait also lasts until a page of their list has
+/// been read.
 const MAX_CLAIM_WAIT: Duration = Duration::from_secs(10);
 
 use super::{SparkWalletConfig, SparkWalletError, TokenOutputsOptimizationOptions};
@@ -1605,8 +1605,8 @@ impl SparkWallet {
 
     /// Refreshes the leaves and the token outputs, then claims pending transfers.
     ///
-    /// Waits for the claims for at most 10 seconds, or until the first page of
-    /// pending transfers is read if that takes longer. The rest are claimed in the
+    /// Waits for the claims for at most 10 seconds, or longer while the list of
+    /// pending transfers has not been read once. The rest are claimed in the
     /// background, and [`Self::pending_claims`] tells how many are left. Before
     /// [`Self::start_background_processing`] it waits for all of them.
     pub async fn sync(&self) -> Result<(), SparkWalletError> {
