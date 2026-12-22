@@ -1,14 +1,14 @@
 //! A test-only reference model of [`TreeStore`](crate::tree::TreeStore): what every
 //! store does with its leaves, written as plain maps. [`generate_trace`] builds traces
 //! of store calls from it, each step with the result and leaf buckets the model
-//! expects, and [`replay_trace`] runs a trace on a store and compares. The committed
-//! traces in `model/traces.json` are the cases every store runs; their format is in
-//! `model/README.md`.
+//! expects, and [`replay_trace`] runs a trace on a store and compares.
+//! [`model_traces`] are the cases every store runs.
 //!
 //! Time is a counter: each call is one tick. A store compares times only against a
 //! refresh start, and the replay waits so the store's clock reads every earlier
 //! call before a start and every later one at or after it, so the two orders agree.
 
+mod cases;
 mod generate;
 mod replay;
 #[cfg(all(test, not(all(target_family = "wasm", target_os = "unknown"))))]
@@ -16,10 +16,9 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
+pub use cases::model_traces;
 pub use generate::{Choices, RecordedChoices, SplitMix64, generate_trace};
-pub use replay::{committed_traces, replay_model_traces, replay_trace};
+pub use replay::{replay_model_traces, replay_trace};
 
 use crate::tree::{
     LeafLike, TargetAmounts, TreeNodeStatus, select_leaves_by_minimum_amount,
@@ -27,24 +26,11 @@ use crate::tree::{
 };
 
 /// A leaf as a trace gives it. A trace keeps one value per id.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub id: String,
     pub value: u64,
-    #[serde(default = "available", skip_serializing_if = "is_available")]
     pub status: TreeNodeStatus,
-}
-
-fn available() -> TreeNodeStatus {
-    TreeNodeStatus::Available
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde passes a reference"
-)]
-fn is_available(status: &TreeNodeStatus) -> bool {
-    *status == TreeNodeStatus::Available
 }
 
 impl LeafLike for Leaf {
@@ -57,20 +43,13 @@ impl LeafLike for Leaf {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     Payment,
     Swap,
 }
 
-/// `TargetAmounts` in the shape of `select_helper/vectors.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     AmountAndFee {
         amount_sats: u64,
@@ -97,12 +76,7 @@ impl From<&Target> for TargetAmounts {
 
 /// One store call. `reservation` is the index of a successful reserve in the
 /// trace, and `refresh_started_at` the index of a `ReadClock`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     AddLeaves {
         leaves: Vec<Leaf>,
@@ -138,20 +112,14 @@ pub enum Command {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     NonReservableLeaves,
     Other,
 }
 
 /// What a call returned. `Reserved` holds the reservation's leaf ids, sorted.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Ok,
     Reserved {
@@ -170,50 +138,38 @@ pub enum Outcome {
 
 /// The buckets of `TreeStore::get_leaves` as sorted ids, and
 /// `TreeStore::get_available_balance`.
-/// An empty bucket is left out of the JSON.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub available: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_from_operators: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_available: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved_for_payment: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved_for_swap: Vec<String>,
     pub balance: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub command: Command,
     pub result: Outcome,
     pub state: Snapshot,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trace {
     pub name: String,
     pub steps: Vec<Step>,
 }
 
 impl Trace {
-    /// The steps as JSON lines, to read a failing case.
+    /// One step per line, to read a failing case.
     pub fn describe(&self) -> String {
         self.steps
             .iter()
-            .map(|step| serde_json::to_string(step).expect("a step serializes"))
+            .map(|step| format!("{step:?}"))
             .collect::<Vec<_>>()
             .join("\n")
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Traces {
-    pub traces: Vec<Trace>,
 }
 
 type Tick = u64;

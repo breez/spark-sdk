@@ -19,8 +19,8 @@ pub trait Choices {
     }
 }
 
-/// `SplitMix64`, written out so the committed traces depend on no rand version
-/// and draw the same numbers on a 32-bit host.
+/// `SplitMix64`, written out so the traces depend on no rand version and are the
+/// same on a 32-bit host such as wasm.
 pub struct SplitMix64(u64);
 
 impl SplitMix64 {

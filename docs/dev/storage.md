@@ -37,13 +37,10 @@ harnesses of all four suites in `SHARED_SUITES` and fails when one of them skips
 shared test.
 
 A reference model of the tree store (`crates/spark/src/tree/tests/model.rs`, test
-code only) writes the traces in `crates/spark/src/tree/tests/model/traces.json`:
-store calls with the result and leaf buckets the model expects after each one. Every
-tree store, Rust and JS, replays them in the shared `test_model_traces`, and property
-tests run fresh random traces on the in-memory and SQLite stores. After an intended
-change to the model, rewrite the file with
-`UPDATE_TREE_MODEL_TRACES=1 cargo test -p spark --lib tree::tests::model`;
-`crates/spark/src/tree/tests/model/README.md` describes its format.
+code only) builds traces: store calls with the result and leaf buckets the model
+expects after each one. Every tree store, Rust and JS, replays the same traces in the
+shared `test_model_traces`, and property tests run fresh random traces on the
+in-memory and SQLite stores. A case worth keeping goes in `tests/model/cases.rs`.
 
 A refresh of the tree or token store keeps what was added after it started, so the
 store compares the refresh's start with the times it stamps on rows. Both come from

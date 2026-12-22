@@ -5,24 +5,18 @@ use std::time::Duration;
 
 use crate::utils::store_clock::StoreInstant;
 
-use super::{Command, ErrorKind, Leaf, Outcome, Purpose, Snapshot, Target, Trace, Traces};
+use super::{Command, ErrorKind, Leaf, Outcome, Purpose, Snapshot, Target, Trace, model_traces};
 use crate::tree::tests::create_test_tree_node;
 use crate::tree::{
     Leaves, LeavesReservation, LeavesReservationId, ReservationPurpose, ReserveResult,
     TargetAmounts, TreeNode, TreeNodeId, TreeServiceError, TreeStore,
 };
 
-const TRACES: &str = include_str!("traces.json");
-
-pub fn committed_traces() -> Traces {
-    serde_json::from_str(TRACES).expect("model/traces.json parses")
-}
-
-/// Runs every trace in `model/traces.json` on `store`, one after another. Each
+/// Runs every trace of [`model_traces`] on `store`, one after another. Each
 /// trace uses its own leaf ids and ends with an empty store, so one store runs
 /// them all.
 pub async fn replay_model_traces(store: &dyn TreeStore) {
-    for trace in committed_traces().traces {
+    for trace in model_traces() {
         if let Err(e) = replay_trace(store, &trace).await {
             panic!("trace \"{}\": {e}", trace.name);
         }
