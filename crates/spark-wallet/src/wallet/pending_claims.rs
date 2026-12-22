@@ -154,8 +154,11 @@ async fn run_requested_passes(
             warn!("Failed to claim pending transfers: {e:?}");
         }
         for request in answered {
-            // Fails when the caller stopped waiting.
-            request.send(result.clone()).ok();
+            // The result can hold thousands of transfers, so it is not copied for a
+            // caller that stopped waiting.
+            if !request.is_closed() {
+                request.send(result.clone()).ok();
+            }
         }
     }
 }
