@@ -2101,11 +2101,11 @@ pub struct GetInfoResponse {
     /// epoch. Unset until a sync succeeds with this storage.
     pub last_synced_at: Option<u64>,
     /// The number of incoming transfers found but not claimed yet, so not in
-    /// the balance. Zero means the balance is complete. It can still grow while
-    /// the list of transfers is being read. A transfer that fails to claim stays
-    /// counted and is tried again at the next sync.
-    /// It is not persisted, so it is also zero after each `connect` until the
-    /// first sync looks for incoming transfers.
+    /// the balance. It can grow while the list of transfers is being read. Once
+    /// it is zero, the balance is complete from the next sync at the latest. A
+    /// transfer that fails to claim stays counted and is tried again at the next
+    /// sync. Not persisted, so also zero after each `connect` until the SDK first
+    /// looks for incoming transfers.
     pub pending_claims: u32,
 }
 
@@ -2190,9 +2190,10 @@ pub struct SyncWalletResponse {
     /// epoch. Unset until a sync succeeds with this storage.
     pub last_synced_at: Option<u64>,
     /// The number of incoming transfers found but not claimed yet, so not in
-    /// the balance. Zero means the balance is complete. It can still grow while
-    /// the list of transfers is being read. A transfer that fails to claim stays
-    /// counted and is tried again at the next sync.
+    /// the balance. It can grow while the list of transfers is being read. Once
+    /// it is zero, the balance is complete from the next sync at the latest. A
+    /// transfer that fails to claim stays counted and is tried again at the next
+    /// sync.
     pub pending_claims: u32,
 }
 

@@ -27,7 +27,7 @@ The recommended pattern is:
 
 When the latest sync fails, the cached balance may be out of date and {{#name last_sync_error}} is set. {{#enum SyncError::Network}} means the network couldn't be reached, so you can ask the user to check their connection. {{#enum SyncError::Generic}} covers any other failure. Both carry a message meant for logs, not for display. While either is set, show the balance as unconfirmed. {{#name last_synced_at}} tells you how old it is, for example to show when it was last updated.
 
-An incoming transfer counts toward the balance once the SDK has claimed it, and {{#name pending_claims}} tells how many are still waiting. While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments". The SDK keeps claiming in the background, and the balance grows with each {{#enum SdkEvent::Synced}} event. After {{#name connect}}, it's zero until the SDK first looks for incoming transfers, so zero before the first sync doesn't mean the balance is complete.
+An incoming transfer counts toward the balance once the SDK has claimed it, and {{#name pending_claims}} tells how many are still waiting. While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments". The SDK keeps claiming in the background, and the balance grows with each {{#enum SdkEvent::Synced}} event. Once {{#name pending_claims}} is zero, the balance is complete from the next {{#enum SdkEvent::Synced}} event at the latest. It's also zero after {{#name connect}}, until the SDK first looks for incoming transfers.
 
 <div class="warning">
 <h4>Developer note</h4>
