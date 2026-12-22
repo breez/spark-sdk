@@ -16,8 +16,13 @@ pub(super) struct ClaimCount(watch::Sender<Option<u32>>);
 
 impl ClaimCount {
     pub(super) fn set(&self, count: usize) {
+        self.0.send_replace(Some(saturated(count)));
+    }
+
+    /// Sets the count unless it is already higher.
+    pub(super) fn raise_to(&self, count: usize) {
         self.0
-            .send_replace(Some(u32::try_from(count).unwrap_or(u32::MAX)));
+            .send_modify(|current| *current = (*current).max(Some(saturated(count))));
     }
 
     pub(super) fn one_claimed(&self) {
@@ -33,6 +38,10 @@ impl ClaimCount {
     async fn wait_until_set(&self) {
         drop(self.0.subscribe().wait_for(Option::is_some).await);
     }
+}
+
+fn saturated(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 #[macros::async_trait]

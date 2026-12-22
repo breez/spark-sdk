@@ -154,7 +154,8 @@ const BACKOFF_MAX_DELAY_MS: u64 = 3000;
 /// Generous to absorb clock skew between the server (`created_time`) and the local clock.
 const COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS: u64 = 300;
 /// The longest wait for pending transfers to be claimed before the rest is left
-/// to the background job.
+/// to the background job. A wait also lasts until the first page of their list
+/// has been read.
 const MAX_CLAIM_WAIT: Duration = Duration::from_secs(10);
 
 use super::{SparkWalletConfig, SparkWalletError, TokenOutputsOptimizationOptions};
@@ -2833,10 +2834,10 @@ impl ClaimPass for TransferClaims {
     }
 }
 
-/// Reads every page of transfers waiting for this wallet, and sets `count` to
-/// what is listed so far after each. Leaves out recent counter swap transfers:
-/// `swap_leaves()` claims them itself, so only one left behind by a failed swap is
-/// claimed here, after a grace period.
+/// Reads every page of transfers waiting for this wallet. `count` only goes up
+/// while they are read, and is set to their number at the end. Leaves out recent
+/// counter swap transfers: `swap_leaves()` claims them itself, so only one left
+/// behind by a failed swap is claimed here, after a grace period.
 async fn list_claimable<F>(
     query_page: impl Fn(PagingFilter) -> F,
     count: &ClaimCount,
@@ -2867,7 +2868,7 @@ where
                 let page = page.await?;
                 let claimable = page.items.iter().filter(|t| is_claimable(t)).count();
                 let listed_before = listed.fetch_add(claimable, Ordering::Relaxed);
-                count.set(listed_before.saturating_add(claimable));
+                count.raise_to(listed_before.saturating_add(claimable));
                 Ok::<_, ServiceError>(page)
             }
         },
@@ -2876,7 +2877,9 @@ where
     .await?;
 
     // Filtered here and not in each page: `pager` takes an empty page as the end.
-    Ok(transfers.items.into_iter().filter(is_claimable).collect())
+    let claimable: Vec<_> = transfers.items.into_iter().filter(is_claimable).collect();
+    count.set(claimable.len());
+    Ok(claimable)
 }
 
 /// Claims `transfers` and returns the ids of the claimed ones, lowering `count`

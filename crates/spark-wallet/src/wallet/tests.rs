@@ -1126,7 +1126,21 @@ async fn a_failed_lookup_does_not_cut_the_claims_short() {
 
 /// Lists `pages` and returns the listed ids with the claim count after each page.
 async fn list_pages(pages: Vec<Vec<Transfer>>) -> (Vec<TransferId>, Vec<u32>) {
-    let count = ClaimCount::default();
+    let (listed, mut counts) = list_pages_counted_by(&ClaimCount::default(), pages).await;
+    assert_eq!(
+        counts.remove(0),
+        0,
+        "nothing is counted before a page is read"
+    );
+    (listed, counts)
+}
+
+/// Like [`list_pages`] with a count of the caller's, whose value before the first
+/// page is returned too.
+async fn list_pages_counted_by(
+    count: &ClaimCount,
+    pages: Vec<Vec<Transfer>>,
+) -> (Vec<TransferId>, Vec<u32>) {
     let count_at_each_query = std::sync::Mutex::new(Vec::new());
     let query_page = |filter: PagingFilter| {
         count_at_each_query.lock().unwrap().push(count.get());
@@ -1138,14 +1152,9 @@ async fn list_pages(pages: Vec<Vec<Transfer>>) -> (Vec<TransferId>, Vec<u32>) {
         }))
     };
 
-    let listed = list_claimable(query_page, &count).await.unwrap();
+    let listed = list_claimable(query_page, count).await.unwrap();
 
     let mut counts = count_at_each_query.into_inner().unwrap();
-    assert_eq!(
-        counts.remove(0),
-        0,
-        "nothing is counted before a page is read"
-    );
     counts.push(count.get());
     (listed.into_iter().map(|t| t.id).collect(), counts)
 }
@@ -1169,6 +1178,20 @@ async fn the_claim_count_grows_with_each_page_and_leaves_out_recent_counter_swap
 
     assert_eq!(listed, expected);
     assert_eq!(counts, [1, 2]);
+}
+
+#[macros::async_test_all]
+async fn a_claim_count_left_by_an_earlier_pass_does_not_drop_while_the_list_is_read() {
+    let pages = vec![
+        vec![claimable_transfer(TransferType::Transfer, None)],
+        vec![claimable_transfer(TransferType::Transfer, None)],
+    ];
+    let count = ClaimCount::default();
+    count.set(5);
+
+    let (_, counts) = list_pages_counted_by(&count, pages).await;
+
+    assert_eq!(counts, [5, 5, 2]);
 }
 
 #[macros::async_test_all]
