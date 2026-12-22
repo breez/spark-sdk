@@ -131,6 +131,71 @@ pub(crate) fn process_success_action(
     Ok(Some(SuccessActionProcessed::Aes { result }))
 }
 
+/// Decrypts the success action of an LNURL send that a sync found, so a
+/// recovered payment shows the same message as one that returned normally.
+///
+/// The LNURL info of a send is saved before sending, without the processed
+/// success action, because decrypting an AES action needs the preimage. When
+/// the send returns, it fills that in itself. When the send was lost to a
+/// network error, the payment only reaches storage through a sync, and this
+/// fills it in from the saved raw action instead.
+///
+/// Returns whether it wrote anything. Errors are logged, never returned: the
+/// payment itself is already stored.
+pub(crate) async fn fill_lnurl_success_action(
+    storage: &Arc<dyn Storage>,
+    payment_id: &str,
+) -> bool {
+    let payment = match storage.get_payment_by_id(payment_id.to_string()).await {
+        Ok(payment) => payment,
+        Err(e) => {
+            warn!("Failed to read payment {payment_id} to fill its success action: {e:?}");
+            return false;
+        }
+    };
+    let Some(PaymentDetails::Lightning {
+        lnurl_pay_info: Some(lnurl_pay_info),
+        ..
+    }) = &payment.details
+    else {
+        return false;
+    };
+    if lnurl_pay_info.processed_success_action.is_some() {
+        return false;
+    }
+    let Some(raw_success_action) = &lnurl_pay_info.raw_success_action else {
+        return false;
+    };
+    let processed = match process_success_action(&payment, Some(&raw_success_action.clone().into()))
+    {
+        Ok(Some(processed)) => processed,
+        Ok(None) => return false,
+        Err(e) => {
+            warn!("Failed to process the success action of payment {payment_id}: {e:?}");
+            return false;
+        }
+    };
+    let lnurl_pay_info = crate::LnurlPayInfo {
+        processed_success_action: Some(processed.into()),
+        ..lnurl_pay_info.clone()
+    };
+    if let Err(e) = storage
+        .insert_payment_metadata(
+            payment_id.to_string(),
+            crate::PaymentMetadata {
+                lnurl_pay_info: Some(lnurl_pay_info),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        warn!("Failed to store the success action of payment {payment_id}: {e:?}");
+        return false;
+    }
+    info!("Filled in the success action of recovered payment {payment_id}");
+    true
+}
+
 // OID 2.5.4.3 = commonName
 const OID_COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
 
