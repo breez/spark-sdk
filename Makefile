@@ -106,6 +106,22 @@ nextest-tool:
 cargo-test: nextest-tool
 	cargo xtask test $(NEXTEST_ARG)
 
+# Mutates the functions changed since MUTANTS_BASE, committed or not, in the files
+# `.cargo/mutants.toml` lists, and lists the mutants no unit test catches. Only files
+# git tracks count, so `git add` a new file first. It works on a copy of the tree,
+# which each run builds from scratch.
+CARGO_MUTANTS_VERSION := 27.1.0
+MUTANTS_BASE ?= origin/main
+
+mutants-tool:
+	$(call cargo-tool,cargo-mutants,cargo mutants,$(CARGO_MUTANTS_VERSION))
+
+mutants: mutants-tool
+	mkdir -p target
+	base=$$(git merge-base $(MUTANTS_BASE) HEAD) && \
+	git diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ "$$base" > target/mutants.diff
+	cargo mutants --in-diff target/mutants.diff
+
 wasm-test: wasm-test-browser wasm-test-node wasm-test-mysql-timezone wasm-test-js-ssl-mode
 
 wasm-test-browser:

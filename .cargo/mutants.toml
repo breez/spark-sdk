@@ -1,0 +1,26 @@
+# What `make mutants` and the Mutants workflow mutate. cargo-mutants plants small
+# mistakes in these files and runs the unit tests against each one: a mistake no
+# test catches is a gap. The files hold pure logic, which unit tests can reach.
+# Code that calls the operators is left out, since no unit test runs it.
+examine_globs = [
+    "crates/spark/src/address/**",
+    "crates/spark/src/signer/default_signer.rs",
+    "crates/spark/src/tree/chain.rs",
+    "crates/spark/src/tree/leaf_optimizer.rs",
+    "crates/spark/src/tree/select_helper.rs",
+    "crates/spark/src/utils/**",
+]
+# Test helpers, which the `test-utils` feature also compiles, and a call to the
+# operators.
+exclude_globs = ["**/tests.rs", "crates/spark/src/utils/preimage_swap.rs"]
+# The optimizer's run loop, which calls the operators. Its planners stay in.
+exclude_re = ["LeafOptimizer::", "RunningGuard", "lock_state"]
+
+profile = "mutants"
+# `make mutants` copies only what git does not ignore, which leaves out other
+# worktrees, node_modules and nested build output.
+gitignore = true
+# One test binary to rebuild for each mutant, and no test that needs Docker.
+additional_cargo_args = ["--lib"]
+# `mutants.out` goes under the ignored `target/`, not the workspace root.
+output = "target"

@@ -68,6 +68,23 @@ them on Node 24. `better-sqlite3` stays on 12.x: with 13.x, Node 22.0 to 22.13
 crashes at the first open, Linux needs glibc 2.34, and npm drops the library on
 lockfile installs without a C++ toolchain (npm/cli#9837).
 
+## Mutation testing
+
+`make mutants` plants small mistakes in the functions changed since `origin/main`,
+such as `>` turned into `>=` or a body replaced with `Default::default()`, and runs
+the unit tests against each one. It lists the mistakes no test catches. It mutates
+only the pure logic that `.cargo/mutants.toml` lists, and only in files git tracks,
+so `git add` a new file first. Each run builds a copy of the tree from scratch.
+
+The Mutants workflow does the same on a PR that changes one of those files, and on
+every function each Saturday. On a PR, each missed mutant is a warning on its line,
+and the job summary lists them all. A missed mutant does not fail the job. A test
+that fails on it closes the gap. Some mutants change nothing that matters: leave
+those rather than skip them in the code.
+
+A file joins `.cargo/mutants.toml` once its unit tests can reach its logic. Its glob
+goes into the workflow's `paths` too.
+
 ## Code Quality
 
 ```bash

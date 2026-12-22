@@ -1,0 +1,160 @@
+name: Mutants
+
+# Plants small mistakes in the pure logic `.cargo/mutants.toml` lists and runs the
+# unit tests against each, to list the mistakes no test catches. On a PR it mutates
+# the functions the PR changes; on Saturday, every function. Nothing waits on it,
+# and a missed mutant does not fail it: some mutants change nothing that matters.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # The globs of `.cargo/mutants.toml`, so that a PR that changes none of those
+    # files starts no runner.
+    paths:
+      - "crates/spark/src/address/**"
+      - "crates/spark/src/signer/default_signer.rs"
+      - "crates/spark/src/tree/chain.rs"
+      - "crates/spark/src/tree/leaf_optimizer.rs"
+      - "crates/spark/src/tree/select_helper.rs"
+      - "crates/spark/src/utils/**"
+      - ".cargo/mutants.toml"
+      - ".github/workflows/mutants.yml"
+  schedule:
+    - cron: "0 3 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changed:
+    name: Changed functions
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # A PR run checks out the merge commit, whose first parent is the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: mutants
+          rust-cache-save: 'false'
+
+      - name: Install cargo-mutants
+        run: make mutants-tool
+
+      # A step timeout fails only this step, so the summary and the upload still run
+      # on the outcomes saved so far. A job timeout would skip them.
+      # CARGO_INCREMENTAL=1: rust-cache turns it off, which triples a mutant's build.
+      - name: Mutate the changed functions
+        id: mutate
+        timeout-minutes: 80
+        run: |
+          git diff HEAD^1 HEAD > "$RUNNER_TEMP/changes.diff"
+          status=0
+          CARGO_INCREMENTAL=1 cargo mutants --in-place --in-diff "$RUNNER_TEMP/changes.diff" \
+            --annotations github --output "$RUNNER_TEMP" || status=$?
+          # 2 and 3 mean a mutant was missed or timed out, which the summary reports.
+          case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
+
+      - name: Write the summary
+        if: ${{ !cancelled() }}
+        env:
+          LINK: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}
+          MUTATE: ${{ steps.mutate.outcome }}
+        run: |
+          stopped=()
+          if [ "$MUTATE" != success ]; then stopped=(--stopped); fi
+          {
+            echo "### Mutants in the changed functions"
+            echo
+            python3 .github/scripts/mutants_report.py "$RUNNER_TEMP/mutants.out" --link "$LINK" \
+              "${stopped[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-changed
+          path: ${{ runner.temp }}/mutants.out
+          retention-days: 7
+          if-no-files-found: ignore
+
+  all:
+    name: All functions
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Only this run saves the cache the PR runs restore, once for all shards.
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: mutants
+          rust-cache-save: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
+
+      - name: Install cargo-mutants
+        run: make mutants-tool
+
+      - name: Mutate every function
+        timeout-minutes: 105
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          status=0
+          CARGO_INCREMENTAL=1 cargo mutants --in-place --shard "$SHARD/4" --sharding round-robin \
+            --annotations none --output "$RUNNER_TEMP" || status=$?
+          case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
+
+      - name: Upload the outcomes
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-all-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutants.out
+          retention-days: 90
+          if-no-files-found: ignore
+
+  report:
+    name: Summary
+    needs: all
+    if: ${{ !cancelled() && needs.all.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-all-*
+          path: shards
+
+      - name: Write the summary
+        env:
+          LINK: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}
+          RESULT: ${{ needs.all.result }}
+        run: |
+          stopped=()
+          if [ "$RESULT" != success ]; then stopped=(--stopped); fi
+          {
+            echo "### Mutants in every function"
+            echo
+            python3 .github/scripts/mutants_report.py shards/* --link "$LINK" "${stopped[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
