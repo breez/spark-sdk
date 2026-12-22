@@ -6,7 +6,7 @@ use platform_utils::{
 };
 use spark_wallet::{
     ListTokenTransactionsRequest, ListTransfersRequest, Order, PagingFilter, PublicKey,
-    SparkWallet, TokenInputs, TokenTransaction, TransferId,
+    SparkWallet, TokenInputs, TokenTransaction, TransferId, WalletTransfer,
 };
 use tracing::{debug, error, info, warn};
 
@@ -62,24 +62,26 @@ impl TransferReads {
         }
     }
 
-    /// Runs `read` if it is due, and returns whether it ran. A failed read does
-    /// not count, so the next sync tries again.
-    async fn read_if_due(
+    /// Runs `read_all` if it is due, and `read_newest` if not. A failed `read_all`
+    /// does not count, so the next sync tries it again.
+    async fn read(
         &self,
         left_to_claim: u32,
-        read: impl Future<Output = Result<(), SdkError>>,
-    ) -> Result<bool, SdkError> {
+        read_all: impl Future<Output = Result<(), SdkError>>,
+        read_newest: impl Future<Output = Result<(), SdkError>>,
+    ) -> Result<(), SdkError> {
         let since_last_read = self
             .last_read
             .lock()
             .await
             .map(|last_read| last_read.elapsed());
         if self.claims_in_background && !should_read_transfers(left_to_claim, since_last_read) {
-            return Ok(false);
+            debug!("Reading only the newest transfers, {left_to_claim} are left to claim");
+            return read_newest.await;
         }
-        read.await?;
+        read_all.await?;
         *self.last_read.lock().await = Some(Instant::now());
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -112,24 +114,23 @@ impl SparkSyncService {
         self
     }
 
-    /// Brings the stored payments up to date. All but the token payments can lag
-    /// behind while many transfers are left to claim, see [`should_read_transfers`].
+    /// Brings the stored payments up to date. While many transfers are left to claim,
+    /// all but the newest payments and the token payments can lag behind, see
+    /// [`should_read_transfers`].
     pub async fn sync_payments(
         &self,
         transfer_reads: &TransferReads,
         initial_sync_complete: bool,
     ) -> Result<(), SdkError> {
         let object_repository = ObjectCacheRepository::new(self.storage.clone());
-        let left_to_claim = self.spark_wallet.pending_claims();
-        let was_read = transfer_reads
-            .read_if_due(
-                left_to_claim,
-                self.sync_bitcoin_payments_to_storage(&object_repository, initial_sync_complete),
-            )
+        let read_all = Box::pin(
+            self.sync_bitcoin_payments_to_storage(&object_repository, initial_sync_complete),
+        );
+        let read_newest =
+            Box::pin(self.sync_newest_bitcoin_payments_to_storage(initial_sync_complete));
+        transfer_reads
+            .read(self.spark_wallet.pending_claims(), read_all, read_newest)
             .await?;
-        if !was_read {
-            debug!("Not reading the transfers again yet, {left_to_claim} are left to claim");
-        }
         self.sync_token_payments_to_storage(&object_repository, initial_sync_complete)
             .await
     }
@@ -174,30 +175,13 @@ impl SparkSyncService {
             );
             // Process transfers in this batch
             for transfer in &transfers_response.items {
-                // Create a payment record
-                let payment: Payment = transfer.clone().try_into()?;
-                // Apply any payment metadata for the payment
-                if let Err(e) = self.apply_payment_metadata(&payment).await {
-                    error!(
-                        "Failed to apply payment metadata for payment {}: {e:?}",
-                        payment.id
-                    );
-                }
-
-                // Emit events for new payment statuses after initial sync, or even before initial sync if the payment is pending
-                let should_emit = initial_sync_complete || payment.status == PaymentStatus::Pending;
-                record_payment_update(
-                    &self.storage,
-                    &self.event_emitter,
-                    payment.clone(),
-                    should_emit,
-                )
-                .await;
-                if payment.status == PaymentStatus::Pending {
+                let status = self
+                    .sync_transfer_to_storage(transfer, initial_sync_complete)
+                    .await?;
+                if status == PaymentStatus::Pending {
                     pending_payments = pending_payments.saturating_add(1);
                     read_as_pending.insert(transfer.id.clone());
                 }
-                debug!("Synced payment: {payment:?}");
             }
 
             // Check if we have more transfers to fetch
@@ -227,6 +211,60 @@ impl SparkSyncService {
             .await;
 
         Ok(())
+    }
+
+    /// Stores the newest page of payments and leaves the saved offset alone. A payment
+    /// that was sent but whose response was lost is known only from the operators, and
+    /// an app looks for it after a sync before it pays again.
+    async fn sync_newest_bitcoin_payments_to_storage(
+        &self,
+        initial_sync_complete: bool,
+    ) -> Result<(), SdkError> {
+        let newest = self
+            .spark_wallet
+            .list_transfers(ListTransfersRequest {
+                paging: Some(PagingFilter {
+                    offset: 0,
+                    limit: PAYMENT_SYNC_BATCH_SIZE,
+                    order: Order::Descending,
+                }),
+                ..Default::default()
+            })
+            .await?;
+        for transfer in newest.items.iter().rev() {
+            self.sync_transfer_to_storage(transfer, initial_sync_complete)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Stores the payment of `transfer` and returns its status.
+    async fn sync_transfer_to_storage(
+        &self,
+        transfer: &WalletTransfer,
+        initial_sync_complete: bool,
+    ) -> Result<PaymentStatus, SdkError> {
+        // Create a payment record
+        let payment: Payment = transfer.clone().try_into()?;
+        // Apply any payment metadata for the payment
+        if let Err(e) = self.apply_payment_metadata(&payment).await {
+            error!(
+                "Failed to apply payment metadata for payment {}: {e:?}",
+                payment.id
+            );
+        }
+
+        // Emit events for new payment statuses after initial sync, or even before initial sync if the payment is pending
+        let should_emit = initial_sync_complete || payment.status == PaymentStatus::Pending;
+        record_payment_update(
+            &self.storage,
+            &self.event_emitter,
+            payment.clone(),
+            should_emit,
+        )
+        .await;
+        debug!("Synced payment: {payment:?}");
+        Ok(payment.status)
     }
 
     /// Re-fetches locally-stored pending payments from the server and updates
@@ -653,35 +691,44 @@ mod tests {
         assert!(should_read_transfers(6_500, FIVE_MINUTES_AGO));
     }
 
-    /// Whether a sync with `left_to_claim` transfers left reads them.
-    async fn reads(transfer_reads: &TransferReads, left_to_claim: u32) -> bool {
-        let mut ran = false;
-        let was_read = transfer_reads
-            .read_if_due(left_to_claim, async {
-                ran = true;
-                Ok(())
-            })
+    /// Whether a sync with `left_to_claim` transfers left reads all of them.
+    /// One that does not must read the newest.
+    async fn reads_all(transfer_reads: &TransferReads, left_to_claim: u32) -> bool {
+        let mut read_all = false;
+        let mut read_newest = false;
+        transfer_reads
+            .read(
+                left_to_claim,
+                async {
+                    read_all = true;
+                    Ok(())
+                },
+                async {
+                    read_newest = true;
+                    Ok(())
+                },
+            )
             .await
             .unwrap();
-        assert_eq!(was_read, ran);
-        ran
+        assert_ne!(read_all, read_newest);
+        read_all
     }
 
     #[async_test_all]
-    async fn a_read_is_not_repeated_while_many_transfers_are_left_to_claim() {
+    async fn only_the_newest_are_read_again_while_many_transfers_are_left_to_claim() {
         let transfer_reads = TransferReads::new(true);
 
-        assert!(reads(&transfer_reads, 6_600).await);
-        assert!(!reads(&transfer_reads, 6_500).await);
-        assert!(reads(&transfer_reads, 50).await);
+        assert!(reads_all(&transfer_reads, 6_600).await);
+        assert!(!reads_all(&transfer_reads, 6_500).await);
+        assert!(reads_all(&transfer_reads, 50).await);
     }
 
     #[async_test_all]
     async fn every_sync_reads_the_transfers_when_nothing_claims_in_the_background() {
         let transfer_reads = TransferReads::new(false);
 
-        assert!(reads(&transfer_reads, 6_600).await);
-        assert!(reads(&transfer_reads, 6_500).await);
+        assert!(reads_all(&transfer_reads, 6_600).await);
+        assert!(reads_all(&transfer_reads, 6_500).await);
     }
 
     #[async_test_all]
@@ -689,13 +736,15 @@ mod tests {
         let transfer_reads = TransferReads::new(true);
 
         let failed = transfer_reads
-            .read_if_due(6_600, async {
-                Err(SdkError::Generic("operators unreachable".to_string()))
-            })
+            .read(
+                6_600,
+                async { Err(SdkError::Generic("operators unreachable".to_string())) },
+                async { Ok(()) },
+            )
             .await;
 
         assert!(failed.is_err());
-        assert!(reads(&transfer_reads, 6_600).await);
+        assert!(reads_all(&transfer_reads, 6_600).await);
     }
 
     #[test_all]
