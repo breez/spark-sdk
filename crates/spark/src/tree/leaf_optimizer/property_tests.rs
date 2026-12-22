@@ -8,7 +8,7 @@ use super::*;
 fn wallet() -> impl Strategy<Value = Vec<u64>> {
     prop::collection::vec(
         prop_oneof![3 => (0u32..20).prop_map(|e| 1u64 << e), 1 => 1u64..100_000],
-        0..=100,
+        0..=200,
     )
 }
 
