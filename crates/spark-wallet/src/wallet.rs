@@ -2874,7 +2874,8 @@ where
         },
         PagingFilter::default(),
     )
-    .await?;
+    .await
+    .inspect_err(|e| count.list_failed(e.clone().into()))?;
 
     // Filtered here and not in each page: `pager` takes an empty page as the end.
     let claimable: Vec<_> = transfers.items.into_iter().filter(is_claimable).collect();

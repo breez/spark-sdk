@@ -1195,6 +1195,28 @@ async fn a_claim_count_left_by_an_earlier_pass_does_not_drop_while_the_list_is_r
 }
 
 #[macros::async_test_all]
+async fn a_page_that_cannot_be_read_is_remembered_until_the_list_is_read() {
+    let count = ClaimCount::default();
+    let query_page = |filter: PagingFilter| {
+        future::ready(if filter.offset == 0 {
+            Ok(PagingResult {
+                items: vec![claimable_transfer(TransferType::Transfer, None)],
+                next: Some(filter.next()),
+            })
+        } else {
+            Err(ServiceError::Generic("page failed".to_string()))
+        })
+    };
+
+    assert!(list_claimable(query_page, &count).await.is_err());
+    assert_eq!(count.get(), 1);
+    assert!(count.list_error().is_some());
+
+    list_pages_counted_by(&count, vec![Vec::new()]).await;
+    assert!(count.list_error().is_none());
+}
+
+#[macros::async_test_all]
 async fn a_page_of_recent_counter_swaps_does_not_end_the_list() {
     let transfer = claimable_transfer(TransferType::Transfer, None);
     let expected = vec![transfer.id.clone()];

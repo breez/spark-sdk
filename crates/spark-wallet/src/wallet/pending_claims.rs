@@ -9,34 +9,58 @@ use crate::{SparkWalletError, model::WalletTransfer};
 
 pub(super) type ClaimResult = Result<Vec<WalletTransfer>, SparkWalletError>;
 
-/// The number of transfers found but not claimed. Unset until the list has been
-/// read once.
+/// The number of transfers found but not claimed.
 #[derive(Clone, Default)]
-pub(super) struct ClaimCount(watch::Sender<Option<u32>>);
+pub(super) struct ClaimCount(watch::Sender<Found>);
+
+#[derive(Default)]
+struct Found {
+    /// Unset until the list has been read once.
+    left: Option<u32>,
+    /// Why the list could not be read, until it is read to the end again.
+    list_error: Option<SparkWalletError>,
+}
 
 impl ClaimCount {
+    /// Sets the count once the whole list has been read.
     pub(super) fn set(&self, count: usize) {
-        self.0.send_replace(Some(saturated(count)));
+        self.0.send_replace(Found {
+            left: Some(saturated(count)),
+            list_error: None,
+        });
     }
 
     /// Sets the count unless it is already higher.
     pub(super) fn raise_to(&self, count: usize) {
         self.0
-            .send_modify(|current| *current = (*current).max(Some(saturated(count))));
+            .send_modify(|found| found.left = found.left.max(Some(saturated(count))));
     }
 
     pub(super) fn one_claimed(&self) {
         self.0
-            .send_modify(|count| *count = count.map(|left| left.saturating_sub(1)));
+            .send_modify(|found| found.left = found.left.map(|left| left.saturating_sub(1)));
+    }
+
+    pub(super) fn list_failed(&self, error: SparkWalletError) {
+        self.0.send_modify(|found| found.list_error = Some(error));
     }
 
     /// Zero while unset.
     pub(super) fn get(&self) -> u32 {
-        self.0.borrow().unwrap_or_default()
+        self.0.borrow().left.unwrap_or_default()
+    }
+
+    pub(super) fn list_error(&self) -> Option<SparkWalletError> {
+        self.0.borrow().list_error.clone()
     }
 
     async fn wait_until_set(&self) {
-        drop(self.0.subscribe().wait_for(Option::is_some).await);
+        drop(
+            self.0
+                .subscribe()
+                .wait_for(|found| found.left.is_some())
+                .await,
+        );
     }
 }
 
@@ -104,8 +128,9 @@ impl PendingClaims {
 
     /// Like [`Self::claim`], but leaves the job to it after `max_wait`. The wait
     /// also lasts until the list has been read once: before that, a count of zero
-    /// would only mean that nobody has looked. Without a job it waits for the
-    /// whole pass.
+    /// would only mean that nobody has looked. If the list could not be read the
+    /// last time, it returns that error, because nothing is claimed then. Without a
+    /// job it waits for the whole pass.
     pub(super) async fn claim_within_limit(&self) -> Result<(), SparkWalletError> {
         let Some(requests) = self.requests.get() else {
             return self.pass.run(&self.count).await.map(drop);
@@ -119,7 +144,7 @@ impl PendingClaims {
             result = request_pass(requests) => result.map(drop),
             () = limit => {
                 debug!("Claiming goes on in the background, {} left", self.count());
-                Ok(())
+                self.count.list_error().map_or(Ok(()), Err)
             }
         }
     }
@@ -326,6 +351,27 @@ mod tests {
         claims.count.set(5);
         in_time(waiting).await.unwrap();
         assert_eq!(*pass.finished.borrow(), 0);
+    }
+
+    #[macros::async_test_all]
+    async fn a_list_that_could_not_be_read_is_reported_until_it_is_read() {
+        let pass = FakePass::new(None);
+        let (claims, _cancel) = with_job(&pass, Duration::from_millis(20));
+        // A first page was read, and a later one failed after the limit.
+        claims.count.raise_to(100);
+        in_time(claims.claim_within_limit()).await.unwrap();
+        claims.count.list_failed(SparkWalletError::Generic(
+            "operators unreachable".to_string(),
+        ));
+
+        let failed = in_time(claims.claim_within_limit()).await;
+        assert!(
+            matches!(&failed, Err(SparkWalletError::Generic(m)) if m == "operators unreachable"),
+            "{failed:?}"
+        );
+
+        claims.count.set(5);
+        in_time(claims.claim_within_limit()).await.unwrap();
     }
 
     #[macros::async_test_all]
