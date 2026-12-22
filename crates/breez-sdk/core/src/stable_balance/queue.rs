@@ -816,6 +816,7 @@ impl StableBalance {
 #[cfg(feature = "sqlite")]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::AtomicU64;
 
     use super::*;
     use crate::persist::sqlite::SqliteStorage;
@@ -848,6 +849,7 @@ mod tests {
             queue,
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
         });
         let signer = Arc::new(spark_wallet::SparkSignerAdapter::new(Arc::new(
             spark_wallet::DefaultSigner::new(&[7u8; 32], spark_wallet::Network::Regtest).unwrap(),
@@ -892,6 +894,47 @@ mod tests {
             .await;
         assert_eq!(failed, Err(()));
         assert!(stable_balance.core.queue.retry_delay().await.is_some());
+    }
+
+    /// A payment made before the last batch conversion may have had its sats
+    /// converted by it, so converting its amount again would fail.
+    #[tokio::test]
+    async fn a_payment_made_before_the_last_batch_is_not_taken_per_receive() {
+        let stable_balance = stable_balance("made-before-batch").await;
+        let core = &stable_balance.core;
+        *core.active_token.write().await = Some(crate::StableBalanceToken {
+            label: "USD".to_string(),
+            token_identifier: "token-usd".to_string(),
+        });
+        core.effective_values
+            .set(
+                super::super::EffectiveValues {
+                    threshold: 0,
+                    min_from_amount: 0,
+                },
+                60_000,
+            )
+            .await;
+        let made_at = |timestamp| crate::Payment {
+            id: "received".to_string(),
+            payment_type: crate::PaymentType::Receive,
+            status: crate::PaymentStatus::Completed,
+            amount: 5_000,
+            fees: 0,
+            timestamp,
+            method: crate::PaymentMethod::Spark,
+            details: None,
+            conversion_details: None,
+        };
+        let before = made_at(now_secs());
+        assert!(core.should_trigger_per_receive(&before).await);
+
+        // The sats can be gone even when the conversion fails, as here.
+        assert!(stable_balance.auto_convert().await.is_err());
+
+        assert!(!core.should_trigger_per_receive(&before).await);
+        let after = made_at(now_secs().saturating_add(60));
+        assert!(core.should_trigger_per_receive(&after).await);
     }
 
     #[test]

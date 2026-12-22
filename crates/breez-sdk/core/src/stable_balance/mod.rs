@@ -23,7 +23,8 @@
 //! │                                                                     │
 //! │  PaymentSucceeded ──┬─► Sent leg of a deferred task? ──► Wake       │
 //! │                     │                                               │
-//! │                     ├─► Sats receive ≥ min, no delay? ─► PerReceive │
+//! │                     ├─► Sats receive ≥ min, no delay, no batch      │
+//! │                     │   since it was made? ────────────► PerReceive │
 //! │                     │                                               │
 //! │                     └─► Otherwise ──────────────────► AutoConvert   │
 //! │                                                                     │
@@ -157,7 +158,7 @@ mod conversions;
 mod queue;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use platform_utils::tokio;
 use spark_wallet::{SparkWallet, TransferId};
@@ -276,6 +277,10 @@ pub(crate) struct StableBalanceCore {
     /// Held across each guarded status write, so one writer's check and write
     /// cannot interleave with another's.
     pub(super) status_lock: Mutex<()>,
+
+    /// When the last batch conversion read the balance it converts, in seconds
+    /// since the Unix epoch. Zero until one runs.
+    pub(super) last_batch_at: AtomicU64,
 }
 
 /// Event middleware that feeds the conversion queue from payment and sync
@@ -363,6 +368,7 @@ impl StableBalance {
             queue: ConversionQueue::load(storage).await,
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
         });
 
         event_emitter
@@ -731,6 +737,7 @@ impl StableBalanceCore {
     /// - Stable balance is active
     /// - Payment amount meets the minimum conversion threshold
     /// - No retry delay from a previous failure is running
+    /// - No batch conversion ran since the payment was made
     async fn should_trigger_per_receive(&self, payment: &Payment) -> bool {
         if payment.payment_type != PaymentType::Receive || payment.method == PaymentMethod::Token {
             return false;
@@ -747,6 +754,17 @@ impl StableBalanceCore {
         if self.queue.retry_delay().await.is_some() {
             debug!(
                 "Skipping per-receive for {}: conversions are delayed",
+                payment.id
+            );
+            return false;
+        }
+
+        // While many transfers are claimed, a payment is reported long after its
+        // sats joined the balance, so a batch may have converted them already.
+        // Any sats that are left go to the next batch.
+        if payment.timestamp <= self.last_batch_at.load(Ordering::Relaxed) {
+            debug!(
+                "Skipping per-receive for {}: a batch conversion ran since",
                 payment.id
             );
             return false;
@@ -1156,6 +1174,7 @@ mod tests {
             queue: ConversionQueue::new(storage),
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
         };
         let payment = Payment {
             id: "received".to_string(),
@@ -1201,6 +1220,7 @@ mod tests {
             queue: ConversionQueue::new(storage),
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
         };
 
         core.queue.push_per_receive("payment-1".to_string()).await;
@@ -1237,6 +1257,7 @@ mod tests {
             queue: ConversionQueue::load(storage).await,
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
         })
     }
 
