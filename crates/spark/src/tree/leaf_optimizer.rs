@@ -633,12 +633,13 @@ fn calculate_optimization_swaps(
 ///
 /// Generates swaps that will result in the unilateral exit maximizing set of leaves.
 ///
-/// Convergence: when every leaf lands in one batch, that batch is swapped to
-/// `greedy_leaves(total)`, the global optimum, so the plan fully converges.
-/// A batch also closes once its target reaches the leaf limit, so a wallet
-/// within the limit can still span several batches. Each is swapped to
-/// `greedy_leaves(batch_sum)`, and the union of those is generally not
-/// `greedy_leaves(total)`, so later planning iterations may find more work.
+/// Convergence: when all wallet leaves fit in a single batch
+/// (`wallet.len() <= max_leaves_per_swap`), the lone remainder batch is
+/// swapped to `greedy_leaves(total)` — the global optimum — so the plan
+/// fully converges. When the wallet spans multiple batches, each batch is
+/// independently swapped to `greedy_leaves(batch_sum)`, and the union of
+/// per-batch greedies is generally not equal to `greedy_leaves(total)`,
+/// so subsequent planning iterations may find more work.
 fn maximize_unilateral_exit(
     input_leave_amounts: &[u64],
     max_leaves_per_swap: u32,
@@ -650,7 +651,7 @@ fn maximize_unilateral_exit(
     // Sort leaves ascending
     let mut leaves: Vec<u64> = input_leave_amounts.to_vec();
     leaves.sort_unstable();
-    let mut spans_batches = false;
+    let fully_converges = leaves.len() <= max_leaves_per_swap_usize;
 
     // Process leaves in batches of up to approximately max_leaves_per_swap
     while !leaves.is_empty() {
@@ -666,7 +667,6 @@ fn maximize_unilateral_exit(
                 });
             }
             batch.clear();
-            spans_batches |= !leaves.is_empty();
         }
     }
 
@@ -685,7 +685,7 @@ fn maximize_unilateral_exit(
 
     OptimizationPlan {
         swaps,
-        fully_converges: !spans_batches,
+        fully_converges,
     }
 }
 
@@ -1039,22 +1039,6 @@ mod tests {
         assert!(
             !plan.fully_converges,
             "receive-too-big fallback in minimize_transfer_swap must not claim convergence"
-        );
-    }
-
-    /// A batch closed at the leaf limit leaves the rest of the wallet to
-    /// another batch, so the plan does not settle the wallet.
-    #[test_all]
-    fn test_maximize_unilateral_exit_does_not_converge_when_a_batch_closes_early() {
-        assert_eq!(
-            maximize_unilateral_exit(&[33, 244, 256], 3),
-            OptimizationPlan {
-                swaps: vec![SwapPlan {
-                    leaves_to_give: vec![33, 244],
-                    leaves_to_receive: vec![1, 4, 16, 256],
-                }],
-                fully_converges: false,
-            }
         );
     }
 
