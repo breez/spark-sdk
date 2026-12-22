@@ -82,6 +82,11 @@ and the job summary lists them all. A missed mutant does not fail the job. A tes
 that fails on it closes the gap. Some mutants change nothing that matters: leave
 those rather than skip them in the code.
 
+New or changed logic should leave no missed mutant that matters. `@claude review`
+reads the PR's run and raises each such mutant as a Should-fix finding that names the
+test to write, so `@claude fix` can write it. It leaves out the harmless ones and the
+old gaps the PR only touched, which the weekly run lists.
+
 A file joins `.cargo/mutants.toml` once its unit tests can reach its logic. Its glob
 goes into the workflow's `paths` too.
 

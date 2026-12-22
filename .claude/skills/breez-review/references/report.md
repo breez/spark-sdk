@@ -41,6 +41,8 @@ each finding block 90 words at most, each one-line item 25 words at most.
 
 <sequence diagram, medium and large changes only>
 
+**Missed mutants:** <Only when `mutants.json` exists: one line.>
+
 **Blocking: N · Should-fix: N**
 
 | # | Severity | Finding | Where |
@@ -60,6 +62,10 @@ each finding block 90 words at most, each one-line item 25 words at most.
   The remaining Should-fix findings go under "More Should-fix", one line each. They
   are still in the table.
 - With no findings, say so in one line after the counts.
+- The missed mutants line counts what the run missed and what became of each, such as
+  "4 in the changed functions: 1 raised below, 2 harmless, 1 missed before this PR."
+  Say so when the run stopped early. When there was nothing to read, say why and link
+  the run. Leave the line out when the run missed none.
 
 ## How to write a finding
 
@@ -122,6 +128,6 @@ In CI, write two files at the repo root instead of the format above.
 - Only a finding about the change as a whole, with no line or group of lines to point
   at, stays out of this file.
 
-`review.md`: the human review line, the "Is it needed?" line when it applies, the overview, risk areas and diagram, the counts
-line, a table of every finding (severity, title, `file:line`), and under
+`review.md`: the human review line, the "Is it needed?" line when it applies, the overview, risk areas and diagram, the missed
+mutants line when it applies, the counts line, a table of every finding (severity, title, `file:line`), and under
 `### General findings` the findings that are not tied to lines, in full.

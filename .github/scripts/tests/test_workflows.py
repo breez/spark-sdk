@@ -104,7 +104,8 @@ class ReviewAsAStage(unittest.TestCase):
 
     def test_the_model_job_keeps_its_token(self):
         self.assertEqual(self.wf["jobs"]["claude-review"]["permissions"],
-                         {"contents": "read", "pull-requests": "read", "issues": "read"})
+                         {"actions": "read", "contents": "read", "pull-requests": "read",
+                          "issues": "read"})
 
     def test_the_publish_job_writes_only_to_the_pr(self):
         self.assertEqual(self.wf["jobs"]["publish"]["permissions"],
@@ -124,6 +125,49 @@ class ReviewAsAStage(unittest.TestCase):
     def test_typed_reports_stay_out_of_a_called_run(self):
         for name in ("Report that there is nothing new", "Tell the commenter it failed"):
             self.assertIn("!inputs.loop", step(REVIEW, "publish", name)["if"], name)
+
+
+class ReviewGetsTheMissedMutants(unittest.TestCase):
+    HEAD = "a" * 40
+
+    def test_main_s_script_runs_before_the_review_and_never_stops_it(self):
+        s = step(REVIEW, "claude-review", "Get the missed mutants")
+        self.assertIs(s["continue-on-error"], True)
+        self.assertEqual(s["if"], "steps.since.outputs.same != 'true'")
+        self.assertEqual(s["env"]["HEAD"], "${{ steps.base.outputs.head }}")
+        self.assertEqual(s["env"]["WAIT"], "${{ inputs.follow_up && '0' || '30' }}")
+        self.assertIn('"$RUNNER_TEMP/rules/mutants_report.py" --for-review mutants.json', s["run"])
+        rules = step(REVIEW, "claude-review", "Load the review rules from main")["run"]
+        self.assertIn("for f in review_threads.py mutants_report.py; do", rules)
+        self.assertIn("rm -rf review.md findings.json existing-comments.json mutants.json", rules)
+        import yaml
+        with open(os.path.join(ROOT, ".github/workflows", REVIEW)) as f:
+            names = [x.get("name") for x in yaml.safe_load(f)["jobs"]["claude-review"]["steps"]]
+        self.assertLess(names.index("Get the missed mutants"), names.index("Run the review"))
+
+    def get(self, runs):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "rules"))
+            shutil.copy(os.path.join(SCRIPTS, "mutants_report.py"), os.path.join(d, "rules"))
+            gh = {"mutants.yml/runs": json.dumps({"workflow_runs": runs}),
+                  "runs/5/jobs": json.dumps({"jobs": [{"name": "Changed functions", "conclusion": "success"}]}),
+                  "runs/5/artifacts": json.dumps({"artifacts": []})}
+            env = {"RUNNER_TEMP": d, "GITHUB_REPOSITORY": "o/r", "HEAD": self.HEAD, "WAIT": "0"}
+            code, _ = run_step(script(REVIEW, "claude-review", "Get the missed mutants"), env,
+                               cwd=d, gh_out=gh)
+            path = os.path.join(d, "mutants.json")
+            if not os.path.exists(path):
+                return code, None
+            with open(path, encoding="utf-8") as f:
+                return code, json.load(f)
+
+    def test_a_pr_with_no_run_gets_no_file(self):
+        self.assertEqual(self.get([]), (0, None))
+
+    def test_a_finished_run_is_written_for_the_review(self):
+        run = {"id": 5, "status": "completed", "conclusion": "success", "html_url": "u"}
+        self.assertEqual(self.get([run]), (0, {"head": self.HEAD, "run": "u", "state": "done",
+                                               "tested": 0, "missed": []}))
 
 
 FIX = "claude-fix.yml"
@@ -390,7 +434,7 @@ class LoopShape(unittest.TestCase):
                       cond["ci"])
 
     def test_tokens(self):
-        review = {"contents": "read", "pull-requests": "write", "issues": "write"}
+        review = {"actions": "read", "contents": "read", "pull-requests": "write", "issues": "write"}
         fix = {"contents": "write", "pull-requests": "write", "issues": "write"}
         want = {"start": {"contents": "read", "pull-requests": "write"},
                 "review-1": review, "review-2": review, "review-3": review,

@@ -43,6 +43,12 @@ Read `REVIEW.md` at the repo root and check the diff against each item, plus the
 rules in `CLAUDE.md` and the `docs/dev/` pages it points to (comment style, storage implementations, interface mirroring,
 error variants, docs macros). Report which items passed, failed or did not apply.
 
+## mutants (when `mutants.json` lists a missed mutant)
+
+Give this pass the path of `mutants.json` too. Apply `references/mutants.md`: sort each
+missed mutant, and turn each gap that matters into a Should-fix finding that names the
+test to write.
+
 ## file-group owner (large changes only, model `sonnet`)
 
 One owner per file group from the plan, until every changed file belongs to some
