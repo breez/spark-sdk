@@ -3,12 +3,13 @@ use std::{
     sync::Arc,
 };
 
+use futures::StreamExt;
 use spark_wallet::SparkWallet;
 use tracing::{error, info, warn};
 
 use crate::{
     BitcoinChainService, DepositInfo, InstantClaimStatus, RefundState, SdkError,
-    chain::{ChainServiceError, Outspend, TxStatus, Utxo},
+    chain::{CONCURRENT_CHAIN_REQUESTS, ChainServiceError, Outspend, TxStatus, Utxo},
     persist::{Storage, UpdateDepositPayload, UpdateWatchedAddressPayload},
     utils::deposit_address_watch::{
         AddressObservation, now_secs, observed_actions, plan_watch, unreported_utxos,
@@ -492,10 +493,21 @@ pub(crate) async fn sync_chain_watch(
         .await;
     }
 
+    // Collected before any deposit is recorded: the stream's open requests make
+    // no progress while the loop below awaits, and could time out meanwhile.
+    let reads: Vec<(String, Result<Vec<Utxo>, ChainServiceError>)> =
+        futures::stream::iter(plan.poll.into_iter().map(|address| async move {
+            let utxos = chain_service.get_address_utxos(address.clone()).await;
+            (address, utxos)
+        }))
+        .buffer_unordered(CONCURRENT_CHAIN_REQUESTS)
+        .collect()
+        .await;
+
     let mut observations = HashMap::new();
     let mut complete = true;
-    for address in plan.poll {
-        let utxos = match chain_service.get_address_utxos(address.clone()).await {
+    for (address, utxos) in reads {
+        let utxos = match utxos {
             Ok(utxos) => utxos,
             Err(e) => {
                 warn!("Failed to read the UTXOs of watched address {address}: {e}");
@@ -868,6 +880,8 @@ mod reconcile_tests {
 #[cfg(test)]
 #[cfg(feature = "sqlite")]
 mod chain_watch_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::chain::{ChainServiceError, RecommendedFees};
     use crate::persist::UpdateWatchedAddressPayload;
@@ -884,6 +898,9 @@ mod chain_watch_tests {
         failing_addresses: HashSet<String>,
         /// What `get_outspend` answers, when a test drives that path.
         outspend: Option<Result<Outspend, ChainServiceError>>,
+        /// Address lookups running now, and the most that ran at once.
+        running: AtomicUsize,
+        most_running: AtomicUsize,
     }
 
     impl WatchChainService {
@@ -913,6 +930,8 @@ mod chain_watch_tests {
                 fail_addresses,
                 failing_addresses: HashSet::new(),
                 outspend: None,
+                running: AtomicUsize::new(0),
+                most_running: AtomicUsize::new(0),
             }
         }
 
@@ -930,6 +949,10 @@ mod chain_watch_tests {
     #[macros::async_trait]
     impl BitcoinChainService for WatchChainService {
         async fn get_address_utxos(&self, address: String) -> Result<Vec<Utxo>, ChainServiceError> {
+            let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_running.fetch_max(running, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            self.running.fetch_sub(1, Ordering::SeqCst);
             if self.fail_addresses || self.failing_addresses.contains(&address) {
                 return Err(ChainServiceError::Generic("boom".to_string()));
             }
@@ -1265,6 +1288,35 @@ mod chain_watch_tests {
             watch.unconfirmed.len(),
             1,
             "the readable address still had to be polled"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_more_than_the_cap_of_addresses_are_read_at_once() {
+        let storage = test_storage();
+        let txs: Vec<(String, Transaction)> = (0..25)
+            .map(|i| (format!("addr-{i}"), test_tx(50_000 + i)))
+            .collect();
+        for (address, _) in &txs {
+            watch(&storage, address).await;
+        }
+        let entries: Vec<(&str, &Transaction, bool)> = txs
+            .iter()
+            .map(|(address, tx)| (address.as_str(), tx, false))
+            .collect();
+        let chain = WatchChainService::new(&entries, false);
+        let fetcher = CachedUtxoFetcher::new(
+            Arc::new(WatchChainService::new(&entries, false)),
+            storage.clone(),
+        );
+
+        let watch = sync_chain_watch(&chain, &fetcher, &storage, &HashSet::new(), 1_000).await;
+
+        assert!(watch.complete);
+        assert_eq!(watch.unconfirmed.len(), 25);
+        assert_eq!(
+            chain.most_running.load(Ordering::SeqCst),
+            CONCURRENT_CHAIN_REQUESTS
         );
     }
 

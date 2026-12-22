@@ -9,10 +9,9 @@ use futures::StreamExt;
 use spark_wallet::{AddressUtxo, ChainQuery, ChainResult, Observation, SpendInfo, TreeNodeId};
 use tracing::{trace, warn};
 
-use crate::chain::{BitcoinChainService, ChainServiceError, Outspend, Utxo};
-
-/// How many requests the SDK has open at the chain service at the same time.
-const CONCURRENT_CHAIN_REQUESTS: usize = 10;
+use crate::chain::{
+    BitcoinChainService, CONCURRENT_CHAIN_REQUESTS, ChainServiceError, Outspend, Utxo,
+};
 
 /// From this many blocks deep on, the SDK takes a transaction to stay in its
 /// block.
