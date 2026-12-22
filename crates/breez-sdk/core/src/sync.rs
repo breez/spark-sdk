@@ -46,13 +46,22 @@ fn should_read_transfers(left_to_claim: u32, since_last_read: Option<Duration>) 
 
 /// When a sync last read the transfers into the payment list, which decides
 /// whether the next one reads them again.
-#[derive(Default)]
 pub(crate) struct TransferReads {
+    /// Whether transfers go on being claimed after a sync. Without that, a sync has
+    /// tried to claim all of them, and only its own read stores what it claimed.
+    claims_in_background: bool,
     /// When the last read ended. Unset until the first one since `connect`.
     last_read: Mutex<Option<Instant>>,
 }
 
 impl TransferReads {
+    pub fn new(claims_in_background: bool) -> Self {
+        Self {
+            claims_in_background,
+            last_read: Mutex::default(),
+        }
+    }
+
     /// Runs `read` if it is due, and returns whether it ran. A failed read does
     /// not count, so the next sync tries again.
     async fn read_if_due(
@@ -65,7 +74,7 @@ impl TransferReads {
             .lock()
             .await
             .map(|last_read| last_read.elapsed());
-        if !should_read_transfers(left_to_claim, since_last_read) {
+        if self.claims_in_background && !should_read_transfers(left_to_claim, since_last_read) {
             return Ok(false);
         }
         read.await?;
@@ -660,7 +669,7 @@ mod tests {
 
     #[async_test_all]
     async fn a_read_is_not_repeated_while_many_transfers_are_left_to_claim() {
-        let transfer_reads = TransferReads::default();
+        let transfer_reads = TransferReads::new(true);
 
         assert!(reads(&transfer_reads, 6_600).await);
         assert!(!reads(&transfer_reads, 6_500).await);
@@ -668,8 +677,16 @@ mod tests {
     }
 
     #[async_test_all]
+    async fn every_sync_reads_the_transfers_when_nothing_claims_in_the_background() {
+        let transfer_reads = TransferReads::new(false);
+
+        assert!(reads(&transfer_reads, 6_600).await);
+        assert!(reads(&transfer_reads, 6_500).await);
+    }
+
+    #[async_test_all]
     async fn a_failed_read_is_tried_again_by_the_next_sync() {
-        let transfer_reads = TransferReads::default();
+        let transfer_reads = TransferReads::new(true);
 
         let failed = transfer_reads
             .read_if_due(6_600, async {
