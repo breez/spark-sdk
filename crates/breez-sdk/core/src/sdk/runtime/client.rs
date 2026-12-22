@@ -117,6 +117,7 @@ impl RuntimeProfile for ClientRuntime {
             recoverable_funds_sats: sdk.recoverable_funds_sats().await?,
             last_sync_error: sdk.last_sync_error.lock().await.clone(),
             last_synced_at: cache.get_last_synced_at().await?,
+            pending_claims: sdk.spark_wallet.pending_claims(),
         })
     }
 

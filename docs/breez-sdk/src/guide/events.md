@@ -6,7 +6,7 @@ The SDK emits several events to provide the application with an up-to-date state
 
 | Event | Payload | What it means and what to do |
 | --- | --- | --- |
-| {{#enum SdkEvent::Synced}} | none | The wallet finished syncing with the network. Refresh the balance and the payment list. See [getting the SDK info](get_info.md). |
+| {{#enum SdkEvent::Synced}} | none | The wallet finished syncing with the network. Refresh the balance and the payment list. The balance holds what has been claimed so far, and {{#name pending_claims}} in {{#name get_info}} says whether more is coming. See [getting the SDK info](get_info.md). |
 | {{#enum SdkEvent::PaymentSucceeded}} | {{#name Payment}} | A payment completed. The SDK refreshes its cached balance before emitting this, so {{#name get_info}} returns the new value. |
 | {{#enum SdkEvent::PaymentPending}} | {{#name Payment}} | A payment is in flight. The same payment is emitted again as succeeded or failed once it settles. |
 | {{#enum SdkEvent::PaymentFailed}} | {{#name Payment}} | A payment failed. Its {{#name details}} carry the method-specific context to show the user. |

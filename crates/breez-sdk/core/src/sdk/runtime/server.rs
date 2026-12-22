@@ -84,6 +84,7 @@ impl RuntimeProfile for ServerRuntime {
             last_synced_at: ObjectCacheRepository::new(sdk.storage.clone())
                 .get_last_synced_at()
                 .await?,
+            pending_claims: sdk.spark_wallet.pending_claims(),
         })
     }
 

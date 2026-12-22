@@ -8,14 +8,16 @@
           "cmd": "get-info",
           "expect_json": {
             "identity_pubkey": { "exists": true },
-            "balance_sats": 0
+            "balance_sats": 0,
+            "pending_claims": 0
           }
         },
         {
           "cmd": "sync",
           "expect_json": {
             "last_sync_error": { "exists": false },
-            "last_synced_at": { "exists": true }
+            "last_synced_at": { "exists": true },
+            "pending_claims": 0
           }
         },
         {

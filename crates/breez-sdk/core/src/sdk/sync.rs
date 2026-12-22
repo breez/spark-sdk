@@ -853,6 +853,11 @@ impl BreezSdk {
 impl BreezSdk {
     /// Synchronizes the wallet with the Spark network.
     ///
+    /// Waits up to 10 seconds for incoming transfers to be claimed, or longer if
+    /// the list of them takes longer to start arriving. The SDK goes on claiming
+    /// the rest in the background, and `pending_claims` tells how many are left.
+    /// With `background_tasks_enabled` off, it waits for all of them.
+    ///
     /// Also collects the data a unilateral exit needs for any leaf still missing
     /// it, and waits for that before returning. This happens regardless of
     /// [`exit_chain_auto_fetch_enabled`](crate::Config::exit_chain_auto_fetch_enabled),
@@ -880,6 +885,7 @@ impl BreezSdk {
         Ok(SyncWalletResponse {
             last_sync_error,
             last_synced_at,
+            pending_claims: self.spark_wallet.pending_claims(),
         })
     }
 }
