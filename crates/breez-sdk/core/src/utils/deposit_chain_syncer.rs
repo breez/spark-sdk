@@ -949,13 +949,14 @@ mod chain_watch_tests {
     #[macros::async_trait]
     impl BitcoinChainService for WatchChainService {
         async fn get_address_utxos(&self, address: String) -> Result<Vec<Utxo>, ChainServiceError> {
+            // Fails before the yield, so a failed lookup answers ahead of the others.
+            if self.fail_addresses || self.failing_addresses.contains(&address) {
+                return Err(ChainServiceError::Generic("boom".to_string()));
+            }
             let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most_running.fetch_max(running, Ordering::SeqCst);
             tokio::task::yield_now().await;
             self.running.fetch_sub(1, Ordering::SeqCst);
-            if self.fail_addresses || self.failing_addresses.contains(&address) {
-                return Err(ChainServiceError::Generic("boom".to_string()));
-            }
             Ok(self.by_address.get(&address).cloned().unwrap_or_default())
         }
 
@@ -1261,8 +1262,8 @@ mod chain_watch_tests {
     async fn one_unreadable_address_does_not_stop_the_others() {
         let tx = test_tx(50_000);
         let storage = test_storage();
-        // Addresses are polled newest first, so the failing one is read first and
-        // used to stop the pass before the readable one was reached.
+        // Lookups start newest first, so the failed one is the first answer the
+        // pass handles, with the readable address still to come.
         for (address, issued_at) in [("good", 1_000), ("bad", 2_000)] {
             storage
                 .update_watched_deposit_address(
