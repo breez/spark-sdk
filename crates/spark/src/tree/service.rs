@@ -862,6 +862,8 @@ impl SynchronousTreeService {
         }
     }
 
+    /// The leaves to return to the pool. When the coordinator cannot be asked,
+    /// those the store still holds as reserved, unchanged, go back.
     async fn verify_leaves_against_coordinator(
         &self,
         reservation: &LeavesReservation,
@@ -936,11 +938,55 @@ impl SynchronousTreeService {
             }
         }
 
+        let keep = self.current_reserved_copies(reservation).await;
+        let kept_ids: HashSet<&TreeNodeId> = keep.iter().map(|leaf| &leaf.id).collect();
+        let dropped: Vec<&TreeNodeId> = reservation
+            .leaves
+            .iter()
+            .map(|leaf| &leaf.id)
+            .filter(|id| !kept_ids.contains(id))
+            .collect();
         warn!(
-            "leaf_lifecycle cancel_verify_dropped_all: reservation={} reason=query_failed error={:?}",
-            reservation.id, last_err
+            "leaf_lifecycle cancel_verify_kept_stored: reservation={} reason=query_failed kept={} dropped={:?} error={:?}",
+            reservation.id,
+            keep.len(),
+            dropped,
+            last_err
         );
-        Vec::new()
+        keep
+    }
+
+    /// The reservation's own copy can be out of date: a refresh rewrites a
+    /// reserved leaf, and a swap or a stale release takes it out of reservation.
+    /// A leaf the store no longer holds as reserved, or holds differently, is
+    /// left out: the reservation's copy could revive a spent leaf, and the
+    /// store's could be one only the coordinator reported.
+    async fn current_reserved_copies(&self, reservation: &LeavesReservation) -> Vec<TreeNode> {
+        let leaves = match self.state.get_leaves().await {
+            Ok(leaves) => leaves,
+            Err(e) => {
+                warn!(
+                    "leaf_lifecycle cancel_read_reserved_failed: reservation={} error={e:?}",
+                    reservation.id
+                );
+                return Vec::new();
+            }
+        };
+        let mut stored: HashMap<TreeNodeId, TreeNode> = leaves
+            .reserved_for_payment
+            .into_iter()
+            .chain(leaves.reserved_for_swap)
+            .map(|leaf| (leaf.id.clone(), leaf))
+            .collect();
+        reservation
+            .leaves
+            .iter()
+            .filter_map(|own| {
+                stored
+                    .remove(&own.id)
+                    .filter(|now| !leaf_copies_disagree(now, own))
+            })
+            .collect()
     }
 
     /// The changed leaves every other operator confirms, and the ids dropped.
@@ -2343,6 +2389,137 @@ mod tests {
             ["root", "mid", "leaf-a"]
         );
         assert_eq!(stored_chain(&service, "leaf-b").await, ["root", "leaf-b"]);
+    }
+
+    /// The coordinator is unroutable in `service_over`, so the cancel's check
+    /// fails every attempt.
+    #[async_test_all]
+    async fn a_cancel_the_coordinator_cannot_check_returns_every_leaf() {
+        let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::new());
+        let service = service_over(Arc::clone(&store), None).await;
+
+        let root = create_test_node_with_parent("root", None, TreeNodeStatus::Splitted);
+        let leaf_a = owned_leaf(&service, "leaf-a", Some("root"), TreeNodeStatus::Available).await;
+        let leaf_b = owned_leaf(&service, "leaf-b", Some("root"), TreeNodeStatus::Available).await;
+        let ids = [leaf_a.id.clone(), leaf_b.id.clone()];
+        service
+            .restore_leaves(&[
+                LeafPedigree {
+                    leaf: leaf_a,
+                    ancestors: vec![root.clone()],
+                },
+                LeafPedigree {
+                    leaf: leaf_b,
+                    ancestors: vec![root],
+                },
+            ])
+            .await
+            .unwrap();
+        let reservation = store
+            .try_reserve_leaves_by_ids(&ids, ReservationPurpose::Payment)
+            .await
+            .unwrap();
+
+        service.cancel_reservation(reservation).await.unwrap();
+
+        let leaves = service.list_leaves().await.unwrap();
+        let mut ids: Vec<String> = leaves.available.iter().map(|l| l.id.to_string()).collect();
+        ids.sort();
+        assert_eq!(ids, ["leaf-a", "leaf-b"]);
+        assert_eq!(service.get_available_balance().await.unwrap(), 2_000);
+        assert_eq!(stored_chain(&service, "leaf-a").await, ["root", "leaf-a"]);
+    }
+
+    #[async_test_all]
+    async fn a_cancel_the_coordinator_cannot_check_leaves_out_a_leaf_a_refresh_changed() {
+        let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::new());
+        let service = service_over(Arc::clone(&store), None).await;
+
+        let root = create_test_node_with_parent("root", None, TreeNodeStatus::Splitted);
+        let leaf_a = owned_leaf(&service, "leaf-a", Some("root"), TreeNodeStatus::Available).await;
+        let leaf_b = owned_leaf(&service, "leaf-b", Some("root"), TreeNodeStatus::Available).await;
+        let ids = [leaf_a.id.clone(), leaf_b.id.clone()];
+        service
+            .restore_leaves(&[
+                LeafPedigree {
+                    leaf: leaf_a.clone(),
+                    ancestors: vec![root.clone()],
+                },
+                LeafPedigree {
+                    leaf: leaf_b.clone(),
+                    ancestors: vec![root],
+                },
+            ])
+            .await
+            .unwrap();
+        let reservation = store
+            .try_reserve_leaves_by_ids(&ids, ReservationPurpose::Payment)
+            .await
+            .unwrap();
+
+        let mut leaf_a_locked = leaf_a;
+        leaf_a_locked.status = TreeNodeStatus::TransferLocked;
+        let refresh_started_at = store.now().await.unwrap();
+        store
+            .set_leaves(&[leaf_a_locked, leaf_b], &[], refresh_started_at)
+            .await
+            .unwrap();
+
+        service.cancel_reservation(reservation).await.unwrap();
+
+        let leaves = service.list_leaves().await.unwrap();
+        let available: Vec<String> = leaves.available.iter().map(|l| l.id.to_string()).collect();
+        assert_eq!(available, ["leaf-b"]);
+        assert!(leaves.not_available.is_empty());
+        assert_eq!(service.get_available_balance().await.unwrap(), 1_000);
+    }
+
+    #[async_test_all]
+    async fn a_cancel_the_coordinator_cannot_check_leaves_out_a_leaf_a_swap_spent() {
+        let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::new());
+        let service = service_over(Arc::clone(&store), None).await;
+
+        let root = create_test_node_with_parent("root", None, TreeNodeStatus::Splitted);
+        let leaf_a = owned_leaf(&service, "leaf-a", Some("root"), TreeNodeStatus::Available).await;
+        let leaf_b = owned_leaf(&service, "leaf-b", Some("root"), TreeNodeStatus::Available).await;
+        let leaf_c = owned_leaf(&service, "leaf-c", Some("root"), TreeNodeStatus::Available).await;
+        service
+            .restore_leaves(&[
+                LeafPedigree {
+                    leaf: leaf_a.clone(),
+                    ancestors: vec![root.clone()],
+                },
+                LeafPedigree {
+                    leaf: leaf_b.clone(),
+                    ancestors: vec![root.clone()],
+                },
+                LeafPedigree {
+                    leaf: leaf_c.clone(),
+                    ancestors: vec![root],
+                },
+            ])
+            .await
+            .unwrap();
+        let payment = store
+            .try_reserve_leaves_by_ids(&[leaf_a.id, leaf_b.id.clone()], ReservationPurpose::Payment)
+            .await
+            .unwrap();
+        let swap = store
+            .try_reserve_leaves_by_ids(&[leaf_c.id], ReservationPurpose::Swap)
+            .await
+            .unwrap();
+        store
+            .update_reservation(&swap.id, &[leaf_b], &[])
+            .await
+            .unwrap();
+        store.finalize_reservation(&swap.id, None).await.unwrap();
+
+        service.cancel_reservation(payment).await.unwrap();
+
+        let leaves = service.list_leaves().await.unwrap();
+        let available: Vec<String> = leaves.available.iter().map(|l| l.id.to_string()).collect();
+        assert_eq!(available, ["leaf-a"]);
+        assert_eq!(service.get_available_balance().await.unwrap(), 1_000);
     }
 
     #[async_test_all]
