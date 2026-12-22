@@ -2816,28 +2816,44 @@ async fn claim_pending_transfers(
         .filter_map(future::ready)
         .collect();
 
-    let wallet_transfers = create_transfers(
-        PagingResult::complete(transfers_to_claim),
-        ssp_client,
-        htlc_service,
-        our_pubkey,
-        ssp_client.identity_public_key(),
-    );
-
-    claimed_transfers(claims, wallet_transfers).await
+    claimed_transfers(transfers_to_claim, claims, |transfers| {
+        create_transfers(
+            PagingResult::complete(transfers),
+            ssp_client,
+            htlc_service,
+            our_pubkey,
+            ssp_client.identity_public_key(),
+        )
+    })
+    .await
 }
 
-/// Claims transfers while `wallet_transfers` looks up their details, and
-/// returns the ones that were claimed. The claims always run to the end: a
-/// failed lookup is reported only after them.
-async fn claimed_transfers(
+/// Runs `claims` while `look_up` reads the details of `transfers`, and returns
+/// the ones that were claimed. The claims always run to the end: a failed
+/// lookup is reported only after them.
+async fn claimed_transfers<L>(
+    mut transfers: Vec<Transfer>,
     claims: impl Future<Output = HashSet<TransferId>>,
-    wallet_transfers: impl Future<Output = Result<PagingResult<WalletTransfer>, SparkWalletError>>,
-) -> Result<Vec<WalletTransfer>, SparkWalletError> {
-    let (claimed_ids, wallet_transfers) = tokio::join!(claims, wallet_transfers);
+    look_up: impl Fn(Vec<Transfer>) -> L,
+) -> Result<Vec<WalletTransfer>, SparkWalletError>
+where
+    L: Future<Output = Result<PagingResult<WalletTransfer>, SparkWalletError>>,
+{
+    let (claimed_ids, looked_up) = tokio::join!(claims, look_up(transfers.clone()));
     debug!("Claimed {} transfers", claimed_ids.len());
 
-    Ok(wallet_transfers?
+    let wallet_transfers = match looked_up {
+        // One transfer can fail the lookup of all of them, so a transfer that
+        // was not claimed must not hide the ones that were.
+        Err(e) if claimed_ids.len() < transfers.len() => {
+            warn!("Failed to look up transfers, retrying with the claimed ones: {e:?}");
+            transfers.retain(|transfer| claimed_ids.contains(&transfer.id));
+            look_up(transfers).await?
+        }
+        looked_up => looked_up?,
+    };
+
+    Ok(wallet_transfers
         .items
         .into_iter()
         .filter(|transfer| claimed_ids.contains(&transfer.id))
