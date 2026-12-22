@@ -56,6 +56,12 @@ pub(crate) enum ConversionAmount {
     MinAmountOut(u128),
     /// Specify the exact input amount - used for auto-conversion where we know the sats balance.
     AmountIn(u128),
+    /// Specify the exact input amount, refused before it moves when the quote's
+    /// expected output is under `min_amount_out`.
+    AmountInWithMinOut {
+        amount_in: u128,
+        min_amount_out: u128,
+    },
 }
 
 /// How an executed swap departed from the terms the client signed.
