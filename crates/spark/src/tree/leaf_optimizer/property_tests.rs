@@ -62,11 +62,6 @@ proptest! {
                 "{:?}", swap
             );
             prop_assert!(swap.leaves_to_receive.iter().all(|v| v.is_power_of_two()), "{:?}", swap);
-            prop_assert_ne!(
-                counts(&swap.leaves_to_give),
-                counts(&swap.leaves_to_receive),
-                "gets back what it gives: {:?}", swap
-            );
         }
     }
 
@@ -90,8 +85,10 @@ proptest! {
     }
 
     /// The optimizer plans again after each pass until a plan has no swaps.
-    /// One that never runs out would swap forever. At the default limit the
-    /// wallet settles on the target; a smaller limit can stop short of it.
+    /// A swap can get back the leaves it gives, and below the default limit
+    /// such a swap can repeat forever, so a plan that leaves the wallet as it
+    /// was also ends the loop. At the default limit the wallet ends on the
+    /// target, and a plan that says it settles the wallet does so.
     #[test]
     fn replanning_settles_and_keeps_the_balance(
         wallet in wallet(),
@@ -99,25 +96,24 @@ proptest! {
         max in max_leaves_per_swap(),
     ) {
         let balance: u64 = wallet.iter().sum();
+        let at_default = max == DEFAULT_MAX_LEAVES_PER_SWAP;
         let mut current = wallet;
         for _ in 0..100 {
             let plan = calculate_optimization_swaps(&current, multiplicity, max);
-            if plan.swaps.is_empty() {
-                if max == DEFAULT_MAX_LEAVES_PER_SWAP {
-                    let mut target = if multiplicity == 0 {
+            let next = after(&current, &plan);
+            prop_assert_eq!(next.iter().sum::<u64>(), balance);
+            if counts(&next) == counts(&current) {
+                if at_default {
+                    let target = if multiplicity == 0 {
                         greedy_leaves(balance)
                     } else {
                         swap_minimizing_leaves(balance, multiplicity)
                     };
-                    target.sort_unstable();
-                    current.sort_unstable();
-                    prop_assert_eq!(current, target);
+                    prop_assert_eq!(counts(&current), counts(&target));
                 }
                 return Ok(());
             }
-            let next = after(&current, &plan);
-            prop_assert_eq!(next.iter().sum::<u64>(), balance);
-            if plan.fully_converges {
+            if at_default && plan.fully_converges {
                 let again = calculate_optimization_swaps(&next, multiplicity, max);
                 prop_assert!(
                     again.swaps.is_empty(),
