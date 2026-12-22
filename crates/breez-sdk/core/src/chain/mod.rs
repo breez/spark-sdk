@@ -19,10 +19,6 @@ mod validating;
 pub(crate) use fallback::FallbackChainService;
 pub(crate) use validating::ValidatingChainService;
 
-/// How many requests one scan has open at the chain service at the same time.
-/// Scans that run side by side each have their own.
-pub(crate) const CONCURRENT_CHAIN_REQUESTS: usize = 10;
-
 #[derive(Debug, Error, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
 pub enum ChainServiceError {

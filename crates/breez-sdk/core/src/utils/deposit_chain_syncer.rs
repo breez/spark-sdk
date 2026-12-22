@@ -9,7 +9,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     BitcoinChainService, DepositInfo, InstantClaimStatus, RefundState, SdkError,
-    chain::{CONCURRENT_CHAIN_REQUESTS, ChainServiceError, Outspend, TxStatus, Utxo},
+    chain::{ChainServiceError, Outspend, TxStatus, Utxo},
     persist::{Storage, UpdateDepositPayload, UpdateWatchedAddressPayload},
     utils::deposit_address_watch::{
         AddressObservation, now_secs, observed_actions, plan_watch, unreported_utxos,
@@ -18,6 +18,11 @@ use crate::{
 };
 
 const UTXO_PAGE_SIZE: u32 = 100;
+
+/// How many watched addresses a pass looks up at the same time. Kept low because
+/// public chain services limit the requests per IP address, and the fund
+/// recovery scan can send its own beside these.
+const CONCURRENT_ADDRESS_LOOKUPS: usize = 5;
 
 pub struct DepositChainSyncer {
     storage: Arc<dyn Storage>,
@@ -500,7 +505,7 @@ pub(crate) async fn sync_chain_watch(
             let utxos = chain_service.get_address_utxos(address.clone()).await;
             (address, utxos)
         }))
-        .buffer_unordered(CONCURRENT_CHAIN_REQUESTS)
+        .buffer_unordered(CONCURRENT_ADDRESS_LOOKUPS)
         .collect()
         .await;
 
@@ -1317,7 +1322,7 @@ mod chain_watch_tests {
         assert_eq!(watch.unconfirmed.len(), 25);
         assert_eq!(
             chain.most_running.load(Ordering::SeqCst),
-            CONCURRENT_CHAIN_REQUESTS
+            CONCURRENT_ADDRESS_LOOKUPS
         );
     }
 
