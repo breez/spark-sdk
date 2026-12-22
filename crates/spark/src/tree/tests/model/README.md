@@ -2,12 +2,12 @@
 
 `traces.json` holds sequences of `TreeStore` calls with what the reference model in
 `../model.rs` says each call returns and what the store holds after it. Every tree
-store, Rust and JS, replays them in the shared `test_model_traces` (`../tests.rs`),
-which runs `replay_model_traces` from `replay.rs`. The file is generated: after a change to the model or the
-generator, rewrite it with
+store, Rust and JS, replays them in the shared `test_model_traces` (in
+`crates/spark/src/tree/tests.rs`), which runs `replay_model_traces` from `replay.rs`.
+The file is generated: after a change to the model or the generator, rewrite it with
 
 ```bash
-UPDATE_TREE_MODEL_TRACES=1 cargo test -p spark --lib tree::model
+UPDATE_TREE_MODEL_TRACES=1 cargo test -p spark --lib tree::tests::model
 ```
 
 and check that every store still replays it.

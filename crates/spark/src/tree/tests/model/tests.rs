@@ -7,7 +7,7 @@ use super::{
 };
 use crate::tree::{InMemoryTreeStore, TreeNodeStatus};
 
-const TRACES_PATH: &str = "src/tree/model/traces.json";
+const TRACES_PATH: &str = "src/tree/tests/model/traces.json";
 const UPDATE_TRACES_VAR: &str = "UPDATE_TREE_MODEL_TRACES";
 const RANDOM_TRACES: usize = 16;
 const RANDOM_TRACE_STEPS: usize = 40;

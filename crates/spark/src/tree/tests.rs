@@ -21,7 +21,7 @@ use crate::utils::store_clock::StoreInstant;
 
 /// The reference model and its traces, which every store replays with
 /// [`test_model_traces`].
-pub use crate::tree::model;
+pub mod model;
 
 /// Every trace of the reference model, replayed on `store`.
 pub async fn test_model_traces(store: &dyn TreeStore) {

@@ -1,8 +1,9 @@
-//! A reference model of [`TreeStore`](super::TreeStore): what every store does with
-//! its leaves, written as plain maps. [`generate`] builds traces of store calls from
-//! it, each step with the result and leaf buckets the model expects, and [`replay`]
-//! runs a trace on a store and compares. The committed traces in `model/traces.json`
-//! are the cases every store runs; their format is in `model/README.md`.
+//! A test-only reference model of [`TreeStore`](crate::tree::TreeStore): what every
+//! store does with its leaves, written as plain maps. [`generate_trace`] builds traces
+//! of store calls from it, each step with the result and leaf buckets the model
+//! expects, and [`replay_trace`] runs a trace on a store and compares. The committed
+//! traces in `model/traces.json` are the cases every store runs; their format is in
+//! `model/README.md`.
 //!
 //! Time is a counter: each call is one tick. A store compares times only against a
 //! refresh start, and the replay waits so the store's clock reads every earlier
