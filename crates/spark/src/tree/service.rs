@@ -374,6 +374,7 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError> {
         // Capture the start time before any network calls from the store's clock.
         // This uses the DB server time for database-backed stores to avoid clock skew.
@@ -419,25 +420,52 @@ impl TreeService for SynchronousTreeService {
             "refresh_leaves: fetched leaves"
         );
 
-        let replies: Vec<(usize, Option<Vec<TreeNode>>)> = operator_results
-            .into_iter()
-            .map(|(id, res)| match res {
-                Ok(leaves) => (id, Some(leaves)),
+        // Propagate any operator query error to preserve original behavior and
+        // collect successful operator leaves for later comparison
+        let mut operator_leaves_vec: Vec<Vec<TreeNode>> = Vec::new();
+        for (id, res) in operator_results {
+            match res {
+                Ok(leaves) => operator_leaves_vec.push(leaves),
                 Err(e) => {
-                    warn!("Failed to query operator {id}, refreshing without it: {e:?}");
-                    (id, None)
+                    error!("Failed to query operator {id}: {e:?}");
+                    return Err(e);
                 }
-            })
-            .collect();
-        let stored = if replies.iter().any(|(_, leaves)| leaves.is_none()) {
-            Some(self.state.get_leaves().await?)
-        } else {
-            None
-        };
+            }
+        }
 
-        let missing_operator_leaves_map =
-            leaves_missing_from_operators(&coordinator_leaves, &replies, stored.as_ref());
+        let mut missing_operator_leaves_map: HashMap<TreeNodeId, TreeNode> = HashMap::new();
         let mut ignored_leaves_map: HashMap<TreeNodeId, TreeNode> = HashMap::new();
+
+        // For each operator's leaves, compare against coordinator in the same way as before
+        for (operator_id, operator_leaves) in operators.into_iter().zip(operator_leaves_vec) {
+            // Paging over a set the operator is concurrently mutating can return the
+            // same leaf on more than one page, so keep the first occurrence.
+            let mut operator_leaves_by_id: HashMap<&TreeNodeId, &TreeNode> =
+                HashMap::with_capacity(operator_leaves.len());
+            for operator_leaf in &operator_leaves {
+                operator_leaves_by_id
+                    .entry(&operator_leaf.id)
+                    .or_insert(operator_leaf);
+            }
+
+            for leaf in &coordinator_leaves {
+                if let Some(operator_leaf) = operator_leaves_by_id.get(&leaf.id).copied() {
+                    if leaf_copies_disagree(leaf, operator_leaf) {
+                        warn!(
+                            "Ignoring leaf due to mismatch between coordinator and operator {}. Coordinator: {:?}, Operator: {:?}",
+                            operator_id.0, leaf, operator_leaf
+                        );
+                        missing_operator_leaves_map.insert(leaf.id.clone(), leaf.clone());
+                    }
+                } else {
+                    warn!(
+                        "Ignoring leaf due to missing from operator {}: {:?}",
+                        operator_id.0, leaf.id
+                    );
+                    missing_operator_leaves_map.insert(leaf.id.clone(), leaf.clone());
+                }
+            }
+        }
 
         // Every reported leaf needs an ownership check (our signing share plus the
         // operators' share must equal the verifying key). The check is not gated on
@@ -1428,75 +1456,6 @@ fn confirm_changed_leaves(
     (confirmed, dropped)
 }
 
-/// The coordinator's leaves held back from the spendable pool, by id: any an
-/// operator reports differently or not at all, and for an operator that did
-/// not answer (`None`), any `stored` does not already hold exactly as reported
-/// in `available`, the one bucket no store puts a flagged leaf in.
-fn leaves_missing_from_operators(
-    coordinator_leaves: &[TreeNode],
-    replies: &[(usize, Option<Vec<TreeNode>>)],
-    stored: Option<&Leaves>,
-) -> HashMap<TreeNodeId, TreeNode> {
-    let stored_by_id: HashMap<&TreeNodeId, &TreeNode> = stored
-        .into_iter()
-        .flat_map(|s| &s.available)
-        .map(|leaf| (&leaf.id, leaf))
-        .collect();
-    let mut held_back: HashMap<TreeNodeId, TreeNode> = HashMap::new();
-
-    for (operator_id, operator_leaves) in replies {
-        let Some(operator_leaves) = operator_leaves else {
-            let mut unconfirmed: Vec<&TreeNodeId> = Vec::new();
-            for leaf in coordinator_leaves {
-                let already_held = stored_by_id
-                    .get(&leaf.id)
-                    .is_some_and(|stored_leaf| !leaf_copies_disagree(leaf, stored_leaf));
-                if !already_held {
-                    unconfirmed.push(&leaf.id);
-                    held_back.insert(leaf.id.clone(), leaf.clone());
-                }
-            }
-            if !unconfirmed.is_empty() {
-                warn!(
-                    "Ignoring {} leaves unconfirmed by unreachable operator {operator_id}",
-                    unconfirmed.len()
-                );
-                debug!("Unconfirmed by operator {operator_id}: {unconfirmed:?}");
-            }
-            continue;
-        };
-
-        // Paging over a set the operator is concurrently mutating can return the
-        // same leaf on more than one page, so keep the first occurrence.
-        let mut operator_leaves_by_id: HashMap<&TreeNodeId, &TreeNode> =
-            HashMap::with_capacity(operator_leaves.len());
-        for operator_leaf in operator_leaves {
-            operator_leaves_by_id
-                .entry(&operator_leaf.id)
-                .or_insert(operator_leaf);
-        }
-
-        for leaf in coordinator_leaves {
-            if let Some(operator_leaf) = operator_leaves_by_id.get(&leaf.id).copied() {
-                if leaf_copies_disagree(leaf, operator_leaf) {
-                    warn!(
-                        "Ignoring leaf due to mismatch between coordinator and operator {operator_id}. Coordinator: {leaf:?}, Operator: {operator_leaf:?}"
-                    );
-                    held_back.insert(leaf.id.clone(), leaf.clone());
-                }
-            } else {
-                warn!(
-                    "Ignoring leaf due to missing from operator {operator_id}: {:?}",
-                    leaf.id
-                );
-                held_back.insert(leaf.id.clone(), leaf.clone());
-            }
-        }
-    }
-
-    held_back
-}
-
 /// Whether two copies of a leaf describe different leaves. Compares every field
 /// a spend commits to: `value` is the amount the wallet pays or exits a leaf
 /// for, so a copy reporting it differently is as disqualifying as a different
@@ -1724,103 +1683,6 @@ mod tests {
             assert!(confirmed.is_empty());
             assert_eq!(dropped.len(), 1);
         }
-    }
-
-    fn available_leaf(id: &str) -> TreeNode {
-        create_test_node_with_parent(id, Some("root"), TreeNodeStatus::Available)
-    }
-
-    fn held_back(
-        coordinator_leaves: &[TreeNode],
-        replies: &[(usize, Option<Vec<TreeNode>>)],
-        stored: Option<&Leaves>,
-    ) -> Vec<String> {
-        let held = leaves_missing_from_operators(coordinator_leaves, replies, stored);
-        let mut ids: Vec<String> = held.keys().map(ToString::to_string).collect();
-        ids.sort();
-        ids
-    }
-
-    #[test_all]
-    fn an_operator_that_reports_a_leaf_differently_or_not_at_all_holds_it_back() {
-        let same = available_leaf("same");
-        let changed = available_leaf("changed");
-        let absent = available_leaf("absent");
-        let replies = [(1, Some(vec![same.clone(), revalued(&changed, 500)]))];
-
-        assert_eq!(
-            held_back(&[same, changed, absent], &replies, None),
-            ["absent", "changed"]
-        );
-    }
-
-    #[test_all]
-    fn an_unreachable_operator_leaves_only_a_spendable_stored_copy_as_it_is() {
-        let spendable = available_leaf("spendable");
-        let reserved = available_leaf("reserved");
-        let exiting =
-            create_test_node_with_parent("exiting", Some("root"), TreeNodeStatus::TransferLocked);
-        let swapping = available_leaf("swapping");
-        let stored = Leaves {
-            available: vec![spendable.clone()],
-            reserved_for_payment: vec![reserved.clone()],
-            reserved_for_swap: vec![swapping.clone()],
-            not_available: vec![exiting.clone()],
-            ..empty_leaves()
-        };
-
-        assert_eq!(
-            held_back(
-                &[spendable, reserved, swapping, exiting],
-                &[(1, None)],
-                Some(&stored)
-            ),
-            ["exiting", "reserved", "swapping"]
-        );
-    }
-
-    #[test_all]
-    fn an_unreachable_operator_holds_back_a_new_changed_or_missing_leaf() {
-        let new = available_leaf("new");
-        let changed = available_leaf("changed");
-        let flagged = available_leaf("flagged");
-        let stored = Leaves {
-            available: vec![changed.clone()],
-            available_missing_from_operators: vec![flagged.clone()],
-            ..empty_leaves()
-        };
-
-        assert_eq!(
-            held_back(
-                &[new, revalued(&changed, 2_000), flagged],
-                &[(1, None)],
-                Some(&stored)
-            ),
-            ["changed", "flagged", "new"]
-        );
-    }
-
-    #[test_all]
-    fn an_unreachable_operator_does_not_shift_the_others_replies() {
-        let leaf = available_leaf("leaf");
-        let stored = Leaves {
-            available: vec![leaf.clone()],
-            ..empty_leaves()
-        };
-        let replies = [
-            (1, Some(vec![leaf.clone()])),
-            (2, None),
-            (3, Some(vec![revalued(&leaf, 500)])),
-        ];
-
-        assert_eq!(held_back(&[leaf], &replies, Some(&stored)), ["leaf"]);
-    }
-
-    #[test_all]
-    fn an_unreachable_operator_with_no_stored_leaves_holds_back_every_leaf() {
-        let leaves = [available_leaf("a"), available_leaf("b")];
-
-        assert_eq!(held_back(&leaves, &[(1, None)], None), ["a", "b"]);
     }
 
     #[test_all]
