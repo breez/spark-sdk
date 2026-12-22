@@ -85,12 +85,15 @@ jobs:
         startsWith(github.event.comment.body, '@claude review') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    # 75 for the review, and up to 30 more waiting for the Mutants run.
+    timeout-minutes: 105
     concurrency:
       group: claude-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
       # A called review waits for a typed one instead of cancelling it.
       cancel-in-progress: ${{ !inputs.loop }}
     permissions:
+      # actions reads the Mutants run on the head and its logs.
+      actions: read
       contents: read
       pull-requests: read
       issues: read
@@ -180,9 +183,9 @@ jobs:
             git checkout "$MAIN" -- docs/dev
           fi
           mkdir -p "$RUNNER_TEMP/rules"
-          git show "$MAIN:.github/scripts/review_threads.py" > "$RUNNER_TEMP/rules/review_threads.py"
+          for f in review_threads.py mutants_report.py; do git show "$MAIN:.github/scripts/$f" > "$RUNNER_TEMP/rules/$f"; done
           # A PR could commit these, and they would be taken for the review.
-          rm -rf review.md findings.json existing-comments.json
+          rm -rf review.md findings.json existing-comments.json mutants.json
           echo "version=$(git rev-parse --short=9 "$MAIN:.claude/skills/breez-review")" >> "$GITHUB_OUTPUT"
           echo "sha=$BASE" >> "$GITHUB_OUTPUT"
           echo "main=$MAIN" >> "$GITHUB_OUTPUT"
@@ -196,6 +199,20 @@ jobs:
           # -I everywhere: otherwise Python can import a file of the PR, from the folder it runs in.
           python3 -I "$RUNNER_TEMP/rules/review_threads.py" existing --repo "$GITHUB_REPOSITORY" \
             --pr "$PR" --out existing-comments.json
+
+      - name: Get the missed mutants
+        # The review raises the missed mutants that matter in the Mutants run on the head. A PR
+        # that changes none of the files it mutates has no run, and the review goes on without
+        # one when this fails. A follow-up review takes the run as it is, without waiting.
+        if: steps.since.outputs.same != 'true'
+        continue-on-error: true
+        timeout-minutes: 35
+        env:
+          HEAD: ${{ steps.base.outputs.head }}
+          WAIT: ${{ inputs.follow_up && '0' || '30' }}
+        run: |
+          python3 -I "$RUNNER_TEMP/rules/mutants_report.py" --for-review mutants.json \
+            --repo "$GITHUB_REPOSITORY" --head "$HEAD" --wait "$WAIT"
 
       - name: Fetch dependency sources
         # A fork's Cargo.lock could point at git sources someone controls.

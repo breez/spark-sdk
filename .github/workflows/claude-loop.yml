@@ -126,6 +126,7 @@ jobs:
   review-1:
     needs: start
     permissions:
+      actions: read
       contents: read
       pull-requests: write
       issues: write
@@ -180,6 +181,7 @@ jobs:
       ${{ !cancelled() && needs.start.result == 'success' &&
           (needs.verify-1.outputs.outcome == 'done' || needs.verify-1.outputs.outcome == 'nothing') }}
     permissions:
+      actions: read
       contents: read
       pull-requests: write
       issues: write
@@ -235,6 +237,7 @@ jobs:
       ${{ !cancelled() && needs.start.result == 'success' &&
           (needs.verify-2.outputs.outcome == 'done' || needs.verify-2.outputs.outcome == 'nothing') }}
     permissions:
+      actions: read
       contents: read
       pull-requests: write
       issues: write
