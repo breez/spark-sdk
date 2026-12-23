@@ -7,7 +7,7 @@ use breez_sdk_spark::*;
 use rand::RngCore;
 use rstest::*;
 use tokio::time::Instant;
-use tracing::info;
+use tracing::{info, warn};
 
 // ---------------------
 // Fixtures
@@ -316,6 +316,10 @@ async fn test_03_rtsync_switch_server(
 ) -> Result<()> {
     let env = env.await?;
     info!("=== Starting test_03_rtsync_switch_server ===");
+    if !env.can_restart_wallets() {
+        warn!("Skipping test_03_rtsync_switch_server: restarting a wallet needs SQLite storage");
+        return Ok(());
+    }
 
     let first = Arc::new(data_sync_fixture().await);
     let second = Arc::new(data_sync_fixture().await);

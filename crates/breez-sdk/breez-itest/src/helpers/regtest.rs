@@ -138,6 +138,12 @@ pub async fn resolve_backend_choice() -> Result<BackendChoice> {
     Ok(BackendChoice::Sqlite)
 }
 
+/// Whether [`resolve_backend_choice`] picks SQLite, without allocating anything.
+pub fn selects_sqlite_backend() -> bool {
+    std::env::var("USE_POSTGRES_TREE_STORE").is_err()
+        && std::env::var("USE_MYSQL_TREE_STORE").is_err()
+}
+
 /// Attaches a previously-resolved [`BackendChoice`] to the builder.
 async fn apply_backend_choice(
     builder: SdkBuilder,

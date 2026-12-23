@@ -7,7 +7,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use bitcoin::{Transaction, Txid};
 use breez_sdk_spark::{
     BitcoinChainService, Config, LeafOptimizationConfig, MaxFee, MaxOnchainFee, Network,
@@ -22,7 +22,7 @@ use crate::faucet::{FaucetConfig, RegtestFaucet};
 use crate::fixtures::{lnurl::LnurlFixture, random_mnemonic, stable_balance_config};
 use crate::helpers::regtest::{
     build_sdk_with_custom_config, build_sdk_with_dir, build_sdk_with_dir_and_chain_service,
-    build_sdk_with_external_signer, default_regtest_chain_service,
+    build_sdk_with_external_signer, default_regtest_chain_service, selects_sqlite_backend,
 };
 use crate::local_sdk::{BlockHold, LocalIdentity, LocalStack};
 
@@ -183,15 +183,28 @@ impl Environment {
         self.create_configured_wallet(seed, false, configure).await
     }
 
+    /// Whether this environment's wallets keep their storage across a restart. A
+    /// local stack's are always on SQLite.
+    pub fn can_restart_wallets(&self) -> bool {
+        match self {
+            Environment::Deployed => selects_sqlite_backend(),
+            Environment::Local(_) => true,
+        }
+    }
+
     /// Disconnects `wallet` and opens the identity `seed` again on its storage,
-    /// with `configure` applied to a new config. SQLite storage only: the other
-    /// backends of the deployed environment would start from an empty database.
+    /// with `configure` applied to a new config. The new wallet is seed-based with
+    /// default options, whatever the original was. Fails unless
+    /// [`Self::can_restart_wallets`]: other backends would start from an empty database.
     pub async fn restart_wallet(
         &self,
         wallet: SdkInstance,
         seed: [u8; 32],
         configure: impl FnOnce(&mut Config) + Send,
     ) -> Result<SdkInstance> {
+        if !self.can_restart_wallets() {
+            bail!("restarting a wallet needs SQLite storage: unset USE_*_TREE_STORE");
+        }
         let SdkInstance { sdk, temp_dir, .. } = wallet;
         let dir = temp_dir.context("the wallet has no storage directory to restart on")?;
         sdk.disconnect().await?;
