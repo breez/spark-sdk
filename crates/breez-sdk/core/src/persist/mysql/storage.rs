@@ -2520,6 +2520,64 @@ impl Storage for MysqlStorage {
 
         Ok(())
     }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+        let mut tx = conn
+            .start_transaction(tx_opts())
+            .await
+            .map_err(map_db_error)?;
+
+        // Runs first: it compares revisions that the next statements overwrite.
+        for statement in [
+            "DELETE FROM brz_sync_incoming WHERE user_id = ? AND NOT EXISTS (
+                SELECT 1 FROM brz_sync_state s
+                WHERE s.user_id = brz_sync_incoming.user_id
+                  AND s.record_type = brz_sync_incoming.record_type
+                  AND s.data_id = brz_sync_incoming.data_id
+                  AND s.revision = brz_sync_incoming.revision
+             )",
+            "UPDATE brz_sync_incoming SET revision = 0 WHERE user_id = ?",
+            "UPDATE brz_sync_state SET revision = 0 WHERE user_id = ?",
+            "UPDATE brz_sync_revision SET revision = 0 WHERE user_id = ?",
+        ] {
+            tx.exec_drop(statement, (self.identity.clone(),))
+                .await
+                .map_err(map_db_error)?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(())
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+
+        let rows: Vec<Row> = conn
+            .exec(
+                "SELECT record_type, data_id, schema_version, data, revision
+                 FROM brz_sync_state
+                 WHERE user_id = ? AND revision = ?",
+                (self.identity.clone(), i64::try_from(revision)?),
+            )
+            .await
+            .map_err(map_db_error)?;
+
+        let mut results = Vec::new();
+        for row in &rows {
+            let data_str: String = get_str(row, 3)?;
+            results.push(Record {
+                id: RecordId::new(get_str(row, 0)?, get_str(row, 1)?),
+                schema_version: get_str(row, 2)?,
+                data: serde_json::from_str(&data_str)
+                    .map_err(|e| StorageError::Serialization(e.to_string()))?,
+                revision: u64::try_from(get_i64(row, 4)?)?,
+            });
+        }
+
+        Ok(results)
+    }
 }
 
 /// Base query for payment lookups. Indices 0-34 are used by `map_payment`,
@@ -2905,6 +2963,18 @@ mod tests {
     async fn test_sync_cursor() {
         let fixture = MysqlTestFixture::new().await;
         crate::persist::tests::test_sync_cursor(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_reset() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_sync_reset(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_get_records() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_sync_get_records(Box::new(fixture.storage)).await;
     }
 
     #[tokio::test]
@@ -3470,6 +3540,7 @@ mod tests {
             data: HashMap::new(),
             revision: 7,
         };
+        fx.b.reset_sync_state().await.unwrap();
         fx.b.complete_outgoing_sync(rec_b_only, 0).await.unwrap();
         assert_eq!(fx.b.get_last_revision().await.unwrap(), 0);
 
@@ -3530,6 +3601,17 @@ mod tests {
             1,
             "tenant A's incoming must survive B's delete on the same key"
         );
+
+        // A reset stays within its tenant. B's stored version of the record
+        // matches A's incoming one, and must not make A keep it.
+        fx.b.update_record_from_incoming(rec_b.clone())
+            .await
+            .unwrap();
+        fx.a.reset_sync_state().await.unwrap();
+        assert_eq!(fx.a.get_last_revision().await.unwrap(), 0);
+        assert!(fx.a.get_incoming_records(100).await.unwrap().is_empty());
+        assert_eq!(fx.b.get_last_revision().await.unwrap(), 11);
+        assert_eq!(fx.b.get_sync_records(11).await.unwrap().len(), 1);
 
         let list_b_final =
             fx.b.list_payments(StorageListPaymentsRequest::default())

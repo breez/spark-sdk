@@ -801,6 +801,16 @@ pub trait Storage: Send + Sync {
 
     /// Update the sync state record from an incoming record
     async fn update_record_from_incoming(&self, record: Record) -> Result<(), StorageError>;
+
+    /// Mark every synced record as not yet known to the current sync server.
+    ///
+    /// The records keep their data, their revision and the cursor become 0,
+    /// and incoming records that are not the stored version are dropped.
+    /// Implementations must do this atomically.
+    async fn reset_sync_state(&self) -> Result<(), StorageError>;
+
+    /// Get the synced records whose revision is exactly `revision`
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError>;
 }
 
 pub(crate) struct ObjectCacheRepository {

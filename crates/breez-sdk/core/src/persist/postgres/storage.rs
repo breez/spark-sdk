@@ -2376,6 +2376,65 @@ impl Storage for PostgresStorage {
 
         Ok(())
     }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let mut client = self.pool.get().await.map_err(map_pool_error)?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
+
+        // Runs first: it compares revisions that the next statements overwrite.
+        for statement in [
+            "DELETE FROM brz_sync_incoming WHERE user_id = $1 AND NOT EXISTS (
+                SELECT 1 FROM brz_sync_state s
+                WHERE s.user_id = brz_sync_incoming.user_id
+                  AND s.record_type = brz_sync_incoming.record_type
+                  AND s.data_id = brz_sync_incoming.data_id
+                  AND s.revision = brz_sync_incoming.revision
+             )",
+            "UPDATE brz_sync_incoming SET revision = 0 WHERE user_id = $1",
+            "UPDATE brz_sync_state SET revision = 0 WHERE user_id = $1",
+            "UPDATE brz_sync_revision SET revision = 0 WHERE user_id = $1",
+        ] {
+            tx.execute(statement, &[&self.identity])
+                .await
+                .map_err(|e| StorageError::Connection(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        let client = self.pool.get().await.map_err(map_pool_error)?;
+
+        let rows = client
+            .query(
+                "SELECT record_type, data_id, schema_version, data, revision
+                 FROM brz_sync_state
+                 WHERE user_id = $1 AND revision = $2",
+                &[&self.identity, &i64::try_from(revision)?],
+            )
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(Record {
+                id: RecordId::new(row.get(0), row.get(1)),
+                schema_version: row.get(2),
+                data: serde_json::from_value(row.get::<_, serde_json::Value>(3))
+                    .map_err(|e| StorageError::Serialization(e.to_string()))?,
+                revision: u64::try_from(row.get::<_, i64>(4))?,
+            });
+        }
+
+        Ok(results)
+    }
 }
 
 /// Base query for payment lookups.
@@ -2824,6 +2883,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_sync_reset() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_sync_reset(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_get_records() {
+        let fixture = PostgresTestFixture::new().await;
+        crate::persist::tests::test_sync_get_records(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
     async fn test_contacts_crud() {
         let fixture = PostgresTestFixture::new().await;
         crate::persist::tests::test_contacts_crud(Box::new(fixture.storage)).await;
@@ -3175,6 +3246,7 @@ mod tests {
             data: HashMap::new(),
             revision: 7,
         };
+        fx.b.reset_sync_state().await.unwrap();
         fx.b.complete_outgoing_sync(rec_b_only, 0).await.unwrap();
         assert_eq!(fx.b.get_last_revision().await.unwrap(), 0);
 
@@ -3240,6 +3312,17 @@ mod tests {
             1,
             "tenant A's incoming must survive B's delete on the same key"
         );
+
+        // A reset stays within its tenant. B's stored version of the record
+        // matches A's incoming one, and must not make A keep it.
+        fx.b.update_record_from_incoming(rec_b.clone())
+            .await
+            .unwrap();
+        fx.a.reset_sync_state().await.unwrap();
+        assert_eq!(fx.a.get_last_revision().await.unwrap(), 0);
+        assert!(fx.a.get_incoming_records(100).await.unwrap().is_empty());
+        assert_eq!(fx.b.get_last_revision().await.unwrap(), 11);
+        assert_eq!(fx.b.get_sync_records(11).await.unwrap().len(), 1);
 
         // --- final cross-check: tenant B's full payment list still has only its row ---
         let list_b_final =

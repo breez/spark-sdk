@@ -139,6 +139,30 @@ impl breez_sdk_common::sync::storage::SyncStorage for SyncStorageWrapper {
             .await
             .map_err(storage_to_sync_error)
     }
+
+    async fn reset_sync_state(
+        &self,
+    ) -> Result<(), breez_sdk_common::sync::storage::SyncStorageError> {
+        self.inner
+            .reset_sync_state()
+            .await
+            .map_err(storage_to_sync_error)
+    }
+
+    async fn get_sync_records(
+        &self,
+        revision: u64,
+    ) -> Result<
+        Vec<breez_sdk_common::sync::storage::Record>,
+        breez_sdk_common::sync::storage::SyncStorageError,
+    > {
+        let records = self
+            .inner
+            .get_sync_records(revision)
+            .await
+            .map_err(storage_to_sync_error)?;
+        Ok(records.into_iter().map(From::from).collect())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -1644,6 +1644,56 @@ class SqliteStorage {
     }
   }
 
+  syncResetState() {
+    try {
+      const transaction = this.db.transaction(() => {
+        // Runs first: it compares revisions that the next statements overwrite.
+        this.db.exec(`
+          DELETE FROM sync_incoming WHERE NOT EXISTS (
+            SELECT 1 FROM sync_state s
+            WHERE s.record_type = sync_incoming.record_type
+              AND s.data_id = sync_incoming.data_id
+              AND s.revision = sync_incoming.revision
+          );
+          UPDATE sync_incoming SET revision = 0;
+          UPDATE sync_state SET revision = 0;
+          UPDATE sync_revision SET revision = 0;
+        `);
+      });
+
+      transaction();
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(
+        new StorageError(`Failed to reset sync state: ${error.message}`, error)
+      );
+    }
+  }
+
+  syncGetRecords(revision) {
+    try {
+      const stmt = this.db.prepare(`
+        SELECT record_type, data_id, schema_version, data,
+               CAST(revision AS TEXT) AS revision
+        FROM sync_state
+        WHERE revision = CAST(? AS INTEGER)
+      `);
+
+      return Promise.resolve(
+        stmt.all(revision.toString()).map((row) => ({
+          id: { type: row.record_type, dataId: row.data_id },
+          revision: BigInt(row.revision),
+          schemaVersion: row.schema_version,
+          data: JSON.parse(row.data),
+        }))
+      );
+    } catch (error) {
+      return Promise.reject(
+        new StorageError(`Failed to get sync records: ${error.message}`, error)
+      );
+    }
+  }
+
   // ===== Contact Operations =====
 
   listContacts(request) {

@@ -375,6 +375,104 @@ pub async fn test_sync_cursor(storage: Box<dyn Storage>) {
     assert_eq!(storage.get_last_revision().await.unwrap(), 3);
 }
 
+/// The records at `revision` as `(data_id, schema_version, data)`, by `data_id`.
+async fn sync_records_at(
+    storage: &dyn Storage,
+    revision: u64,
+) -> Vec<(String, String, HashMap<String, String>)> {
+    let records = storage.get_sync_records(revision).await.unwrap();
+    assert!(records.iter().all(|record| record.revision == revision));
+    let mut records: Vec<_> = records
+        .into_iter()
+        .map(|record| (record.id.data_id, record.schema_version, record.data))
+        .collect();
+    records.sort_by(|a, b| a.0.cmp(&b.0));
+    records
+}
+
+fn sync_record_contents(data_id: &str) -> (String, String, HashMap<String, String>) {
+    let record = sync_record(data_id, 0);
+    (record.id.data_id, record.schema_version, record.data)
+}
+
+pub async fn test_sync_get_records(storage: Box<dyn Storage>) {
+    storage
+        .update_record_from_incoming(sync_record("a", 1))
+        .await
+        .unwrap();
+    storage
+        .update_record_from_incoming(sync_record("b", 2))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        sync_records_at(storage.as_ref(), 2).await,
+        vec![sync_record_contents("b")]
+    );
+    assert!(storage.get_sync_records(7).await.unwrap().is_empty());
+}
+
+async fn assert_sync_state_reset(storage: &dyn Storage) {
+    assert_eq!(storage.get_last_revision().await.unwrap(), 0);
+    assert_eq!(
+        sync_records_at(storage, 0).await,
+        vec![
+            sync_record_contents("applied"),
+            sync_record_contents("deferred"),
+            sync_record_contents("unmerged"),
+        ]
+    );
+
+    let incoming = storage.get_incoming_records(10).await.unwrap();
+    assert_eq!(incoming.len(), 1);
+    assert_eq!(incoming[0].new_state.id.data_id, "deferred");
+    assert_eq!(incoming[0].new_state.revision, 0);
+    assert_eq!(incoming[0].old_state.as_ref().unwrap().revision, 0);
+
+    let outgoing = storage.get_pending_outgoing_changes(10).await.unwrap();
+    assert_eq!(outgoing.len(), 1);
+    assert_eq!(outgoing[0].change.id.data_id, "applied");
+    assert_eq!(outgoing[0].parent.as_ref().unwrap().revision, 0);
+}
+
+pub async fn test_sync_reset(storage: Box<dyn Storage>) {
+    for record in [
+        sync_record("applied", 1),
+        sync_record("deferred", 2),
+        sync_record("unmerged", 0),
+    ] {
+        storage.update_record_from_incoming(record).await.unwrap();
+    }
+    storage
+        .add_outgoing_change(UnversionedRecordChange {
+            id: RecordId::new("test".to_string(), "applied".to_string()),
+            schema_version: "1.0.0".to_string(),
+            updated_fields: HashMap::from([("value".to_string(), "\"w\"".to_string())]),
+        })
+        .await
+        .unwrap();
+    storage
+        .insert_incoming_records(vec![
+            sync_record("deferred", 2),
+            sync_record("unmerged", 3),
+            // Has no stored version, so the reset drops it.
+            sync_record("unknown", 3),
+        ])
+        .await
+        .unwrap();
+
+    storage.reset_sync_state().await.unwrap();
+    assert_sync_state_reset(storage.as_ref()).await;
+    storage.reset_sync_state().await.unwrap();
+    assert_sync_state_reset(storage.as_ref()).await;
+
+    storage
+        .update_record_from_incoming(sync_record("applied", 1))
+        .await
+        .unwrap();
+    assert_eq!(storage.get_last_revision().await.unwrap(), 1);
+}
+
 #[allow(clippy::too_many_lines)]
 pub async fn test_storage(storage: Box<dyn Storage>) {
     use crate::SetLnurlMetadataItem;

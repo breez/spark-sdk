@@ -1241,6 +1241,57 @@ class PostgresStorage {
     };
   }
 
+  async syncResetState() {
+    try {
+      await this._withTransaction(async (client) => {
+        // Runs first: it compares revisions that the next statements overwrite.
+        for (const statement of [
+          `DELETE FROM brz_sync_incoming WHERE user_id = $1 AND NOT EXISTS (
+             SELECT 1 FROM brz_sync_state s
+             WHERE s.user_id = brz_sync_incoming.user_id
+               AND s.record_type = brz_sync_incoming.record_type
+               AND s.data_id = brz_sync_incoming.data_id
+               AND s.revision = brz_sync_incoming.revision
+           )`,
+          "UPDATE brz_sync_incoming SET revision = 0 WHERE user_id = $1",
+          "UPDATE brz_sync_state SET revision = 0 WHERE user_id = $1",
+          "UPDATE brz_sync_revision SET revision = 0 WHERE user_id = $1",
+        ]) {
+          await client.query(statement, [this.identity]);
+        }
+      });
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageError(
+        `Failed to reset sync state: ${error.message}`,
+        error
+      );
+    }
+  }
+
+  async syncGetRecords(revision) {
+    try {
+      const result = await this.pool.query(
+        `SELECT record_type, data_id, schema_version, data, revision
+         FROM brz_sync_state
+         WHERE user_id = $1 AND revision = $2`,
+        [this.identity, revision.toString()]
+      );
+
+      return result.rows.map((row) => ({
+        id: { type: row.record_type, dataId: row.data_id },
+        revision: BigInt(row.revision),
+        schemaVersion: row.schema_version,
+        data: typeof row.data === "string" ? JSON.parse(row.data) : row.data,
+      }));
+    } catch (error) {
+      throw new StorageError(
+        `Failed to get sync records: ${error.message}`,
+        error
+      );
+    }
+  }
+
   // ===== Contact Operations =====
 
   async listContacts(request) {

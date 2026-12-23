@@ -785,6 +785,14 @@ impl Storage for SyncedStorage {
     async fn update_record_from_incoming(&self, record: Record) -> Result<(), StorageError> {
         self.inner.update_record_from_incoming(record).await
     }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        self.inner.reset_sync_state().await
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        self.inner.get_sync_records(revision).await
+    }
 }
 
 #[cfg(test)]

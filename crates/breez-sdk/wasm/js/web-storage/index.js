@@ -2576,6 +2576,95 @@ class IndexedDBStorage {
     });
   }
 
+  async syncResetState() {
+    if (!this.db) {
+      throw new StorageError("Database not initialized");
+    }
+
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction(
+        ["sync_incoming", "sync_state", "sync_revision"],
+        "readwrite"
+      );
+      const incomingStore = transaction.objectStore("sync_incoming");
+      const stateStore = transaction.objectStore("sync_state");
+      const revisionStore = transaction.objectStore("sync_revision");
+
+      const stateRequest = stateStore.getAll();
+      stateRequest.onsuccess = () => {
+        const states = stateRequest.result;
+        const stateRevisions = new Map(
+          states.map((state) => [
+            JSON.stringify([state.type, state.dataId]),
+            BigInt(state.record.revision),
+          ])
+        );
+
+        const incomingRequest = incomingStore.getAll();
+        incomingRequest.onsuccess = () => {
+          // The revision is part of the key, so kept rows are added again
+          incomingStore.clear();
+          for (const row of incomingRequest.result) {
+            const key = JSON.stringify([row.type, row.dataId]);
+            if (stateRevisions.get(key) === BigInt(row.record.revision)) {
+              incomingStore.put({
+                ...row,
+                revision: 0,
+                record: { ...row.record, revision: BigInt(0) },
+              });
+            }
+          }
+
+          for (const state of states) {
+            stateStore.put({
+              ...state,
+              record: { ...state.record, revision: BigInt(0) },
+            });
+          }
+          revisionStore.put({ id: 1, revision: "0" });
+        };
+      };
+
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => {
+        reject(
+          new StorageError(
+            `Failed to reset sync state: ${
+              transaction.error?.message || "Unknown error"
+            }`
+          )
+        );
+      };
+    });
+  }
+
+  async syncGetRecords(revision) {
+    if (!this.db) {
+      throw new StorageError("Database not initialized");
+    }
+
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction("sync_state", "readonly");
+      const request = transaction.objectStore("sync_state").getAll();
+
+      request.onsuccess = () => {
+        resolve(
+          request.result
+            .map((state) => state.record)
+            .filter((record) => BigInt(record.revision) === BigInt(revision))
+        );
+      };
+
+      request.onerror = (event) => {
+        reject(
+          new StorageError(
+            `Failed to get sync records: ${event.target.error.message}`
+          )
+        );
+      };
+    });
+  }
+
   // ===== Contact Operations =====
 
   async listContacts(request) {

@@ -593,6 +593,32 @@ impl breez_sdk_spark::Storage for WasmStorage {
         future.await.map_err(js_error_to_storage_error)?;
         Ok(())
     }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let promise = self
+            .storage
+            .sync_reset_state()
+            .map_err(js_error_to_storage_error)?;
+        let future = JsFuture::from(promise);
+        future.await.map_err(js_error_to_storage_error)?;
+        Ok(())
+    }
+
+    async fn get_sync_records(
+        &self,
+        revision: u64,
+    ) -> Result<Vec<breez_sdk_spark::sync_storage::Record>, StorageError> {
+        let promise = self
+            .storage
+            .sync_get_records(revision)
+            .map_err(js_error_to_storage_error)?;
+        let future = JsFuture::from(promise);
+        let result = future.await.map_err(js_error_to_storage_error)?;
+
+        let records: Vec<Record> = serde_wasm_bindgen::from_value(result)
+            .map_err(|e| StorageError::Serialization(e.to_string()))?;
+        Ok(records.into_iter().map(std::convert::Into::into).collect())
+    }
 }
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -651,6 +677,15 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
     syncGetIncomingRecords: (limit: number) => Promise<IncomingChange[]>;
     syncGetLatestOutgoingChange: () => Promise<OutgoingChange | null>;
     syncUpdateRecordFromIncoming: (record: Record) => Promise<void>;
+    /**
+     * Mark every synced record as not yet known to the current sync server.
+     *
+     * The records keep their data, their revision and the cursor become 0,
+     * and incoming records that are not the stored version are dropped.
+     * Implementations must do this atomically.
+     */
+    syncResetState: () => Promise<void>;
+    syncGetRecords: (revision: bigint) => Promise<Record[]>;
 }"#;
 
 #[wasm_bindgen]
@@ -816,4 +851,10 @@ extern "C" {
         this: &Storage,
         record: Record,
     ) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(structural, method, js_name = syncResetState, catch)]
+    pub fn sync_reset_state(this: &Storage) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(structural, method, js_name = syncGetRecords, catch)]
+    pub fn sync_get_records(this: &Storage, revision: u64) -> Result<Promise, JsValue>;
 }
