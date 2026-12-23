@@ -525,7 +525,11 @@ impl GraphQLClient {
         transfer_spark_ids: Vec<String>,
     ) -> GraphQLResult<Vec<SspTransfer>> {
         let mut transfers = Vec::with_capacity(transfer_spark_ids.len());
-        for ids in transfer_spark_ids.chunks(TRANSFERS_PER_REQUEST) {
+        // An empty list still sends one request: a sync with nothing new logs in to
+        // the SSP through it, and reports a lost connection.
+        let empty_batch = transfer_spark_ids.is_empty().then_some([].as_slice());
+        let batches = transfer_spark_ids.chunks(TRANSFERS_PER_REQUEST);
+        for ids in batches.chain(empty_batch) {
             let vars = transfers::Variables {
                 transfer_spark_ids: ids.to_vec(),
             };
@@ -746,7 +750,7 @@ mod tests {
         let ids = |count: usize| (0..count).map(|n| n.to_string()).collect::<Vec<_>>();
 
         for (count, requests) in [
-            (0, 0),
+            (0, 1),
             (TRANSFERS_PER_REQUEST, 1),
             (2 * TRANSFERS_PER_REQUEST + 1, 3),
         ] {
