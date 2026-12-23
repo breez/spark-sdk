@@ -37,8 +37,14 @@ pub(crate) async fn record_payment_update(
         }
     };
 
-    if should_emit && is_completed_lightning_send(&payment) {
-        crate::sdk::fill_lnurl_success_action(storage, &payment.id).await;
+    if should_emit
+        && is_completed_lightning_send(&payment)
+        && let Err(e) = crate::sdk::fill_lnurl_success_action(storage, &payment.id).await
+    {
+        warn!(
+            "Failed to fill the success action of payment {}: {e:?}",
+            payment.id
+        );
     }
 
     if emit_event && should_emit {
@@ -1352,6 +1358,7 @@ mod tests {
     async fn store_recovered_lnurl_send(
         storage: &Arc<dyn Storage>,
         status: PaymentStatus,
+        raw_success_action: crate::SuccessAction,
     ) -> Payment {
         storage
             .insert_payment_metadata(
@@ -1359,7 +1366,7 @@ mod tests {
                 PaymentMetadata {
                     lnurl_pay_info: Some(crate::LnurlPayInfo {
                         ln_address: Some("shop@example.com".to_string()),
-                        raw_success_action: Some(aes_success_action()),
+                        raw_success_action: Some(raw_success_action),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -1398,7 +1405,9 @@ mod tests {
     #[tokio::test]
     async fn a_synced_lnurl_send_gets_its_success_action_decrypted() {
         let storage = test_storage();
-        let payment = store_recovered_lnurl_send(&storage, PaymentStatus::Completed).await;
+        let payment =
+            store_recovered_lnurl_send(&storage, PaymentStatus::Completed, aes_success_action())
+                .await;
         let (emitter, events) = emitter_with_capture().await;
 
         record_payment_update(&storage, &emitter, payment, true).await;
@@ -1427,7 +1436,13 @@ mod tests {
     #[tokio::test]
     async fn a_pending_lnurl_send_keeps_its_success_action_raw() {
         let storage = test_storage();
-        let payment = store_recovered_lnurl_send(&storage, PaymentStatus::Pending).await;
+        // A message needs no preimage, so only the payment status holds it back.
+        let action = crate::SuccessAction::Message {
+            data: crate::MessageSuccessActionData {
+                message: "thanks".to_string(),
+            },
+        };
+        let payment = store_recovered_lnurl_send(&storage, PaymentStatus::Pending, action).await;
         let (emitter, _events) = emitter_with_capture().await;
 
         record_payment_update(&storage, &emitter, payment, true).await;
@@ -1443,7 +1458,9 @@ mod tests {
     #[tokio::test]
     async fn an_already_processed_success_action_is_left_alone() {
         let storage = test_storage();
-        let payment = store_recovered_lnurl_send(&storage, PaymentStatus::Completed).await;
+        let payment =
+            store_recovered_lnurl_send(&storage, PaymentStatus::Completed, aes_success_action())
+                .await;
         let message = crate::SuccessActionProcessed::Message {
             data: crate::MessageSuccessActionData {
                 message: "thanks".to_string(),

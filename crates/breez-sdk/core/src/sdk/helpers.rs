@@ -139,61 +139,36 @@ pub(crate) fn process_success_action(
 /// the send returns, it fills that in itself. When the send was lost to a
 /// network error, the payment only reaches storage through a sync, and this
 /// fills it in from the saved raw action instead.
-///
-/// Returns whether it wrote anything. Errors are logged, never returned: the
-/// payment itself is already stored.
 pub(crate) async fn fill_lnurl_success_action(
     storage: &Arc<dyn Storage>,
     payment_id: &str,
-) -> bool {
-    let payment = match storage.get_payment_by_id(payment_id.to_string()).await {
-        Ok(payment) => payment,
-        Err(e) => {
-            warn!("Failed to read payment {payment_id} to fill its success action: {e:?}");
-            return false;
-        }
-    };
+) -> Result<(), SdkError> {
+    let payment = storage.get_payment_by_id(payment_id.to_string()).await?;
     let Some(PaymentDetails::Lightning {
-        lnurl_pay_info: Some(lnurl_pay_info),
+        lnurl_pay_info: Some(info),
         ..
     }) = &payment.details
     else {
-        return false;
+        return Ok(());
     };
-    if lnurl_pay_info.processed_success_action.is_some() {
-        return false;
+    if info.processed_success_action.is_some() {
+        return Ok(());
     }
-    let Some(raw_success_action) = &lnurl_pay_info.raw_success_action else {
-        return false;
+    let raw = info.raw_success_action.clone().map(Into::into);
+    let Some(processed) = process_success_action(&payment, raw.as_ref())? else {
+        return Ok(());
     };
-    let processed = match process_success_action(&payment, Some(&raw_success_action.clone().into()))
-    {
-        Ok(Some(processed)) => processed,
-        Ok(None) => return false,
-        Err(e) => {
-            warn!("Failed to process the success action of payment {payment_id}: {e:?}");
-            return false;
-        }
+    let metadata = crate::PaymentMetadata {
+        lnurl_pay_info: Some(crate::LnurlPayInfo {
+            processed_success_action: Some(processed.into()),
+            ..info.clone()
+        }),
+        ..Default::default()
     };
-    let lnurl_pay_info = crate::LnurlPayInfo {
-        processed_success_action: Some(processed.into()),
-        ..lnurl_pay_info.clone()
-    };
-    if let Err(e) = storage
-        .insert_payment_metadata(
-            payment_id.to_string(),
-            crate::PaymentMetadata {
-                lnurl_pay_info: Some(lnurl_pay_info),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        warn!("Failed to store the success action of payment {payment_id}: {e:?}");
-        return false;
-    }
-    info!("Filled in the success action of recovered payment {payment_id}");
-    true
+    storage
+        .insert_payment_metadata(payment_id.to_string(), metadata)
+        .await?;
+    Ok(())
 }
 
 // OID 2.5.4.3 = commonName
