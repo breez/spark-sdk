@@ -221,26 +221,22 @@ impl SyncProcessor {
         mut shutdown_receiver: watch::Receiver<()>,
         pull_trigger_tx: watch::Sender<()>,
     ) {
-        loop {
-            self.subscribe_updates(shutdown_receiver.clone(), pull_trigger_tx.clone())
-                .await;
-            tokio::select! {
-                () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+        tokio::select! {
+            biased;
+            _ = shutdown_receiver.changed() => {
+                debug!("Shutdown signal received, stopping update subscription");
+            }
+            () = async {
+                loop {
+                    self.subscribe_updates(&pull_trigger_tx).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     debug!("Re-establishing update subscription after disconnection");
                 }
-
-                _ = shutdown_receiver.changed() => {
-                    return;
-                }
-            }
+            } => {}
         }
     }
 
-    async fn subscribe_updates(
-        &self,
-        mut shutdown_receiver: watch::Receiver<()>,
-        tx: watch::Sender<()>,
-    ) {
+    async fn subscribe_updates(&self, pull_trigger_tx: &watch::Sender<()>) {
         debug!("Subscribing to real-time sync update subscription");
         let mut stream = match self.client.listen_changes().await {
             Ok(stream) => stream,
@@ -251,37 +247,33 @@ impl SyncProcessor {
         };
 
         loop {
-            tokio::select! {
-                _ = shutdown_receiver.changed() => {
-                    debug!("Shutdown signal received, stopping update subscription");
+            match stream.message().await {
+                Ok(Some(notification)) => {
+                    debug!(
+                        "Received notification for client id: {:?}",
+                        notification.client_id
+                    );
+                    if let Some(client_id) = notification.client_id
+                        && client_id == self.client.client_id
+                    {
+                        debug!("Ignoring notification for ourselves");
+                        continue;
+                    }
+
+                    if let Err(e) = pull_trigger_tx.send(()) {
+                        error!("Failed to send update notification: {}", e);
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    debug!("Notification stream closed by server");
                     break;
                 }
-
-                maybe_notification = stream.message() => {
-                    match maybe_notification {
-                        Ok(Some(notification)) => {
-                            debug!("Received notification for client id: {:?}", notification.client_id);
-                            if let Some(client_id) = notification.client_id && client_id == self.client.client_id {
-                                debug!("Ignoring notification for ourselves");
-                                continue;
-                            }
-
-                            if let Err(e) = tx.send(()) {
-                                error!("Failed to send update notification: {}", e);
-                                break;
-                            }
-                        }
-                        Ok(None) => {
-                            debug!("Notification stream closed by server");
-                            break;
-                        }
-                        Err(e) => {
-                            // An idle stream is torn down by the HTTP client's
-                            // own read timeout, so a drop here is routine.
-                            warn!("Update subscription dropped, reconnecting: {e}");
-                            break;
-                        }
-                    }
+                Err(e) => {
+                    // An idle stream is torn down by the HTTP client's
+                    // own read timeout, so a drop here is routine.
+                    warn!("Update subscription dropped, reconnecting: {e}");
+                    break;
                 }
             }
         }
@@ -3124,6 +3116,7 @@ mod tests {
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Call {
+        ListenChanges,
         ListChanges,
         SetRecord,
         Completed(Option<u32>, Option<u32>),
@@ -3177,6 +3170,7 @@ mod tests {
             &self,
             _: ListenChangesRequest,
         ) -> anyhow::Result<Streaming<Notification>> {
+            self.report(Call::ListenChanges).await;
             Err(anyhow!("not supported"))
         }
 
@@ -3398,6 +3392,38 @@ mod tests {
         let mut sync = RunningLoop::start(0, Some(PULLED));
         sync.expect_calls(&[Call::ListChanges, PULLED]).await;
         sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn shutdown_interrupts_a_subscription() {
+        let (calls_tx, mut calls) = mpsc::unbounded_channel();
+        let peers = FakePeers {
+            calls: calls_tx,
+            failing_pulls: Arc::default(),
+            blocked_call: Some(Call::ListenChanges),
+            gate: Arc::new(Semaphore::new(0)),
+        };
+        let processor = SyncProcessor::new(
+            create_signing_client(peers.clone(), MockSyncSigner::new()),
+            broadcast::channel(1).1,
+            Arc::new(peers),
+            Arc::new(MockSyncStorage::new()),
+        );
+        let (shutdown, shutdown_rx) = watch::channel(());
+        let (pull_trigger, _pull_trigger_rx) = watch::channel(());
+        let task = tokio::spawn(async move {
+            processor
+                .subscribe_updates_forever(shutdown_rx, pull_trigger)
+                .await;
+        });
+        assert_eq!(calls.recv().await, Some(Call::ListenChanges));
+
+        shutdown.send(()).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the subscription is still running")
+            .unwrap();
     }
 
     #[macros::async_test_all]
