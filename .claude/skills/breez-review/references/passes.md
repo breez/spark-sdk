@@ -9,6 +9,9 @@ description, the risk areas, the applicable themes, and these rules:
   `file:line`, a one-line title, the problem in at most 2 sentences, and a fix in
   at most 3 sentences or a short code block. Quote the line you mean. An empty list
   is a fine answer.
+- Report only what "What counts as a finding" in `SKILL.md` lets in. Read the same code
+  on the base with `git show <base>:<file>`, and say in one sentence with each finding
+  what the base does in that case.
 - Report how many of the changed files you read.
 
 ## deep-thread
