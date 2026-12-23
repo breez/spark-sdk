@@ -37,14 +37,8 @@ pub(crate) async fn record_payment_update(
         }
     };
 
-    if should_emit
-        && is_completed_lightning_send(&payment)
-        && let Err(e) = crate::sdk::fill_lnurl_success_action(storage, &payment.id).await
-    {
-        warn!(
-            "Failed to fill the success action of payment {}: {e:?}",
-            payment.id
-        );
+    if should_emit {
+        fill_success_action_if_completed(storage, &payment).await;
     }
 
     if emit_event && should_emit {
@@ -52,6 +46,19 @@ pub(crate) async fn record_payment_update(
         true
     } else {
         false
+    }
+}
+
+/// Fills in the success action of a Lightning send that just reached
+/// completed in storage, wherever it got there from.
+async fn fill_success_action_if_completed(storage: &Arc<dyn Storage>, payment: &Payment) {
+    if is_completed_lightning_send(payment)
+        && let Err(e) = crate::sdk::fill_lnurl_success_action(storage, &payment.id).await
+    {
+        warn!(
+            "Failed to fill the success action of payment {}: {e:?}",
+            payment.id
+        );
     }
 }
 
@@ -69,8 +76,12 @@ fn is_completed_lightning_send(payment: &Payment) -> bool {
 /// paid send as failed, which a send without an idempotency key would pay
 /// again on retry. The next sync stores the row.
 pub(crate) async fn store_sent_payment(storage: &Arc<dyn Storage>, payment: &Payment) {
-    if let Err(e) = storage.apply_payment_update(payment.clone()).await {
-        warn!("Failed to store sent payment {}: {e:?}", payment.id);
+    match storage.apply_payment_update(payment.clone()).await {
+        // A resumed send the provider already paid is stored as completed
+        // here, so a later poll or sync sees no change and never fills it.
+        Ok(true) => fill_success_action_if_completed(storage, payment).await,
+        Ok(false) => {}
+        Err(e) => warn!("Failed to store sent payment {}: {e:?}", payment.id),
     }
 }
 
@@ -1429,6 +1440,28 @@ mod tests {
         assert!(matches!(
             &events[..],
             [SdkEvent::PaymentSucceeded { payment }] if stored_success_action(payment) == expected
+        ));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_paid_send_stored_directly_gets_its_success_action_decrypted() {
+        let storage = test_storage();
+        let payment =
+            store_recovered_lnurl_send(&storage, PaymentStatus::Completed, aes_success_action())
+                .await;
+
+        store_sent_payment(&storage, &payment).await;
+
+        let stored = storage
+            .get_payment_by_id("recovered".to_string())
+            .await
+            .unwrap();
+        assert!(matches!(
+            stored_success_action(&stored),
+            Some(crate::SuccessActionProcessed::Aes {
+                result: crate::AesSuccessActionDataResult::Decrypted { .. }
+            })
         ));
     }
 
