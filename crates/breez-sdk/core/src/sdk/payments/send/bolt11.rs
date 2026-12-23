@@ -9,7 +9,9 @@ use crate::{
     Bolt11InvoiceDetails, ConversionOptions, ConversionPurpose, FeePolicy, LightningFeeQuote,
     SendPaymentMethod, SendPaymentOptions,
     error::SdkError,
-    models::{Payment, PaymentStatus, SendPaymentRequest, SendPaymentResponse},
+    models::{
+        Payment, PaymentStatus, PrepareSendPaymentResponse, SendPaymentRequest, SendPaymentResponse,
+    },
     sdk::{
         BreezSdk, InFlightSend, PendingLightningSend, Resumption, issued_quote,
         payments::{send_fee_quote, send_quote_amount},
@@ -585,6 +587,35 @@ async fn receiver_amount_with_overpayment(
     Ok(amount_to_send)
 }
 
+/// The fee a send of whatever a conversion delivers pays from sats the wallet
+/// already holds, as the converted sats are the amount sent. `None` when the
+/// fee comes out of those sats: a quoted send of a fixed-amount invoice spends
+/// the invoice and its fee alone, and the conversion's floor covers both.
+fn amount_in_fee_from_held_sats(
+    prepare_response: &PrepareSendPaymentResponse,
+    prefer_spark: bool,
+    spark_transfer_fee_sats: Option<u64>,
+    lightning_fee_sats: u64,
+) -> Option<u64> {
+    let quoted_fixed_amount = matches!(
+        &prepare_response.payment_method,
+        SendPaymentMethod::Bolt11Invoice {
+            invoice_details,
+            fee_quote: Some(_),
+            ..
+        } if invoice_details.amount_msat.is_some()
+    );
+    if quoted_fixed_amount {
+        return None;
+    }
+    bolt11_fee_from_held_sats(
+        prepare_response.fee_policy,
+        Some(prefer_spark),
+        spark_transfer_fee_sats,
+        lightning_fee_sats,
+    )
+}
+
 /// Runs the token conversion for a Bolt11 send, returning the conversion response
 /// and its `OngoingPayment` purpose. For a fixed-amount invoice, `AmountIn` becomes
 /// `AmountInWithMinOut`, floored at the invoice plus the route fee less the
@@ -614,12 +645,10 @@ pub(in crate::sdk::payments) async fn convert_token(
     let (_, fee_sats) = bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
     let conversion_amount = match conversion_amount {
         ConversionAmount::AmountIn(amount_in) => {
-            // The converted sats are the amount sent, so a fee on top has to
-            // come from sats the wallet already holds. Checked before the
-            // conversion, which cannot be undone.
-            if let Some(fee_sats) = bolt11_fee_from_held_sats(
-                request.prepare_response.fee_policy,
-                Some(prefer_spark),
+            // Checked before the conversion, which cannot be undone.
+            if let Some(fee_sats) = amount_in_fee_from_held_sats(
+                &request.prepare_response,
+                prefer_spark,
                 spark_transfer_fee_sats,
                 lightning_fee_sats,
             ) {
@@ -663,9 +692,15 @@ pub(in crate::sdk::payments) async fn convert_token(
 
 #[cfg(test)]
 mod tests {
-    use super::{bolt11_min_amount_out, bolt11_send_preferences, displayed_send_amount};
+    use super::{
+        amount_in_fee_from_held_sats, bolt11_min_amount_out, bolt11_send_preferences,
+        displayed_send_amount,
+    };
     use crate::sdk::payments::prepare::test_helpers::create_test_bolt11_invoice;
-    use crate::{FeePolicy, SendPaymentOptions};
+    use crate::{
+        FeePolicy, LightningFeeQuote, PrepareSendPaymentResponse, SendPaymentMethod,
+        SendPaymentOptions,
+    };
     use macros::test_all;
 
     #[cfg(feature = "browser-tests")]
@@ -811,5 +846,42 @@ mod tests {
             displayed_send_amount(&invoice, false, Some(5_000), 5_000),
             5_000
         );
+    }
+
+    #[test_all]
+    fn only_a_quoted_fixed_invoice_takes_its_fee_from_the_conversion() {
+        // (case, invoice_amount_msat, quoted, expected) for a 50 sat Lightning fee
+        let cases = [
+            ("quoted, fixed amount", Some(9_900_000), true, None),
+            ("quoted, amountless", None, true, Some(50)),
+            ("unquoted, fixed amount", Some(9_900_000), false, Some(50)),
+            ("unquoted, amountless", None, false, Some(50)),
+        ];
+        for (case, amount_msat, quoted, expected) in cases {
+            let mut invoice_details = create_test_bolt11_invoice();
+            invoice_details.amount_msat = amount_msat;
+            let prepare_response = PrepareSendPaymentResponse {
+                payment_method: SendPaymentMethod::Bolt11Invoice {
+                    invoice_details,
+                    spark_transfer_fee_sats: None,
+                    lightning_fee_sats: 50,
+                    fee_quote: quoted.then(|| LightningFeeQuote {
+                        serialized_manifest: String::new(),
+                        issuer_signature: String::new(),
+                        expires_at: 0,
+                        payment_msats: 0,
+                    }),
+                },
+                amount: 10_000,
+                token_identifier: None,
+                conversion_estimate: None,
+                fee_policy: FeePolicy::FeesExcluded,
+            };
+            assert_eq!(
+                amount_in_fee_from_held_sats(&prepare_response, false, None, 50),
+                expected,
+                "{case}"
+            );
+        }
     }
 }
