@@ -1694,7 +1694,11 @@ impl Storage for SqliteStorage {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
-        let highest_revision = records.iter().map(|record| record.revision).max();
+        let highest_revision = records
+            .iter()
+            .map(|record| record.revision)
+            .max()
+            .unwrap_or(0);
 
         for record in records {
             tx.execute(

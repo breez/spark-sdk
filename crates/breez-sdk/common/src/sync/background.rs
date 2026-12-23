@@ -351,7 +351,6 @@ impl SyncProcessor {
                 );
                 return;
             }
-            existing.handle.abort();
             debug!(
                 "New backoff of {:?} is better than existing backoff of {:?} (remaining {:?}), replacing it",
                 duration, existing.duration, remaining
@@ -888,16 +887,22 @@ async fn next_trigger(
     }
 }
 
-/// Used for sync backoff timer management
+/// A running backoff timer, which ends when this is dropped.
 struct BackoffHandle {
     started_at: SystemTime,
     duration: Duration,
     handle: tokio::task::JoinHandle<()>,
 }
 
+impl Drop for BackoffHandle {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{INITIAL_BACKOFF, is_same_server};
+    use super::{INITIAL_BACKOFF, is_same_server, next_trigger};
     use crate::sync::proto::{
         GetLockReply, GetLockRequest, ListChangesReply, ListChangesRequest, ListenChangesRequest,
         Notification, SetLockReply, SetLockRequest, SetRecordReply, SetRecordRequest,
@@ -914,12 +919,9 @@ mod tests {
     use mockall::{Sequence, predicate::eq};
     use platform_utils::{time::Instant, tokio};
     use std::collections::HashMap;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    };
+    use std::sync::{Arc, atomic::Ordering};
     use std::time::Duration;
-    use tokio::sync::{Semaphore, broadcast, mpsc, watch};
+    use tokio::sync::{Mutex, Semaphore, broadcast, mpsc, watch};
     use tonic::Streaming;
 
     // Helper function to create test records
@@ -3128,39 +3130,42 @@ mod tests {
     #[derive(Clone)]
     struct FakePeers {
         calls: mpsc::UnboundedSender<Call>,
-        failing_pulls: Arc<AtomicU32>,
+        /// The first call of this kind fails.
+        failing_call: Arc<std::sync::Mutex<Option<Call>>>,
         blocked_call: Option<Call>,
         /// `blocked_call` is answered once this is closed.
         gate: Arc<Semaphore>,
     }
 
     impl FakePeers {
-        async fn report(&self, call: Call) {
+        async fn report(&self, call: Call) -> anyhow::Result<()> {
             self.calls.send(call).unwrap();
             if self.blocked_call == Some(call) {
                 let _ = self.gate.acquire().await;
             }
+            let mut failing_call = self.failing_call.lock().unwrap();
+            if failing_call.take_if(|failing| *failing == call).is_some() {
+                return Err(anyhow!("{call:?} failed"));
+            }
+            Ok(())
         }
     }
 
     #[macros::async_trait]
     impl SyncerClient for FakePeers {
         async fn set_record(&self, _: SetRecordRequest) -> anyhow::Result<SetRecordReply> {
-            self.report(Call::SetRecord).await;
+            let status = match self.report(Call::SetRecord).await {
+                Ok(()) => SetRecordStatus::Success,
+                Err(_) => SetRecordStatus::Conflict,
+            };
             Ok(SetRecordReply {
-                status: SetRecordStatus::Success.into(),
+                status: status.into(),
                 new_revision: 1,
             })
         }
 
         async fn list_changes(&self, _: ListChangesRequest) -> anyhow::Result<ListChangesReply> {
-            self.report(Call::ListChanges).await;
-            let failing_pulls = self.failing_pulls.load(Ordering::Relaxed);
-            if failing_pulls > 0 {
-                self.failing_pulls
-                    .store(failing_pulls.saturating_sub(1), Ordering::Relaxed);
-                return Err(anyhow!("pull failed"));
-            }
+            self.report(Call::ListChanges).await?;
             Ok(ListChangesReply {
                 changes: Vec::new(),
             })
@@ -3170,7 +3175,7 @@ mod tests {
             &self,
             _: ListenChangesRequest,
         ) -> anyhow::Result<Streaming<Notification>> {
-            self.report(Call::ListenChanges).await;
+            self.report(Call::ListenChanges).await?;
             Err(anyhow!("not supported"))
         }
 
@@ -3203,12 +3208,11 @@ mod tests {
             outgoing_count: Option<u32>,
         ) -> anyhow::Result<()> {
             self.report(Call::Completed(incoming_count, outgoing_count))
-                .await;
-            Ok(())
+                .await
         }
 
         async fn on_sync_failed(&self) {
-            self.report(Call::Failed).await;
+            let _ = self.report(Call::Failed).await;
         }
     }
 
@@ -3252,12 +3256,12 @@ mod tests {
     }
 
     impl RunningLoop {
-        fn start(failing_pulls: u32, blocked_call: Option<Call>) -> Self {
+        fn start(failing_call: Option<Call>, blocked_call: Option<Call>) -> Self {
             let (calls_tx, calls) = mpsc::unbounded_channel();
             let gate = Arc::new(Semaphore::new(0));
             let peers = FakePeers {
                 calls: calls_tx,
-                failing_pulls: Arc::new(AtomicU32::new(failing_pulls)),
+                failing_call: Arc::new(std::sync::Mutex::new(failing_call)),
                 blocked_call,
                 gate: Arc::clone(&gate),
             };
@@ -3315,7 +3319,7 @@ mod tests {
 
     #[macros::async_test_all]
     async fn queued_changes_are_pushed_at_startup() {
-        let mut sync = RunningLoop::start(0, None);
+        let mut sync = RunningLoop::start(None, None);
 
         sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, PUSHED])
             .await;
@@ -3324,7 +3328,7 @@ mod tests {
 
     #[macros::async_test_all]
     async fn change_queued_during_the_startup_push_is_pushed() {
-        let mut sync = RunningLoop::start(0, Some(Call::SetRecord));
+        let mut sync = RunningLoop::start(None, Some(Call::SetRecord));
         sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord])
             .await;
 
@@ -3342,7 +3346,7 @@ mod tests {
     #[macros::async_test_all]
     async fn queued_changes_are_pushed_after_a_notification() {
         let started_at = Instant::now();
-        let mut sync = RunningLoop::start(1, None);
+        let mut sync = RunningLoop::start(Some(Call::ListChanges), None);
         sync.expect_calls(&[Call::ListChanges, Call::Failed]).await;
 
         sync.pull_trigger.send(()).unwrap();
@@ -3358,7 +3362,7 @@ mod tests {
 
     #[macros::async_test_all]
     async fn failed_startup_pull_is_retried() {
-        let mut sync = RunningLoop::start(1, None);
+        let mut sync = RunningLoop::start(Some(Call::ListChanges), None);
 
         sync.expect_calls(&[Call::ListChanges, Call::Failed, Call::ListChanges])
             .await;
@@ -3367,8 +3371,62 @@ mod tests {
     }
 
     #[macros::async_test_all]
+    async fn conflicting_push_is_retried_after_a_pull() {
+        let mut sync = RunningLoop::start(Some(Call::SetRecord), None);
+
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, Call::Failed])
+            .await;
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, PUSHED])
+            .await;
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn pending_notification_is_pulled_whichever_trigger_wins() {
+        let (_backoff_trigger, mut backoff_trigger_rx) = mpsc::channel(1);
+        // The winner is random, so each trigger wins some of the rounds.
+        for _ in 0..64 {
+            let (pull_trigger, mut pull_trigger_rx) = watch::channel(());
+            let (push_trigger, mut push_trigger_rx) = broadcast::channel(1);
+            pull_trigger.send(()).unwrap();
+            push_trigger.send(RecordId::new("test", "1")).unwrap();
+
+            let (pull, _) = next_trigger(
+                &mut pull_trigger_rx,
+                &mut push_trigger_rx,
+                &mut backoff_trigger_rx,
+            )
+            .await;
+
+            assert!(pull);
+        }
+    }
+
+    #[macros::async_test_all]
+    async fn backoff_timer_ends_with_its_handle() {
+        let processor = create_processor(
+            MockSyncStorage::new(),
+            MockNewRecordHandler::new(),
+            MockSyncerClient::new(),
+        );
+        let (backoff_trigger, mut backoff_trigger_rx) = mpsc::channel(1);
+        let backoff_handle = Mutex::new(None);
+        processor
+            .schedule_backoff(&backoff_handle, &backoff_trigger, Duration::from_secs(60))
+            .await;
+        drop(backoff_trigger);
+
+        drop(backoff_handle);
+
+        let trigger = tokio::time::timeout(Duration::from_secs(1), backoff_trigger_rx.recv())
+            .await
+            .expect("the backoff timer is still running");
+        assert_eq!(trigger, None);
+    }
+
+    #[macros::async_test_all]
     async fn synced_is_reported_before_the_push() {
-        let mut sync = RunningLoop::start(0, Some(Call::SetRecord));
+        let mut sync = RunningLoop::start(None, Some(Call::SetRecord));
 
         sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord])
             .await;
@@ -3376,7 +3434,7 @@ mod tests {
 
     #[macros::async_test_all]
     async fn shutdown_interrupts_a_push() {
-        let mut sync = RunningLoop::start(0, Some(Call::SetRecord));
+        let mut sync = RunningLoop::start(None, Some(Call::SetRecord));
         sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord])
             .await;
 
@@ -3385,11 +3443,11 @@ mod tests {
 
     #[macros::async_test_all]
     async fn shutdown_interrupts_a_pull_and_its_report() {
-        let mut sync = RunningLoop::start(0, Some(Call::ListChanges));
+        let mut sync = RunningLoop::start(None, Some(Call::ListChanges));
         sync.expect_calls(&[Call::ListChanges]).await;
         sync.shut_down().await;
 
-        let mut sync = RunningLoop::start(0, Some(PULLED));
+        let mut sync = RunningLoop::start(None, Some(PULLED));
         sync.expect_calls(&[Call::ListChanges, PULLED]).await;
         sync.shut_down().await;
     }
@@ -3399,7 +3457,7 @@ mod tests {
         let (calls_tx, mut calls) = mpsc::unbounded_channel();
         let peers = FakePeers {
             calls: calls_tx,
-            failing_pulls: Arc::default(),
+            failing_call: Arc::default(),
             blocked_call: Some(Call::ListenChanges),
             gate: Arc::new(Semaphore::new(0)),
         };
@@ -3429,7 +3487,7 @@ mod tests {
     #[macros::async_test_all]
     async fn nothing_is_pushed_before_the_check() {
         let started_at = Instant::now();
-        let mut sync = RunningLoop::start(1, None);
+        let mut sync = RunningLoop::start(Some(Call::ListChanges), None);
         sync.expect_calls(&[Call::ListChanges, Call::Failed]).await;
 
         sync.push_trigger.send(RecordId::new("test", "1")).unwrap();

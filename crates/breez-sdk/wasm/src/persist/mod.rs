@@ -680,8 +680,8 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
     /**
      * Mark every synced record as not yet known to the current sync server.
      *
-     * The records keep their data, their revision and the cursor become 0,
-     * and incoming records that are not the stored version are dropped.
+     * The records keep their data. Their revisions and the cursor become 0.
+     * Incoming records that are not the stored version are dropped.
      * Implementations must do this atomically.
      */
     syncResetState: () => Promise<void>;

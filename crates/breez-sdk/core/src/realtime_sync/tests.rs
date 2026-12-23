@@ -670,20 +670,6 @@ async fn interrupted_move_resumes() {
 }
 
 #[tokio::test]
-async fn move_to_an_unchanged_server_changes_nothing() {
-    let server = FakeSyncServer::new();
-    let (dir_a, _) = two_devices_sharing_a_contact(&server).await;
-    let push_count = server.push_count();
-
-    let a = Device::open(&dir_a, &server, true).await;
-    a.sync().await.unwrap();
-
-    assert_eq!(server.push_count(), push_count);
-    assert_eq!(a.contact_updated_at("c").await, Some(10));
-    assert_eq!(a.cursor().await, server.revision());
-}
-
-#[tokio::test]
 async fn moving_back_carries_changes_made_away() {
     let first_server = FakeSyncServer::new();
     let dir = new_dir();
@@ -729,6 +715,7 @@ async fn false_alarm_changes_nothing() {
     assert_eq!(device.contact_updated_at("c1").await, Some(10));
     assert_eq!(device.contact_updated_at("c2").await, Some(10));
     assert_eq!(device.contact_count().await, 2);
+    assert_eq!(device.cursor().await, server.revision());
 }
 
 #[tokio::test]
