@@ -341,6 +341,18 @@ mod tests {
     use crate::services::{PreimageRequestStatus, QueryHtlcFilter, ServiceError};
     use crate::utils::paging::PagingResult;
 
+    fn filter_of(transfer_ids: Vec<String>) -> QueryHtlcFilter {
+        QueryHtlcFilter {
+            transfer_ids,
+            payment_hashes: vec!["a".repeat(64)],
+            identity_public_key: SecretKey::from_slice(&[1; 32])
+                .unwrap()
+                .public_key(&Secp256k1::new()),
+            status: Some(PreimageRequestStatus::WaitingForPreimage),
+            match_role: PreimageRequestRole::ReceiverAndSender,
+        }
+    }
+
     #[async_test_all]
     async fn transfer_ids_are_queried_in_batches() {
         let rest_of = |filter: &QueryHtlcFilter| {
@@ -360,15 +372,7 @@ mod tests {
             (2 * TRANSFER_IDS_PER_REQUEST + 1, 3),
         ] {
             let transfer_ids: Vec<String> = (0..count).map(|n| n.to_string()).collect();
-            let filter = QueryHtlcFilter {
-                transfer_ids: transfer_ids.clone(),
-                payment_hashes: vec!["a".repeat(64)],
-                identity_public_key: SecretKey::from_slice(&[1; 32])
-                    .unwrap()
-                    .public_key(&Secp256k1::new()),
-                status: Some(PreimageRequestStatus::WaitingForPreimage),
-                match_role: PreimageRequestRole::ReceiverAndSender,
-            };
+            let filter = filter_of(transfer_ids.clone());
             let queried = Mutex::new(Vec::new());
 
             let found = query_in_batches(filter.clone(), |batch| {
@@ -393,6 +397,26 @@ mod tests {
             assert_eq!(found.items, answers, "{count} ids");
             assert!(found.next.is_none());
         }
+    }
+
+    #[async_test_all]
+    async fn a_failed_batch_fails_the_whole_query() {
+        let transfer_ids = (0..3 * TRANSFER_IDS_PER_REQUEST).map(|n| n.to_string());
+        let queries = Mutex::new(0);
+
+        let result = query_in_batches(filter_of(transfer_ids.collect()), |_| {
+            let mut queries = queries.lock().unwrap();
+            *queries += 1;
+            future::ready(if *queries == 2 {
+                Err(ServiceError::Generic("second batch".to_string()))
+            } else {
+                Ok(PagingResult::complete(vec!["answer"]))
+            })
+        })
+        .await;
+
+        assert!(matches!(result, Err(ServiceError::Generic(e)) if e == "second batch"));
+        assert_eq!(queries.into_inner().unwrap(), 2);
     }
 
     #[test]
