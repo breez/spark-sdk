@@ -110,12 +110,21 @@ jobs:
           path: crates/breez-sdk/bindings/langs/python/dist/*.whl
 
   build-linux-wheels:
-    name: Build linux wheels
+    name: Build linux wheels (${{ matrix.platform.arch }}, ${{ matrix.python }})
     runs-on: ubuntu-22.04
     needs: build-language-bindings
     strategy:
       matrix:
-        arch: [x86_64, aarch64]
+        platform:
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            plat-name: manylinux_2_31_x86_64
+          - arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            plat-name: manylinux_2_31_aarch64
+          - arch: riscv64
+            target: riscv64gc-unknown-linux-gnu
+            plat-name: manylinux_2_35_riscv64
         python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - name: Checkout
@@ -131,7 +140,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: bindings-${{ matrix.arch }}-unknown-linux-gnu
+          name: bindings-${{ matrix.platform.target }}
           path: crates/breez-sdk/bindings/langs/python/src/breez_sdk_spark
 
       - uses: actions/download-artifact@v4
@@ -150,12 +159,12 @@ jobs:
 
       - name: Build wheel
         working-directory: crates/breez-sdk/bindings/langs/python
-        run: python3 setup.py bdist_wheel --plat-name manylinux_2_31_${{ matrix.arch }} --verbose
+        run: python3 setup.py bdist_wheel --plat-name ${{ matrix.platform.plat-name }} --verbose
 
       - name: Archive wheel
         uses: actions/upload-artifact@v4
         with:
-          name: python-wheel-${{ matrix.python }}-manylinux_2_31_${{ matrix.arch }}
+          name: python-wheel-${{ matrix.python }}-${{ matrix.platform.plat-name }}
           path: crates/breez-sdk/bindings/langs/python/dist/*.whl
 
   build-windows-wheels:
