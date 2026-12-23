@@ -43,7 +43,7 @@ To claim an HTLC payment, provide the preimage that matches the payment hash. Th
 
 A payment hash can be locked again by a new HTLC after an earlier one was returned to the sender. To claim one specific payment, set {{#name transfer_id}} to its payment ID. The claim then fails if the claimable HTLC is a different payment.
 
-Set {{#name min_amount_sats}} to the least you expect to receive. If the HTLC locks less, the claim fails and the preimage is not revealed. When you don't set it, the SDK uses the amount of the HODL invoice your wallet created for that payment hash. If you created several, the highest amount counts, even after the invoice with that amount has expired.
+Set {{#name min_amount_sats}} to the least you expect to receive, after any [partner fee](./lightning_partner_fees.md). If the HTLC pays your wallet less, the claim fails and the preimage is not revealed. When you don't set it, the SDK uses what your wallet gets from the HODL invoice it created for that payment hash. If you created several, the highest amount counts, even after the invoice with that amount has expired.
 
 <div class="warning">
 <h4>Developer note</h4>

@@ -424,7 +424,7 @@ pub enum Command {
         #[arg(long)]
         transfer_id: Option<String>,
 
-        /// The least the HTLC has to lock, in sats. The claim fails if it locks less
+        /// The least this wallet has to get from the HTLC, in sats. The claim fails if it gets less
         #[arg(long)]
         min_amount_sats: Option<u64>,
     },

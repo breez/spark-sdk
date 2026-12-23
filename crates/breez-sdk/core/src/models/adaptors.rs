@@ -342,7 +342,7 @@ fn lightning_send_fee_and_amount(
 
 /// What reaches this wallet: its share of a transfer with several receivers,
 /// otherwise the whole transfer.
-fn own_amount_sat(transfer: &WalletTransfer) -> u64 {
+pub(crate) fn own_amount_sat(transfer: &WalletTransfer) -> u64 {
     transfer
         .own_share
         .map_or(transfer.total_value_sat, |share| share.amount_sat)

@@ -514,7 +514,10 @@ pub(super) async fn receive_bolt11_invoice_inner(
         .await?;
     if let Some((payment_hash, amount_sats)) = amount_to_keep {
         ObjectCacheRepository::new(sdk.storage.clone())
-            .save_hodl_invoice_amount(&payment_hash, amount_sats)
+            .save_hodl_invoice_amount(
+                &payment_hash,
+                amount_after_fee(amount_sats, quote_basis, receive.quote_fee),
+            )
             .await?;
     }
     Ok(receive)
@@ -537,6 +540,18 @@ fn hodl_amount_to_keep(
     amount_sats
         .filter(|amount| *amount > 0)
         .map(|amount| (*payment_hash, amount))
+}
+
+/// What the receiver gets of a fixed amount: less the fee when it comes out of it.
+fn amount_after_fee(
+    amount_sats: u64,
+    basis: Option<ReceiveAmountBasis>,
+    fee: Option<ReceiveQuoteFee>,
+) -> u64 {
+    match (basis, fee) {
+        (Some(ReceiveAmountBasis::Gross), Some(fee)) => amount_sats.saturating_sub(fee.flat_sats),
+        _ => amount_sats,
+    }
 }
 
 fn resolve_invoice_description(
@@ -669,6 +684,20 @@ mod tests {
             receive_amount_basis(Some(1_000), Some(FeePolicy::FeesIncluded)),
             ReceiveAmountBasis::Gross
         );
+    }
+
+    #[test_all]
+    fn only_an_included_fee_lowers_what_the_receiver_gets() {
+        let fee = Some(ReceiveQuoteFee {
+            flat_sats: 20,
+            rate_bps: 0,
+        });
+        let (net, gross) = (ReceiveAmountBasis::Net, ReceiveAmountBasis::Gross);
+
+        assert_eq!(amount_after_fee(1_000, Some(gross), fee), 980);
+        assert_eq!(amount_after_fee(1_000, Some(gross), None), 1_000);
+        assert_eq!(amount_after_fee(1_000, Some(net), fee), 1_000);
+        assert_eq!(amount_after_fee(1_000, None, None), 1_000);
     }
 
     // An amountless invoice has no net to pin.

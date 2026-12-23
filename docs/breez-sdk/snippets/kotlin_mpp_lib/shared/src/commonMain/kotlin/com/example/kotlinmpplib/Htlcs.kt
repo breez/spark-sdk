@@ -158,7 +158,7 @@ class Htlcs {
             val preimage = "<preimage hex>"
             // Optionally, set the ID of the payment to claim
             val optionalTransferId: String? = "<payment id>"
-            // Optionally, set the least the HTLC has to lock
+            // Optionally, set the least you expect to receive
             val optionalMinAmountSats: ULong? = 50_000u
             val request = ClaimHtlcPaymentRequest(
                 preimage = preimage,

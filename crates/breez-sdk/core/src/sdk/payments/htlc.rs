@@ -7,8 +7,11 @@ use tracing::warn;
 
 use crate::{
     ClaimHtlcPaymentRequest, ClaimHtlcPaymentResponse, FetchHtlcPaymentsRequest,
-    FetchHtlcPaymentsResponse, HtlcPayment, error::SdkError, models::Payment,
-    persist::ObjectCacheRepository, sdk::BreezSdk,
+    FetchHtlcPaymentsResponse, HtlcPayment,
+    error::SdkError,
+    models::{Payment, adaptors::own_amount_sat},
+    persist::ObjectCacheRepository,
+    sdk::BreezSdk,
 };
 
 pub(super) async fn claim_htlc_payment(
@@ -80,13 +83,13 @@ fn claimable_htlc<'a>(
             transfer.id
         )));
     }
+    let own_amount_sats = own_amount_sat(transfer);
     if let Some(min_amount_sats) = min_amount_sats
-        && transfer.total_value_sat < min_amount_sats
+        && own_amount_sats < min_amount_sats
     {
         return Err(SdkError::InvalidInput(format!(
-            "The claimable HTLC with the given payment hash locks {} sats, less than the \
-             minimum of {min_amount_sats} sats",
-            transfer.total_value_sat
+            "The claimable HTLC with the given payment hash pays this wallet {own_amount_sats} \
+             sats, less than the minimum of {min_amount_sats} sats"
         )));
     }
     Ok(transfer)
@@ -279,6 +282,29 @@ mod tests {
 
             assert_eq!(htlc.id, claimable[0].id);
         }
+    }
+
+    #[test_all]
+    fn only_what_this_wallet_gets_counts_toward_the_minimum() {
+        let payment_hash = sha256::Hash::hash(b"preimage");
+        let mut transfer = htlc_transfer(100, pk(OTHER), pk(OURS));
+        transfer.receivers.push(TransferReceiver {
+            id: String::new(),
+            identity_public_key: pk(FEE_PAYEE),
+            amount_sats: 9_000,
+            completed: false,
+        });
+        let status = PreimageRequestStatus::WaitingForPreimage;
+        let claimable = [wallet_transfer(transfer, payment_hash, status)];
+
+        let enough = claimable_htlc(&claimable, payment_hash, None, Some(1_000));
+        let too_little = claimable_htlc(&claimable, payment_hash, None, Some(1_001));
+
+        assert!(enough.is_ok(), "{enough:?}");
+        assert!(
+            matches!(&too_little, Err(SdkError::InvalidInput(msg)) if msg.contains("1000")),
+            "{too_little:?}"
+        );
     }
 
     #[test_all]

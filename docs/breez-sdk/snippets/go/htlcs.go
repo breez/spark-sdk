@@ -200,7 +200,7 @@ func ClaimHtlcPayment(sdk *breez_sdk_spark.BreezSdk) (*breez_sdk_spark.Payment, 
 	preimage := "<preimage hex>"
 	// Optionally, set the ID of the payment to claim
 	optionalTransferId := "<payment id>"
-	// Optionally, set the least the HTLC has to lock
+	// Optionally, set the least you expect to receive
 	optionalMinAmountSats := uint64(50_000)
 	request := breez_sdk_spark.ClaimHtlcPaymentRequest{
 		Preimage:      preimage,

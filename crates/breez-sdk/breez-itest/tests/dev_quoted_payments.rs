@@ -658,7 +658,7 @@ async fn a_receive_quoted_for_another_wallet_completes_for_its_payee(
     check_fee_shares(dev, &payment.id, fee).await
 }
 
-/// `creator`'s quoted HODL invoice for 10,000 sats net, paid by `payer` and held.
+/// `creator`'s quoted HODL invoice for 10,000 sats, paid by `payer` and held.
 struct HeldReceive {
     preimage: String,
     payment_hash: String,
@@ -669,6 +669,7 @@ async fn held_receive(
     creator: &SdkInstance,
     payer: &SdkInstance,
     receiver_identity_public_key: Option<String>,
+    fee_policy: Option<FeePolicy>,
 ) -> Result<HeldReceive> {
     let (preimage, payment_hash) = generate_preimage_hash_pair();
     let response = creator
@@ -683,7 +684,7 @@ async fn held_receive(
                 payment_hash: Some(payment_hash.clone()),
                 receiver_identity_public_key,
                 preimage: None,
-                fee_policy: None,
+                fee_policy,
             },
         })
         .await?;
@@ -691,7 +692,11 @@ async fn held_receive(
     assert!(fee_sats > 0, "the HODL invoice was not quoted");
 
     let prepare_response = prepare(payer, &response.payment_request, None).await?;
-    assert_eq!(invoice_amount_sats(&prepare_response), 10_000 + fee_sats);
+    let invoiced_sats = match fee_policy {
+        Some(FeePolicy::FeesIncluded) => 10_000,
+        Some(FeePolicy::FeesExcluded) | None => 10_000 + fee_sats,
+    };
+    assert_eq!(invoice_amount_sats(&prepare_response), invoiced_sats);
     let sent = payer
         .sdk
         .send_payment(SendPaymentRequest {
@@ -744,12 +749,14 @@ async fn claim(
     wallet: &SdkInstance,
     held: &HeldReceive,
     transfer_id: Option<String>,
+    min_amount_sats: Option<u64>,
 ) -> Result<Payment, SdkError> {
     Ok(wallet
         .sdk
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage: held.preimage.clone(),
             transfer_id,
+            min_amount_sats,
         })
         .await?
         .payment)
@@ -761,7 +768,7 @@ async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
     payer: &SdkInstance,
 ) -> Result<()> {
     let mut payee = dev.wallet(quoting()).await?;
-    let held = held_receive(&payee, payer, None).await?;
+    let held = held_receive(&payee, payer, None, None).await?;
     let pending = pending_receive(&payee).await?;
     let looked_up = payee
         .sdk
@@ -773,12 +780,36 @@ async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
     assert_eq!(looked_up.len(), 1, "{looked_up:?}");
     assert_eq!(looked_up[0].id, pending.id);
     assert_eq!(u128::from(looked_up[0].amount_sats), pending.amount);
-    claim(&payee, &held, None).await?;
+    claim(&payee, &held, None, None).await?;
 
     let payment = received(&mut payee).await?;
     assert_eq!(payment.amount, 10_000);
     assert_eq!(payment.amount, pending.amount);
     assert_eq!(u64::try_from(payment.fees)?, held.fee_sats);
+    check_fee_shares(dev, &payment.id, held.fee_sats).await
+}
+
+/// The minimum of a claim is compared with what the payee gets, which the fee lowers
+/// when it comes out of the invoice's amount.
+async fn a_quoted_hodl_receive_with_fees_included_is_claimed_for_the_amount_after_fees(
+    dev: &DevEnv,
+    payer: &SdkInstance,
+) -> Result<()> {
+    let mut payee = dev.wallet(quoting()).await?;
+    let held = held_receive(&payee, payer, None, Some(FeePolicy::FeesIncluded)).await?;
+    let pending = pending_receive(&payee).await?;
+    let net_sats = 10_000 - held.fee_sats;
+    assert_eq!(pending.amount, u128::from(net_sats));
+
+    let above_net = claim(&payee, &held, None, Some(net_sats + 1)).await;
+    assert!(
+        matches!(above_net, Err(SdkError::InvalidInput(_))),
+        "{above_net:?}"
+    );
+    claim(&payee, &held, None, None).await?;
+
+    let payment = received(&mut payee).await?;
+    assert_eq!(payment.amount, u128::from(net_sats));
     check_fee_shares(dev, &payment.id, held.fee_sats).await
 }
 
@@ -797,21 +828,21 @@ async fn a_hodl_receive_quoted_for_another_wallet_is_claimed_by_its_payee(
         })
         .await?
         .identity_pubkey;
-    let held = held_receive(&creator, payer, Some(payee_key)).await?;
+    let held = held_receive(&creator, payer, Some(payee_key), None).await?;
     let pending = pending_receive(&payee).await?;
 
-    let by_creator = claim(&creator, &held, None).await;
+    let by_creator = claim(&creator, &held, None, None).await;
     assert!(
         matches!(by_creator, Err(SdkError::InvalidInput(_))),
         "{by_creator:?}"
     );
     let another_id = "00000000-0000-7000-8000-000000000001".to_string();
-    let of_another_payment = claim(&payee, &held, Some(another_id)).await;
+    let of_another_payment = claim(&payee, &held, Some(another_id), None).await;
     assert!(
         matches!(of_another_payment, Err(SdkError::InvalidInput(_))),
         "{of_another_payment:?}"
     );
-    let claimed = claim(&payee, &held, Some(pending.id.clone())).await?;
+    let claimed = claim(&payee, &held, Some(pending.id.clone()), None).await?;
     assert_eq!(claimed.id, pending.id);
     assert_eq!(claimed.amount, 10_000);
     assert_eq!(u64::try_from(claimed.fees)?, held.fee_sats);
@@ -858,6 +889,8 @@ async fn quoted_receives_on_dev() -> Result<()> {
     an_amountless_quoted_receive_takes_a_rate_of_what_is_sent(&dev, &payer).await?;
     a_receive_with_a_spark_address_is_not_quoted(&dev).await?;
     a_quoted_hodl_receive_is_claimed_by_its_payee(&dev, &payer).await?;
+    a_quoted_hodl_receive_with_fees_included_is_claimed_for_the_amount_after_fees(&dev, &payer)
+        .await?;
     a_receive_quoted_for_another_wallet_completes_for_its_payee(&dev, &payer).await?;
     a_hodl_receive_quoted_for_another_wallet_is_claimed_by_its_payee(&dev, &payer).await
 }
