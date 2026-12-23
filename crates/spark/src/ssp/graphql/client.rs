@@ -615,7 +615,7 @@ mod tests {
     #[derive(Default)]
     struct MockHttpInner {
         responses: Mutex<VecDeque<(u16, String)>>,
-        post_calls: AtomicUsize,
+        post_bodies: Mutex<Vec<String>>,
     }
 
     #[derive(Clone, Default)]
@@ -630,12 +630,25 @@ mod tests {
                         .map(|(s, b)| (s, b.to_string()))
                         .collect(),
                 ),
-                post_calls: AtomicUsize::new(0),
+                post_bodies: Mutex::default(),
             }))
         }
 
         fn post_calls(&self) -> usize {
-            self.0.post_calls.load(Ordering::SeqCst)
+            self.0.post_bodies.lock().unwrap().len()
+        }
+
+        /// The ids each `Transfers` request asked for, in the order sent.
+        fn requested_transfer_ids(&self) -> Vec<Vec<String>> {
+            let bodies = self.0.post_bodies.lock().unwrap();
+            bodies
+                .iter()
+                .map(|body| {
+                    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                    let ids = body["variables"]["transfer_spark_ids"].clone();
+                    serde_json::from_value(ids).unwrap()
+                })
+                .collect()
         }
     }
 
@@ -654,9 +667,13 @@ mod tests {
             &self,
             _url: String,
             _headers: Option<HashMap<String, String>>,
-            _body: Option<String>,
+            body: Option<String>,
         ) -> Result<platform_utils::HttpResponse, HttpError> {
-            self.0.post_calls.fetch_add(1, Ordering::SeqCst);
+            self.0
+                .post_bodies
+                .lock()
+                .unwrap()
+                .push(body.unwrap_or_default());
             let (status, body) = self
                 .0
                 .responses
@@ -747,21 +764,35 @@ mod tests {
 
     #[async_test_all]
     async fn transfers_are_looked_up_in_batches() {
-        const EMPTY: (u16, &str) = (200, r#"{"data":{"transfers":[]}}"#);
-        let ids = |count: usize| (0..count).map(|n| n.to_string()).collect::<Vec<_>>();
+        let answer = |spark_id: &String| {
+            let transfer = serde_json::json!({
+                "spark_id": spark_id,
+                "total_amount": CurrencyAmount::default(),
+            });
+            serde_json::json!({ "data": { "transfers": [transfer] } }).to_string()
+        };
 
         for (count, requests) in [
             (0, 1),
             (TRANSFERS_PER_REQUEST, 1),
             (2 * TRANSFERS_PER_REQUEST + 1, 3),
         ] {
-            let http = MockHttpClient::with_responses(vec![EMPTY; requests]);
+            let ids: Vec<String> = (0..count).map(|n| n.to_string()).collect();
+            let answered: Vec<String> = (0..requests).map(|n| format!("answer {n}")).collect();
+            let answers: Vec<String> = answered.iter().map(answer).collect();
+            let responses = answers.iter().map(|body| (200, body.as_str())).collect();
+            let http = MockHttpClient::with_responses(responses);
             let handle = http.clone();
             let client = build_test_client(http, fast_retry(0));
 
-            let result = client.get_transfers(ids(count)).await;
-            assert!(result.is_ok(), "{count} ids: {result:?}");
-            assert_eq!(handle.post_calls(), requests, "{count} ids");
+            let found = client.get_transfers(ids.clone()).await.unwrap();
+
+            let batches = handle.requested_transfer_ids();
+            assert_eq!(batches.len(), requests, "{count} ids");
+            assert!(batches.iter().all(|ids| ids.len() <= TRANSFERS_PER_REQUEST));
+            assert_eq!(batches.concat(), ids, "{count} ids");
+            let found: Vec<String> = found.into_iter().filter_map(|t| t.spark_id).collect();
+            assert_eq!(found, answered, "{count} ids");
         }
     }
 
