@@ -712,7 +712,8 @@ async fn held_receive(
     })
 }
 
-/// The receive as `payee` lists it once the SSP, holding the HTLC, hands over the leaves.
+/// The receive as `payee` lists it among those waiting for a preimage, once the SSP,
+/// holding the HTLC, hands over the leaves.
 async fn pending_receive(payee: &SdkInstance) -> Result<Payment> {
     wait_for(
         || async {
@@ -722,6 +723,9 @@ async fn pending_receive(payee: &SdkInstance) -> Result<Payment> {
                 .list_payments(ListPaymentsRequest {
                     status_filter: Some(vec![PaymentStatus::Pending]),
                     type_filter: Some(vec![PaymentType::Receive]),
+                    payment_details_filter: Some(vec![PaymentDetailsFilter::Lightning {
+                        htlc_status: Some(vec![SparkHtlcStatus::WaitingForPreimage]),
+                    }]),
                     ..Default::default()
                 })
                 .await?
