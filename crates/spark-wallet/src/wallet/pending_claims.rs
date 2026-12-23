@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use platform_utils::time::Instant;
 use platform_utils::tokio;
 use platform_utils::tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
@@ -85,6 +86,8 @@ pub(super) struct PendingClaims {
     /// Set once the job is started, and kept after it stops, so that a later
     /// caller gets an error instead of running a pass itself.
     requests: OnceLock<mpsc::UnboundedSender<ClaimRequest>>,
+    /// When the job started the pass it is running. Unset between passes.
+    pass_started: watch::Sender<Option<Instant>>,
 }
 
 impl PendingClaims {
@@ -94,6 +97,7 @@ impl PendingClaims {
             count: ClaimCount::default(),
             max_wait,
             requests: OnceLock::new(),
+            pass_started: watch::Sender::default(),
         }
     }
 
@@ -109,11 +113,12 @@ impl PendingClaims {
         }
         let pass = Arc::clone(&self.pass);
         let count = self.count.clone();
+        let pass_started = self.pass_started.clone();
         platform_utils::spawn(async move {
             tokio::select! {
                 biased;
                 _ = cancellation_token.changed() => info!("Stopping the claim job"),
-                () = run_requested_passes(pass, count, queue) => {}
+                () = run_requested_passes(pass, count, pass_started, queue) => {}
             }
         });
     }
@@ -126,17 +131,24 @@ impl PendingClaims {
         }
     }
 
-    /// Like [`Self::claim`], but leaves the job to it after `max_wait`. The wait
-    /// also lasts until the list has been read once: before that, a count of zero
-    /// would only mean that nobody has looked. If the list could not be read the
-    /// last time, it returns that error, because nothing is claimed then. Without a
-    /// job it waits for the whole pass.
+    /// Like [`Self::claim`], but leaves the job to it after `max_wait`, or at once
+    /// when the running pass has already lasted that long: it will not end in time
+    /// for this caller either. The wait also lasts until the list has been read
+    /// once: before that, a count of zero would only mean that nobody has looked.
+    /// If the list could not be read the last time, it returns that error, because
+    /// nothing is claimed then. Without a job it waits for the whole pass.
     pub(super) async fn claim_within_limit(&self) -> Result<(), SparkWalletError> {
         let Some(requests) = self.requests.get() else {
             return self.pass.run(&self.count).await.map(drop);
         };
+        let outran_the_limit = self
+            .pass_started
+            .borrow()
+            .is_some_and(|started| started.elapsed() >= self.max_wait);
         let limit = async {
-            tokio::time::sleep(self.max_wait).await;
+            if !outran_the_limit {
+                tokio::time::sleep(self.max_wait).await;
+            }
             self.count.wait_until_set().await;
         };
         tokio::select! {
@@ -165,6 +177,7 @@ fn stopped_error() -> SparkWalletError {
 async fn run_requested_passes(
     pass: Arc<dyn ClaimPass>,
     count: ClaimCount,
+    pass_started: watch::Sender<Option<Instant>>,
     mut queue: mpsc::UnboundedReceiver<ClaimRequest>,
 ) {
     while let Some(request) = queue.recv().await {
@@ -174,7 +187,9 @@ async fn run_requested_passes(
         while let Ok(request) = queue.try_recv() {
             answered.push(request);
         }
+        pass_started.send_replace(Some(Instant::now()));
         let result = pass.run(&count).await;
+        pass_started.send_replace(None);
         if let Err(e) = &result {
             warn!("Failed to claim pending transfers: {e:?}");
         }
@@ -336,6 +351,21 @@ mod tests {
         // Leaves the job time to start a pass it should not start.
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(*pass.started.borrow(), 1);
+    }
+
+    #[macros::async_test_all]
+    async fn a_pass_that_outran_the_limit_is_not_waited_for_again() {
+        let limit = Duration::from_millis(20);
+        let pass = FakePass::new(Some(5));
+        let (claims, _cancel) = with_job(&pass, limit);
+        in_time(claims.claim_within_limit()).await.unwrap();
+        // The pass started after that call, so it can still be younger than the limit.
+        tokio::time::sleep(limit).await;
+
+        let at_once = claims.claim_within_limit().now_or_never();
+
+        assert!(matches!(at_once, Some(Ok(()))), "{at_once:?}");
+        assert_eq!(*pass.finished.borrow(), 0);
     }
 
     #[macros::async_test_all]
