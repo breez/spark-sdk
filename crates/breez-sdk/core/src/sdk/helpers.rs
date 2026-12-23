@@ -131,6 +131,46 @@ pub(crate) fn process_success_action(
     Ok(Some(SuccessActionProcessed::Aes { result }))
 }
 
+/// Decrypts the success action of an LNURL send that a sync found, so a
+/// recovered payment shows the same message as one that returned normally.
+///
+/// The LNURL info of a send is saved before sending, without the processed
+/// success action, because decrypting an AES action needs the preimage. When
+/// the send returns, it fills that in itself. When the send was lost to a
+/// network error, the payment only reaches storage through a sync, and this
+/// fills it in from the saved raw action instead.
+pub(crate) async fn fill_lnurl_success_action(
+    storage: &Arc<dyn Storage>,
+    payment_id: &str,
+) -> Result<(), SdkError> {
+    let payment = storage.get_payment_by_id(payment_id.to_string()).await?;
+    let Some(PaymentDetails::Lightning {
+        lnurl_pay_info: Some(info),
+        ..
+    }) = &payment.details
+    else {
+        return Ok(());
+    };
+    if info.processed_success_action.is_some() {
+        return Ok(());
+    }
+    let raw = info.raw_success_action.clone().map(Into::into);
+    let Some(processed) = process_success_action(&payment, raw.as_ref())? else {
+        return Ok(());
+    };
+    let metadata = crate::PaymentMetadata {
+        lnurl_pay_info: Some(crate::LnurlPayInfo {
+            processed_success_action: Some(processed.into()),
+            ..info.clone()
+        }),
+        ..Default::default()
+    };
+    storage
+        .insert_payment_metadata(payment_id.to_string(), metadata)
+        .await?;
+    Ok(())
+}
+
 // OID 2.5.4.3 = commonName
 const OID_COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
 
