@@ -27,6 +27,8 @@ jobs:
     if: ${{ !inputs.use-dummy-binaries }}
     runs-on: ubuntu-22.04
     name: Build ${{ matrix.target }}
+    # Only the Python package ships riscv64: a failure there must not stop the others.
+    continue-on-error: ${{ matrix.target == 'riscv64gc-unknown-linux-gnu' }}
     strategy:
       matrix:
         target: [
