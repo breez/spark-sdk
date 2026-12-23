@@ -220,22 +220,15 @@ jobs:
         # The deep-thread pass reads dependency code under ~/.cargo/registry.
         run: cargo fetch --locked || true
 
-      - name: Install Claude Code
-        # Claude Code before 2.1.354 does not know Opus 5.6 and caps its responses at 32K
-        # tokens instead of 128K. Drop this step and path_to_claude_code_executable once
-        # claude-code-action@v1 installs 2.1.354 or later by itself: it installs 2.1.345.
-        if: steps.since.outputs.same != 'true'
-        run: |
-          set -o pipefail
-          curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- 2.1.357
-
       - name: Run the review
         id: review
         if: steps.since.outputs.same != 'true'
-        uses: anthropics/claude-code-action@v1
+        # A commit on the action's main branch: its last release, v1.0.298, installs a
+        # Claude Code that does not know Opus 5.6 and caps its responses at 32K tokens
+        # instead of 128K. Go back to @v1 once a release installs 2.1.354 or later.
+        uses: anthropics/claude-code-action@d5bb3f4e60fb9de377ffdd760488cd5aaa44232a
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          path_to_claude_code_executable: /home/runner/.local/bin/claude
           # Without this the action gets a token of the Claude app that can write to the
           # repo, whatever this job's permissions are, and gives it to the session.
           github_token: ${{ github.token }}
