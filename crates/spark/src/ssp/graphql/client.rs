@@ -33,6 +33,11 @@ use crate::ssp::{
 };
 use crate::utils::backoff_delay_ms;
 
+/// The most ids one `Transfers` request carries: the SSP refuses a long list, and
+/// a wallet that claims a large backlog looks up thousands of transfers at once.
+/// Its limit is not known. 50 is the size of a payment sync page, which it accepts.
+const TRANSFERS_PER_REQUEST: usize = 50;
+
 pub(crate) async fn post_graphql_query<Q: GraphQLQuery, T>(
     client: &dyn HttpClient,
     url: &str,
@@ -520,13 +525,19 @@ impl GraphQLClient {
         &self,
         transfer_spark_ids: Vec<String>,
     ) -> GraphQLResult<Vec<SspTransfer>> {
-        let vars = transfers::Variables { transfer_spark_ids };
-        let response = self.post_query::<queries::Transfers, _>(vars).await?;
-        Ok(response
-            .transfers
-            .into_iter()
-            .map(SspTransfer::from)
-            .collect())
+        let mut transfers = Vec::with_capacity(transfer_spark_ids.len());
+        // An empty list still sends one request: a sync with nothing new logs in to
+        // the SSP through it, and reports a lost connection.
+        let empty_batch = transfer_spark_ids.is_empty().then_some([].as_slice());
+        let batches = transfer_spark_ids.chunks(TRANSFERS_PER_REQUEST);
+        for ids in batches.chain(empty_batch) {
+            let vars = transfers::Variables {
+                transfer_spark_ids: ids.to_vec(),
+            };
+            let response = self.post_query::<queries::Transfers, _>(vars).await?;
+            transfers.extend(response.transfers.into_iter().map(SspTransfer::from));
+        }
+        Ok(transfers)
     }
 
     /// Register a wallet webhook with the SSP
@@ -604,7 +615,7 @@ mod tests {
     #[derive(Default)]
     struct MockHttpInner {
         responses: Mutex<VecDeque<(u16, String)>>,
-        post_calls: AtomicUsize,
+        post_bodies: Mutex<Vec<String>>,
     }
 
     #[derive(Clone, Default)]
@@ -619,12 +630,25 @@ mod tests {
                         .map(|(s, b)| (s, b.to_string()))
                         .collect(),
                 ),
-                post_calls: AtomicUsize::new(0),
+                post_bodies: Mutex::default(),
             }))
         }
 
         fn post_calls(&self) -> usize {
-            self.0.post_calls.load(Ordering::SeqCst)
+            self.0.post_bodies.lock().unwrap().len()
+        }
+
+        /// The ids each `Transfers` request asked for, in the order sent.
+        fn requested_transfer_ids(&self) -> Vec<Vec<String>> {
+            let bodies = self.0.post_bodies.lock().unwrap();
+            bodies
+                .iter()
+                .map(|body| {
+                    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                    let ids = body["variables"]["transfer_spark_ids"].clone();
+                    serde_json::from_value(ids).unwrap()
+                })
+                .collect()
         }
     }
 
@@ -643,9 +667,13 @@ mod tests {
             &self,
             _url: String,
             _headers: Option<HashMap<String, String>>,
-            _body: Option<String>,
+            body: Option<String>,
         ) -> Result<platform_utils::HttpResponse, HttpError> {
-            self.0.post_calls.fetch_add(1, Ordering::SeqCst);
+            self.0
+                .post_bodies
+                .lock()
+                .unwrap()
+                .push(body.unwrap_or_default());
             let (status, body) = self
                 .0
                 .responses
@@ -731,6 +759,40 @@ mod tests {
             max_retries,
             base_delay_ms: 1,
             max_delay_ms: 5,
+        }
+    }
+
+    #[async_test_all]
+    async fn transfers_are_looked_up_in_batches() {
+        let answer = |spark_id: &String| {
+            let transfer = serde_json::json!({
+                "spark_id": spark_id,
+                "total_amount": CurrencyAmount::default(),
+            });
+            serde_json::json!({ "data": { "transfers": [transfer] } }).to_string()
+        };
+
+        for (count, requests) in [
+            (0, 1),
+            (TRANSFERS_PER_REQUEST, 1),
+            (2 * TRANSFERS_PER_REQUEST + 1, 3),
+        ] {
+            let ids: Vec<String> = (0..count).map(|n| n.to_string()).collect();
+            let answered: Vec<String> = (0..requests).map(|n| format!("answer {n}")).collect();
+            let answers: Vec<String> = answered.iter().map(answer).collect();
+            let responses = answers.iter().map(|body| (200, body.as_str())).collect();
+            let http = MockHttpClient::with_responses(responses);
+            let handle = http.clone();
+            let client = build_test_client(http, fast_retry(0));
+
+            let found = client.get_transfers(ids.clone()).await.unwrap();
+
+            let batches = handle.requested_transfer_ids();
+            assert_eq!(batches.len(), requests, "{count} ids");
+            assert!(batches.iter().all(|ids| ids.len() <= TRANSFERS_PER_REQUEST));
+            assert_eq!(batches.concat(), ids, "{count} ids");
+            let found: Vec<String> = found.into_iter().filter_map(|t| t.spark_id).collect();
+            assert_eq!(found, answered, "{count} ids");
         }
     }
 
