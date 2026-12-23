@@ -9,7 +9,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, watch};
 use tracing::{debug, error, warn};
 
 use crate::sync::{
-    model::{IncomingChange, OutgoingChange, RecordId},
+    model::{IncomingChange, OutgoingChange, Record, RecordId},
     signing_client::SigningClient,
     storage::SyncStorage,
 };
@@ -20,6 +20,9 @@ use crate::sync::{
 pub trait NewRecordHandler: Send + Sync {
     async fn on_incoming_change(&self, change: IncomingChange) -> anyhow::Result<RecordOutcome>;
     async fn on_replay_outgoing_change(&self, change: OutgoingChange) -> anyhow::Result<()>;
+    /// Merges a record not known to be on the server with the server's copy.
+    /// `None` means this version cannot read one of the two.
+    fn merge_unsynced(&self, local: &Record, remote: &Record) -> Option<Record>;
     async fn on_sync_completed(
         &self,
         incoming_count: Option<u32>,
