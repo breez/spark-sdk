@@ -35,7 +35,8 @@ use crate::utils::backoff_delay_ms;
 
 /// The most ids one `Transfers` request carries: the SSP refuses a long list, and
 /// a wallet that claims a large backlog looks up thousands of transfers at once.
-const TRANSFERS_PER_REQUEST: usize = 100;
+/// Its limit is not known. 50 is the size of a payment sync page, which it accepts.
+const TRANSFERS_PER_REQUEST: usize = 50;
 
 pub(crate) async fn post_graphql_query<Q: GraphQLQuery, T>(
     client: &dyn HttpClient,
