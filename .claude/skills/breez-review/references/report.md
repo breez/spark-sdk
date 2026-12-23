@@ -120,8 +120,8 @@ In CI, write two files at the repo root instead of the format above.
   that causes it, such as the new field the example lacks. The finding is posted there,
   so the fix stage sees it. Without an anchor it has no thread, and only a person can
   act on it. Read the diff to confirm the anchor line is one the PR adds or changes.
-- A problem that "What is not a finding" in `SKILL.md` names goes in neither
-  `findings.json` nor `review.md`.
+- A problem the PR did not introduce or make worse (a bug that was already there) is
+  not a finding. Leave it out of `findings.json` and `review.md`.
 - `"duplicate_of": <id>` marks a finding that repeats the comment with that `id` in
   `existing-comments.json`. Keep the finding in the list: the script checks the mark and
   lists it as already raised. Leave it out of the counts and the table in `review.md`.

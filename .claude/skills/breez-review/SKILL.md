@@ -40,18 +40,6 @@ Work out the change first:
 Read the PR description when there is one. Every pass gets it: reviewers that know
 the intent catch code that does something else.
 
-## What is not a finding
-
-Report every real problem in the change except these two, which the merge step drops.
-Compare with `<base>` to tell, in a re-review too. When unsure, keep the finding.
-
-- **The base has the same problem, and the change does not claim to fix it.** This holds
-  even on a line the change touches. It also holds when new code repeats an existing
-  pattern, unless the new copy is Blocking. Example: a new platform's package tag is
-  typed by hand with no check, like the tags of the other platforms.
-- **Something new has a limit, and nobody is worse off than on the base.** Example: an
-  old pip cannot find the package for a platform that had no package before.
-
 ## Steps
 
 1. **Size the change.** Count changed lines and files with `git diff --numstat <base>`,
@@ -78,10 +66,10 @@ Compare with `<base>` to tell, in a re-review too. When unsure, keep the finding
 
 4. **Merge.** Merge findings with the same root cause into one, keeping the clearest
    wording and the best fix. Drop findings on files under `docs/planning/`: they hold
-   the change's spec and plan, which the passes may read as context. Read the code
-   behind every Blocking and Should-fix finding, in the change and on the base. Drop what
-   does not hold, and what "What is not a finding" names. Do not run a separate verifier
-   per finding.
+   the change's spec and plan, which the passes may read as context. Drop a problem
+   the change did not introduce or make worse: it is not this review's, however real.
+   Read the code behind every Blocking and Should-fix finding and drop what does not
+   hold. Do not run a separate verifier per finding.
    When the change is a PR, only now read `existing-comments.json`, and do not give it to
    the passes. CI writes it. Locally, write it with main's copy of the script, never the
    PR's: `git show origin/main:.github/scripts/review_threads.py > <scratch>/rt.py`, then
