@@ -23,9 +23,9 @@ use tonic::Streaming;
 
 use super::{SyncedRecordHandler, SyncedStorage, storage::RecordType};
 use crate::{
-    Contact, EventEmitter, LnurlPayInfo, PaymentMetadata, Storage,
+    Contact, EventEmitter, ListContactsRequest, LnurlPayInfo, PaymentMetadata, Storage,
     persist::{StoredCrossChainSwap, sqlite::SqliteStorage},
-    sync_storage::SyncStorageWrapper,
+    sync_storage::{Record as StoredRecord, SyncStorageWrapper},
 };
 
 const LIST_CHANGES_LIMIT: usize = 1_000;
@@ -70,12 +70,10 @@ impl FakeSyncServer {
         self.state.lock().unwrap()
     }
 
-    #[expect(dead_code, reason = "for the tests that detect a wiped server")]
     fn wipe(&self) {
         self.restore(Snapshot::default());
     }
 
-    #[expect(dead_code, reason = "for the tests that detect a restored server")]
     fn snapshot(&self) -> Snapshot {
         self.state().stored.clone()
     }
@@ -94,12 +92,13 @@ impl FakeSyncServer {
 
     /// Stores the record as another device's write just before the next push.
     fn write_before_next_push(&self, id: &RecordId, data: &HashMap<String, Value>) {
-        self.state().write_before_next_push = Some(ProtoRecord {
-            id: id.to_id_string(),
-            revision: 0,
-            schema_version: "1.0.0".to_string(),
-            data: serde_json::to_vec(&json!({ "id": id, "data": data })).unwrap(),
-        });
+        self.state().write_before_next_push = Some(proto_record(id, data));
+    }
+
+    /// Stores the contact as another device's write.
+    fn write_contact(&self, id: &str, updated_at: u64) {
+        let record = proto_record(&contact_id(id), &contact_data(id, updated_at));
+        self.state().stored.write(record);
     }
 
     fn push_count(&self) -> usize {
@@ -296,8 +295,25 @@ impl Device {
         self.contact(id).await.map(|contact| contact.updated_at)
     }
 
+    async fn contact_count(&self) -> usize {
+        let all = ListContactsRequest {
+            offset: None,
+            limit: Some(u32::MAX),
+        };
+        self.storage.list_contacts(all).await.unwrap().len()
+    }
+
     async fn cursor(&self) -> u64 {
         self.storage.get_last_revision().await.unwrap()
+    }
+}
+
+fn proto_record(id: &RecordId, data: &HashMap<String, Value>) -> ProtoRecord {
+    ProtoRecord {
+        id: id.to_id_string(),
+        revision: 0,
+        schema_version: "1.0.0".to_string(),
+        data: serde_json::to_vec(&json!({ "id": id, "data": data })).unwrap(),
     }
 }
 
@@ -684,4 +700,154 @@ async fn unreadable_record_is_applied_by_an_upgrade_after_two_moves() {
 
     assert_eq!(device.contact_updated_at("c").await, Some(10));
     assert_eq!(last_server.contact_updated_at("c"), Some(10));
+}
+
+#[tokio::test]
+async fn pull_reads_every_page() {
+    let server = FakeSyncServer::new();
+    for i in 0..2_500 {
+        server.write_contact(&format!("c{i}"), 10);
+    }
+
+    let device = Device::open(&new_dir(), &server, false).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(device.contact_count().await, 2_500);
+    assert_eq!(device.cursor().await, server.revision());
+}
+
+#[tokio::test]
+async fn wiped_server_is_refilled() {
+    let server = FakeSyncServer::new();
+    let dir = new_dir();
+    let ids = ["c1", "c2", "c3", "c4", "c5"];
+    let device = Device::open(&dir, &server, false).await;
+    for id in ids {
+        device.save_contact(id, 10).await;
+    }
+    device.sync().await.unwrap();
+
+    server.wipe();
+    let device = Device::open(&dir, &server, false).await;
+    device.sync().await.unwrap();
+
+    for id in ids {
+        assert_eq!(server.contact_updated_at(id), Some(10), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn restored_backup_gets_the_missing_records() {
+    let server = FakeSyncServer::new();
+    let dir = new_dir();
+    let device = Device::open(&dir, &server, false).await;
+    device.save_contact("before", 10).await;
+    device.sync().await.unwrap();
+    let backup = server.snapshot();
+    device.save_contact("before", 20).await;
+    device.save_contact("after", 20).await;
+    device.sync().await.unwrap();
+
+    server.restore(backup);
+    let device = Device::open(&dir, &server, false).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(server.contact_updated_at("before"), Some(20));
+    assert_eq!(server.contact_updated_at("after"), Some(20));
+}
+
+#[tokio::test]
+async fn refilled_server_is_noticed() {
+    let server = FakeSyncServer::new();
+    let dir = new_dir();
+    let first_set = ["a1", "a2"];
+    let second_set = ["b1", "b2", "b3"];
+    let a = Device::open(&dir, &server, false).await;
+    for id in first_set {
+        a.save_contact(id, 10).await;
+    }
+    a.sync().await.unwrap();
+
+    server.wipe();
+    let b = Device::open(&new_dir(), &server, false).await;
+    for id in second_set {
+        b.save_contact(id, 10).await;
+    }
+    b.sync().await.unwrap();
+    assert!(server.revision() > a.cursor().await);
+    let a = Device::open(&dir, &server, false).await;
+    a.sync().await.unwrap();
+
+    for id in first_set.into_iter().chain(second_set) {
+        assert_eq!(server.contact_updated_at(id), Some(10), "server, {id}");
+        assert_eq!(a.contact_updated_at(id).await, Some(10), "a, {id}");
+    }
+}
+
+#[tokio::test]
+async fn unchanged_server_is_not_merged() {
+    let server = FakeSyncServer::new();
+    let dir = new_dir();
+    let device = Device::open(&dir, &server, false).await;
+    device.save_contact("c1", 10).await;
+    device.save_contact("c2", 10).await;
+    device.sync().await.unwrap();
+    let push_count = server.push_count();
+
+    let device = Device::open(&dir, &server, false).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(server.push_count(), push_count);
+    assert_eq!(server.last_list_len(), 1);
+}
+
+#[tokio::test]
+async fn last_record_edited_past_the_first_page() {
+    let server = FakeSyncServer::new();
+    let dir = new_dir();
+    let device = Device::open(&dir, &server, false).await;
+    device.save_contact("last", 10).await;
+    device.sync().await.unwrap();
+    let push_count = server.push_count();
+
+    for i in 0..1_500 {
+        server.write_contact(&format!("c{i}"), 10);
+    }
+    server.write_contact("last", 20);
+    let device = Device::open(&dir, &server, false).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(device.contact_count().await, 1_501);
+    assert_eq!(device.contact_updated_at("last").await, Some(20));
+    assert_eq!(device.cursor().await, server.revision());
+    assert_eq!(server.push_count(), push_count);
+}
+
+/// Some Node.js wallets hold synced rows whose data is empty.
+#[tokio::test]
+async fn emptied_rows_are_restored_from_the_server() {
+    let server = FakeSyncServer::new();
+    let dir = new_dir();
+    let device = Device::open(&dir, &server, false).await;
+    device.save_contact("c", 10).await;
+    device.sync().await.unwrap();
+    let revision = device.cursor().await;
+    let synced_rows = device.storage().get_sync_records(revision).await.unwrap();
+    device
+        .storage()
+        .update_record_from_incoming(StoredRecord {
+            data: HashMap::new(),
+            ..synced_rows[0].clone()
+        })
+        .await
+        .unwrap();
+
+    let device = Device::open(&dir, &server, false).await;
+    device.sync().await.unwrap();
+
+    let restored_rows = device.storage().get_sync_records(revision).await.unwrap();
+    assert_eq!(restored_rows.len(), 1);
+    assert_eq!(restored_rows[0].data, synced_rows[0].data);
+    assert_eq!(server.contact_updated_at("c"), Some(10));
+    assert_eq!(device.contact_updated_at("c").await, Some(10));
 }
