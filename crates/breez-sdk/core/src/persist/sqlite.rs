@@ -1578,7 +1578,7 @@ impl Storage for SqliteStorage {
             )
             .map_err(map_sqlite_error)?;
 
-        if rows_deleted == 0 {
+        if rows_deleted == 0 && local_revision != 0 {
             warn!(
                 "complete_outgoing_sync: DELETE from sync_outgoing matched 0 rows \
                  (type={}, data_id={}, revision={})",
@@ -1607,7 +1607,7 @@ impl Storage for SqliteStorage {
         .map_err(map_sqlite_error)?;
 
         tx.execute(
-            "UPDATE sync_revision SET revision = MAX(revision, ?)",
+            "UPDATE sync_revision SET revision = ?1 WHERE revision + 1 = ?1",
             params![record.revision],
         )
         .map_err(map_sqlite_error)?;
@@ -1694,6 +1694,7 @@ impl Storage for SqliteStorage {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
+        let highest_revision = records.iter().map(|record| record.revision).max();
 
         for record in records {
             tx.execute(
@@ -1716,6 +1717,12 @@ impl Storage for SqliteStorage {
             )
             .map_err(map_sqlite_error)?;
         }
+
+        tx.execute(
+            "UPDATE sync_revision SET revision = MAX(revision, ?)",
+            params![highest_revision],
+        )
+        .map_err(map_sqlite_error)?;
 
         tx.commit().map_err(map_sqlite_error)?;
         Ok(())
@@ -2565,6 +2572,14 @@ mod tests {
         let storage = SqliteStorage::new(&temp_dir).unwrap();
 
         crate::persist::tests::test_sync_storage(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_cursor() {
+        let temp_dir = create_temp_dir("sqlite_sync_cursor");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_sync_cursor(Box::new(storage)).await;
     }
 
     #[tokio::test]

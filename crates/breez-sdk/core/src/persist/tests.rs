@@ -337,6 +337,42 @@ pub async fn test_sync_storage(storage: Box<dyn Storage>) {
     );
 }
 
+fn sync_record(data_id: &str, revision: u64) -> Record {
+    Record {
+        id: RecordId::new("test".to_string(), data_id.to_string()),
+        revision,
+        schema_version: "1.0.0".to_string(),
+        data: std::collections::HashMap::from([("value".to_string(), "\"v\"".to_string())]),
+    }
+}
+
+pub async fn test_sync_cursor(storage: Box<dyn Storage>) {
+    storage
+        .complete_outgoing_sync(sync_record("a", 1), 0)
+        .await
+        .unwrap();
+    assert_eq!(storage.get_last_revision().await.unwrap(), 1);
+
+    // Revision 2 belongs to another device, so the cursor waits for it.
+    storage
+        .complete_outgoing_sync(sync_record("b", 3), 0)
+        .await
+        .unwrap();
+    assert_eq!(storage.get_last_revision().await.unwrap(), 1);
+
+    storage
+        .insert_incoming_records(vec![sync_record("c", 2), sync_record("b", 3)])
+        .await
+        .unwrap();
+    assert_eq!(storage.get_last_revision().await.unwrap(), 3);
+
+    storage
+        .insert_incoming_records(vec![sync_record("a", 1)])
+        .await
+        .unwrap();
+    assert_eq!(storage.get_last_revision().await.unwrap(), 3);
+}
+
 #[allow(clippy::too_many_lines)]
 pub async fn test_storage(storage: Box<dyn Storage>) {
     use crate::SetLnurlMetadataItem;

@@ -1462,7 +1462,7 @@ class PostgresStorage {
           ]
         );
 
-        if (deleteResult.rowCount === 0) {
+        if (deleteResult.rowCount === 0 && BigInt(localRevision) !== BigInt(0)) {
           const msg = `complete_outgoing_sync: DELETE from brz_sync_outgoing matched 0 rows (type=${record.id.type}, data_id=${record.id.dataId}, revision=${localRevision})`;
           this._log("WARN", msg);
         }
@@ -1493,10 +1493,15 @@ class PostgresStorage {
           ]
         );
 
-        // Upsert this tenant's revision row; fresh tenants without a row get one.
+        // A fresh tenant has no revision row, which counts as revision 0.
         await client.query(
-          `INSERT INTO brz_sync_revision (user_id, revision) VALUES ($1, $2)
-           ON CONFLICT (user_id) DO UPDATE SET revision = GREATEST(brz_sync_revision.revision, EXCLUDED.revision)`,
+          `INSERT INTO brz_sync_revision (user_id, revision) VALUES ($1, 0)
+           ON CONFLICT (user_id) DO NOTHING`,
+          [this.identity]
+        );
+        await client.query(
+          `UPDATE brz_sync_revision SET revision = $2
+           WHERE user_id = $1 AND revision + 1 = $2`,
           [this.identity, record.revision.toString()]
         );
       });
@@ -1599,6 +1604,7 @@ class PostgresStorage {
       }
 
       await this._withTransaction(async (client) => {
+        let highestRevision = BigInt(0);
         for (const record of records) {
           await client.query(
             `INSERT INTO brz_sync_incoming (
@@ -1624,7 +1630,16 @@ class PostgresStorage {
               record.revision.toString(),
             ]
           );
+          if (BigInt(record.revision) > highestRevision) {
+            highestRevision = BigInt(record.revision);
+          }
         }
+
+        await client.query(
+          `INSERT INTO brz_sync_revision (user_id, revision) VALUES ($1, $2)
+           ON CONFLICT (user_id) DO UPDATE SET revision = GREATEST(brz_sync_revision.revision, EXCLUDED.revision)`,
+          [this.identity, highestRevision.toString()]
+        );
       });
     } catch (error) {
       if (error instanceof StorageError) throw error;

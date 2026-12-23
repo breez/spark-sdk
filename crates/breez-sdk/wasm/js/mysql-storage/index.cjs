@@ -1547,7 +1547,7 @@ class MysqlStorage {
           [this.identity, record.id.type, record.id.dataId, localRevision.toString()]
         );
 
-        if (deleteResult.affectedRows === 0) {
+        if (deleteResult.affectedRows === 0 && BigInt(localRevision) !== BigInt(0)) {
           const msg = `complete_outgoing_sync: DELETE from brz_sync_outgoing matched 0 rows (type=${record.id.type}, data_id=${record.id.dataId}, revision=${localRevision})`;
           this._log("WARN", msg);
         }
@@ -1578,11 +1578,16 @@ class MysqlStorage {
           ]
         );
 
-        // Upsert this tenant's revision row; fresh tenants without a row get one.
+        // A fresh tenant has no revision row, which counts as revision 0.
         await conn.query(
-          `INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
-           ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))`,
-          [this.identity, record.revision.toString()]
+          `INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, 0)
+           ON DUPLICATE KEY UPDATE revision = revision`,
+          [this.identity]
+        );
+        await conn.query(
+          `UPDATE brz_sync_revision SET revision = CAST(? AS SIGNED)
+           WHERE user_id = ? AND revision + 1 = CAST(? AS SIGNED)`,
+          [record.revision.toString(), this.identity, record.revision.toString()]
         );
       });
     } catch (error) {
@@ -1670,6 +1675,7 @@ class MysqlStorage {
       }
 
       await this._withTransaction(async (conn) => {
+        let highestRevision = BigInt(0);
         for (const record of records) {
           await conn.query(
             `INSERT INTO brz_sync_incoming (
@@ -1695,7 +1701,16 @@ class MysqlStorage {
               record.revision.toString(),
             ]
           );
+          if (BigInt(record.revision) > highestRevision) {
+            highestRevision = BigInt(record.revision);
+          }
         }
+
+        await conn.query(
+          `INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))`,
+          [this.identity, highestRevision.toString()]
+        );
       });
     } catch (error) {
       if (error instanceof StorageError) throw error;

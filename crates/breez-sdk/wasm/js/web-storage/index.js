@@ -2192,13 +2192,12 @@ class IndexedDBStorage {
         };
         stateStore.put(stateRecord);
 
-        // Update sync_revision to track the highest known revision
         const getRevisionRequest = revisionStore.get(1);
         getRevisionRequest.onsuccess = () => {
           const current = getRevisionRequest.result || { id: 1, revision: "0" };
           const currentRevision = BigInt(current.revision);
           const recordRevision = BigInt(record.revision);
-          if (recordRevision > currentRevision) {
+          if (recordRevision === currentRevision + BigInt(1)) {
             revisionStore.put({ id: 1, revision: recordRevision.toString() });
           }
           resolve();
@@ -2325,12 +2324,15 @@ class IndexedDBStorage {
     }
 
     return new Promise((resolve, reject) => {
-      const transaction = this.db.transaction(["sync_incoming"], "readwrite");
+      const transaction = this.db.transaction(
+        ["sync_incoming", "sync_revision"],
+        "readwrite"
+      );
       const store = transaction.objectStore("sync_incoming");
+      const revisionStore = transaction.objectStore("sync_revision");
 
       // Add each record to the incoming store
-      let recordsProcessed = 0;
-
+      let highestRevision = BigInt(0);
       for (const record of records) {
         const storeRecord = {
           type: record.id.type,
@@ -2339,28 +2341,30 @@ class IndexedDBStorage {
           record: record,
         };
 
-        const request = store.put(storeRecord);
-
-        request.onsuccess = () => {
-          recordsProcessed++;
-          if (recordsProcessed === records.length) {
-            resolve();
-          }
-        };
-
-        request.onerror = (event) => {
-          reject(
-            new StorageError(
-              `Failed to insert incoming record: ${event.target.error.message}`
-            )
-          );
-        };
+        store.put(storeRecord);
+        if (BigInt(record.revision) > highestRevision) {
+          highestRevision = BigInt(record.revision);
+        }
       }
 
-      // If no records were provided
-      if (records.length === 0) {
-        resolve();
-      }
+      const getRevisionRequest = revisionStore.get(1);
+      getRevisionRequest.onsuccess = () => {
+        const current = getRevisionRequest.result || { id: 1, revision: "0" };
+        if (highestRevision > BigInt(current.revision)) {
+          revisionStore.put({ id: 1, revision: highestRevision.toString() });
+        }
+      };
+
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => {
+        reject(
+          new StorageError(
+            `Failed to insert incoming records: ${
+              transaction.error?.message || "Unknown error"
+            }`
+          )
+        );
+      };
     });
   }
 

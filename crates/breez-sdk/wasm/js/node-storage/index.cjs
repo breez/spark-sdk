@@ -1289,11 +1289,14 @@ class SqliteStorage {
           toJson(record.data)
         );
 
-        // Update sync_revision to track the highest known revision
         const updateRevisionStmt = this.db.prepare(`
-          UPDATE sync_revision SET revision = MAX(revision, CAST(? AS INTEGER))
+          UPDATE sync_revision SET revision = CAST(? AS INTEGER)
+          WHERE revision + 1 = CAST(? AS INTEGER)
         `);
-        updateRevisionStmt.run(record.revision.toString());
+        updateRevisionStmt.run(
+          record.revision.toString(),
+          record.revision.toString()
+        );
       });
 
       transaction();
@@ -1406,6 +1409,7 @@ class SqliteStorage {
           ) VALUES (?, ?, ?, ?, ?, CAST(? AS INTEGER))
         `);
 
+        let highestRevision = BigInt(0);
         for (const record of records) {
           stmt.run(
             record.id.type,
@@ -1415,7 +1419,15 @@ class SqliteStorage {
             toJson(record.data),
             record.revision.toString()
           );
+          if (BigInt(record.revision) > highestRevision) {
+            highestRevision = BigInt(record.revision);
+          }
         }
+
+        const updateRevisionStmt = this.db.prepare(`
+          UPDATE sync_revision SET revision = MAX(revision, CAST(? AS INTEGER))
+        `);
+        updateRevisionStmt.run(highestRevision.toString());
       });
 
       transaction();

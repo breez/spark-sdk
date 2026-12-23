@@ -763,6 +763,11 @@ pub trait Storage: Send + Sync {
         &self,
         record: UnversionedRecordChange,
     ) -> Result<u64, StorageError>;
+    /// Store a record the server accepted and drop its queued change.
+    ///
+    /// `local_revision` is the id of the queued change, or 0 when there is none.
+    /// The cursor moves to `record.revision` only when that is the next one, so
+    /// it never skips a revision another device wrote.
     async fn complete_outgoing_sync(
         &self,
         record: Record,
@@ -775,13 +780,14 @@ pub trait Storage: Send + Sync {
 
     /// Get the last committed sync revision.
     ///
-    /// The `sync_revision` table tracks the highest revision that has been committed
-    /// (i.e. acknowledged by the server or received from it). It does NOT include
-    /// pending outgoing queue ids. This value is used by the sync protocol to
-    /// request changes from the server.
+    /// The `sync_revision` table tracks the revision up to which this device has
+    /// stored what the server holds. It does NOT include pending outgoing queue
+    /// ids. This value is used by the sync protocol to request changes from the
+    /// server.
     async fn get_last_revision(&self) -> Result<u64, StorageError>;
 
-    /// Insert incoming records from remote sync
+    /// Insert incoming records from remote sync, and raise the cursor to the
+    /// highest of their revisions in the same transaction.
     async fn insert_incoming_records(&self, records: Vec<Record>) -> Result<(), StorageError>;
 
     /// Delete an incoming record after it has been processed
