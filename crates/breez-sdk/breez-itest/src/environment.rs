@@ -7,7 +7,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bitcoin::{Transaction, Txid};
 use breez_sdk_spark::{
     BitcoinChainService, Config, LeafOptimizationConfig, MaxFee, MaxOnchainFee, Network,
@@ -15,6 +15,7 @@ use breez_sdk_spark::{
 };
 use rstest::fixture;
 use spark_itest::mempool::MempoolClient;
+use tempfile::TempDir;
 
 use crate::SdkInstance;
 use crate::faucet::{FaucetConfig, RegtestFaucet};
@@ -182,6 +183,29 @@ impl Environment {
         self.create_configured_wallet(seed, false, configure).await
     }
 
+    /// Disconnects `wallet` and opens the identity `seed` again on its storage,
+    /// with `configure` applied to a new config. SQLite storage only: the other
+    /// backends of the deployed environment would start from an empty database.
+    pub async fn restart_wallet(
+        &self,
+        wallet: SdkInstance,
+        seed: [u8; 32],
+        configure: impl FnOnce(&mut Config) + Send,
+    ) -> Result<SdkInstance> {
+        let SdkInstance { sdk, temp_dir, .. } = wallet;
+        let dir = temp_dir.context("the wallet has no storage directory to restart on")?;
+        sdk.disconnect().await?;
+        drop(sdk);
+        match self {
+            Environment::Deployed => build_deployed_wallet(dir, seed, false, configure).await,
+            Environment::Local(stack) => {
+                stack
+                    .reopen_wallet(dir, LocalIdentity::Seed(seed), configure)
+                    .await
+            }
+        }
+    }
+
     /// An LNURL server that issues invoices for this environment's wallets.
     pub async fn lnurl_server(&self) -> Result<LnurlFixture> {
         match self {
@@ -292,17 +316,7 @@ impl Environment {
                 let dir = tempfile::Builder::new()
                     .prefix("breez-sdk-wallet")
                     .tempdir()?;
-                let path = dir.path().to_string_lossy().to_string();
-                let mut config = if server_mode {
-                    default_server_config(Network::Regtest)
-                } else {
-                    default_config(Network::Regtest)
-                };
-                config.sync_interval_secs = 5;
-                config.real_time_sync_server_url = None;
-                config.lnurl_domain = None;
-                configure(&mut config);
-                build_sdk_with_custom_config(path, seed, config, Some(dir), false).await
+                build_deployed_wallet(dir, seed, server_mode, configure).await
             }
             Environment::Local(stack) => {
                 stack
@@ -311,6 +325,25 @@ impl Environment {
             }
         }
     }
+}
+
+async fn build_deployed_wallet(
+    dir: TempDir,
+    seed: [u8; 32],
+    server_mode: bool,
+    configure: impl FnOnce(&mut Config) + Send,
+) -> Result<SdkInstance> {
+    let path = dir.path().to_string_lossy().to_string();
+    let mut config = if server_mode {
+        default_server_config(Network::Regtest)
+    } else {
+        default_config(Network::Regtest)
+    };
+    config.sync_interval_secs = 5;
+    config.real_time_sync_server_url = None;
+    config.lnurl_domain = None;
+    configure(&mut config);
+    build_sdk_with_custom_config(path, seed, config, Some(dir), false).await
 }
 
 fn manual_optimization(config: &mut Config) {
