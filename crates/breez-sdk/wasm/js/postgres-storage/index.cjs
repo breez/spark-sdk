@@ -32,7 +32,11 @@ const { PostgresMigrationManager } = require("./migrations.cjs");
 // SDK reads back as BigInts.
 function toJson(value) {
   return JSON.stringify(value, (_key, v) =>
-    typeof v === "bigint" ? v.toString() : v
+    typeof v === "bigint"
+      ? v.toString()
+      : v instanceof Map
+        ? Object.fromEntries(v)
+        : v
   );
 }
 

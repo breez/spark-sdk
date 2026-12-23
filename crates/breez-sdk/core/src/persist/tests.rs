@@ -62,6 +62,7 @@ pub async fn test_sync_storage(storage: Box<dyn Storage>) {
     assert_eq!(pending[0].change.id.data_id, "user1");
     assert_eq!(pending[0].change.local_revision, revision1);
     assert_eq!(pending[0].change.schema_version, "1.0.0");
+    assert_eq!(pending[0].change.updated_fields, updated_fields);
     assert!(
         pending[0].parent.is_none(),
         "First change should have no parent"
@@ -162,6 +163,7 @@ pub async fn test_sync_storage(storage: Box<dyn Storage>) {
     assert_eq!(incoming.len(), 2, "Should have 2 incoming records");
     assert_eq!(incoming[0].new_state.id.r#type, "post");
     assert_eq!(incoming[0].new_state.revision, 100);
+    assert_eq!(incoming[0].new_state.data, incoming_record1.data);
     assert!(
         incoming[0].old_state.is_none(),
         "New incoming record should have no old state"
