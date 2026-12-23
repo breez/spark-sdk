@@ -96,6 +96,10 @@ pub(super) async fn send(
 /// response and its `OngoingPayment` purpose. `AmountIn` passes through;
 /// `MinAmountOut` adds the on-chain fee for the selected speed, unless the send
 /// takes the fee out of the amount.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the send's address, fee and request, and the input approved for it"
+)]
 pub(in crate::sdk::payments) async fn convert_token(
     sdk: &BreezSdk,
     conversion_options: &ConversionOptions,
@@ -104,6 +108,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     request: &SendPaymentRequest,
     token_identifier: Option<&String>,
     conversion_amount: ConversionAmount,
+    approved_amount_in: Option<u128>,
 ) -> Result<(TokenConversionResponse, ConversionPurpose), SdkError> {
     let purpose = ConversionPurpose::OngoingPayment {
         payment_request: address.address.clone(),
@@ -141,6 +146,7 @@ pub(in crate::sdk::payments) async fn convert_token(
             &purpose,
             token_identifier,
             conversion_amount,
+            approved_amount_in,
             None,
         )
         .await?;

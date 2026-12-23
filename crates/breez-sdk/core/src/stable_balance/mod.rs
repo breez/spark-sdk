@@ -949,6 +949,7 @@ mod tests {
             _: &ConversionPurpose,
             _: Option<&String>,
             _: ConversionAmount,
+            _: Option<u128>,
             _: Option<TransferId>,
         ) -> Result<TokenConversionResponse, ConversionError> {
             unreachable!("the rejected path must not convert")
@@ -969,6 +970,7 @@ mod tests {
                 .map(|(sent, received)| TokenConversionResponse {
                     sent_payment_id: sent.to_string(),
                     received_payment_id: received.to_string(),
+                    delivery_invoice: None,
                 }))
         }
 

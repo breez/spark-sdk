@@ -578,14 +578,20 @@ impl OrchestraTokenConverter {
     /// Quotes the priced input. A quote can come in a little under the
     /// estimate it was sized from, so a required output it falls short of is
     /// re-sized from the quote's own rate and quoted once more, as long as the
-    /// larger input stays within the slippage tolerance. An exact input with a
-    /// floor is refused instead when the quote's expected output is under it.
+    /// larger input stays within the slippage tolerance, of the priced input and
+    /// of the approved one. An exact input with a floor is refused instead when
+    /// the quote's expected output is under it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a conversion's terms, its price and the input approved for it"
+    )]
     async fn quote_conversion(
         &self,
         route: &SparkRoute,
         options: &ConversionOptions,
         amount: &ConversionAmount,
         priced: Priced,
+        approved_amount_in: Option<u128>,
         invoice: &str,
         plan: AffiliatePlan,
     ) -> Result<(QuoteResponse, Priced), ConversionError> {
@@ -627,6 +633,11 @@ impl OrchestraTokenConverter {
         );
         let (amount_in, amount_adjustment) =
             self.adjust_token_input(route, options, resized).await?;
+        // The adjustment can raise the input to Orchestra's own minimum, or to
+        // the whole balance.
+        if let Some(approved_amount_in) = approved_amount_in {
+            check_amount_in_within_approved(amount_in, approved_amount_in, max_slippage_bps)?;
+        }
         self.ensure_balance(route, amount_in).await?;
         let requoted = self
             .request_quote(route, amount_in, invoice, max_slippage_bps, plan)
@@ -1336,6 +1347,7 @@ impl OrchestraTokenConverter {
                 Ok(TokenConversionResponse {
                     sent_payment_id: pending.sent_payment_id,
                     received_payment_id,
+                    delivery_invoice: None,
                 })
             }
             Settlement::Refunded | Settlement::Failed => {
@@ -1718,6 +1730,7 @@ impl TokenConverter for OrchestraTokenConverter {
         purpose: &ConversionPurpose,
         token_identifier: Option<&String>,
         amount: ConversionAmount,
+        approved_amount_in: Option<u128>,
         transfer_id: Option<TransferId>,
     ) -> Result<TokenConversionResponse, ConversionError> {
         let timeout = Duration::from_secs(u64::from(
@@ -1748,13 +1761,32 @@ impl TokenConverter for OrchestraTokenConverter {
         let route = self
             .resolve_route(&options.conversion_type, token_identifier)
             .await?;
+        let max_slippage_bps = orchestra_slippage_bps(options)?;
         let plan = affiliate_plan(purpose);
         let priced = self.price(&route, options, &amount, plan).await?;
+        // Strict on purpose: a price move beyond the slippage between prepare
+        // and send fails here, before anything is spent, and the caller prepares
+        // again.
+        if let Some(approved_amount_in) = approved_amount_in {
+            check_amount_in_within_approved(
+                priced.amount_in,
+                approved_amount_in,
+                max_slippage_bps,
+            )?;
+        }
         self.ensure_balance(&route, priced.amount_in).await?;
 
         let invoice = self.delivery_invoice(&route).await?;
         let (quote, priced) = self
-            .quote_conversion(&route, options, &amount, priced, &invoice, plan)
+            .quote_conversion(
+                &route,
+                options,
+                &amount,
+                priced,
+                approved_amount_in,
+                &invoice,
+                plan,
+            )
             .await?;
 
         let pool_id = format!("{ORCHESTRA_POOL_PREFIX}{}", quote.quote_id);
@@ -1909,8 +1941,18 @@ impl TokenConverter for OrchestraTokenConverter {
             from_bitcoin: route.from_bitcoin,
             order,
         };
-        Box::pin(self.finish_conversion(&event_emitter, pending, purpose, timeout, Some(transfer)))
-            .await
+        let response = Box::pin(self.finish_conversion(
+            &event_emitter,
+            pending,
+            purpose,
+            timeout,
+            Some(transfer),
+        ))
+        .await?;
+        Ok(TokenConversionResponse {
+            delivery_invoice: Some(invoice),
+            ..response
+        })
     }
 
     async fn find_completed_conversion(
@@ -1952,6 +1994,7 @@ impl TokenConverter for OrchestraTokenConverter {
             } => Ok(Some(TokenConversionResponse {
                 sent_payment_id: found.sent_payment_id,
                 received_payment_id,
+                delivery_invoice: None,
             })),
             Settlement::Refunded | Settlement::Failed | Settlement::Unsettled => Ok(None),
         }
@@ -2284,6 +2327,28 @@ fn scale_floor(value: u128, num: u128, den: u128) -> u128 {
     value.saturating_mul(num).checked_div(den).unwrap_or(0)
 }
 
+/// Refuses an input above the one approved by more than the slippage tolerance.
+///
+/// The input is derived again at execution from Orchestra's current estimates
+/// and limits, both served by Orchestra, so the approved figure is the only
+/// bound on it from outside.
+fn check_amount_in_within_approved(
+    amount_in: u128,
+    approved_amount_in: u128,
+    max_slippage_bps: u32,
+) -> Result<(), ConversionError> {
+    // On overflow, the approved figure itself is the stricter bound.
+    let ceiling = approved_amount_in
+        .checked_mul(10_000u128.saturating_add(u128::from(max_slippage_bps)))
+        .map_or(approved_amount_in, |scaled| scaled / 10_000);
+    if amount_in > ceiling {
+        return Err(ConversionError::Sdk(SdkError::InvalidInput(format!(
+            "The conversion price moved: it needs an input of {amount_in}, above the {ceiling} allowed for this payment. Please re-prepare the payment."
+        ))));
+    }
+    Ok(())
+}
+
 /// The least a conversion delivers when the price moves by the whole slippage
 /// tolerance: the unrounded output less slippage, rounded down to the quantum.
 fn worst_case_out(unrounded_out: u128, keep_bps: u128, quantum: u128) -> u128 {
@@ -2341,9 +2406,12 @@ fn estimated_from(
 ) -> Result<Estimated, ConversionError> {
     let estimated_out = parse_amount(estimated_out, "estimatedOut")?;
     let total_fee = parse_amount(total_fee_amount, "totalFeeAmount")?;
+    // A sats output is already in whole sats. Counted toward one, a fee
+    // Orchestra makes up would hide an estimate under the amount required, and
+    // a send tells an amount in sats from one in tokens by that estimate.
     let rounding_fee = match rounding_fee_amount {
-        Some(rounding) => parse_amount(rounding, "roundingFeeAmount")?,
-        None => 0,
+        Some(rounding) if route.from_bitcoin => parse_amount(rounding, "roundingFeeAmount")?,
+        _ => 0,
     };
     let (gross_out, fee_in_input_units) = if fee_asset.eq_ignore_ascii_case(&route.source_asset) {
         (estimated_out, total_fee)
@@ -2413,8 +2481,10 @@ mod tests {
     use breez_sdk_common::fiat::{FiatCurrency, FiatService, Rate};
     use flashnet::{OrchestraConfig, OrchestraConfigResolver};
     use serde_json::{Value, json};
+    use spark_wallet::TokenOutputStore;
 
     use super::*;
+    use crate::token_conversion::DEFAULT_CONVERSION_MAX_SLIPPAGE_BPS;
     use crate::{PaymentMethod, PaymentStatus, SparkInvoicePaymentDetails};
 
     const USDB: &str = "btkn1xgrvjwey5ngcagvap2dzzvsy4uk8ua9x69k82dwvt5e7ef9drm9qztux87";
@@ -2435,6 +2505,8 @@ mod tests {
         requests: std::sync::Mutex<Vec<String>>,
         /// How far under its estimate a quote's unrounded output comes in.
         quote_shortfall: std::sync::Mutex<u128>,
+        /// How much of an estimated sats output is reported as a rounding fee.
+        sats_rounding_fee: std::sync::Mutex<u128>,
     }
 
     impl FakeOrchestra {
@@ -2445,10 +2517,16 @@ mod tests {
             })
         }
 
-        fn estimate(url: &str) -> Value {
+        fn estimate(&self, url: &str) -> Value {
             let amount: u128 = Self::query(url, "amount").unwrap().parse().unwrap();
             let from_bitcoin = Self::query(url, "sourceAsset").as_deref() == Some("BTC");
-            Self::priced(amount, from_bitcoin, 0)
+            let rounding = *self.sats_rounding_fee.lock().unwrap();
+            if from_bitcoin || rounding == 0 {
+                return Self::priced(amount, from_bitcoin, 0);
+            }
+            let mut estimate = Self::priced(amount, from_bitcoin, rounding);
+            estimate["roundingFeeAmount"] = json!(rounding.to_string());
+            estimate
         }
 
         fn quote(&self, body: &str) -> Value {
@@ -2529,7 +2607,7 @@ mod tests {
                     (200, Self::routes())
                 }
             } else if url.contains("/v1/orchestration/estimate") {
-                (200, Self::estimate(url))
+                (200, self.estimate(url))
             } else if url.contains("/v1/orchestration/quote") {
                 (200, self.quote(request.unwrap()))
             } else if url.contains("/v1/orchestration/submit") {
@@ -2651,6 +2729,16 @@ mod tests {
         usdb_decimals: u32,
         partner_id: Option<&str>,
     ) -> Fixture {
+        fixture_with_balance(order, routes_down, usdb_decimals, partner_id, 0).await
+    }
+
+    async fn fixture_with_balance(
+        order: Option<Value>,
+        routes_down: bool,
+        usdb_decimals: u32,
+        partner_id: Option<&str>,
+        usdb_balance: u128,
+    ) -> Fixture {
         let mut dir = std::env::temp_dir();
         dir.push(format!(
             "breez-test-orchestra-conversion-{}",
@@ -2678,11 +2766,20 @@ mod tests {
         let signer = Arc::new(spark_wallet::SparkSignerAdapter::new(Arc::new(
             spark_wallet::DefaultSigner::new(&[7u8; 32], spark_wallet::Network::Regtest).unwrap(),
         )));
+        let token_store = spark_wallet::InMemoryTokenOutputStore::default();
+        if usdb_balance > 0 {
+            token_store
+                .update_token_outputs(&[], &usdb_outputs(usdb_balance))
+                .await
+                .unwrap();
+        }
         let spark_wallet = Arc::new(
-            SparkWallet::connect(
+            spark_wallet::WalletBuilder::new(
                 spark_wallet::SparkWalletConfig::default_config(spark_wallet::Network::Regtest),
                 signer,
             )
+            .with_token_output_store(Arc::new(token_store))
+            .build()
             .await
             .unwrap(),
         );
@@ -2691,6 +2788,7 @@ mod tests {
             routes_down,
             requests: std::sync::Mutex::new(Vec::new()),
             quote_shortfall: std::sync::Mutex::new(0),
+            sats_rounding_fee: std::sync::Mutex::new(0),
         });
         let http_client: Arc<dyn platform_utils::HttpClient> = Arc::<FakeOrchestra>::clone(&http);
         let quoter = OrchestraQuoter::new(
@@ -2710,6 +2808,40 @@ mod tests {
             http,
             dir,
         }
+    }
+
+    /// One spendable output holding `amount` of USDB.
+    fn usdb_outputs(amount: u128) -> spark_wallet::TokenOutputs {
+        let key = PublicKey::from_str(
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        )
+        .unwrap();
+        spark_wallet::TokenOutputs::single(
+            spark_wallet::TokenMetadata {
+                identifier: USDB.to_string(),
+                issuer_public_key: key,
+                name: "USDB".to_string(),
+                ticker: "USDB".to_string(),
+                decimals: 6,
+                max_supply: 0,
+                is_freezable: false,
+                creation_entity_public_key: None,
+                extra_metadata: None,
+            },
+            vec![spark_wallet::TokenOutputWithPrevOut {
+                output: spark_wallet::TokenOutput {
+                    owner_public_key: key,
+                    revocation_commitment: "commitment".to_string(),
+                    withdraw_bond_sats: 0,
+                    withdraw_relative_block_locktime: 0,
+                    token_public_key: None,
+                    token_identifier: USDB.to_string(),
+                    token_amount: amount,
+                },
+                prev_tx_hash: "tx".to_string(),
+                prev_tx_vout: 0,
+            }],
+        )
     }
 
     /// An estimate is priced with the affiliates of the conversion it is for.
@@ -2780,6 +2912,7 @@ mod tests {
                     &purpose,
                     Some(&USDB.to_string()),
                     ConversionAmount::AmountIn(3_000),
+                    None,
                     None,
                 )
                 .await
@@ -3240,6 +3373,7 @@ mod tests {
                 Some(&USDB.to_string()),
                 ConversionAmount::AmountIn(3_000),
                 None,
+                None,
             )
             .await
             .err();
@@ -3249,6 +3383,87 @@ mod tests {
             "{err:?}"
         );
         assert!(!http.requested("/v1/orchestration/estimate"));
+    }
+
+    #[test]
+    fn an_input_within_the_slippage_of_the_approved_one_is_allowed() {
+        // 1% slippage on 10_000 approved allows up to 10_100.
+        assert!(check_amount_in_within_approved(10_000, 10_000, 100).is_ok());
+        assert!(check_amount_in_within_approved(10_100, 10_000, 100).is_ok());
+        assert!(check_amount_in_within_approved(5_000, 10_000, 100).is_ok());
+    }
+
+    #[test]
+    fn an_input_above_the_approved_one_and_its_slippage_is_refused() {
+        assert!(check_amount_in_within_approved(10_101, 10_000, 100).is_err());
+        // The whole balance a raised minimum sweeps in.
+        assert!(check_amount_in_within_approved(1_000_000, 10_000, 100).is_err());
+        assert!(check_amount_in_within_approved(10_001, 10_000, 0).is_err());
+    }
+
+    #[test]
+    fn an_approved_input_too_large_to_scale_is_its_own_ceiling() {
+        assert!(check_amount_in_within_approved(u128::MAX, u128::MAX, 100).is_ok());
+        assert!(check_amount_in_within_approved(u128::MAX, u128::MAX - 1, 100).is_err());
+    }
+
+    /// A required output is sized again at send from Orchestra's current
+    /// rate, so its input is held to the one approved at prepare.
+    #[tokio::test]
+    async fn an_input_sized_past_the_approved_one_is_refused_before_quoting() {
+        let Fixture {
+            converter, http, ..
+        } = fixture(None, false, 6).await;
+        let options = options(ConversionType::FromBitcoin);
+        let purpose = ConversionPurpose::OngoingPayment {
+            payment_request: "spark1recipient".to_string(),
+        };
+        let usdb = USDB.to_string();
+        let approved = converter
+            .validate(
+                Some(&options),
+                &purpose,
+                Some(&usdb),
+                ConversionAmount::MinAmountOut(1_000_000),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .amount_in;
+        let convert = |approved_amount_in| {
+            converter.convert(
+                Arc::new(EventEmitter::new(false)),
+                &options,
+                &purpose,
+                Some(&usdb),
+                ConversionAmount::MinAmountOut(1_000_000),
+                Some(approved_amount_in),
+                None,
+            )
+        };
+
+        // Within the approved input, the conversion goes on to the balance
+        // check, which the empty test wallet fails.
+        let within = convert(approved).await.err();
+        assert!(
+            matches!(
+                within,
+                Some(ConversionError::Sdk(SdkError::InsufficientFunds { .. }))
+            ),
+            "{within:?}"
+        );
+
+        // Against half that, the input sized now is twice what was approved.
+        let past = convert(approved / 2).await.err();
+        assert!(
+            matches!(
+                &past,
+                Some(ConversionError::Sdk(SdkError::InvalidInput(message)))
+                    if message.contains("re-prepare")
+            ),
+            "{past:?}"
+        );
+        assert!(!http.requested("/v1/orchestration/quote"));
     }
 
     /// A token input raised to the minimum is refused when the balance can't
@@ -3307,6 +3522,29 @@ mod tests {
         let gross = estimate.amount_in * RATE;
         let fees = (gross / 1000).max(10_000) + gross / 1000;
         assert!((gross - fees) * 9990 / 10_000 >= 1_000_000, "{estimate:?}");
+    }
+
+    /// A send reads an estimate at or under its amount in sats as one for an
+    /// amount in tokens, and pays the difference from the sats already held.
+    #[tokio::test]
+    async fn a_rounding_fee_does_not_hide_an_estimate_under_the_request() {
+        let Fixture {
+            converter, http, ..
+        } = fixture_with_balance(None, false, 6, None, 1_000_000_000).await;
+        *http.sats_rounding_fee.lock().unwrap() = 60_000;
+
+        let estimate = converter
+            .validate(
+                Some(&options(to_bitcoin(USDB))),
+                &ConversionPurpose::SelfTransfer,
+                None,
+                ConversionAmount::MinAmountOut(100_000),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(estimate.amount_out > 100_000, "{estimate:?}");
     }
 
     /// A quote 2 sats under the 5,038 its input was sized to delivers at
@@ -3385,6 +3623,7 @@ mod tests {
                 &options,
                 &amount,
                 priced,
+                None,
                 "spark1delivery",
                 AffiliatePlan::Sdk,
             )
@@ -3421,6 +3660,107 @@ mod tests {
                 Err(ConversionError::Sdk(SdkError::InsufficientFunds { .. }))
             ),
             "{quoted_in:?}"
+        );
+        assert_eq!(quotes, 1);
+    }
+
+    /// Converts USDB to 5,032 sats for a wallet holding `balance`, with every
+    /// quote 2 sats short and the input `approve` returns for the estimated one
+    /// approved. Returns the approved input, why the conversion failed and how
+    /// many quotes were asked for. One that gets as far as the deposit fails
+    /// there, as its address is made up.
+    async fn convert_quoted_short(
+        balance: u128,
+        approve: impl Fn(u128) -> u128,
+    ) -> (u128, ConversionError, usize) {
+        let Fixture {
+            converter, http, ..
+        } = fixture_with_balance(None, false, 6, None, balance).await;
+        *http.quote_shortfall.lock().unwrap() = 2;
+        let options = options(to_bitcoin(USDB));
+        let purpose = ConversionPurpose::OngoingPayment {
+            payment_request: "spark1recipient".to_string(),
+        };
+        let estimate = converter
+            .validate(
+                Some(&options),
+                &purpose,
+                None,
+                ConversionAmount::MinAmountOut(5_032),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let approved = approve(estimate.amount_in);
+
+        let result = converter
+            .convert(
+                Arc::new(EventEmitter::new(false)),
+                &options,
+                &purpose,
+                None,
+                ConversionAmount::MinAmountOut(5_032),
+                Some(approved),
+                None,
+            )
+            .await;
+
+        let quotes = http
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|url| url.contains("/v1/orchestration/quote"))
+            .count();
+        (approved, result.err().unwrap(), quotes)
+    }
+
+    /// The re-sized input alone is within the approved one. It leaves less than
+    /// the minimum behind, which raises it to the whole balance.
+    #[tokio::test]
+    async fn a_larger_input_raised_to_the_whole_balance_is_not_quoted_again() {
+        let ample = 100_000_000;
+        let (approved, err, quotes) = convert_quoted_short(ample, |estimated| estimated).await;
+        assert!(
+            matches!(&err, ConversionError::ConversionFailed(message)
+                if message.starts_with("Deposit failed")),
+            "{err:?}"
+        );
+        assert_eq!(quotes, 2);
+        let min_from_amount = fixture(None, false, 6)
+            .await
+            .converter
+            .fetch_limits(&FetchConversionLimitsRequest {
+                conversion_type: to_bitcoin(USDB),
+                token_identifier: None,
+            })
+            .await
+            .unwrap()
+            .min_from_amount
+            .unwrap();
+
+        let (_, err, quotes) =
+            convert_quoted_short(approved + min_from_amount, |estimated| estimated).await;
+
+        assert!(
+            matches!(err, ConversionError::Sdk(SdkError::InvalidInput(_))),
+            "{err:?}"
+        );
+        assert_eq!(quotes, 1);
+    }
+
+    /// With the price already at the approved limit, the first quote is allowed
+    /// and the slightly larger input that makes up for it is not.
+    #[tokio::test]
+    async fn a_larger_input_just_past_the_limit_is_not_quoted_again() {
+        let slippage_bps = u128::from(DEFAULT_CONVERSION_MAX_SLIPPAGE_BPS);
+        let at_the_limit = |estimated: u128| (estimated * 10_000).div_ceil(10_000 + slippage_bps);
+
+        let (_, err, quotes) = convert_quoted_short(100_000_000, at_the_limit).await;
+
+        assert!(
+            matches!(err, ConversionError::Sdk(SdkError::InvalidInput(_))),
+            "{err:?}"
         );
         assert_eq!(quotes, 1);
     }
@@ -3480,6 +3820,7 @@ mod tests {
                 &options,
                 &amount,
                 priced,
+                None,
                 "spark1delivery",
                 AffiliatePlan::Sdk,
             )
@@ -4339,6 +4680,7 @@ mod tests {
                     &ConversionPurpose::AutoConversion,
                     Some(&USDB.to_string()),
                     ConversionAmount::AmountIn(2269),
+                    None,
                     Some(SENT.parse().unwrap()),
                 )
                 .await

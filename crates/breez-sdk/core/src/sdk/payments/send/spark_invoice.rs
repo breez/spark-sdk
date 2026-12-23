@@ -53,6 +53,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     conversion_options: &ConversionOptions,
     spark_invoice_details: &SparkInvoiceDetails,
     conversion_amount: ConversionAmount,
+    approved_amount_in: Option<u128>,
     token_identifier: Option<&String>,
 ) -> Result<(TokenConversionResponse, ConversionPurpose), SdkError> {
     let purpose = conversion::conversion_purpose_for_identity(
@@ -68,6 +69,7 @@ pub(in crate::sdk::payments) async fn convert_token(
             &purpose,
             token_identifier,
             conversion_amount,
+            approved_amount_in,
             None,
         )
         .await;

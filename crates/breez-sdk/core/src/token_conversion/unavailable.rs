@@ -32,6 +32,7 @@ impl TokenConverter for UnavailableTokenConverter {
         _: &ConversionPurpose,
         _: Option<&String>,
         _: ConversionAmount,
+        _: Option<u128>,
         _: Option<TransferId>,
     ) -> Result<TokenConversionResponse, ConversionError> {
         Err(unavailable())

@@ -710,6 +710,9 @@ pub(crate) struct TokenConversionResponse {
     pub(crate) sent_payment_id: String,
     /// The received payment id for the conversion
     pub(crate) received_payment_id: String,
+    /// The Spark invoice this call had the conversion delivered to. Unset when
+    /// the call finished an earlier conversion.
+    pub(crate) delivery_invoice: Option<String>,
 }
 
 /// Options for conversion when fulfilling a payment. When set, the SDK will

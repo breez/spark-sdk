@@ -65,6 +65,8 @@ When you [prepare to send a payment](./send_payment.md#preparing-payments) witho
 1. If you have enough bitcoin balance, no conversion is needed
 2. If your bitcoin balance is insufficient, the SDK configures conversion options using your Stable Balance settings (token identifier and slippage)
 
+If the price moves past the maximum slippage before you send, the send can fail before anything is spent. Prepare the payment again to get the new amounts.
+
 For [bitcoin address](./send_payment.md#bitcoin) destinations the prepare response marks its fee quote {{#name is_estimate}} when your bitcoin balance is zero. Any balance at all still gets a real quote. An estimate is always replaced with a real one before the payment goes out.
 
 The same flow extends to [USDC/USDT](./send_payment.md#usdc-usdt): when paying a recipient on USDC or USDT, the SDK spends the user's USDB balance directly when the route accepts USDB as its source, even when the amount is given in sats, priced at the current BTC/USD rate. It converts USDB to bitcoin first only when the route accepts sats alone.
@@ -91,7 +93,7 @@ The same approach works with {{#name prepare_lnurl_pay}} for [LNURL payments](./
 <div class="warning">
 <h4>Developer note</h4>
 
-The actual sats received from conversion may differ slightly from the estimate due to price movement. The SDK sends what the conversion delivered plus the bitcoin balance counted at prepare. If that bitcoin was spent or converted since, the send fails with {{#enum SdkError::InsufficientFunds}} before any tokens are converted: prepare the payment again.
+The actual sats received from conversion may differ slightly from the estimate due to price movement. The SDK sends what the conversion delivered plus the bitcoin balance counted at prepare. LNURL payments and USDC/USDT sends use at most the prepared amount, and the rest stays in your balance. If the bitcoin counted at prepare was spent or converted since, the send fails with {{#enum SdkError::InsufficientFunds}} before any tokens are converted: prepare the payment again.
 
 </div>
 

@@ -15,6 +15,8 @@ mod recover_funds;
 mod runtime;
 mod sync;
 mod sync_coordinator;
+#[cfg(all(test, feature = "sqlite", not(target_family = "wasm")))]
+pub(crate) mod test_sdk;
 mod token_allowances;
 mod unilateral_exit;
 mod unilateral_exit_backup;
