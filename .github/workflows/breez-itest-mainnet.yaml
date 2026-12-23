@@ -28,6 +28,7 @@ on:
           - mainnet_stable_balance
           - mainnet_server_mode_conversion
           - mainnet_cross_chain
+          - mainnet_funding_addresses
   workflow_call:
     inputs:
       token_id:
@@ -36,7 +37,7 @@ on:
         type: string
         default: ''
       tests:
-        description: 'Which tests to run (all | mainnet_token_conversion | mainnet_stable_balance | mainnet_server_mode_conversion | mainnet_cross_chain)'
+        description: 'Which tests to run (all | mainnet_token_conversion | mainnet_stable_balance | mainnet_server_mode_conversion | mainnet_cross_chain | mainnet_funding_addresses)'
         required: false
         type: string
         default: all
@@ -74,13 +75,17 @@ jobs:
             mainnet_token_conversion|mainnet_stable_balance|mainnet_server_mode_conversion|mainnet_cross_chain)
               cargo xtask test --package breez-sdk-itest --test "$TESTS" -- --test-threads=1
               ;;
+            mainnet_funding_addresses)
+              cargo xtask test --package breez-sdk-itest --test "$TESTS" -- --nocapture
+              ;;
             *)
               make breez-itest-mainnet
               ;;
           esac
 
       # Always run, even if the tests above failed, so Bob's funds are drained
-      # back to the test account (converting tokens to sats).
+      # back to the test account (converting tokens to sats). The funding
+      # addresses run moves no funds, so it skips this.
       - name: Teardown — drain Bob to Alice
-        if: always()
+        if: always() && inputs.tests != 'mainnet_funding_addresses'
         run: make breez-itest-mainnet-teardown
