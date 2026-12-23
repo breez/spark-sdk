@@ -315,6 +315,9 @@ impl BreezSdk {
         if let Some(rewards_delegator) = &self.rewards_delegator {
             rewards_delegator.set_token_balances(&account_info.token_balances);
         }
+        if let Some(stable_balance) = &self.stable_balance {
+            stable_balance.balance_synced(account_info.pending_claims);
+        }
 
         let initial_sync_complete = *self.initial_synced_watcher.borrow();
         let sync_service = SparkSyncService::new(
