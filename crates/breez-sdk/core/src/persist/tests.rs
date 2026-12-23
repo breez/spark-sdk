@@ -3729,6 +3729,7 @@ pub async fn test_filtered_payments_offset(storage: Box<dyn Storage>) {
     assert_eq!(last, ["offset_0"]);
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn test_payment_metadata(storage: Box<dyn Storage>) {
     let cache = ObjectCacheRepository::new(storage.into());
 
