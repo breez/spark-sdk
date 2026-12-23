@@ -115,6 +115,8 @@ testcontainers.workspace = true
 testcontainers-modules = { workspace = true, features = ["postgres", "mysql"] }
 breez-sdk-spark = { workspace = true, features = ["sqlite", "postgres", "mysql", "passkey", "turnkey"] }
 rcgen.workspace = true
+# Names a type in the sync client trait that the real-time sync tests implement.
+tonic.workspace = true
 
 # WASM dev dependencies
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]

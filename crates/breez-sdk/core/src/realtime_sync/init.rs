@@ -70,9 +70,9 @@ pub async fn init_and_start_real_time_sync(
         Arc::clone(&sync_storage),
     ));
 
-    sync_processor
-        .start(params.shutdown_receiver)
-        .await
-        .map_err(|e| SdkError::Generic(format!("Failed to start real-time sync processor: {e}")))?;
+    sync_processor.prepare(false).await.map_err(|e| {
+        SdkError::Generic(format!("Failed to prepare real-time sync processor: {e}"))
+    })?;
+    sync_processor.start(params.shutdown_receiver);
     Ok(storage)
 }
