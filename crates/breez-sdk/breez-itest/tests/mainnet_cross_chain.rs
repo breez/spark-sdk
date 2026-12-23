@@ -75,8 +75,8 @@
 //!   delivered). Sized to feed both test 04 (fees-excluded slice) and test
 //!   05 (sweep) off a single pool.
 //! - `MAINNET_TEST_CROSS_CHAIN_SEND_SATS`: BTC → USDT send source in **sats**.
-//!   Defaults to 1_500 (~$1.50 USDT delivered). Sized to leave a bit above
-//!   what the fees-excluded receive test consumes each pass.
+//!   Defaults to 3_000, sized to stay above the route minimum and what the
+//!   fees-excluded receive test consumes each pass.
 //! - `MAINNET_TEST_CROSS_CHAIN_RECEIVE_USDB_TARGET`: fees-excluded receive
 //!   target in USDB base units (6dp). Applies to tests 03 and 04.
 //!   Defaults to `1_000_000` ($1). For test 03 (BTC destination) the SDK
@@ -172,10 +172,10 @@ const DEFAULT_ORCHESTRA_SEND_USDB: u128 = 2_500_000;
 /// the recipient lands the fiat-equivalent in USDT. A value below the route
 /// minimum makes `prepare` error (loudly).
 ///
-/// Sized to leave a small amount of USDT headroom at the deterministic
-/// recipient beyond what the fees-excluded receive test (test 03) consumes
-/// per pass (~$1.10 deposit for a $1 target).
-const DEFAULT_USDT_SEND_SATS: u128 = 1_500;
+/// Sized to stay above the route minimum, and to leave USDT headroom at the
+/// deterministic recipient beyond what the fees-excluded receive test (test 03)
+/// consumes per pass (~$1.10 deposit for a $1 target).
+const DEFAULT_USDT_SEND_SATS: u128 = 3_000;
 
 /// Tolerance (bps) allowed between the SDK-reported `delivered_amount` and the
 /// balance actually observed on-chain, to absorb rounding / settlement timing.
