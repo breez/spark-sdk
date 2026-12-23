@@ -19,6 +19,7 @@ use crate::{
         Bolt11InvoiceDescription, ReceivePaymentMethod, ReceivePaymentRequest,
         ReceivePaymentResponse,
     },
+    persist::ObjectCacheRepository,
 };
 
 use super::super::{BreezSdk, helpers::get_deposit_address};
@@ -440,7 +441,13 @@ pub(super) async fn receive_bolt11_invoice_inner(
         )
     };
     let invoice_description = resolve_invoice_description(description)?;
-    Ok(sdk
+    let amount_to_keep = hodl_amount_to_keep(
+        &invoice_preimage,
+        amount_sats,
+        receiver_identity_public_key,
+        sdk.spark_wallet.get_identity_public_key(),
+    );
+    let receive = sdk
         .spark_wallet
         .create_lightning_invoice(
             amount_sats.unwrap_or_default(),
@@ -450,7 +457,32 @@ pub(super) async fn receive_bolt11_invoice_inner(
             expiry_secs,
             include_spark_address,
         )
-        .await?)
+        .await?;
+    if let Some((payment_hash, amount_sats)) = amount_to_keep {
+        ObjectCacheRepository::new(sdk.storage.clone())
+            .save_hodl_invoice_amount(&payment_hash, amount_sats)
+            .await?;
+    }
+    Ok(receive)
+}
+
+/// The payment hash and amount to check a later claim against.
+/// Another wallet's invoice is left out: only the receiver claims, from its own storage.
+fn hodl_amount_to_keep(
+    invoice_preimage: &InvoicePreimage,
+    amount_sats: Option<u64>,
+    receiver: Option<PublicKey>,
+    own: PublicKey,
+) -> Option<(sha256::Hash, u64)> {
+    let InvoicePreimage::Hodl(payment_hash) = invoice_preimage else {
+        return None;
+    };
+    if receiver.is_some_and(|receiver| receiver != own) {
+        return None;
+    }
+    amount_sats
+        .filter(|amount| *amount > 0)
+        .map(|amount| (*payment_hash, amount))
 }
 
 fn resolve_invoice_description(
@@ -486,6 +518,36 @@ mod tests {
     fn assert_invalid_hash(hex: String) {
         let result = resolve_invoice_description(hash(hex));
         assert!(matches!(result, Err(SdkError::InvalidInput(msg)) if msg == HASH_ERROR));
+    }
+
+    fn pk(fill_byte: u8) -> PublicKey {
+        let mut bytes = [fill_byte; 33];
+        bytes[0] = 2;
+        PublicKey::from_slice(&bytes).unwrap()
+    }
+
+    #[test_all]
+    fn only_a_hodl_invoice_with_an_amount_for_this_wallet_is_kept() {
+        let payment_hash = sha256::Hash::hash(b"preimage");
+        let hodl = InvoicePreimage::Hodl(payment_hash);
+        let (own, other) = (pk(1), pk(7));
+        let kept = Some((payment_hash, 1_000));
+
+        assert_eq!(hodl_amount_to_keep(&hodl, Some(1_000), None, own), kept);
+        assert_eq!(
+            hodl_amount_to_keep(&hodl, Some(1_000), Some(own), own),
+            kept
+        );
+        assert_eq!(
+            hodl_amount_to_keep(&hodl, Some(1_000), Some(other), own),
+            None
+        );
+        assert_eq!(hodl_amount_to_keep(&hodl, Some(0), None, own), None);
+        assert_eq!(hodl_amount_to_keep(&hodl, None, None, own), None);
+        assert_eq!(
+            hodl_amount_to_keep(&InvoicePreimage::FromSigner, Some(1_000), None, own),
+            None
+        );
     }
 
     #[test_all]

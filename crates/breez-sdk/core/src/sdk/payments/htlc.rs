@@ -3,10 +3,12 @@ use std::str::FromStr;
 
 use bitcoin::hashes::sha256;
 use spark_wallet::{Preimage, TransferId, WalletTransfer};
+use tracing::warn;
 
 use crate::{
     ClaimHtlcPaymentRequest, ClaimHtlcPaymentResponse, FetchHtlcPaymentsRequest,
-    FetchHtlcPaymentsResponse, HtlcPayment, error::SdkError, models::Payment, sdk::BreezSdk,
+    FetchHtlcPaymentsResponse, HtlcPayment, error::SdkError, models::Payment,
+    persist::ObjectCacheRepository, sdk::BreezSdk,
 };
 
 pub(super) async fn claim_htlc_payment(
@@ -27,29 +29,39 @@ pub(super) async fn claim_htlc_payment(
         .spark_wallet
         .list_claimable_htlc_transfers(Some(&payment_hash.to_string()), None)
         .await?;
-    ensure_claimable_htlc(
+    let cache = ObjectCacheRepository::new(sdk.storage.clone());
+    let min_amount_sats = match request.min_amount_sats {
+        Some(min_amount_sats) => Some(min_amount_sats),
+        None => cache.fetch_hodl_invoice_amount(&payment_hash).await?,
+    };
+    let htlc = claimable_htlc(
         &claimable_htlc_transfers,
         payment_hash,
         transfer_id.as_ref(),
+        min_amount_sats,
     )?;
 
     let transfer = sdk
         .spark_wallet
-        .claim_htlc(&preimage, transfer_id.as_ref())
+        .claim_htlc(&preimage, Some(&htlc.id))
         .await?;
     let payment: Payment = transfer.try_into()?;
 
     // Insert the payment into storage to make it immediately available for listing
     sdk.storage.apply_payment_update(payment.clone()).await?;
+    if let Err(e) = cache.delete_hodl_invoice_amount(&payment_hash).await {
+        warn!("Failed to delete the amount of a claimed HODL invoice: {e}");
+    }
 
     Ok(ClaimHtlcPaymentResponse { payment })
 }
 
-fn ensure_claimable_htlc(
-    claimable: &[WalletTransfer],
+fn claimable_htlc<'a>(
+    claimable: &'a [WalletTransfer],
     payment_hash: sha256::Hash,
     transfer_id: Option<&TransferId>,
-) -> Result<(), SdkError> {
+    min_amount_sats: Option<u64>,
+) -> Result<&'a WalletTransfer, SdkError> {
     let transfer = claimable
         .iter()
         .find(|t| {
@@ -60,13 +72,24 @@ fn ensure_claimable_htlc(
         .ok_or_else(|| {
             SdkError::InvalidInput("No claimable HTLC with the given payment hash".to_string())
         })?;
-    match transfer_id {
-        Some(transfer_id) if transfer.id != *transfer_id => Err(SdkError::InvalidInput(format!(
+    if let Some(transfer_id) = transfer_id
+        && transfer.id != *transfer_id
+    {
+        return Err(SdkError::InvalidInput(format!(
             "The claimable HTLC with the given payment hash is {}, not {transfer_id}",
             transfer.id
-        ))),
-        _ => Ok(()),
+        )));
     }
+    if let Some(min_amount_sats) = min_amount_sats
+        && transfer.total_value_sat < min_amount_sats
+    {
+        return Err(SdkError::InvalidInput(format!(
+            "The claimable HTLC with the given payment hash locks {} sats, less than the \
+             minimum of {min_amount_sats} sats",
+            transfer.total_value_sat
+        )));
+    }
+    Ok(transfer)
 }
 
 pub(super) async fn fetch_htlc_payments(
@@ -162,18 +185,20 @@ mod tests {
     }
 
     #[test_all]
-    fn a_claimable_htlc_with_the_payment_hash_can_be_claimed() {
+    fn an_htlc_can_be_claimed_without_a_minimum() {
         let payment_hash = sha256::Hash::hash(b"preimage");
         let claimable = [received_htlc(payment_hash, 100)];
 
-        assert!(ensure_claimable_htlc(&claimable, payment_hash, None).is_ok());
+        let htlc = claimable_htlc(&claimable, payment_hash, None, None).unwrap();
+
+        assert_eq!(htlc.id, claimable[0].id);
     }
 
     #[test_all]
     fn a_payment_hash_without_a_claimable_htlc_is_rejected() {
         let claimable = [received_htlc(sha256::Hash::hash(b"another preimage"), 100)];
 
-        let result = ensure_claimable_htlc(&claimable, sha256::Hash::hash(b"preimage"), None);
+        let result = claimable_htlc(&claimable, sha256::Hash::hash(b"preimage"), None, None);
 
         assert!(
             matches!(result, Err(SdkError::InvalidInput(_))),
@@ -186,9 +211,9 @@ mod tests {
         let payment_hash = sha256::Hash::hash(b"preimage");
         let claimable = [received_htlc(payment_hash, 100)];
 
-        let result = ensure_claimable_htlc(&claimable, payment_hash, Some(&claimable[0].id));
+        let htlc = claimable_htlc(&claimable, payment_hash, Some(&claimable[0].id), None).unwrap();
 
-        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(htlc.id, claimable[0].id);
     }
 
     #[test_all]
@@ -197,12 +222,40 @@ mod tests {
         let claimable = [received_htlc(payment_hash, 100)];
         let other = TransferId::generate();
 
-        let result = ensure_claimable_htlc(&claimable, payment_hash, Some(&other));
+        let result = claimable_htlc(&claimable, payment_hash, Some(&other), None);
 
         assert!(
             matches!(result, Err(SdkError::InvalidInput(_))),
             "{result:?}"
         );
+    }
+
+    #[test_all]
+    fn an_htlc_below_the_minimum_is_rejected() {
+        let payment_hash = sha256::Hash::hash(b"preimage");
+        let claimable = [received_htlc(payment_hash, 100)];
+
+        for transfer_id in [None, Some(&claimable[0].id)] {
+            let result = claimable_htlc(&claimable, payment_hash, transfer_id, Some(1_001));
+
+            assert!(
+                matches!(&result, Err(SdkError::InvalidInput(msg))
+                    if msg.contains("1000") && msg.contains("1001")),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test_all]
+    fn an_htlc_of_at_least_the_minimum_can_be_claimed() {
+        let payment_hash = sha256::Hash::hash(b"preimage");
+        let claimable = [received_htlc(payment_hash, 100)];
+
+        for amount in [999, 1_000] {
+            let htlc = claimable_htlc(&claimable, payment_hash, None, Some(amount)).unwrap();
+
+            assert_eq!(htlc.id, claimable[0].id);
+        }
     }
 
     #[test_all]

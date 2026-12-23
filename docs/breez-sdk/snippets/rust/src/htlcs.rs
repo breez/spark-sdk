@@ -135,10 +135,13 @@ async fn claim_htlc_payment(sdk: &BreezSdk) -> Result<Payment> {
     let preimage = "<preimage hex>".to_string();
     // Optionally, set the ID of the payment to claim
     let optional_transfer_id = Some("<payment id>".to_string());
+    // Optionally, set the least the HTLC has to lock
+    let optional_min_amount_sats = Some(50_000);
     let response = sdk
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage,
             transfer_id: optional_transfer_id,
+            min_amount_sats: optional_min_amount_sats,
         })
         .await?;
     let payment = response.payment;

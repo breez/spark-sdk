@@ -43,6 +43,10 @@ impl BreezSdk {
         receive::receive_payment(self, request).await
     }
 
+    /// Claims an HTLC payment with its preimage.
+    ///
+    /// Set `min_amount_sats` to the least you expect to receive. An HTLC that locks
+    /// less is refused, and the preimage is not revealed.
     pub async fn claim_htlc_payment(
         &self,
         request: ClaimHtlcPaymentRequest,

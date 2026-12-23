@@ -1021,11 +1021,16 @@ async function handleLnurlAuth(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuer
 async function handleClaimHtlcPayment(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerInterface, args: string[]): Promise<string> {
   const positional = positionalArgs(args)
   if (positional.length < 1) {
-    return 'Usage: claim-htlc-payment <preimage> [--transfer-id <id>]'
+    return 'Usage: claim-htlc-payment <preimage> [--transfer-id <id>] [--min-amount-sats <sats>]'
   }
 
   const transferId = parseFlag(args, '--transfer-id')
-  const result = await sdk.claimHtlcPayment({ preimage: positional[0], transferId })
+  const minAmountStr = parseFlag(args, '--min-amount-sats')
+  const minAmountSats = minAmountStr && /^\d+$/.test(minAmountStr) ? BigInt(minAmountStr) : undefined
+  if (minAmountSats === undefined && args.some((arg) => arg.startsWith('--min-amount-sats'))) {
+    return 'Invalid minimum amount'
+  }
+  const result = await sdk.claimHtlcPayment({ preimage: positional[0], transferId, minAmountSats })
   return formatValue(result)
 }
 

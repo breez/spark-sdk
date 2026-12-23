@@ -2271,6 +2271,7 @@ pub struct UpdateUserSettingsRequest {
 pub struct ClaimHtlcPaymentRequest {
     pub preimage: String,
     pub transfer_id: Option<String>,
+    pub min_amount_sats: Option<u64>,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::ClaimHtlcPaymentResponse)]

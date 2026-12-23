@@ -1155,16 +1155,23 @@ public static class Commands
     {
         var positional = GetPositionalArgs(args);
         var transferId = GetFlag(args, "--transfer-id");
+        var minAmountSats = ParseOptionalUlong(GetFlag(args, "--min-amount-sats"));
+        if (minAmountSats == null && args.Any(arg => arg.StartsWith("--min-amount-sats")))
+        {
+            Console.WriteLine("Invalid minimum amount");
+            return;
+        }
 
         if (positional.Length < 1)
         {
-            Console.WriteLine("Usage: claim-htlc-payment <preimage> [--transfer-id <id>]");
+            Console.WriteLine("Usage: claim-htlc-payment <preimage> [--transfer-id <id>] [--min-amount-sats <sats>]");
             return;
         }
 
         var result = await sdk.ClaimHtlcPayment(new ClaimHtlcPaymentRequest(
             preimage: positional[0],
-            transferId: transferId
+            transferId: transferId,
+            minAmountSats: minAmountSats
         ));
         Serialization.PrintValue(result.payment);
     }

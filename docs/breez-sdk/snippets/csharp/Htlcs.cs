@@ -134,10 +134,13 @@ namespace BreezSdkSnippets
             var preimage = "<preimage hex>";
             // Optionally, set the ID of the payment to claim
             var optionalTransferId = "<payment id>";
+            // Optionally, set the least the HTLC has to lock
+            var optionalMinAmountSats = 50_000UL;
             var response = await sdk.ClaimHtlcPayment(
                 request: new ClaimHtlcPaymentRequest(
                     preimage: preimage,
-                    transferId: optionalTransferId
+                    transferId: optionalTransferId,
+                    minAmountSats: optionalMinAmountSats
                 )
             );
             var payment = response.payment;

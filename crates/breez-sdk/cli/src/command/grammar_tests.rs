@@ -427,25 +427,29 @@ fn claim_htlc_payment() {
     let Command::ClaimHtlcPayment {
         preimage,
         transfer_id,
+        min_amount_sats,
     } = parse_ok("claim-htlc-payment deadbeef")
     else {
         panic!("expected ClaimHtlcPayment");
     };
     assert_eq!(preimage, "deadbeef");
     assert_eq!(transfer_id, None);
+    assert_eq!(min_amount_sats, None);
 }
 
 #[test]
-fn claim_htlc_payment_with_transfer_id() {
+fn claim_htlc_payment_with_options() {
     let Command::ClaimHtlcPayment {
         preimage,
         transfer_id,
-    } = parse_ok("claim-htlc-payment deadbeef --transfer-id 0193-abc")
+        min_amount_sats,
+    } = parse_ok("claim-htlc-payment deadbeef --transfer-id 0193-abc --min-amount-sats 5000")
     else {
         panic!("expected ClaimHtlcPayment");
     };
     assert_eq!(preimage, "deadbeef");
     assert_eq!(transfer_id.as_deref(), Some("0193-abc"));
+    assert_eq!(min_amount_sats, Some(5_000));
 }
 
 #[test]

@@ -115,9 +115,12 @@ const exampleClaimHtlcPayment = async (sdk: BreezSdk): Promise<Payment> => {
   const preimage = '<preimage hex>'
   // Optionally, set the ID of the payment to claim
   const optionalTransferId = '<payment id>'
+  // Optionally, set the least the HTLC has to lock
+  const optionalMinAmountSats = 50_000
   const response = await sdk.claimHtlcPayment({
     preimage,
-    transferId: optionalTransferId
+    transferId: optionalTransferId,
+    minAmountSats: optionalMinAmountSats
   })
   const payment = response.payment
   // ANCHOR_END: claim-htlc-payment

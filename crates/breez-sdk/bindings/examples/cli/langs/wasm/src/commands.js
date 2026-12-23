@@ -660,9 +660,14 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
     .description('Claim an HTLC payment')
     .argument('<preimage>', 'The preimage of the HTLC (hex string)')
     .option('--transfer-id <id>', 'The ID of the payment to claim. The claim fails unless the claimable HTLC is this payment')
+    .option('--min-amount-sats <number>', 'The least the HTLC has to lock, in sats. The claim fails if it locks less', (value) => (value.trim() ? Number(value) : NaN))
     .action(async (preimage, options) => {
       const sdk = getSdk()
-      const res = await sdk.claimHtlcPayment({ preimage, transferId: options.transferId })
+      const res = await sdk.claimHtlcPayment({
+        preimage,
+        transferId: options.transferId,
+        minAmountSats: options.minAmountSats
+      })
       printValue(res.payment)
     })
 

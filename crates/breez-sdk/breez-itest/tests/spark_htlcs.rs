@@ -124,6 +124,46 @@ async fn send_htlc_alice_to_bob(
     Ok(())
 }
 
+async fn create_hodl_invoice(sdk: &BreezSdk, payment_hash: &str, amount_sats: u64) -> Result<()> {
+    sdk.receive_payment(ReceivePaymentRequest {
+        payment_method: ReceivePaymentMethod::Bolt11Invoice {
+            description: Bolt11InvoiceDescription::Memo {
+                memo: "HODL invoice".to_string(),
+            },
+            amount_sats: Some(amount_sats),
+            expiry_secs: None,
+            payment_hash: Some(payment_hash.to_string()),
+            receiver_identity_public_key: None,
+            preimage: None,
+        },
+    })
+    .await?;
+    Ok(())
+}
+
+async fn claim_htlc(
+    sdk: &BreezSdk,
+    preimage: &str,
+    min_amount_sats: Option<u64>,
+) -> Result<Payment, SdkError> {
+    let response = sdk
+        .claim_htlc_payment(ClaimHtlcPaymentRequest {
+            preimage: preimage.to_string(),
+            transfer_id: None,
+            min_amount_sats,
+        })
+        .await?;
+    Ok(response.payment)
+}
+
+fn assert_below_minimum(result: &Result<Payment, SdkError>) {
+    assert!(
+        matches!(result, Err(SdkError::InvalidInput(message))
+            if message.contains("less than the minimum")),
+        "Claiming less than the minimum should be rejected, got {result:?}"
+    );
+}
+
 /// Test 1: Send payment from Alice to Bob using Spark transfer
 #[rstest]
 #[cfg_attr(
@@ -151,6 +191,7 @@ async fn test_01_htlc_success(#[future] env: Result<Environment>) -> Result<()> 
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage: preimage.clone(),
             transfer_id: None,
+            min_amount_sats: None,
         })
         .await?;
 
@@ -532,6 +573,7 @@ async fn test_04_htlc_reused_payment_hash(#[future] env: Result<Environment>) ->
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage: preimage.clone(),
             transfer_id: Some(returned.id.clone()),
+            min_amount_sats: None,
         })
         .await;
     assert!(
@@ -545,6 +587,7 @@ async fn test_04_htlc_reused_payment_hash(#[future] env: Result<Environment>) ->
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage: preimage.clone(),
             transfer_id: Some(pending.id.clone()),
+            min_amount_sats: None,
         })
         .await?
         .payment;
@@ -633,6 +676,7 @@ async fn test_05_htlc_claim_naming_another_transfer(
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage: preimage.clone(),
             transfer_id: Some(pending.id.clone()),
+            min_amount_sats: None,
         })
         .await?
         .payment;
@@ -646,5 +690,69 @@ async fn test_05_htlc_claim_naming_another_transfer(
     ));
 
     info!("=== Test test_05_htlc_claim_naming_another_transfer PASSED ===");
+    Ok(())
+}
+
+/// Test 6: A claim is rejected when the HTLC locks less than the minimum, which is the
+/// HODL invoice amount unless the claim sets another
+#[rstest]
+#[cfg_attr(
+    not(feature = "local-itest"),
+    ignore = "direct Spark HTLCs are temporarily disabled"
+)]
+#[test_log::test(tokio::test)]
+async fn test_06_htlc_below_minimum_amount(#[future] env: Result<Environment>) -> Result<()> {
+    let env = env.await?;
+    info!("=== Starting test_06_htlc_below_minimum_amount ===");
+
+    let mut alice = env.create_wallet().await?;
+    let bob = env.create_wallet().await?;
+
+    ensure_funded(&mut alice, 100).await?;
+
+    let (preimage, payment_hash) = generate_preimage_hash_pair();
+
+    create_hodl_invoice(&bob.sdk, &payment_hash, 5).await?;
+    send_htlc_alice_to_bob(&alice.sdk, &bob.sdk, &payment_hash, 180).await?;
+
+    info!("Claiming an HTLC of the invoice amount with a higher minimum...");
+    let result = claim_htlc(&bob.sdk, &preimage, Some(6)).await;
+    assert_below_minimum(&result);
+
+    info!("Claiming an HTLC of the invoice amount...");
+    let claimed = claim_htlc(&bob.sdk, &preimage, None).await?;
+    assert_eq!(claimed.amount, 5);
+    wait_for_payment_succeeded_event(&mut alice.events, PaymentType::Send, 60).await?;
+
+    let (preimage, payment_hash) = generate_preimage_hash_pair();
+
+    create_hodl_invoice(&bob.sdk, &payment_hash, 6).await?;
+    send_htlc_alice_to_bob(&alice.sdk, &bob.sdk, &payment_hash, 180).await?;
+
+    info!("Claiming an HTLC below the invoice amount...");
+    let result = claim_htlc(&bob.sdk, &preimage, None).await;
+    assert_below_minimum(&result);
+
+    let bob_htlcs = bob
+        .sdk
+        .fetch_htlc_payments(FetchHtlcPaymentsRequest {
+            payment_hash: payment_hash.clone(),
+        })
+        .await?
+        .payments;
+    let [pending] = bob_htlcs.as_slice() else {
+        anyhow::bail!("Expected one HTLC payment, got {}", bob_htlcs.len());
+    };
+    assert_eq!(pending.htlc_details.preimage, None);
+    assert_eq!(
+        pending.htlc_details.status,
+        SparkHtlcStatus::WaitingForPreimage
+    );
+
+    info!("Claiming an HTLC below the invoice amount with a lower minimum...");
+    let claimed = claim_htlc(&bob.sdk, &preimage, Some(5)).await?;
+    assert_eq!(claimed.id, pending.id);
+
+    info!("=== Test test_06_htlc_below_minimum_amount PASSED ===");
     Ok(())
 }

@@ -22,6 +22,7 @@ compile_error!(
 
 use std::{collections::HashMap, sync::Arc};
 
+use bitcoin::hashes::sha256;
 use macros::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -59,6 +60,7 @@ const CONVERSION_BACKOFF_KEY: &str = "conversion_backoff";
 const RECOVERABLE_FUNDS_KEY: &str = "recoverable_funds";
 /// The longest key every storage accepts: `MySQL` keeps it in a `VARCHAR(255)`.
 const MAX_SETTINGS_KEY_LEN: usize = 255;
+const HODL_INVOICE_AMOUNT_KEY_PREFIX: &str = "hodl_invoice_amount";
 
 /// Wrapper stored in the cache that carries context about whether the value
 /// was written as part of a recovery or a client-initiated change.
@@ -801,8 +803,12 @@ pub(crate) struct ObjectCacheRepository {
     storage: Arc<dyn Storage>,
 }
 
+fn hodl_invoice_amount_key(payment_hash: &sha256::Hash) -> String {
+    format!("{HODL_INVOICE_AMOUNT_KEY_PREFIX}-{payment_hash}")
+}
+
 fn conversion_delivery_metadata_key(invoice: &str) -> String {
-    use bitcoin::hashes::{Hash, sha256};
+    use bitcoin::hashes::Hash;
     format!(
         "{CONVERSION_DELIVERY_METADATA_KEY_PREFIX}-{}",
         sha256::Hash::hash(invoice.as_bytes())
@@ -914,6 +920,43 @@ impl ObjectCacheRepository {
             Some(value) => Ok(Some(serde_json::from_str(&value)?)),
             None => Ok(None),
         }
+    }
+
+    /// Keeps the highest amount saved for a payment hash, because an earlier
+    /// invoice for that hash may still be payable.
+    pub(crate) async fn save_hodl_invoice_amount(
+        &self,
+        payment_hash: &sha256::Hash,
+        amount_sats: u64,
+    ) -> Result<(), StorageError> {
+        let kept = self.fetch_hodl_invoice_amount(payment_hash).await?;
+        let highest = kept.map_or(amount_sats, |kept| kept.max(amount_sats));
+        self.storage
+            .set_cached_item(hodl_invoice_amount_key(payment_hash), highest.to_string())
+            .await
+    }
+
+    pub(crate) async fn fetch_hodl_invoice_amount(
+        &self,
+        payment_hash: &sha256::Hash,
+    ) -> Result<Option<u64>, StorageError> {
+        let value = self
+            .storage
+            .get_cached_item(hodl_invoice_amount_key(payment_hash))
+            .await?;
+        match value {
+            Some(value) => Ok(Some(serde_json::from_str(&value)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn delete_hodl_invoice_amount(
+        &self,
+        payment_hash: &sha256::Hash,
+    ) -> Result<(), StorageError> {
+        self.storage
+            .delete_cached_item(hodl_invoice_amount_key(payment_hash))
+            .await
     }
 
     pub(crate) async fn save_tx(&self, txid: &str, value: &CachedTx) -> Result<(), StorageError> {

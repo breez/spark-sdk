@@ -133,10 +133,13 @@ async def claim_htlc_payment(sdk: BreezSdk):
     preimage = "<preimage hex>"
     # Optionally, set the ID of the payment to claim
     optional_transfer_id = "<payment id>"
+    # Optionally, set the least the HTLC has to lock
+    optional_min_amount_sats = 50_000
     response = await sdk.claim_htlc_payment(
         request=ClaimHtlcPaymentRequest(
             preimage=preimage,
             transfer_id=optional_transfer_id,
+            min_amount_sats=optional_min_amount_sats,
         )
     )
     payment = response.payment

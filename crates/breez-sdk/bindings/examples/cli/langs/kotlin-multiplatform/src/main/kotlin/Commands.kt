@@ -909,12 +909,24 @@ suspend fun handleLnurlAuth(sdk: BreezSdk, reader: LineReader, args: List<String
 suspend fun handleClaimHtlcPayment(sdk: BreezSdk, reader: LineReader, args: List<String>) {
     val fp = FlagParser(args)
     if (fp.positional.isEmpty()) {
-        println("Usage: claim-htlc-payment <preimage> [--transfer-id <id>]")
+        println("Usage: claim-htlc-payment <preimage> [--transfer-id <id>] [--min-amount-sats <sats>]")
         return
     }
 
     val transferId = fp.getString("transfer-id")
-    val result = sdk.claimHtlcPayment(ClaimHtlcPaymentRequest(preimage = fp.positional[0], transferId = transferId))
+    val minAmountSats = fp.getULong("min-amount-sats")
+    if (minAmountSats == null && args.any { it.startsWith("--min-amount-sats") }) {
+        println("Invalid minimum amount")
+        return
+    }
+
+    val result = sdk.claimHtlcPayment(
+        ClaimHtlcPaymentRequest(
+            preimage = fp.positional[0],
+            transferId = transferId,
+            minAmountSats = minAmountSats,
+        )
+    )
     printValue(result.payment)
 }
 

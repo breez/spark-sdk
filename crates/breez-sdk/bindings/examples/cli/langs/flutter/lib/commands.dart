@@ -921,18 +921,29 @@ Future<void> _handleLnurlAuth(BreezSdk sdk, TokenIssuer tokenIssuer, List<String
 
 Future<void> _handleClaimHtlcPayment(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> args) async {
   final parser = _parser('claim-htlc-payment')
-    ..addOption('transfer-id', help: 'The ID of the payment to claim');
-  final results = _parseArgs(parser, args, 'claim-htlc-payment <preimage> [--transfer-id <id>]');
+    ..addOption('transfer-id', help: 'The ID of the payment to claim')
+    ..addOption('min-amount-sats', help: 'The least the HTLC has to lock, in sats');
+  final results = _parseArgs(
+    parser,
+    args,
+    'claim-htlc-payment <preimage> [--transfer-id <id>] [--min-amount-sats <sats>]',
+  );
   if (results == null) return;
 
   if (results.rest.isEmpty) {
-    print('Usage: claim-htlc-payment <preimage> [--transfer-id <id>]');
+    print('Usage: claim-htlc-payment <preimage> [--transfer-id <id>] [--min-amount-sats <sats>]');
     return;
   }
   final preimage = results.rest.first;
   final transferId = results.option('transfer-id');
+  final minAmountStr = results.option('min-amount-sats');
+  final minAmountSats = minAmountStr != null ? BigInt.parse(minAmountStr) : null;
   final result = await sdk.claimHtlcPayment(
-    request: ClaimHtlcPaymentRequest(preimage: preimage, transferId: transferId),
+    request: ClaimHtlcPaymentRequest(
+      preimage: preimage,
+      transferId: transferId,
+      minAmountSats: minAmountSats,
+    ),
   );
   printValue(result.payment);
 }

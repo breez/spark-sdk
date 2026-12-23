@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use bitcoin::hashes::{Hash, sha256};
 use chrono::Utc;
 
 use crate::{
@@ -3832,6 +3833,26 @@ pub async fn test_payment_metadata(storage: Box<dyn Storage>) {
             .unwrap()
             .is_none()
     );
+
+    // The highest amount saved for a payment hash is kept until it is deleted.
+    let payment_hash = sha256::Hash::hash(b"preimage");
+    let other_hash = sha256::Hash::hash(b"another preimage");
+    for (saved, expected) in [(1_000, 1_000), (500, 1_000), (2_000, 2_000)] {
+        cache
+            .save_hodl_invoice_amount(&payment_hash, saved)
+            .await
+            .unwrap();
+        let kept = cache.fetch_hodl_invoice_amount(&payment_hash).await;
+        assert_eq!(kept.unwrap(), Some(expected));
+    }
+    let other = cache.fetch_hodl_invoice_amount(&other_hash).await;
+    assert_eq!(other.unwrap(), None);
+    cache
+        .delete_hodl_invoice_amount(&payment_hash)
+        .await
+        .unwrap();
+    let deleted = cache.fetch_hodl_invoice_amount(&payment_hash).await;
+    assert_eq!(deleted.unwrap(), None);
 }
 
 pub async fn test_payment_details_update_persistence(storage: Box<dyn Storage>) {

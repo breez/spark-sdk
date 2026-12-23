@@ -157,9 +157,12 @@ class Htlcs {
             val preimage = "<preimage hex>"
             // Optionally, set the ID of the payment to claim
             val optionalTransferId: String? = "<payment id>"
+            // Optionally, set the least the HTLC has to lock
+            val optionalMinAmountSats: ULong? = 50_000u
             val request = ClaimHtlcPaymentRequest(
                 preimage = preimage,
-                transferId = optionalTransferId
+                transferId = optionalTransferId,
+                minAmountSats = optionalMinAmountSats
             )
             val response = sdk.claimHtlcPayment(request)
             val payment = response.payment

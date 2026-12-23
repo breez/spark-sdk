@@ -110,9 +110,13 @@ Future<Payment> claimHtlcPayment(BreezSdk sdk) async {
   String preimage = "<preimage hex>";
   // Optionally, set the ID of the payment to claim
   String? optionalTransferId = "<payment id>";
+  // Optionally, set the least the HTLC has to lock
+  BigInt? optionalMinAmountSats = BigInt.from(50000);
   final response = await sdk.claimHtlcPayment(
       request: ClaimHtlcPaymentRequest(
-          preimage: preimage, transferId: optionalTransferId));
+          preimage: preimage,
+          transferId: optionalTransferId,
+          minAmountSats: optionalMinAmountSats));
   final payment = response.payment;
   // ANCHOR_END: claim-htlc-payment
   return payment;
