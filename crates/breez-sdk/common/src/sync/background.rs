@@ -654,7 +654,7 @@ impl SyncProcessor {
         // Fetch all pending incoming records at once. Records are small, so batching is likely
         // unnecessary. Batching would require cursor-based pagination (offset-based
         // breaks due to mid-iteration deletes).
-        let incoming_records = self.incoming_records_to_apply().await?;
+        let (incoming_records, mut kept_records) = self.incoming_records_to_apply().await?;
         let total_count = u32::try_from(incoming_records.len())?;
         let mut incoming_applied: u32 = 0;
         let mut incoming_deferred: u32 = 0;
@@ -684,6 +684,11 @@ impl SyncProcessor {
                 continue;
             };
             let needs_push = resolved.revision < incoming_revision;
+
+            // Goes first: left behind, a later reset would bring its outdated data back.
+            if let Some(kept_record) = kept_records.remove(&incoming_record.new_state.id) {
+                self.storage.delete_incoming_record(kept_record).await?;
+            }
 
             // Update sync state if we haven't already. We don't remove the incoming record yet,
             // to ensure we'll update the relational database state if we turn off now.
@@ -764,10 +769,15 @@ impl SyncProcessor {
     }
 
     /// The newest incoming record of each id, without those that already are merged
-    /// and wait for their push. Deletes the outdated ones.
+    /// and wait for their push. Deletes the outdated ones, except for rows a reset
+    /// kept for an app upgrade. The second value has those: the newer copy may be
+    /// unreadable too, and another reset would delete it.
     async fn incoming_records_to_apply(
         &self,
-    ) -> anyhow::Result<Vec<crate::sync::storage::IncomingChange>> {
+    ) -> anyhow::Result<(
+        Vec<crate::sync::storage::IncomingChange>,
+        HashMap<RecordId, crate::sync::storage::Record>,
+    )> {
         let incoming_records = self.storage.get_incoming_records(u32::MAX).await?;
         let mut newest_revisions: HashMap<RecordId, u64> = HashMap::new();
         for incoming in &incoming_records {
@@ -778,12 +788,17 @@ impl SyncProcessor {
         }
 
         let mut to_apply = Vec::new();
+        let mut kept_records = HashMap::new();
         for incoming in incoming_records {
             let revision = incoming.new_state.revision;
             let local_revision = incoming.old_state.as_ref().map(|state| state.revision);
-            if newest_revisions.get(&incoming.new_state.id) > Some(&revision)
-                || local_revision > Some(revision)
+            let has_newer_copy = newest_revisions.get(&incoming.new_state.id) > Some(&revision);
+            if has_newer_copy
+                && revision == UNSYNCED_REVISION
+                && local_revision == Some(UNSYNCED_REVISION)
             {
+                kept_records.insert(incoming.new_state.id.clone(), incoming.new_state);
+            } else if has_newer_copy || local_revision > Some(revision) {
                 debug!(
                     "Dropping outdated incoming record {:?}, revision {}",
                     incoming.new_state.id, revision
@@ -795,7 +810,7 @@ impl SyncProcessor {
                 to_apply.push(incoming);
             }
         }
-        Ok(to_apply)
+        Ok((to_apply, kept_records))
     }
 
     /// The record to store and apply for an incoming one: the server's copy, or its
@@ -2738,6 +2753,69 @@ mod tests {
 
         assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
         // Waits for its push, and is not applied again.
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
+    }
+
+    /// Storage with a record at revision 0, the incoming row a reset kept for it, and
+    /// a newer server copy at revision 7.
+    fn storage_with_kept_record() -> MockSyncStorage {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_incoming_records().returning(|_| {
+            Ok([create_contact(0, "Local"), create_contact(7, "Server")]
+                .map(|new_state| storage::IncomingChange {
+                    new_state,
+                    old_state: Some(create_contact(0, "Local")),
+                })
+                .to_vec())
+        });
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage
+    }
+
+    #[macros::async_test_all]
+    async fn kept_record_is_deleted_before_a_resolved_merge_is_stored() {
+        let mut storage = storage_with_kept_record();
+        let mut handler = MockNewRecordHandler::new();
+        let mut sequence = Sequence::new();
+        handler
+            .expect_merge_unsynced()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|local, _| Some(local.clone()));
+        storage
+            .expect_delete_incoming_record()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .withf(|record| record.revision == 0)
+            .returning(|_| Ok(()));
+        storage
+            .expect_update_record_from_incoming()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(()));
+        handler
+            .expect_on_incoming_change()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(RecordOutcome::Completed));
+        let processor = create_processor(storage, handler, MockSyncerClient::new());
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
+    }
+
+    #[macros::async_test_all]
+    async fn kept_record_stays_while_the_newer_copy_is_unreadable() {
+        let mut storage = storage_with_kept_record();
+        storage.expect_delete_incoming_record().times(0);
+        let mut handler = MockNewRecordHandler::new();
+        handler
+            .expect_merge_unsynced()
+            .times(1)
+            .returning(|_, _| None);
+        let processor = create_processor(storage, handler, MockSyncerClient::new());
+
         assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
     }
 

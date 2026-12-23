@@ -9,7 +9,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use breez_sdk_common::sync::{
-    RecordId, SigningClient, SyncProcessor, SyncService, SyncSigner, SyncerClient,
+    IncomingChange, NewRecordHandler, OutgoingChange, Record, RecordId, RecordOutcome,
+    SigningClient, SyncProcessor, SyncService, SyncSigner, SyncerClient,
     proto::{
         GetLockReply, GetLockRequest, ListChangesReply, ListChangesRequest, ListenChangesRequest,
         Notification, Record as ProtoRecord, SetLockReply, SetLockRequest, SetRecordReply,
@@ -200,6 +201,30 @@ impl SyncSigner for PlainSigner {
     }
 }
 
+/// The record handler of an app too old to read any record.
+struct OldAppHandler;
+
+#[macros::async_trait]
+impl NewRecordHandler for OldAppHandler {
+    async fn on_incoming_change(&self, _: IncomingChange) -> Result<RecordOutcome> {
+        Ok(RecordOutcome::Deferred)
+    }
+
+    async fn on_replay_outgoing_change(&self, _: OutgoingChange) -> Result<()> {
+        Ok(())
+    }
+
+    fn merge_unsynced(&self, _: &Record, _: &Record) -> Option<Record> {
+        None
+    }
+
+    async fn on_sync_completed(&self, _: Option<u32>, _: Option<u32>) -> Result<()> {
+        Ok(())
+    }
+
+    async fn on_sync_failed(&self) {}
+}
+
 struct Device {
     storage: Arc<dyn Storage>,
     processor: SyncProcessor,
@@ -209,11 +234,26 @@ impl Device {
     /// Starts the wallet stored in `dir`. Opening a directory again is a restart.
     async fn open(dir: &Path, server: &Arc<FakeSyncServer>, server_changed: bool) -> Self {
         let local: Arc<dyn Storage> = Arc::new(SqliteStorage::new(dir).unwrap());
+        let handler =
+            SyncedRecordHandler::new(Arc::clone(&local), Arc::new(EventEmitter::new(true)), None);
+        Self::open_with(local, Arc::new(handler), server, server_changed).await
+    }
+
+    /// Like [`Self::open`], with an app that cannot read any record.
+    async fn open_old_app(dir: &Path, server: &Arc<FakeSyncServer>, server_changed: bool) -> Self {
+        let local: Arc<dyn Storage> = Arc::new(SqliteStorage::new(dir).unwrap());
+        Self::open_with(local, Arc::new(OldAppHandler), server, server_changed).await
+    }
+
+    async fn open_with(
+        local: Arc<dyn Storage>,
+        handler: Arc<dyn NewRecordHandler>,
+        server: &Arc<FakeSyncServer>,
+        server_changed: bool,
+    ) -> Self {
         let sync_storage: Arc<dyn SyncStorage> =
             Arc::new(SyncStorageWrapper::new(Arc::clone(&local)));
         let sync_service = Arc::new(SyncService::new(Arc::clone(&sync_storage)));
-        let handler =
-            SyncedRecordHandler::new(Arc::clone(&local), Arc::new(EventEmitter::new(true)), None);
         let client = SigningClient::new(
             Arc::clone(server) as Arc<dyn SyncerClient>,
             Arc::new(PlainSigner),
@@ -222,7 +262,7 @@ impl Device {
         let processor = SyncProcessor::new(
             client,
             sync_service.get_sync_trigger(),
-            Arc::new(handler),
+            handler,
             sync_storage,
         );
         processor.prepare(server_changed).await.unwrap();
@@ -625,4 +665,23 @@ async fn move_to_an_unchanged_server_changes_nothing() {
     assert_eq!(server.push_count(), push_count);
     assert_eq!(a.contact_updated_at("c").await, Some(10));
     assert_eq!(a.cursor().await, server.revision());
+}
+
+#[tokio::test]
+async fn unreadable_record_is_applied_by_an_upgrade_after_two_moves() {
+    let dir = new_dir();
+    let device = Device::open_old_app(&dir, &server_with_a_contact(10).await, false).await;
+    device.sync().await.unwrap();
+    let device = Device::open_old_app(&dir, &server_with_a_contact(10).await, true).await;
+    device.sync().await.unwrap();
+    let last_server = FakeSyncServer::new();
+    let device = Device::open_old_app(&dir, &last_server, true).await;
+    device.sync().await.unwrap();
+    assert!(device.contact("c").await.is_none());
+
+    let device = Device::open(&dir, &last_server, false).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(device.contact_updated_at("c").await, Some(10));
+    assert_eq!(last_server.contact_updated_at("c"), Some(10));
 }
