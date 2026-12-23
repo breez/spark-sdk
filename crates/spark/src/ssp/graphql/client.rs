@@ -33,6 +33,10 @@ use crate::ssp::{
 };
 use crate::utils::backoff_delay_ms;
 
+/// The most ids one `Transfers` request carries: the SSP refuses a long list, and
+/// a wallet that claims a large backlog looks up thousands of transfers at once.
+const TRANSFERS_PER_REQUEST: usize = 100;
+
 pub(crate) async fn post_graphql_query<Q: GraphQLQuery, T>(
     client: &dyn HttpClient,
     url: &str,
@@ -520,13 +524,15 @@ impl GraphQLClient {
         &self,
         transfer_spark_ids: Vec<String>,
     ) -> GraphQLResult<Vec<SspTransfer>> {
-        let vars = transfers::Variables { transfer_spark_ids };
-        let response = self.post_query::<queries::Transfers, _>(vars).await?;
-        Ok(response
-            .transfers
-            .into_iter()
-            .map(SspTransfer::from)
-            .collect())
+        let mut transfers = Vec::with_capacity(transfer_spark_ids.len());
+        for ids in transfer_spark_ids.chunks(TRANSFERS_PER_REQUEST) {
+            let vars = transfers::Variables {
+                transfer_spark_ids: ids.to_vec(),
+            };
+            let response = self.post_query::<queries::Transfers, _>(vars).await?;
+            transfers.extend(response.transfers.into_iter().map(SspTransfer::from));
+        }
+        Ok(transfers)
     }
 
     /// Register a wallet webhook with the SSP
@@ -731,6 +737,26 @@ mod tests {
             max_retries,
             base_delay_ms: 1,
             max_delay_ms: 5,
+        }
+    }
+
+    #[async_test_all]
+    async fn transfers_are_looked_up_in_batches() {
+        const EMPTY: (u16, &str) = (200, r#"{"data":{"transfers":[]}}"#);
+        let ids = |count: usize| (0..count).map(|n| n.to_string()).collect::<Vec<_>>();
+
+        for (count, requests) in [
+            (0, 0),
+            (TRANSFERS_PER_REQUEST, 1),
+            (2 * TRANSFERS_PER_REQUEST + 1, 3),
+        ] {
+            let http = MockHttpClient::with_responses(vec![EMPTY; requests]);
+            let handle = http.clone();
+            let client = build_test_client(http, fast_retry(0));
+
+            let result = client.get_transfers(ids(count)).await;
+            assert!(result.is_ok(), "{count} ids: {result:?}");
+            assert_eq!(handle.post_calls(), requests, "{count} ids");
         }
     }
 
