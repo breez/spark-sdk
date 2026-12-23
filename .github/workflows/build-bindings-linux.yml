@@ -32,6 +32,7 @@ jobs:
         target: [
           aarch64-unknown-linux-gnu,
           x86_64-unknown-linux-gnu,
+          riscv64gc-unknown-linux-gnu,
         ]
     steps:
       - name: Checkout
@@ -61,11 +62,18 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y gcc-x86-64-linux-gnu g++-x86-64-linux-gnu 
 
+      - name: Install gcc-riscv64-linux-gnu
+        if: matrix.target == 'riscv64gc-unknown-linux-gnu'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y gcc-riscv64-linux-gnu g++-riscv64-linux-gnu
+
       - name: Build bindings
         working-directory: crates/breez-sdk/bindings
         env:
             CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: /usr/bin/aarch64-linux-gnu-gcc
             CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: /usr/bin/x86_64-linux-gnu-gcc
+            CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: /usr/bin/riscv64-linux-gnu-gcc
         run: cargo build --release --target ${{ matrix.target }}
       
       - name: Archive bindings
@@ -83,6 +91,7 @@ jobs:
         target: [
           aarch64-unknown-linux-gnu,
           x86_64-unknown-linux-gnu,
+          riscv64gc-unknown-linux-gnu,
         ]
     steps:
       - name: Build dummy linux ${{ matrix.target }}
