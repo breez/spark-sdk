@@ -3483,7 +3483,8 @@ pub struct HtlcPayment {
     /// The payment ID, the same one the payment list uses
     pub id: String,
     pub payment_type: PaymentType,
-    /// The amount the HTLC locks. For a Lightning send this includes the fee.
+    /// For a receive, what this wallet gets: a partner fee the payer covers is left out. For a
+    /// send, everything the HTLC locks, which on Lightning includes the fees.
     pub amount_sats: u64,
     /// When the HTLC was created, as a unix timestamp in seconds
     pub timestamp: u64,
@@ -3494,8 +3495,9 @@ pub struct HtlcPayment {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FetchHtlcPaymentsResponse {
     /// The payments this wallet sent or received that are locked to the payment hash, newest
-    /// first. Claimed and returned ones are included. A payment to a HODL invoice that
-    /// another wallet created for this one is missing when a partner fee applies to it.
+    /// first. Claimed and returned ones are included. A payment to an invoice that another
+    /// wallet created for this one, as an LNURL server does, is missing when a partner fee
+    /// applies to it.
     pub payments: Vec<HtlcPayment>,
 }
 

@@ -549,17 +549,15 @@ impl TryFrom<&WalletTransfer> for HtlcPayment {
             .htlc_preimage_request
             .as_ref()
             .ok_or_else(|| SdkError::Generic(format!("Transfer {} is not an HTLC", transfer.id)))?;
+        let (payment_type, amount_sats) = match transfer.direction {
+            TransferDirection::Incoming => (PaymentType::Receive, own_amount_sat(transfer)),
+            TransferDirection::Outgoing => (PaymentType::Send, transfer.total_value_sat),
+        };
         Ok(HtlcPayment {
             id: transfer.id.to_string(),
-            payment_type: match transfer.direction {
-                TransferDirection::Incoming => PaymentType::Receive,
-                TransferDirection::Outgoing => PaymentType::Send,
-            },
-            amount_sats: transfer.total_value_sat,
-            timestamp: match transfer.created_at.map(|t| t.duration_since(UNIX_EPOCH)) {
-                Some(Ok(duration)) => duration.as_secs(),
-                _ => 0,
-            },
+            payment_type,
+            amount_sats,
+            timestamp: payment_timestamp(transfer),
             htlc_details: htlc_details_from_preimage_request(request, None)?,
         })
     }

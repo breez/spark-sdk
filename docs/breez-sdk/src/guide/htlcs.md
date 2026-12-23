@@ -31,7 +31,9 @@ To list only claimable HTLC payments, you can filter by HTLC status. This works 
 
 ## Looking up conditional payments by payment hash
 
-To see every HTLC payment locked to a payment hash, call {{#name fetch_htlc_payments}}. It queries the Spark operators directly, so the result does not depend on the local payment history. Payments that were already claimed or returned are included, newest first. Each one carries its payment ID, whether it was sent or received, the amount and the HTLC details. This works for both Spark HTLC payments and HODL invoices, except that a payment to a HODL invoice another wallet created for yours is missing when a [partner fee](./lightning_partner_fees.md) applies to it. That payment is still in the list of payments.
+To see every HTLC payment locked to a payment hash, call {{#name fetch_htlc_payments}}. It queries the Spark operators directly, so the result does not depend on the local payment history. Payments that were already claimed or returned are included, newest first. Each one carries its payment ID, whether it was sent or received, the amount and the HTLC details. The amount of a received payment is what your wallet gets. The amount of a sent one includes the fees.
+
+This works for both Spark HTLC payments and HODL invoices. When a [partner fee](./lightning_partner_fees.md) applies, a payment to an invoice that another wallet created for yours is missing: a HODL invoice created on your behalf, or a payment to your Lightning address. That payment is still in the list of payments.
 
 {{#tabs htlcs:fetch-htlc-payments}}
 

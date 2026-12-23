@@ -140,6 +140,7 @@ mod tests {
 
     const OURS: u8 = 1;
     const OTHER: u8 = 7;
+    const FEE_PAYEE: u8 = 9;
 
     fn received_htlc(payment_hash: sha256::Hash, created_time: u64) -> WalletTransfer {
         htlc(
@@ -158,25 +159,41 @@ mod tests {
         receiver: PublicKey,
         status: PreimageRequestStatus,
     ) -> WalletTransfer {
+        wallet_transfer(
+            htlc_transfer(created_time, sender, receiver),
+            payment_hash,
+            status,
+        )
+    }
+
+    fn htlc_transfer(created_time: u64, sender: PublicKey, receiver: PublicKey) -> Transfer {
+        Transfer {
+            id: TransferId::generate(),
+            sender_identity_public_key: sender,
+            receiver_identity_public_key: receiver,
+            status: TransferStatus::SenderKeyTweakPending,
+            expiry_time: None,
+            leaves: Vec::new(),
+            created_time: Some(created_time),
+            updated_time: Some(created_time),
+            transfer_type: TransferType::PreimageSwap,
+            spark_invoice: None,
+            receivers: vec![TransferReceiver {
+                id: String::new(),
+                identity_public_key: receiver,
+                amount_sats: 1_000,
+                completed: false,
+            }],
+        }
+    }
+
+    fn wallet_transfer(
+        transfer: Transfer,
+        payment_hash: sha256::Hash,
+        status: PreimageRequestStatus,
+    ) -> WalletTransfer {
         WalletTransfer::from_transfer(
-            Transfer {
-                id: TransferId::generate(),
-                sender_identity_public_key: sender,
-                receiver_identity_public_key: receiver,
-                status: TransferStatus::SenderKeyTweakPending,
-                expiry_time: None,
-                leaves: Vec::new(),
-                created_time: Some(created_time),
-                updated_time: Some(created_time),
-                transfer_type: TransferType::PreimageSwap,
-                spark_invoice: None,
-                receivers: vec![TransferReceiver {
-                    id: String::new(),
-                    identity_public_key: receiver,
-                    amount_sats: 1_000,
-                    completed: false,
-                }],
-            },
+            transfer,
             None,
             Some(PreimageRequest {
                 payment_hash,
@@ -297,6 +314,31 @@ mod tests {
             SparkHtlcStatus::WaitingForPreimage
         );
         assert_eq!(payment.htlc_details.preimage, None);
+    }
+
+    #[test_all]
+    fn an_htlc_that_also_pays_a_fee_shows_what_the_wallet_gets_or_sends() {
+        let payment_hash = sha256::Hash::hash(b"preimage");
+        // (case, sender, receiver, expected)
+        let cases = [
+            ("received", pk(OTHER), pk(OURS), 1_000),
+            ("sent", pk(OURS), pk(OTHER), 1_020),
+        ];
+        for (case, sender, receiver, expected) in cases {
+            let status = PreimageRequestStatus::WaitingForPreimage;
+            let mut transfer = htlc_transfer(100, sender, receiver);
+            transfer.receivers.push(TransferReceiver {
+                id: String::new(),
+                identity_public_key: pk(FEE_PAYEE),
+                amount_sats: 20,
+                completed: false,
+            });
+            let transfer = wallet_transfer(transfer, payment_hash, status);
+
+            let payments = htlc_payments(&[transfer]).unwrap();
+
+            assert_eq!(payments[0].amount_sats, expected, "{case}");
+        }
     }
 
     #[test_all]

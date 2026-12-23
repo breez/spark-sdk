@@ -762,11 +762,22 @@ async fn a_quoted_hodl_receive_is_claimed_by_its_payee(
 ) -> Result<()> {
     let mut payee = dev.wallet(quoting()).await?;
     let held = held_receive(&payee, payer, None).await?;
-    pending_receive(&payee).await?;
+    let pending = pending_receive(&payee).await?;
+    let looked_up = payee
+        .sdk
+        .fetch_htlc_payments(FetchHtlcPaymentsRequest {
+            payment_hash: held.payment_hash.clone(),
+        })
+        .await?
+        .payments;
+    assert_eq!(looked_up.len(), 1, "{looked_up:?}");
+    assert_eq!(looked_up[0].id, pending.id);
+    assert_eq!(u128::from(looked_up[0].amount_sats), pending.amount);
     claim(&payee, &held, None).await?;
 
     let payment = received(&mut payee).await?;
     assert_eq!(payment.amount, 10_000);
+    assert_eq!(payment.amount, pending.amount);
     assert_eq!(u64::try_from(payment.fees)?, held.fee_sats);
     check_fee_shares(dev, &payment.id, held.fee_sats).await
 }
