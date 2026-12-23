@@ -224,10 +224,15 @@ jobs:
         # Claude Code before 2.1.354 does not know Opus 5.6 and caps its responses at 32K
         # tokens instead of 128K. Drop this step and path_to_claude_code_executable once
         # claude-code-action@v1 installs 2.1.354 or later by itself: it installs 2.1.345.
+        # With that input the action stops choosing auto mode, so claude_args asks for it.
         if: steps.since.outputs.same != 'true'
         run: |
           set -o pipefail
-          curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- 2.1.357
+          for attempt in 1 2 3; do
+            curl -fsSL https://claude.ai/install.sh | bash -s -- 2.1.357 && exit 0
+            sleep 5
+          done
+          exit 1
 
       - name: Run the review
         id: review
@@ -253,6 +258,7 @@ jobs:
             passes to return. Do not end your turn until review.md is written.
           claude_args: >-
             --model claude-opus-5-6
+            --permission-mode auto
             --allowedTools "Agent,Skill,Read,Grep,Glob,Edit(./review.md),Edit(./findings.json),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git merge-base:*),Bash(git rev-parse:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
             --disallowedTools "Bash(git push:*)"
         env:
