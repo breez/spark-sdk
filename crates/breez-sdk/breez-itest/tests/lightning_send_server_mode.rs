@@ -5,7 +5,7 @@ use breez_sdk_itest::*;
 use breez_sdk_spark::*;
 use rand::RngCore;
 use rstest::*;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
+use testcontainers::{ContainerAsync, ImageExt, core::ContainerPort, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
 use tracing::info;
 
@@ -18,6 +18,10 @@ struct ServerModeFixture {
 impl ServerModeFixture {
     async fn new() -> Result<Self> {
         let pg_container = Postgres::default()
+            .with_mapped_port(
+                spark_itest::fixtures::host_port()?,
+                ContainerPort::Tcp(5432),
+            )
             .start()
             .await
             .expect("Failed to start PostgreSQL container");
@@ -51,7 +55,11 @@ impl ServerModeFixture {
 
 #[rstest]
 #[test_log::test(tokio::test)]
-async fn test_send_bolt11_invoice_server_mode(#[future] env: Result<Environment>) -> Result<()> {
+async fn test_send_bolt11_invoice_server_mode(
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
+) -> Result<()> {
     let env = env.await?;
     info!("=== Starting test_send_bolt11_invoice_server_mode ===");
     let invoice_amount_sats: u64 = 10_000;

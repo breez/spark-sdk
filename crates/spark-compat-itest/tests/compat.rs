@@ -118,7 +118,7 @@ async fn deposit_initiated_new_claimed_old() -> Result<()> {
 /// identity/ECIES key and derive the same new leaf keys.
 #[test_log::test(tokio::test)]
 async fn spark_invoice_created_old_claimed_new() -> Result<()> {
-    let fx = TestFixtures::new().await?;
+    let fx = TestFixtures::builder().with_sspd().build().await?;
     let receiver_seed = random_seed();
     let payer_seed = random_seed();
 
@@ -144,7 +144,7 @@ async fn spark_invoice_created_old_claimed_new() -> Result<()> {
 /// claimable on the released build.
 #[test_log::test(tokio::test)]
 async fn spark_invoice_created_new_claimed_old() -> Result<()> {
-    let fx = TestFixtures::new().await?;
+    let fx = TestFixtures::builder().with_sspd().build().await?;
     let receiver_seed = random_seed();
     let payer_seed = random_seed();
 
@@ -174,7 +174,7 @@ async fn spark_invoice_created_new_claimed_old() -> Result<()> {
 /// 5. vnew A claims the transfer sent by the old build.
 #[test_log::test(tokio::test)]
 async fn leaves_cross_version_spend_round_trip() -> Result<()> {
-    let fx = TestFixtures::new().await?;
+    let fx = TestFixtures::builder().with_sspd().build().await?;
     let seed_a = random_seed();
     let seed_b = random_seed();
 

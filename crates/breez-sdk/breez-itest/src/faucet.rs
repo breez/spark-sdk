@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -9,6 +10,7 @@ use platform_utils::{
     ContentType, DefaultHttpClient, HttpClient, add_basic_auth_header, add_content_type_header,
 };
 use serde::{Deserialize, Serialize};
+use spark_itest::fixtures::setup::TestFixtures;
 use tracing::{debug, info, warn};
 
 /// A slot to make faucet requests in, held until dropped. The number of slots
@@ -63,16 +65,36 @@ pub struct FaucetConfig {
     /// Optional password for basic authentication
     /// Can be set with FAUCET_PASSWORD environment variable
     pub password: Option<String>,
+    /// The chain a local stack's faucet pays on, which a test can mine itself.
+    pub miner: Option<LocalMiner>,
 }
 
 impl FaucetConfig {
-    /// The faucet an sspd serves on regtest, which takes no credentials.
-    pub fn for_ssp(ssp_base_url: &str) -> Self {
+    /// The faucet a local stack's sspd serves on regtest, which takes no
+    /// credentials.
+    pub fn for_local_stack(ssp_base_url: &str, fixtures: Arc<TestFixtures>) -> Self {
         Self {
             url: format!("{ssp_base_url}/graphql/spark/rc"),
             username: None,
             password: None,
+            miner: Some(LocalMiner(fixtures)),
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct LocalMiner(Arc<TestFixtures>);
+
+impl LocalMiner {
+    pub async fn mine_block(&self) -> Result<()> {
+        self.0.bitcoind.generate_blocks(1).await?;
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for LocalMiner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LocalMiner({})", self.0.fixture_id)
     }
 }
 
@@ -83,6 +105,7 @@ impl Default for FaucetConfig {
                 .unwrap_or_else(|_| "https://api.lightspark.com/graphql/spark/rc".to_string()),
             username: std::env::var("FAUCET_USERNAME").ok(),
             password: std::env::var("FAUCET_PASSWORD").ok(),
+            miner: None,
         }
     }
 }

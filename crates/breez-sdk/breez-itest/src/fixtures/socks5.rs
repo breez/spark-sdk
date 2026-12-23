@@ -32,10 +32,12 @@ impl Socks5Proxy {
     async fn start_inner(credentials: Option<(String, String)>) -> Result<Self> {
         let mut image: ContainerRequest<GenericImage> =
             GenericImage::new("serjs/go-socks5-proxy", "latest")
-                .with_exposed_port(ContainerPort::Tcp(SOCKS_PORT))
                 // The image logs to stderr, including its ready line.
                 .with_wait_for(WaitFor::message_on_stderr("Start listening proxy service"))
-                .into();
+                .with_mapped_port(
+                    spark_itest::fixtures::host_port()?,
+                    ContainerPort::Tcp(SOCKS_PORT),
+                );
 
         image = match &credentials {
             Some((user, password)) => image

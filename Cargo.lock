@@ -7250,6 +7250,7 @@ dependencies = [
  "frost-secp256k1-tr",
  "futures",
  "hex",
+ "libc",
  "platform-utils",
  "prost",
  "rand 0.8.6",
@@ -7257,8 +7258,8 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "spark",
+ "spark-itest-images",
  "spark-mysql",
  "spark-postgres",
  "spark-wallet",
@@ -7274,6 +7275,17 @@ dependencies = [
  "tonic",
  "tonic-build",
  "tracing",
+]
+
+[[package]]
+name = "spark-itest-images"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -9692,6 +9704,7 @@ dependencies = [
  "clap",
  "regex-lite",
  "serde_json",
+ "spark-itest-images",
  "syn 2.0.117",
  "xshell",
 ]

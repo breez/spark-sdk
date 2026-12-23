@@ -6,11 +6,15 @@ mod test_run;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
 use clap::{Parser, Subcommand, ValueEnum};
+use spark_itest_images::cluster::{
+    BITCOIND_IMAGE, BITCOIND_VERSION, POSTGRES_IMAGE, POSTGRES_VERSION,
+};
+use spark_itest_images::{images as itest_images, snapshot as itest_snapshot};
 use xshell::{Shell, cmd};
 
 use crate::docs::{DocSnippetsPackage, check_doc_snippets_cmd};
@@ -218,11 +222,18 @@ enum Commands {
         shard: Option<ItestShard>,
     },
 
+    /// Run the suites that reach the deployed regtest rather than a local cluster.
+    DeployedItest {},
+
     /// Rebuild the state snapshot that local operator clusters restore from.
     CaptureItestState {},
 
     /// Print the cache key for the itest bootstrap snapshot.
     ItestBootstrapSnapshotKey {},
+
+    /// Print `<image>=<tag>` for each image a local cluster runs, or for the
+    /// images named.
+    ItestImageTags { images: Vec<String> },
 
     /// Build the images a local cluster runs, skipping those already present.
     ItestImages {
@@ -301,8 +312,10 @@ fn main() -> Result<()> {
             skip_build,
         } => check_doc_snippets_cmd(package, skip_build),
         Commands::Itest { shard } => itest_cmd(shard),
+        Commands::DeployedItest {} => deployed_itest_cmd(),
         Commands::CaptureItestState {} => capture_itest_state_cmd(),
         Commands::ItestBootstrapSnapshotKey {} => itest_bootstrap_snapshot_key_cmd(),
+        Commands::ItestImageTags { images } => itest_image_tags_cmd(&images),
         Commands::ItestImages { images } => itest_images_cmd(&images),
         Commands::CompatItest {} => compat_itest_cmd(),
         Commands::FlutterCheck {} => flutter_check_cmd(),
@@ -441,8 +454,8 @@ fn test_cmd(
     // breez-itest runs a local cluster only under `local-itest`, which this
     // command cannot enable.
     if package.as_deref() == Some("spark-itest") {
-        let sh = prepare_itest_images(ITEST_IMAGES)?;
-        ensure_itest_state(&sh)?;
+        prepare_itest_images(&itest_images::ALL, Output::All)?;
+        ensure_itest_state(&Shell::new()?)?;
     }
 
     let mut scope: Vec<String> = Vec::new();
@@ -1251,11 +1264,11 @@ fn wasm_clippy_cmd(fix: bool, base: &str, rest: Vec<String>) -> Result<()> {
     judge.map_or(Ok(()), |mut judge| judge.finish())
 }
 
-/// A part of `make itest` that CI runs on a runner of its own. Each breez-itest
-/// local suite names its shard in `local-suites.txt`.
+/// A part of `make itest` that CI runs on a runner of its own. Each local suite
+/// names its shard in its package's suite list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ItestShard {
-    /// The spark-itest tests.
+    /// The spark-itest suites that run on a local cluster.
     Spark,
     /// The suites `local-suites.txt` puts in this shard.
     Exit,
@@ -1267,124 +1280,232 @@ enum ItestShard {
     Breez2,
 }
 
+/// Where a listed suite runs: in a shard of `make itest`, or in `make
+/// deployed-itest`, for a spark-itest suite that reaches the deployed regtest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunsIn {
+    Shard(ItestShard),
+    Deployed,
+}
+
+/// A test binary `make itest` or `make deployed-itest` runs.
+struct Suite {
+    name: String,
+    runs_in: RunsIn,
+}
+
+const SPARK_ITEST: &str = "spark-itest";
+const BREEZ_ITEST: &str = "breez-sdk-itest";
+
+/// Each package's suite list, kept outside xtask so that adding a suite changes no
+/// build code. breez-itest's names only the suites that take a local stack: the
+/// rest of breez-itest runs in `make breez-itest`.
+const SUITE_LISTS: [(&str, &str); 2] = [
+    (SPARK_ITEST, "crates/spark-itest/suites.txt"),
+    (BREEZ_ITEST, "crates/breez-sdk/breez-itest/local-suites.txt"),
+];
+
 fn itest_cmd(shard: Option<ItestShard>) -> Result<()> {
-    // Read first, so that a mistake in the list fails before any build.
-    let suites = local_itest_suites()?;
-    let sh = prepare_itest_images(ITEST_IMAGES)?;
+    // Read first, so that a mistake in a list fails before any build.
+    let listed = listed_suites()?;
+    let suites = shard_of(&listed, shard);
+    // One runner runs the itest packages' own unit tests: the spark shard's.
+    let runs_unit_tests = matches!(shard, None | Some(ItestShard::Spark));
+    // Without a suite to name, cargo would run every test of both packages.
+    if suites.is_empty() && !runs_unit_tests {
+        let lists = SUITE_LISTS.map(|(_, path)| path).join(" nor ");
+        bail!("neither {lists} names a suite for this shard");
+    }
+    let sh = Shell::new()?;
+    require_docker(&sh)?;
+    // xtask prepares the images while cargo compiles: Docker needs nothing cargo
+    // builds.
+    let mut compiling = start_building_suites(&sh, &suites, runs_unit_tests)?;
+    let images = prepare_itest_images(&itest_images::ALL, Output::Failures)
+        .and_then(|()| build_snapshot_images());
+    let compiled = compiling.wait()?;
+    images?;
+    if !compiled.success() {
+        bail!("compiling the suites failed with {compiled}");
+    }
     ensure_itest_state(&sh)?;
+    run_suites(&sh, &suites, runs_unit_tests)
+}
 
-    // Two threads, since each local-cluster test stands up a bitcoind and operator
-    // cluster of its own.
-    if matches!(shard, None | Some(ItestShard::Spark)) {
-        cmd!(
-            sh,
-            "cargo test -p spark-itest --no-fail-fast -- --test-threads=2"
-        )
-        .run()?;
-    }
-
-    let selected: Vec<String> = suites
-        .into_iter()
-        .filter(|(_, suite_shard)| shard.is_none_or(|s| s == *suite_shard))
-        .map(|(suite, _)| suite)
+fn deployed_itest_cmd() -> Result<()> {
+    let listed = listed_suites()?;
+    let deployed: Vec<&Suite> = listed
+        .iter()
+        .filter(|suite| suite.runs_in == RunsIn::Deployed)
         .collect();
-    if selected.is_empty() {
-        return Ok(());
+    if deployed.is_empty() {
+        bail!("spark-itest's suite list names no `deployed` suite");
     }
-    let mut args = vec![
-        "test".to_string(),
-        "-p".to_string(),
-        "breez-sdk-itest".to_string(),
-        "--features".to_string(),
-        "local-itest".to_string(),
-    ];
-    for suite in selected {
-        args.push("--test".to_string());
-        args.push(suite);
-    }
-    args.push("--no-fail-fast".to_string());
-    args.push("--".to_string());
-    args.push("--test-threads=2".to_string());
-    cmd!(sh, "cargo {args...}").run()?;
+    let sh = Shell::new()?;
+    run_suites(&sh, &deployed, false)
+}
 
+/// The local suites of one shard, or all of them when no shard is named.
+fn shard_of(suites: &[Suite], shard: Option<ItestShard>) -> Vec<&Suite> {
+    suites
+        .iter()
+        .filter(|suite| match suite.runs_in {
+            RunsIn::Shard(own) => shard.is_none_or(|shard| shard == own),
+            RunsIn::Deployed => false,
+        })
+        .collect()
+}
+
+/// The suite that checks and builds the state snapshot.
+const SNAPSHOT_SUITE: &str = "capture_state_snapshot";
+
+/// `cargo test` for the `tests` of both itest packages. One invocation, whichever
+/// suites a run selects, so cargo resolves one set of features and compiles the
+/// crates the two packages share once.
+fn itest_cargo<'a>(sh: &'a Shell, tests: &[&str]) -> xshell::Cmd<'a> {
+    let mut args = vec!["test"];
+    args.extend(["--profile", "itest"]);
+    args.extend(["-p", SPARK_ITEST, "-p", BREEZ_ITEST]);
+    args.extend(["--features", "breez-sdk-itest/local-itest"]);
+    for test in tests {
+        args.extend(["--test", test]);
+    }
+    cmd!(sh, "cargo {args...}")
+}
+
+/// Starts cargo compiling `suites` and the snapshot's suite, and with
+/// `runs_unit_tests` the packages' unit tests, without running them.
+fn start_building_suites(sh: &Shell, suites: &[&Suite], runs_unit_tests: bool) -> Result<Child> {
+    let mut tests: Vec<&str> = suites.iter().map(|suite| suite.name.as_str()).collect();
+    tests.push(SNAPSHOT_SUITE);
+    let mut cargo = itest_cargo(sh, &tests);
+    if runs_unit_tests {
+        cargo = cargo.arg("--lib");
+    }
+    let cargo = cargo.arg("--no-run");
+    eprintln!("$ {cargo}");
+    Ok(Command::from(cargo).spawn()?)
+}
+
+/// Runs the suites two tests at a time: every test stands up a bitcoind and
+/// operator cluster of its own. With `runs_unit_tests`, cargo runs the packages'
+/// own unit tests too.
+fn run_suites(sh: &Shell, suites: &[&Suite], runs_unit_tests: bool) -> Result<()> {
+    let tests: Vec<&str> = suites.iter().map(|suite| suite.name.as_str()).collect();
+    let mut cargo = itest_cargo(sh, &tests);
+    if runs_unit_tests {
+        cargo = cargo.arg("--lib");
+    }
+    cargo
+        .args(["--no-fail-fast", "--", "--test-threads=2"])
+        .run()?;
     Ok(())
 }
 
-/// The breez-itest suites `make itest` runs and the shard of each, from a list
-/// kept outside xtask so that adding one does not change build code. Each name
-/// must be a file in its tests folder.
-fn local_itest_suites() -> Result<Vec<(String, ItestShard)>> {
+/// Every suite the packages' lists name. A line holds a suite's name and where it
+/// runs: spark-itest's suites run in the spark shard, or in `make deployed-itest`
+/// when they say `deployed`, and breez-itest's in one of the other shards. The
+/// name must be a test in the package's tests folder, so a list can only choose
+/// tests and cannot pass other arguments to cargo.
+fn listed_suites() -> Result<Vec<Suite>> {
     let root = PathBuf::from(workspace_metadata()?.workspace_root.as_str());
-    let dir = root.join("crates/breez-sdk/breez-itest");
-    let list = dir.join("local-suites.txt");
-    let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
     let mut suites = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.split_whitespace();
-        let (Some(name), Some(shard), None) = (fields.next(), fields.next(), fields.next()) else {
-            bail!("{}: {line:?} is not `<suite> <shard>`", list.display());
-        };
-        let valid = name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if !valid || !dir.join("tests").join(format!("{name}.rs")).is_file() {
-            bail!(
-                "{}: {name:?} is not a test in {}/tests",
-                list.display(),
-                dir.display()
-            );
-        }
-        let shard = ItestShard::from_str(shard, false)
-            .ok()
-            .filter(|s| *s != ItestShard::Spark)
-            .with_context(|| {
-                format!(
-                    "{}: {name} names no breez-itest shard: {shard:?}",
+    for (package, path) in SUITE_LISTS {
+        let list = root.join(path);
+        let tests = list.with_file_name("tests");
+        let text =
+            fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut words = line.split_whitespace();
+            let (Some(name), Some(place), None) = (words.next(), words.next(), words.next()) else {
+                bail!(
+                    "{}: {line:?} is not `<suite> <where it runs>`",
                     list.display()
-                )
-            })?;
-        suites.push((name.to_string(), shard));
-    }
-    if suites.is_empty() {
-        bail!("{} lists no suites", list.display());
+                );
+            };
+            let plain = name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !plain || !tests.join(format!("{name}.rs")).is_file() {
+                bail!(
+                    "{}: {name:?} is not a test in {}",
+                    list.display(),
+                    tests.display()
+                );
+            }
+            let runs_in = match (package, ItestShard::from_str(place, false)) {
+                (SPARK_ITEST, _) if place == "deployed" => RunsIn::Deployed,
+                (SPARK_ITEST, Ok(ItestShard::Spark)) => RunsIn::Shard(ItestShard::Spark),
+                (BREEZ_ITEST, Ok(shard)) if shard != ItestShard::Spark => RunsIn::Shard(shard),
+                _ => bail!(
+                    "{}: {name} names no {package} shard: {place:?}",
+                    list.display()
+                ),
+            };
+            suites.push(Suite {
+                name: name.to_string(),
+                runs_in,
+            });
+        }
     }
     Ok(suites)
 }
 
 fn itest_bootstrap_snapshot_key_cmd() -> Result<()> {
-    // Shelled out rather than linked, so xtask does not depend on the itest harness.
-    let sh = Shell::new()?;
-    cmd!(
-        sh,
-        "cargo run --quiet -p spark-itest --bin itest-bootstrap-snapshot-key"
-    )
-    .run()?;
+    println!("{}", itest_snapshot::bootstrap_key()?);
     Ok(())
 }
 
-fn capture_itest_state_cmd() -> Result<()> {
-    let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
-    capture_itest_state(&sh)
+fn itest_image_tags_cmd(images: &[String]) -> Result<()> {
+    let named: Vec<&str> = images.iter().map(String::as_str).collect();
+    let images = if named.is_empty() {
+        &itest_images::ALL[..]
+    } else {
+        &named
+    };
+    for image in images {
+        println!("{image}={}", itest_images::tag(image)?);
+    }
+    Ok(())
 }
 
+/// Captures the snapshot and checks it, so CI caches only one that passes.
+fn capture_itest_state_cmd() -> Result<()> {
+    prepare_itest_images(SNAPSHOT_IMAGES, Output::All)?;
+    let sh = Shell::new()?;
+    capture_itest_state(&sh)?;
+    state_snapshot_is_ready(&sh)
+}
+
+/// Captures a new snapshot only when the one on disk is stale or missing. The
+/// readiness test also starts a container and builds two images, so a failure
+/// there does not show that the snapshot is wrong.
 fn ensure_itest_state(sh: &Shell) -> Result<()> {
-    cmd!(
-        sh,
-        "cargo test -p spark-itest --test capture_state_snapshot ensure_state_snapshot -- --ignored --nocapture"
+    if itest_snapshot::check().is_err() {
+        capture_itest_state(sh)?;
+        return state_snapshot_is_ready(sh);
+    }
+    state_snapshot_is_ready(sh).context(
+        "the state snapshot failed its readiness test. If Docker failed, run again. If the \
+         snapshot is wrong, bump BOOTSTRAP_EPOCH in crates/spark-itest-images/src/snapshot.rs \
+         and run again: xtask then captures a new snapshot, and CI replaces its cached copy",
     )
-    .run()?;
+}
+
+fn state_snapshot_is_ready(sh: &Shell) -> Result<()> {
+    itest_cargo(sh, &[SNAPSHOT_SUITE])
+        .args(["state_snapshot_is_ready", "--", "--ignored", "--nocapture"])
+        .run()?;
     Ok(())
 }
 
 fn capture_itest_state(sh: &Shell) -> Result<()> {
-    cmd!(
-        sh,
-        "cargo test -p spark-itest --test capture_state_snapshot capture_state_snapshot -- --ignored --nocapture"
-    )
-    .run()?;
+    itest_cargo(sh, &[SNAPSHOT_SUITE])
+        .args(["capture_state_snapshot", "--", "--ignored", "--nocapture"])
+        .run()?;
 
     println!("State snapshot written to crates/spark-itest/state-snapshot/.");
     Ok(())
@@ -1392,8 +1513,9 @@ fn capture_itest_state(sh: &Shell) -> Result<()> {
 
 fn compat_itest_cmd() -> Result<()> {
     // Some tests swap leaves with the daemon, and `ensure_itest_state` runs it
-    // to rebuild a stale snapshot.
-    let sh = prepare_itest_images(SNAPSHOT_IMAGES)?;
+    // to capture a new snapshot when the current one is stale.
+    prepare_itest_images(SNAPSHOT_IMAGES, Output::All)?;
+    let sh = Shell::new()?;
     ensure_itest_state(&sh)?;
 
     // The compat crate is a standalone workspace (it links the previous SDK
@@ -1406,79 +1528,113 @@ fn compat_itest_cmd() -> Result<()> {
     Ok(())
 }
 
-/// Every image a local cluster can run.
-const ITEST_IMAGES: &[&str] = &["spark-so", "spark-migrations", "ldk-server", "sspd"];
-
 /// What building the state snapshot runs: the operators and the daemon.
-const SNAPSHOT_IMAGES: &[&str] = &["spark-so", "spark-migrations", "sspd"];
+const SNAPSHOT_IMAGES: &[&str] = &[
+    itest_images::SPARK_SO,
+    itest_images::MIGRATIONS,
+    itest_images::SSPD,
+];
 
 fn itest_images_cmd(images: &[String]) -> Result<()> {
     let named: Vec<&str> = images.iter().map(String::as_str).collect();
     let images = if named.is_empty() {
-        ITEST_IMAGES
+        &itest_images::ALL[..]
     } else {
         &named
     };
-    prepare_itest_images(images).map(|_| ())
+    prepare_itest_images(images, Output::All)
 }
 
-/// Pulls the base images and builds `images`, skipping those already present.
-fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
+/// What a docker command shows of its output.
+#[derive(Clone, Copy)]
+enum Output {
+    All,
+    /// Only a failing command's output, for a caller that compiles meanwhile.
+    Failures,
+}
+
+fn run_docker(cmd: xshell::Cmd<'_>, output: Output) -> Result<()> {
+    if let Output::All = output {
+        cmd.run()?;
+        return Ok(());
+    }
+    let shown = cmd.to_string();
+    let result = cmd.quiet().ignore_status().output()?;
+    if !result.status.success() {
+        eprint!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        bail!("`{shown}` failed with {}", result.status);
+    }
+    Ok(())
+}
+
+/// Fails unless the docker daemon answers.
+fn require_docker(sh: &Shell) -> Result<()> {
+    cmd!(sh, "docker info")
+        .quiet()
+        .ignore_stdout()
+        .run()
+        .with_context(
+            || "docker is required for integration tests; please install and start Docker Desktop",
+        )?;
+    Ok(())
+}
+
+fn is_operator_image(image: &str) -> bool {
+    image == itest_images::SPARK_SO || image == itest_images::MIGRATIONS
+}
+
+/// Pulls the base images and builds `images` where they are missing.
+fn prepare_itest_images(images: &[&str], output: Output) -> Result<()> {
     let sh = Shell::new()?;
+    require_docker(&sh)?;
 
-    // Verify Docker is available
-    cmd!(sh, "docker --version").run().with_context(
-        || "docker is required for integration tests; please install and start Docker Desktop",
-    )?;
-
-    // Pull base images used by tests
-    if let Err(e) = cmd!(sh, "docker image pull postgres:16-alpine").run() {
-        println!(
-            "Failed to pull postgres:16-alpine, continuing anyway, it might exist locally already: {e}"
-        );
-    }
-    // The regtest node runs the official Bitcoin Core image (see the bitcoind
-    // fixture); testcontainers pulls it on demand, this just warms the cache.
-    if let Err(e) = cmd!(sh, "docker image pull bitcoin/bitcoin:31.0").run() {
-        println!(
-            "Failed to pull bitcoin/bitcoin:31.0, continuing anyway, it might exist locally already: {e}"
-        );
+    // testcontainers pulls these on demand; pulling them first only warms the
+    // cache, so a failure is not fatal.
+    for base in [
+        format!("{POSTGRES_IMAGE}:{POSTGRES_VERSION}"),
+        format!("{BITCOIND_IMAGE}:{BITCOIND_VERSION}"),
+    ] {
+        if let Err(e) = run_docker(cmd!(sh, "docker image pull {base}"), output) {
+            println!(
+                "Failed to pull {base}, continuing anyway, it might exist locally already: {e}"
+            );
+        }
     }
 
-    let workspace_root = std::env::current_dir()?;
-    let docker_dir = workspace_root.join("crates/spark-itest/docker");
-    let docker_dir_str = docker_dir
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("invalid workspace path"))?
-        .to_string();
-
-    for (image, tag) in itest_image_tags(&sh, images)? {
-        let reference = format!("{image}:{tag}");
+    let docker_dir = itest_images::docker_dir();
+    for image in images {
+        let reference = itest_images::reference(image)?;
         if cmd!(sh, "docker image inspect {reference}")
+            .quiet()
             .ignore_stdout()
             .ignore_stderr()
             .run()
             .is_ok()
         {
-            println!("Image {reference} is already built.");
+            if let Output::All = output {
+                println!("Image {reference} is already built.");
+            }
             continue;
         }
-
         // sspd builds from the working tree, with the repository root as context.
-        let (dockerfile, context) = match image.as_str() {
-            "spark-so" => ("spark-so-private.dockerfile", docker_dir_str.as_str()),
-            "spark-migrations" => ("migrations-private.dockerfile", docker_dir_str.as_str()),
-            "ldk-server" => ("ldk-server.dockerfile", docker_dir_str.as_str()),
-            "sspd" => ("sspd.dockerfile", "."),
+        let (dockerfile, context) = match *image {
+            itest_images::SPARK_SO => ("spark-so-private.dockerfile", docker_dir.clone()),
+            itest_images::MIGRATIONS => ("migrations-private.dockerfile", docker_dir.clone()),
+            itest_images::LDK_SERVER => ("ldk-server.dockerfile", docker_dir.clone()),
+            itest_images::SSPD => ("sspd.dockerfile", PathBuf::from(".")),
             other => bail!("no build for itest image {other}"),
         };
-        let dockerfile = docker_dir
-            .join(dockerfile)
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("invalid dockerfile path"))?
-            .to_string();
-        let built = cmd!(sh, "docker build -t {reference} -f {dockerfile} {context}").run();
-        if matches!(image.as_str(), "spark-so" | "spark-migrations") {
+        let dockerfile = docker_dir.join(dockerfile);
+        println!("Building {reference}");
+        let built = run_docker(
+            cmd!(sh, "docker build -t {reference} -f {dockerfile} {context}"),
+            output,
+        );
+        if is_operator_image(image) {
             built.context(
                 "the operator images start from ghcr.io/breez/spark-operator, which is private. \
                  Build it locally with `breez/publish-image.sh --local` from \
@@ -1490,27 +1646,18 @@ fn prepare_itest_images(images: &[&str]) -> Result<Shell> {
         }
     }
 
-    Ok(sh)
+    Ok(())
 }
 
-/// The tags `images` are built under, from the itest harness so that what is
-/// built is what the fixtures then run.
-fn itest_image_tags(sh: &Shell, images: &[&str]) -> Result<Vec<(String, String)>> {
-    let printed = cmd!(
-        sh,
-        "cargo run --quiet -p spark-itest --bin itest-image-tags -- {images...}"
-    )
-    .read()?;
-    printed
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let (image, tag) = line
-                .split_once('=')
-                .with_context(|| format!("unexpected image tag line: {line}"))?;
-            Ok((image.to_string(), tag.to_string()))
-        })
-        .collect()
+/// Builds the images a cluster starts from, when the snapshot on disk is current.
+/// A stale or missing one is for `ensure_itest_state` to capture again, and the
+/// readiness test after the capture builds these.
+fn build_snapshot_images() -> Result<()> {
+    if itest_snapshot::check().is_ok() {
+        itest_snapshot::build_database_image()?;
+        itest_snapshot::build_chain_image()?;
+    }
+    Ok(())
 }
 
 fn flutter_check_cmd() -> Result<()> {
@@ -1547,10 +1694,36 @@ fn flutter_check_cmd() -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+mod itest_suite_tests {
+    use super::listed_suites;
+
     #[test]
-    fn local_itest_suites_load() {
-        let suites = super::local_itest_suites().unwrap();
-        assert!(suites.iter().any(|(suite, _)| suite == "deposit_withdraw"));
+    fn no_suite_is_listed_twice() {
+        let listed = listed_suites().unwrap();
+        let mut names: Vec<&str> = listed.iter().map(|suite| suite.name.as_str()).collect();
+        names.sort_unstable();
+        let mut distinct = names.clone();
+        distinct.dedup();
+        assert_eq!(distinct, names, "a suite is listed twice");
+    }
+
+    /// A spark-itest suite runs only when it is listed, so a new one that is not
+    /// would never run. The snapshot capture is run on its own.
+    #[test]
+    fn every_spark_itest_suite_is_listed() {
+        let listed = listed_suites().unwrap();
+        let listed: Vec<&str> = listed.iter().map(|suite| suite.name.as_str()).collect();
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spark-itest/tests");
+        for entry in std::fs::read_dir(tests).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            assert!(
+                name == super::SNAPSHOT_SUITE || listed.contains(&name),
+                "{name} is in no suite list, so it never runs"
+            );
+        }
     }
 }

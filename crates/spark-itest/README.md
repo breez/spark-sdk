@@ -17,19 +17,26 @@ make itest
 ```
 
 This command will:
-1. Build the images a cluster runs, skipping those already built. Each is tagged
-   by what it is built from, so worktrees never run one another's images.
+1. Compile the suites and, meanwhile, build the images a cluster runs, skipping
+   those already built. Each image is tagged by what it is built from, so
+   worktrees never run one another's images.
 2. Build or check the state snapshot every test restores
 3. Run the test suite
+
+To split a run across machines, run one shard of the suites: `make itest
+SHARD=spark` runs spark-itest's. The suites that reach the deployed regtest
+rather than a local cluster run separately, with `make deployed-itest`.
 
 ## Available Test Fixtures
 
 The integration tests use several fixture components that set up the testing environment:
 
 1. **BitcoindFixture**: A Bitcoin Core node running in regtest mode
-2. **PostgresFixture**: PostgreSQL databases for the Spark Service Operators
+2. **DatabaseFixture**: One PostgreSQL server holding a database per operator and
+   one for the daemon, started from an image the state snapshot is restored into
 3. **SparkSoFixture**: Multiple Spark Service Operators that work together using Threshold Signatures
-4. **WaitForLogConsumer**: Utility for waiting for specific log patterns in container outputs
+4. **SspdFixture**: The service provider daemon the wallets pay through
+5. **WaitForLogConsumer**: Utility for waiting for specific log patterns in container outputs
 
 ## Keeping Fixtures Alive
 

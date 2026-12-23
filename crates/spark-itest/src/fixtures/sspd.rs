@@ -11,17 +11,17 @@ use spark_wallet::{RetryConfig, ServiceProviderConfig};
 use testcontainers::core::{ContainerPort, Mount};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tonic::transport::Channel;
 use tracing::info;
 
+use crate::fixtures::Container;
 use crate::fixtures::bitcoind::BitcoindFixture;
+use crate::fixtures::database::{DatabaseFixture, SSPD_DATABASE};
 use crate::fixtures::log::{RecentLines, TracingConsumer};
 use crate::fixtures::setup::FixtureId;
 use crate::fixtures::spark_so::OperatorFixture;
-use crate::fixtures::state_snapshot;
 
 pub mod internal_api {
     #![allow(clippy::pedantic, clippy::all)]
@@ -37,16 +37,11 @@ const GRAPHQL_PORT: u16 = 8080;
 /// Outside Linux's ephemeral port range: a daemon whose own outbound connection
 /// took this port could not then listen on it.
 const INTERNAL_PORT: u16 = 8081;
-const POSTGRES_PORT: u16 = 5432;
-const POSTGRES_USER: &str = "postgres";
-const POSTGRES_PASSWORD: &str = "postgres";
-const POSTGRES_DB: &str = "postgres";
 
-pub const LEAVES_PER_DENOMINATION: u32 = 8;
+pub use spark_itest_images::cluster::{LEAVES_PER_DENOMINATION, MAX_DENOMINATION_POWER};
 
-pub const MAX_DENOMINATION_POWER: u32 = 16;
-
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// A ceiling, as for the operators, which start at the same time.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Short enough for a test to wait out a HODL receive whose preimage is never
 /// revealed.
@@ -63,11 +58,14 @@ pub struct LdkSettings {
     pub cert_pem: Vec<u8>,
     /// Unset, the daemon refuses to issue an invoice that carries a Spark address.
     pub invoice_signing_key_hex: Option<String>,
+    /// How many seconds the daemon's receive worker goes without a wakeup before it
+    /// checks the pending receives anyway.
+    pub receive_backup_interval_secs: u64,
 }
 
 pub struct SspdFixture {
-    pub container: ContainerAsync<GenericImage>,
-    pub postgres: ContainerAsync<Postgres>,
+    pub container: Container<GenericImage>,
+    database_url: String,
     pub base_url: String,
     /// [`Self::base_url`] as a container on the cluster's docker network reaches it.
     pub network_base_url: String,
@@ -78,10 +76,10 @@ pub struct SspdFixture {
 }
 
 impl Drop for SspdFixture {
-    // A failing test shows the daemon's latest stdout, which is only logged as it
-    // runs with SPARK_ITEST_VERBOSE.
+    // A failing test shows the daemon's latest stdout, which the fixture logs as
+    // the daemon writes it only with SPARK_ITEST_VERBOSE.
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        if std::thread::panicking() && std::env::var_os("SPARK_ITEST_VERBOSE").is_none() {
             for line in self.recent_log.take() {
                 info!("{line}");
             }
@@ -102,14 +100,14 @@ impl SspdFixture {
     }
 
     pub async fn leaf_store(&self) -> Result<sspd_lib::postgresql::PostgresLeafStore> {
-        let port = self.postgres.get_host_port_ipv4(POSTGRES_PORT).await?;
-        let url = format!(
-            "postgres://{POSTGRES_USER}:{POSTGRES_PASSWORD}@127.0.0.1:{port}/{POSTGRES_DB}"
-        );
         let network = bitcoin::Network::Regtest;
-        sspd_lib::postgresql::PostgresLeafStore::connect(&url, self.identity_public_key, network)
-            .await
-            .context("opening the daemon's leaf store")
+        sspd_lib::postgresql::PostgresLeafStore::connect(
+            &self.database_url,
+            self.identity_public_key,
+            network,
+        )
+        .await
+        .context("opening the daemon's leaf store")
     }
 
     /// `wallet_seed_hex` has to be [`crate::fixtures::setup::SSPD_WALLET_SEED_HEX`]
@@ -119,34 +117,13 @@ impl SspdFixture {
         fixture_id: &FixtureId,
         bitcoind: &BitcoindFixture,
         operators: &[OperatorFixture],
+        database: &DatabaseFixture,
         wallet_seed_hex: &str,
         ldk: Option<&LdkSettings>,
     ) -> Result<Self> {
         let config_dir = fixture_id.testdir()?;
         let container_name = format!("sspd-{fixture_id}");
-
-        let postgres_container_name = format!("sspd-postgres-{fixture_id}");
-        let postgres = Postgres::default()
-            .with_tag(state_snapshot::POSTGRES_TAG)
-            .with_network(fixture_id.to_network())
-            .with_container_name(&postgres_container_name)
-            .with_mount(state_snapshot::mount())
-            .start()
-            .await
-            .context("starting sspd's postgres")?;
-
-        let restored = state_snapshot::is_current();
-        if restored {
-            state_snapshot::restore_database(
-                &fixture_id.to_network(),
-                &postgres_container_name,
-                "sspd",
-            )
-            .await?;
-        }
-        let db_url = format!(
-            "postgres://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{postgres_container_name}:{POSTGRES_PORT}/{POSTGRES_DB}"
-        );
+        let db_url = database.internal_url(SSPD_DATABASE);
 
         let mut config = String::new();
         for operator in operators {
@@ -165,8 +142,14 @@ impl SspdFixture {
 
         let recent_log = RecentLines::default();
         let mut image = crate::images::image(crate::images::SSPD)?
-            .with_exposed_port(ContainerPort::Tcp(GRAPHQL_PORT))
-            .with_exposed_port(ContainerPort::Tcp(INTERNAL_PORT))
+            .with_mapped_port(
+                crate::fixtures::host_port()?,
+                ContainerPort::Tcp(GRAPHQL_PORT),
+            )
+            .with_mapped_port(
+                crate::fixtures::host_port()?,
+                ContainerPort::Tcp(INTERNAL_PORT),
+            )
             .with_network(fixture_id.to_network())
             .with_container_name(&container_name)
             .with_log_consumer(TracingConsumer::new("sspd".to_string()).keeping(recent_log.clone()))
@@ -225,6 +208,11 @@ impl SspdFixture {
                 ldk.internal_url.clone(),
                 "--ldk-server-cert-path".to_string(),
                 "/config/ldk-server.crt".to_string(),
+                "--receive-backup-interval-seconds".to_string(),
+                ldk.receive_backup_interval_secs.to_string(),
+                // The receive worker says when it checks, which a test can wait for.
+                "--log-level".to_string(),
+                "info,sspd_lib::lightning::receive=debug".to_string(),
             ]);
             image = image.with_env_var("SSPD_LDK_SERVER_API_KEY", ldk.api_key.clone());
             if let Some(key) = &ldk.invoice_signing_key_hex {
@@ -241,8 +229,8 @@ impl SspdFixture {
         let identity_public_key = derive_identity_public_key(&signer).await?;
 
         Ok(Self {
-            container,
-            postgres,
+            container: Container::new(container),
+            database_url: database.host_url(SSPD_DATABASE),
             base_url,
             network_base_url: format!("http://{container_name}:{GRAPHQL_PORT}"),
             internal_url,
@@ -277,6 +265,7 @@ impl SspdFixture {
         count: usize,
     ) -> Result<()> {
         let mut client = self.onchain_client().await?;
+        let mut addresses = Vec::with_capacity(count);
         for _ in 0..count {
             let address = client
                 .new_address(internal_api::NewAddressRequest {})
@@ -284,13 +273,17 @@ impl SspdFixture {
                 .context("asking sspd for an onchain address")?
                 .into_inner()
                 .address;
-            let address = address
-                .parse::<bitcoin::Address<NetworkUnchecked>>()?
-                .assume_checked();
-            bitcoind
-                .fund_address(&address, Amount::from_sat(sats))
-                .await?;
+            addresses.push(
+                address
+                    .parse::<bitcoin::Address<NetworkUnchecked>>()?
+                    .assume_checked(),
+            );
         }
+        // One transaction: a chain of one per UTXO outgrows bitcoind's limit on
+        // unconfirmed ancestors.
+        bitcoind
+            .fund_addresses(&addresses, Amount::from_sat(sats))
+            .await?;
         // The daemon learns of a UTXO only from a block its chain monitor has seen.
         bitcoind.generate_blocks(1).await?;
         Ok(())
@@ -319,6 +312,24 @@ impl SspdFixture {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         anyhow::bail!("sspd onchain balance stuck at {last} sats, wanted {min_sats}")
+    }
+
+    /// Waits until the daemon writes `count` more lines that contain `pattern`.
+    pub async fn wait_for_log(&self, pattern: &str, count: usize, timeout: Duration) -> Result<()> {
+        let start = self.recent_log.pushed();
+        let deadline = Instant::now() + timeout;
+        loop {
+            let written = self.recent_log.matches_since(start, pattern);
+            if written >= count {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "sspd wrote {written} of the {count} expected lines containing {pattern:?} in \
+                 {timeout:?}",
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     pub async fn pool_leaf_counts(&self) -> Result<HashMap<u64, u32>> {
@@ -396,7 +407,6 @@ impl SspdFixture {
         let deadline = Instant::now() + timeout;
         let mut short = Vec::new();
         while Instant::now() < deadline {
-            bitcoind.generate_blocks(1).await?;
             let counts = self.pool_leaf_counts().await?;
             short = denominations
                 .iter()
@@ -407,6 +417,7 @@ impl SspdFixture {
                 info!("sspd pool stocked: {counts:?}");
                 return Ok(());
             }
+            bitcoind.generate_blocks(1).await?;
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         anyhow::bail!(
@@ -425,6 +436,16 @@ fn pool_denominations() -> Vec<u64> {
 async fn wait_until_answering(
     container: &ContainerAsync<GenericImage>,
 ) -> Result<(String, String)> {
+    match answering_urls(container).await {
+        Ok(urls) => Ok(urls),
+        Err(e) => Err(e.context(format!(
+            "sspd's last output:\n{}",
+            crate::fixtures::last_output(container).await
+        ))),
+    }
+}
+
+async fn answering_urls(container: &ContainerAsync<GenericImage>) -> Result<(String, String)> {
     let graphql_port = crate::fixtures::published_port(container, GRAPHQL_PORT).await?;
     let internal_port = crate::fixtures::published_port(container, INTERNAL_PORT).await?;
     let base_url = format!("http://127.0.0.1:{graphql_port}");

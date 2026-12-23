@@ -39,7 +39,8 @@ make cargo-test NEXTEST=1  # Same, test binaries in parallel through cargo-nexte
 cargo xtask test --no-docker  # Unit tests without Docker: tests that need a container are counted as left out
 make wasm-test          # Run WASM tests (browser + Node.js)
 make itest              # Integration tests (requires Docker)
-make itest SHARD=exit   # One of the parts CI runs on its own runner (see breez-itest/local-suites.txt)
+make itest SHARD=exit   # One of the parts CI runs on its own runner (see the suite lists below)
+make deployed-itest     # The spark-itest suites that reach the deployed regtest (requires faucet credentials)
 make breez-itest        # Breez integration tests (requires faucet credentials)
 make cli-itest          # Shared CLI scenarios via the Rust CLI (faucet credentials; Docker for lnurl)
 make wasm-itest         # Same scenarios via the wasm CLI port + npm-API smoke suite (Node >= 22)
@@ -47,6 +48,17 @@ make swift-itest        # Same scenarios via the swift CLI port (macOS)
 make kotlin-itest       # Same scenarios via the kotlin-multiplatform CLI port (JVM)
 make flutter-itest      # Same scenarios via the Dart CLI port (after `just codegen` in packages/flutter)
 ```
+
+The suites, and the shard each runs in, are listed in
+`crates/spark-itest/suites.txt` and `crates/breez-sdk/breez-itest/local-suites.txt`.
+A new spark-itest suite goes in its list, which an xtask unit test checks. A
+breez-itest suite goes in its list only when it passes on a local stack. `make
+itest` builds the suites with the workspace's `itest` profile, under which cargo
+optimizes their hot dependencies. It runs two tests at a time, since every test
+starts a cluster of its own. Once `make itest` has prepared the images and the
+snapshot, `cargo test --profile itest -p spark-itest -p breez-sdk-itest --features
+breez-sdk-itest/local-itest --test <suite> -- --test-threads=2` runs one suite the
+same way.
 
 Shared behavioral scenarios (JSON, shared verbatim across language CLI runners,
 never ported) live in `crates/breez-sdk/cli/tests/scenarios/`; see its README

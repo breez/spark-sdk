@@ -17,6 +17,7 @@ use spark::tree::{InMemoryTreeStore, SynchronousTreeService, TreeNodeId, TreeSer
 use spark::utils::leaf_key_tweak::with_node_id_keys;
 use spark_itest::fixtures::bitcoind::BitcoindFixture;
 use spark_itest::fixtures::ldk_server::LdkServerFixture;
+use spark_itest::fixtures::setup::TestFixtures;
 use spark_itest::helpers::{deposit_with_amount, refund_timelock};
 use spark_itest::lightning_stack::LightningStack;
 use spark_wallet::{ServiceProviderConfig, SparkWalletConfig};
@@ -32,8 +33,11 @@ const CHANNEL_CONFIRMATIONS: u64 = 6;
 
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Well inside the receive worker's 60 second backup timer, so a daemon that
-/// misses the operators' event for an applied handover most likely fails it.
+/// The daemon's own default for its receive worker's backup interval.
+const DAEMON_BACKUP_INTERVAL_SECS: u64 = 60;
+
+/// Well inside [`DAEMON_BACKUP_INTERVAL_SECS`], so the test most likely fails when
+/// the daemon misses the operators' event for an applied handover.
 const EVENT_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const POLL: Duration = Duration::from_millis(100);
@@ -411,7 +415,7 @@ async fn send_over_real_channel() -> Result<()> {
         &stack.alice_config,
         stack.alice_signer.clone(),
         &stack.ssp_config,
-        &stack.sspd.identity_public_key,
+        &stack.sspd().identity_public_key,
         &payment_hash,
         &leaf,
     )
@@ -433,7 +437,7 @@ async fn send_over_real_channel() -> Result<()> {
         "the daemon took the leaf the user committed"
     );
 
-    let counts = stack.sspd.pool_leaf_counts().await?;
+    let counts = stack.sspd().pool_leaf_counts().await?;
     assert!(
         counts.contains_key(&16384),
         "Alice's leaf should be in the daemon's pool; got {counts:?}"
@@ -445,7 +449,10 @@ async fn send_over_real_channel() -> Result<()> {
 #[tokio::test]
 #[test_log::test]
 async fn receive_over_real_channel() -> Result<()> {
-    let stack = LightningStack::start().await?;
+    let stack = LightningStack::start_on(
+        TestFixtures::builder().with_receive_backup_interval_secs(DAEMON_BACKUP_INTERVAL_SECS),
+    )
+    .await?;
     setup_channel(&stack).await?;
 
     let alice_identity =
@@ -632,7 +639,7 @@ async fn send_failure_does_not_claim() -> Result<()> {
         &stack.alice_config,
         stack.alice_signer.clone(),
         &stack.ssp_config,
-        &stack.sspd.identity_public_key,
+        &stack.sspd().identity_public_key,
         &payment_hash,
         &leaf,
     )
@@ -792,7 +799,7 @@ async fn receive_recovers_after_a_restart() -> Result<()> {
         .context("the daemon should have issued an invoice")?
         .encoded_invoice;
 
-    stack.sspd.restart_stopped().await?;
+    stack.sspd().restart_stopped().await?;
 
     let _: api::Bolt11SendResponse = stack
         .counterparty
@@ -812,7 +819,7 @@ async fn receive_recovers_after_a_restart() -> Result<()> {
     })
     .await?;
 
-    stack.sspd.start_again().await?;
+    stack.sspd_mut().start_again().await?;
     let claimed = wait_for_ok("the daemon to front Alice her leaves anyway", || async {
         client_claim_htlc(&stack.alice_config, stack.alice_signer.clone(), &preimage).await
     })
@@ -865,7 +872,7 @@ async fn receive_refuses_when_deadline_too_close() -> Result<()> {
 
     // Stopped before the payment, since a running daemon fronts leaves as soon as
     // the HTLC is held.
-    stack.sspd.restart_stopped().await?;
+    stack.sspd().restart_stopped().await?;
 
     let _: api::Bolt11SendResponse = stack
         .counterparty
@@ -900,7 +907,7 @@ async fn receive_refuses_when_deadline_too_close() -> Result<()> {
     })
     .await?;
 
-    stack.sspd.start_again().await?;
+    stack.sspd_mut().start_again().await?;
     wait_until("the daemon to refuse and refund", || async {
         Ok(stack
             .lightning_request(&request.id)
@@ -980,7 +987,7 @@ async fn send_never_routes_above_the_collected_fee() -> Result<()> {
         &stack.alice_config,
         stack.alice_signer.clone(),
         &stack.ssp_config,
-        &stack.sspd.identity_public_key,
+        &stack.sspd().identity_public_key,
         &payment_hash,
         &leaf,
     )
