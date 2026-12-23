@@ -213,6 +213,15 @@ mod tests {
     }
 
     #[test_all]
+    fn remote_only_field_survives_a_local_win() {
+        let mut remote = contact("remote", 10);
+        remote["added_later"] = json!("kept");
+        let data = merged("Contact", contact("local", 20), remote);
+        assert_eq!(data["name"], json!("local"));
+        assert_eq!(data["added_later"], json!("kept"));
+    }
+
+    #[test_all]
     fn finished_swap_beats_newer_unfinished_one() {
         let local = swap("local", true, 10);
         let data = merged("CrossChainSwap", local.clone(), swap("remote", false, 20));
@@ -306,8 +315,13 @@ mod tests {
 
     #[test_all]
     fn lightning_address_goes_to_the_server() {
-        let data = merged("LightningAddress", json!({}), json!({}));
-        assert_eq!(data, json!({}));
+        let remote = json!({"address": "remote"});
+        let data = merged(
+            "LightningAddress",
+            json!({"address": "local"}),
+            remote.clone(),
+        );
+        assert_eq!(data, remote);
     }
 
     #[test_all]
