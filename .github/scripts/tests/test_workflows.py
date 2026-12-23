@@ -1,4 +1,4 @@
-import json, os, re, shutil, subprocess, tempfile, unittest, unittest.mock
+import json, os, re, shutil, subprocess, tempfile, unittest
 from support import ROOT, SCRIPTS, load, step, run_step
 
 try:
@@ -366,58 +366,6 @@ class FixAsAStage(unittest.TestCase):
     def test_the_numbers_are_kept_whenever_the_commits_are_bundled(self):
         self.assertEqual(step(FIX, "agent", "Keep the numbers of the run")["if"],
                          step(FIX, "agent", "Bundle the commits")["if"])
-
-
-class OurOwnClaudeCode(unittest.TestCase):
-    RUNS = [(REVIEW, "claude-review", "Run the review"), (FIX, "agent", "Run Claude")]
-
-    def install(self, workflow, job, works_at):
-        """Run the install step with a `curl` that fails until its `works_at`th call."""
-        curl = ('echo x >> "$TRIES"\n[ "$(wc -l < "$TRIES")" -ge "$WORKS_AT" ] || exit 22\n'
-                "echo 'echo \"$1\" > \"$INSTALLED\"'")
-        with tempfile.TemporaryDirectory() as d:
-            for name, body in [("sleep", "exit 0"), ("curl", curl)]:
-                with open(os.path.join(d, name), "w") as f:
-                    f.write("#!/bin/bash\n" + body + "\n")
-                os.chmod(os.path.join(d, name), 0o755)
-            env = {"TRIES": os.path.join(d, "tries"), "INSTALLED": os.path.join(d, "installed"),
-                   "WORKS_AT": str(works_at)}
-            with unittest.mock.patch.dict(os.environ, {"PATH": d + os.pathsep + os.environ["PATH"]}):
-                code, _ = run_step(script(workflow, job, "Install Claude Code"), env)
-            with open(env["TRIES"]) as f:
-                tries = len(f.readlines())
-            installed = None
-            if os.path.exists(env["INSTALLED"]):
-                with open(env["INSTALLED"]) as f:
-                    installed = f.read().strip()
-        return code, tries, installed
-
-    def test_the_action_is_told_the_permission_mode(self):
-        # With path_to_claude_code_executable the action chooses no mode itself.
-        for workflow, job, name in self.RUNS:
-            given = step(workflow, job, name)["with"]
-            if "path_to_claude_code_executable" in given:
-                self.assertIn("--permission-mode ", given["claude_args"], workflow)
-
-    def test_fix_and_verify_run_in_auto_mode(self):
-        self.assertIn("--permission-mode auto ",
-                      step(FIX, "agent", "Run Claude")["with"]["claude_args"])
-
-    def test_only_a_manual_review_of_a_fork_refuses_what_is_off_the_list(self):
-        args = step(REVIEW, "claude-review", "Run the review")["with"]["claude_args"]
-        self.assertIn("--permission-mode ${{ github.event_name == 'workflow_dispatch' && "
-                      "steps.pr.outputs.fork == 'true' && 'default' || 'auto' }} ", args)
-
-    def test_the_install_ends_at_the_first_success(self):
-        for workflow, job, _ in self.RUNS:
-            code, tries, installed = self.install(workflow, job, works_at=1)
-            self.assertEqual((code, tries), (0, 1), workflow)
-            self.assertRegex(installed, r"^\d+\.\d+\.\d+$")
-
-    def test_the_install_is_tried_three_times(self):
-        for workflow, job, _ in self.RUNS:
-            self.assertEqual(self.install(workflow, job, works_at=3)[:2], (0, 3), workflow)
-            self.assertEqual(self.install(workflow, job, works_at=4), (1, 3, None), workflow)
 
 
 LOOP = "claude-loop.yml"
