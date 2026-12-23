@@ -701,7 +701,11 @@ async fn test_05_htlc_claim_naming_another_transfer(
     ignore = "direct Spark HTLCs are temporarily disabled"
 )]
 #[test_log::test(tokio::test)]
-async fn test_06_htlc_below_minimum_amount(#[future] env: Result<Environment>) -> Result<()> {
+async fn test_06_htlc_below_minimum_amount(
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
+) -> Result<()> {
     let env = env.await?;
     info!("=== Starting test_06_htlc_below_minimum_amount ===");
 
