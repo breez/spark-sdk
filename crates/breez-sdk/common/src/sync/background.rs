@@ -806,14 +806,14 @@ impl SyncProcessor {
     async fn pending_outgoing_by_record(
         &self,
     ) -> anyhow::Result<HashMap<RecordId, Vec<crate::sync::storage::RecordChange>>> {
+        let mut pending = self.storage.get_pending_outgoing_changes(u32::MAX).await?;
+        pending.sort_by_key(|outgoing| outgoing.change.local_revision);
+
         let mut map: HashMap<RecordId, Vec<crate::sync::storage::RecordChange>> = HashMap::new();
-        for outgoing in self.storage.get_pending_outgoing_changes(u32::MAX).await? {
+        for outgoing in pending {
             map.entry(outgoing.change.id.clone())
                 .or_default()
                 .push(outgoing.change);
-        }
-        for changes in map.values_mut() {
-            changes.sort_by_key(|c| c.local_revision);
         }
         Ok(map)
     }
