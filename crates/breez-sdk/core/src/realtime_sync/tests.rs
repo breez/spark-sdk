@@ -183,7 +183,7 @@ impl SyncerClient for FakeSyncServer {
 }
 
 /// Leaves record data readable by [`FakeSyncServer`].
-struct PlainSigner;
+pub(super) struct PlainSigner;
 
 #[macros::async_trait]
 impl SyncSigner for PlainSigner {
@@ -335,7 +335,7 @@ fn contact_id(id: &str) -> RecordId {
     RecordId::new(RecordType::Contact.to_string(), id)
 }
 
-fn new_dir() -> PathBuf {
+pub(super) fn new_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("breez-test-sync-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -681,6 +681,78 @@ async fn move_to_an_unchanged_server_changes_nothing() {
     assert_eq!(server.push_count(), push_count);
     assert_eq!(a.contact_updated_at("c").await, Some(10));
     assert_eq!(a.cursor().await, server.revision());
+}
+
+#[tokio::test]
+async fn moving_back_carries_changes_made_away() {
+    let first_server = FakeSyncServer::new();
+    let dir = new_dir();
+    let device = Device::open(&dir, &first_server, false).await;
+    device.save_contact("c", 10).await;
+    device.sync().await.unwrap();
+
+    let device = Device::open(&dir, &FakeSyncServer::new(), true).await;
+    device.sync().await.unwrap();
+    device.save_contact("c", 20).await;
+    device.sync().await.unwrap();
+    let device = Device::open(&dir, &first_server, true).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(first_server.contact_updated_at("c"), Some(20));
+    assert_eq!(device.contact_updated_at("c").await, Some(20));
+}
+
+#[tokio::test]
+async fn false_alarm_changes_nothing() {
+    let server = FakeSyncServer::new();
+    let dir = new_dir();
+    let ids = ["c1", "c2", "c3"];
+    let device = Device::open(&dir, &server, false).await;
+    for id in ids {
+        device.save_contact(id, 10).await;
+    }
+    device.sync().await.unwrap();
+    device
+        .storage()
+        .delete_contact("c3".to_string())
+        .await
+        .unwrap();
+    device.sync().await.unwrap();
+    let push_count = server.push_count();
+    let records = ids.map(|id| server.record(&contact_id(id)));
+
+    let device = Device::open(&dir, &server, true).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(server.push_count(), push_count);
+    assert_eq!(ids.map(|id| server.record(&contact_id(id))), records);
+    assert_eq!(device.contact_updated_at("c1").await, Some(10));
+    assert_eq!(device.contact_updated_at("c2").await, Some(10));
+    assert_eq!(device.contact_count().await, 2);
+}
+
+#[tokio::test]
+async fn second_switch_before_the_first_finished() {
+    let dir = new_dir();
+    let ids: Vec<String> = (0..10).map(|i| format!("c{i}")).collect();
+    let device = Device::open(&dir, &FakeSyncServer::new(), false).await;
+    for id in &ids {
+        device.save_contact(id, 10).await;
+    }
+    device.sync().await.unwrap();
+
+    let second_server = FakeSyncServer::new();
+    let device = Device::open(&dir, &second_server, true).await;
+    second_server.fail_pushes_after(4);
+    device.sync().await.unwrap_err();
+    drop(device);
+    let third_server = FakeSyncServer::new();
+    let device = Device::open(&dir, &third_server, true).await;
+    device.sync().await.unwrap();
+
+    for id in &ids {
+        assert_eq!(third_server.contact_updated_at(id), Some(10), "{id}");
+    }
 }
 
 #[tokio::test]

@@ -48,10 +48,10 @@ use crate::{
 };
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-const BREEZ_SYNC_SERVICE_URL: &str = "https://datasync.breez.technology";
+pub(crate) const BREEZ_SYNC_SERVICE_URL: &str = "https://datasync.breez.technology";
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-const BREEZ_SYNC_SERVICE_URL: &str = "https://datasync.breez.technology:442";
+pub(crate) const BREEZ_SYNC_SERVICE_URL: &str = "https://datasync.breez.technology:442";
 
 const SPARK_STATUS_URL: &str = "https://status.spark.money/api/v1/status";
 
