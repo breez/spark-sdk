@@ -28,5 +28,5 @@ A deposit arrives through {{#enum SdkEvent::NewDeposits}} and appears in {{#name
 
 <div class="warning">
 <h4>Developer note</h4>
-The Spark operators only report confirmed deposits, so the SDK finds unconfirmed ones by asking its chain service about recently used deposit addresses, one request per address per sync. Requesting a receive address watches it for 24 hours, and requesting it again restarts that window. An address that received a deposit stays watched until the deposit confirms.
+The Spark operators only report confirmed deposits, so the SDK finds unconfirmed ones by asking its chain service about recently used deposit addresses, one request per address per sync. The newest addresses come first. If the chain service keeps failing, the rest wait for the next sync. A deposit to one of them may then appear only once it confirms. Requesting a receive address watches it for 24 hours, and requesting it again restarts that window. An address that received a deposit stays watched until the deposit confirms.
 </div>
