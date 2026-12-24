@@ -913,7 +913,7 @@ fn another_error_after_an_earlier_try_is_kept() {
     assert!(matches!(reported, SparkWalletError::InvalidNetwork));
 }
 
-#[macros::async_test_not_wasm]
+#[macros::async_test_all]
 async fn a_send_the_wallet_cannot_fund_fails_as_a_shortfall() {
     let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
     let receiver = SparkAddress::new(test_public_key(9), Network::Regtest, None);
