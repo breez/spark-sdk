@@ -24,9 +24,10 @@ const UTXO_PAGE_SIZE: u32 = 100;
 /// recovery scan can send its own beside these.
 const CONCURRENT_ADDRESS_LOOKUPS: usize = 5;
 
-/// How many lookups in a row must fail for a pass to stop. A whole round without
-/// an answer means the chain service itself is failing, and each further lookup
-/// would wait out its timeout. Fewer failures are about single addresses.
+/// How many lookups in a row, in completion order, may fail before a pass leaves
+/// the other addresses to the next one. That many with no answer between them is
+/// taken to mean the chain service is failing, where each further lookup would
+/// wait out its timeout. Fewer are taken to be about single addresses.
 const FAILED_LOOKUPS_BEFORE_STOP: usize = CONCURRENT_ADDRESS_LOOKUPS;
 
 pub struct DepositChainSyncer {
@@ -562,13 +563,14 @@ pub(crate) async fn sync_chain_watch(
     }
 }
 
-/// Returns the addresses that answered, and whether every one did. All lookups
-/// end here, before any deposit is recorded: an open request makes no progress
-/// while the caller awaits something else, and could time out.
+/// Returns the addresses that answered, and whether every address did. The
+/// caller records deposits only after this returns: an open lookup makes no
+/// progress while the caller awaits something else, and could time out.
 async fn lookup_watched_addresses(
     chain_service: &dyn BitcoinChainService,
     addresses: Vec<String>,
 ) -> (Vec<(String, Vec<Utxo>)>, bool) {
+    let given = addresses.len();
     let mut lookups = futures::stream::iter(addresses.into_iter().map(|address| async move {
         let utxos = chain_service.get_address_utxos(address.clone()).await;
         (address, utxos)
@@ -578,7 +580,9 @@ async fn lookup_watched_addresses(
     let mut answered = Vec::new();
     let mut complete = true;
     let mut failed_in_a_row = 0_usize;
+    let mut completed = 0_usize;
     while let Some((address, utxos)) = lookups.next().await {
+        completed = completed.saturating_add(1);
         match utxos {
             Ok(utxos) => {
                 failed_in_a_row = 0;
@@ -589,9 +593,12 @@ async fn lookup_watched_addresses(
                 complete = false;
                 failed_in_a_row = failed_in_a_row.saturating_add(1);
                 if failed_in_a_row >= FAILED_LOOKUPS_BEFORE_STOP {
-                    warn!(
-                        "Stopping the address watch after {failed_in_a_row} failed lookups in a row"
-                    );
+                    let unread = given.saturating_sub(completed);
+                    if unread > 0 {
+                        warn!(
+                            "{failed_in_a_row} address lookups in a row failed, leaving {unread} watched addresses to the next pass"
+                        );
+                    }
                     break;
                 }
             }
@@ -1121,9 +1128,9 @@ mod chain_watch_tests {
     /// whose lookup fails.
     async fn pass_over(readable: &[bool]) -> ChainWatchResult {
         let storage = test_storage();
-        let txs: Vec<(String, Transaction)> = (0_u64..)
+        let txs: Vec<(String, Transaction)> = (50_000_u64..)
             .zip(readable)
-            .map(|(i, _)| (format!("addr-{i}"), test_tx(50_000 + i)))
+            .map(|(value_sat, _)| (format!("addr-{value_sat}"), test_tx(value_sat)))
             .collect();
         let entries: Vec<(&str, &Transaction, bool)> = txs
             .iter()
@@ -1161,6 +1168,21 @@ mod chain_watch_tests {
     }
 
     #[tokio::test]
+    async fn answers_before_a_stop_are_kept() {
+        let readable = [
+            vec![true; CONCURRENT_ADDRESS_LOOKUPS],
+            vec![false; FAILED_LOOKUPS_BEFORE_STOP],
+            vec![true; CONCURRENT_ADDRESS_LOOKUPS],
+        ]
+        .concat();
+
+        let watch = pass_over(&readable).await;
+
+        assert!(!watch.complete);
+        assert_eq!(watch.unconfirmed.len(), CONCURRENT_ADDRESS_LOOKUPS);
+    }
+
+    #[tokio::test]
     async fn fewer_failed_lookups_than_a_round_do_not_stop_the_pass() {
         let mut readable = vec![false; FAILED_LOOKUPS_BEFORE_STOP - 1];
         readable.extend([true; 3]);
@@ -1173,7 +1195,7 @@ mod chain_watch_tests {
 
     #[tokio::test]
     async fn an_answer_between_failed_lookups_starts_the_count_again() {
-        // 8 failed lookups, never a whole round of them in a row.
+        // More failed lookups than the limit, never that many in a row.
         let failed = vec![false; FAILED_LOOKUPS_BEFORE_STOP - 1];
         let readable = [
             failed.clone(),
