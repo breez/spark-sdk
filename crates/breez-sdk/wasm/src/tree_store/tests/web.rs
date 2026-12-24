@@ -650,7 +650,7 @@ async fn test_model_traces() {
 }
 
 #[wasm_bindgen_test]
-async fn leftover_swap_is_released_by_the_first_refresh() {
+async fn test_leftover_swap_is_released_by_the_first_refresh() {
     let db = "wtree_leftover_swap_released";
     let first = create_test_tree_store(db).await;
     first
@@ -693,7 +693,7 @@ async fn leftover_swap_is_released_by_the_first_refresh() {
 }
 
 #[wasm_bindgen_test]
-async fn leftover_swap_waits_for_a_refresh_that_runs() {
+async fn test_leftover_swap_waits_for_a_refresh_that_runs() {
     let db = "wtree_leftover_swap_waits";
     let first = create_test_tree_store(db).await;
     first
@@ -753,7 +753,37 @@ async fn leftover_swap_waits_for_a_refresh_that_runs() {
 }
 
 #[wasm_bindgen_test]
-async fn swap_started_after_open_still_holds_the_refresh() {
+async fn test_leftover_swap_leaf_added_again_is_spendable() {
+    let db = "wtree_leftover_swap_readded";
+    let first = create_test_tree_store(db).await;
+    first
+        .add_leaves(&[create_test_tree_node("node1", 100)])
+        .await
+        .unwrap();
+    reserve_leaves(
+        &first,
+        Some(&TargetAmounts::new_amount_and_fee(100, None)),
+        false,
+        ReservationPurpose::Swap,
+    )
+    .await
+    .unwrap();
+
+    let second = reopen_test_tree_store(db).await;
+    let started = refresh_start(&second).await;
+    second
+        .add_leaves(&[create_test_tree_node("node1", 100)])
+        .await
+        .unwrap();
+    second.set_leaves(&[], &[], started).await.unwrap();
+    let after = second.get_leaves().await.unwrap();
+    assert!(after.reserved_for_swap.is_empty());
+    assert_eq!(second.get_available_balance().await.unwrap(), 100);
+    assert_eq!(ids(&after.available), ["node1"]);
+}
+
+#[wasm_bindgen_test]
+async fn test_swap_started_after_open_still_holds_the_refresh() {
     let db = "wtree_swap_after_open_holds";
     let first = create_test_tree_store(db).await;
     let second = reopen_test_tree_store(db).await;
@@ -781,7 +811,7 @@ async fn swap_started_after_open_still_holds_the_refresh() {
 }
 
 #[wasm_bindgen_test]
-async fn leftover_payment_reservation_stays_reserved() {
+async fn test_leftover_payment_reservation_stays_reserved() {
     let db = "wtree_leftover_payment_stays";
     let first = create_test_tree_store(db).await;
     first

@@ -750,10 +750,13 @@ class WebTreeStore {
             (r) => !staleIds.has(r.id)
           );
 
+          const isLeftoverSwap = (r) =>
+            r.purpose === "Swap" && this.leftoverSwapIds.has(r.id);
+
           // Swap guard: skip the refresh body if a swap is in flight or one
           // completed during the refresh (its change would otherwise be lost).
           const hasActiveSwap = remainingReservations.some(
-            (r) => r.purpose === "Swap" && !this.leftoverSwapIds.has(r.id)
+            (r) => r.purpose === "Swap" && !isLeftoverSwap(r)
           );
           const swapCompletedDuringRefresh =
             !!res.swap && res.swap.last_completed_at >= refreshMs;
@@ -761,12 +764,12 @@ class WebTreeStore {
             return; // stale-reservation cleanup above still commits
           }
 
-          // A Swap reservation that predates this store has no swap running to
-          // finish it, so it does not count as active. Any still here is such a
-          // leftover. It is released only when the refresh runs, so that its
-          // leaves become available only if this refresh reports them.
+          // A Swap reservation that predates this store is treated as abandoned:
+          // nothing this store started can finish it, so it does not count as
+          // active. It is released only here, where the refresh keeps or drops
+          // its leaves like any other unreserved leaf.
           const leftoverIds = new Set(
-            remainingReservations.filter((r) => r.purpose === "Swap").map((r) => r.id)
+            remainingReservations.filter(isLeftoverSwap).map((r) => r.id)
           );
           for (const id of leftoverIds) reservationsStore.delete(id);
           for (const row of leafMap.values()) {
@@ -787,11 +790,10 @@ class WebTreeStore {
           );
 
           // Delete non-reserved leaves added before the refresh started (this
-          // includes leaves released just above by the stale-reservation
-          // cleanup). A leaf reported again in this same refresh is re-inserted
-          // below, so its ancestor rows must survive: only ids that do NOT
-          // reappear (truly gone, e.g. spent) get their ancestor rows dropped
-          // alongside them.
+          // includes the leaves released above). A leaf reported again in this
+          // same refresh is re-inserted below, so its ancestor rows must
+          // survive: only ids that do NOT reappear (truly gone, e.g. spent) get
+          // their ancestor rows dropped alongside them.
           // Taken before the deletion below: a refresh carries leaves alone, so
           // the chain-complete flag a reported leaf keeps has to come from the
           // row it already had, or every refresh would report every leaf as
