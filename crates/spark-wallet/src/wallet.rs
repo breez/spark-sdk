@@ -223,6 +223,21 @@ fn is_backoff_retryable_error(error: &OperatorRpcError) -> bool {
     is_resource_exhausted_error(error) || is_leaf_unavailable_error(error)
 }
 
+/// A refusal can answer a request the transport repeated after its first copy
+/// committed, so the leaves a later try misses may be held by the earlier one.
+/// A shortfall then does not show that nothing was sent: report the refusal.
+fn error_after_earlier_try(
+    error: SparkWalletError,
+    earlier_refusal: Option<Box<OperatorRpcError>>,
+) -> SparkWalletError {
+    match earlier_refusal {
+        Some(refusal) if error.is_insufficient_funds() => {
+            ServiceError::ServiceConnectionError(refusal).into()
+        }
+        _ => error,
+    }
+}
+
 /// Whether `ancestors` links `leaf` to a root, which is what makes the leaf
 /// exitable without the operators: each node is the parent of the one below it
 /// and spends its transaction, and the topmost has no parent of its own. A leaf
@@ -311,6 +326,7 @@ macro_rules! with_leafs_spent_retry {
     ) => {{
         let mut attempt = 0;
         let mut backoff_attempt: u32 = 0;
+        let mut earlier_refusal: Option<Box<OperatorRpcError>> = None;
         loop {
             if attempt > 0 {
                 if attempt >= MAX_LEAF_SPENT_RETRIES {
@@ -327,7 +343,10 @@ macro_rules! with_leafs_spent_retry {
                 );
                 $self.tree_service.refresh_leaves().await?;
             }
-            let $leaves_reservation = $self.select_leaves_with_retry($target_amounts).await?;
+            let $leaves_reservation = match $self.select_leaves_with_retry($target_amounts).await {
+                Ok(reservation) => reservation,
+                Err(e) => break Err(error_after_earlier_try(e, earlier_refusal)),
+            };
 
             let result = with_reserved_leaves(
                 $self.tree_service.as_ref(),
@@ -355,6 +374,7 @@ macro_rules! with_leafs_spent_retry {
                         $operation_name, backoff_attempt, MAX_BACKOFF_RETRIES, delay_ms, e,
                     );
                     tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    earlier_refusal = Some(e);
                     continue;
                 }
                 Err(ServiceError::ServiceConnectionError(e)) if is_leafs_spent_error(&e) => {
@@ -363,9 +383,10 @@ macro_rules! with_leafs_spent_retry {
                         $operation_name, e
                     );
                     attempt = attempt.saturating_add(1);
+                    earlier_refusal = Some(e);
                     continue;
                 }
-                Err(e) => break Err(e.into()),
+                Err(e) => break Err(error_after_earlier_try(e.into(), earlier_refusal)),
             }
         }
     }};

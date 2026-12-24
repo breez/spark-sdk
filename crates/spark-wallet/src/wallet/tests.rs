@@ -878,6 +878,41 @@ fn backoff_retryable_covers_rate_limit_and_leaf_unavailable() {
     assert!(!is_backoff_retryable_error(&terminal));
 }
 
+fn leaves_spent_refusal() -> OperatorRpcError {
+    OperatorRpcError::Connection(Box::new(tonic::Status::permission_denied(
+        "leaves already spent",
+    )))
+}
+
+#[test]
+fn a_shortfall_after_an_earlier_try_reports_the_refusal() {
+    let reported = error_after_earlier_try(
+        spark::tree::TreeServiceError::InsufficientFunds.into(),
+        Some(Box::new(leaves_spent_refusal())),
+    );
+    assert!(!reported.is_insufficient_funds());
+    assert!(matches!(
+        reported,
+        SparkWalletError::ServiceError(ServiceError::ServiceConnectionError(e))
+            if is_leafs_spent_error(&e)
+    ));
+}
+
+#[test]
+fn a_shortfall_on_the_first_try_stays_a_shortfall() {
+    let reported = error_after_earlier_try(ServiceError::InsufficientFunds.into(), None);
+    assert!(reported.is_insufficient_funds());
+}
+
+#[test]
+fn another_error_after_an_earlier_try_is_kept() {
+    let reported = error_after_earlier_try(
+        SparkWalletError::InvalidNetwork,
+        Some(Box::new(leaves_spent_refusal())),
+    );
+    assert!(matches!(reported, SparkWalletError::InvalidNetwork));
+}
+
 #[test]
 fn missing_entity_error_matches_error_info_reason() {
     let err = error_with_reason(tonic::Code::NotFound, MISSING_ENTITY_REASON);
