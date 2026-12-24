@@ -96,7 +96,7 @@ impl FallbackChainService {
                     self.record_success(i, &failed);
                     return Ok(value);
                 }
-                Err(e) if should_fall_back(&e) => {
+                Err(e) if e.should_fall_back() => {
                     warn!("Chain service backend {i} failed, trying the next one: {e}");
                     failed.push(i);
                     // Later backends are the demoted ones, so the first error
@@ -118,15 +118,6 @@ fn demotion_period(earlier_demotions: u32) -> Duration {
         .map_or(MAX_DEMOTION_PERIOD, |period| {
             period.min(MAX_DEMOTION_PERIOD)
         })
-}
-
-/// `NotFound` and `InvalidAddress` are answers about the request, which
-/// another backend would repeat. Anything else may be specific to the backend.
-fn should_fall_back(error: &ChainServiceError) -> bool {
-    matches!(
-        error,
-        ChainServiceError::ServiceConnectivity(_) | ChainServiceError::Generic(_)
-    )
 }
 
 #[macros::async_trait]

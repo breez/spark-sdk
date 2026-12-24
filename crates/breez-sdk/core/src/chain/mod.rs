@@ -34,6 +34,14 @@ pub enum ChainServiceError {
     Generic(String),
 }
 
+impl ChainServiceError {
+    /// `NotFound` and `InvalidAddress` are answers about the request, which
+    /// another backend would repeat. Anything else may be specific to the backend.
+    pub(crate) fn should_fall_back(&self) -> bool {
+        matches!(self, Self::ServiceConnectivity(_) | Self::Generic(_))
+    }
+}
+
 impl From<platform_utils::HttpError> for ChainServiceError {
     fn from(value: platform_utils::HttpError) -> Self {
         match value.status() {

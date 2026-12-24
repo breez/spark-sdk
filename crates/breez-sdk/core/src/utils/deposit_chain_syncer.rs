@@ -557,7 +557,7 @@ pub(crate) async fn sync_chain_watch(
     }
 }
 
-/// Returns the addresses that answered, and whether every address did. The
+/// Returns the addresses that were read, and whether every address was. The
 /// caller records deposits only after this returns: an open lookup makes no
 /// progress while the caller awaits something else, and could time out.
 ///
@@ -594,7 +594,12 @@ async fn lookup_watched_addresses(
             Err(e) => {
                 warn!("Failed to read the UTXOs of watched address {address}: {e}");
                 complete = false;
-                failed_in_a_row = failed_in_a_row.saturating_add(1);
+                // `NotFound` is an answer too: the chain service is working.
+                failed_in_a_row = if e.should_fall_back() {
+                    failed_in_a_row.saturating_add(1)
+                } else {
+                    0
+                };
             }
         }
     }
@@ -933,6 +938,8 @@ mod chain_watch_tests {
         fail_addresses: bool,
         /// Addresses whose lookup errors while the rest still answer.
         failing_addresses: HashSet<String>,
+        /// Addresses the lookup answers with `NotFound`.
+        unknown_addresses: HashSet<String>,
         /// What `get_outspend` answers, when a test drives that path.
         outspend: Option<Result<Outspend, ChainServiceError>>,
         /// Address lookups running now, and the most that ran at once.
@@ -966,6 +973,7 @@ mod chain_watch_tests {
                 txs,
                 fail_addresses,
                 failing_addresses: HashSet::new(),
+                unknown_addresses: HashSet::new(),
                 outspend: None,
                 running: AtomicUsize::new(0),
                 most_running: AtomicUsize::new(0),
@@ -974,6 +982,11 @@ mod chain_watch_tests {
 
         fn failing(mut self, address: &str) -> Self {
             self.failing_addresses.insert(address.to_string());
+            self
+        }
+
+        fn not_knowing(mut self, address: &str) -> Self {
+            self.unknown_addresses.insert(address.to_string());
             self
         }
 
@@ -989,6 +1002,9 @@ mod chain_watch_tests {
             // Fails before the yield, so a failed lookup answers ahead of the others.
             if self.fail_addresses || self.failing_addresses.contains(&address) {
                 return Err(ChainServiceError::Generic("boom".to_string()));
+            }
+            if self.unknown_addresses.contains(&address) {
+                return Err(ChainServiceError::NotFound("404".to_string()));
             }
             let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most_running.fetch_max(running, Ordering::SeqCst);
@@ -1377,6 +1393,28 @@ mod chain_watch_tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn unknown_addresses_do_not_stop_the_pass() {
+        let tx = test_tx(50_000);
+        let storage = test_storage();
+        watch_at(&storage, "oldest", 0).await;
+        let mut chain = WatchChainService::new(&[("oldest", &tx, false)], false);
+        for issued_at in (1_u64..).take(CONCURRENT_ADDRESS_LOOKUPS) {
+            let address = format!("unused-{issued_at}");
+            watch_at(&storage, &address, issued_at).await;
+            chain = chain.not_knowing(&address);
+        }
+        let fetcher = CachedUtxoFetcher::new(
+            Arc::new(WatchChainService::new(&[("oldest", &tx, false)], false)),
+            storage.clone(),
+        );
+
+        let watch = sync_chain_watch(&chain, &fetcher, &storage, &HashSet::new(), 1_000).await;
+
+        assert!(!watch.complete);
+        assert_eq!(watch.unconfirmed.len(), 1);
     }
 
     #[tokio::test]
