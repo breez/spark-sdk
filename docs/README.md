@@ -16,6 +16,7 @@ that points into these pages.
 | [regtest.md](dev/regtest.md) | The private itest operator, the local regtest environment |
 | [comment-style.md](dev/comment-style.md) | Comments, doc-comments, commit messages and PR text |
 | [integrator-quickstart.md](dev/integrator-quickstart.md) | Using the SDK from an app |
+| [agentic-workflow.md](dev/agentic-workflow.md) | Running issues and pull requests through Claude threads: the issue runner, the PR shepherd and their rule pages |
 
 [`DEVELOPMENT.md`](../DEVELOPMENT.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
 [`REVIEW.md`](../REVIEW.md) at the root are the human-facing guides.
