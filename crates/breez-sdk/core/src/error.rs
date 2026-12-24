@@ -1135,6 +1135,19 @@ mod spark_wallet_error_tests {
     }
 
     #[test]
+    fn a_token_shortfall_from_the_token_service_stays_a_spark_error() {
+        let flattened: ServiceError = TokenOutputServiceError::InsufficientFunds {
+            token_identifier: Some("btkn1test".to_string()),
+        }
+        .into();
+        let error = SdkError::from(SparkWalletError::from(flattened));
+        assert!(
+            matches!(&error, SdkError::SparkError(message) if message == "Service error: insufficient funds"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn an_unreachable_service_provider_is_a_network_error() {
         for code in [None, Some(503)] {
             assert!(

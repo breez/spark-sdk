@@ -253,4 +253,13 @@ mod tests {
             assert!(!error.is_insufficient_funds(), "{error}");
         }
     }
+
+    #[test]
+    fn a_token_shortfall_from_the_token_service_is_not_a_sat_shortfall() {
+        let flattened: ServiceError = TokenOutputServiceError::InsufficientFunds {
+            token_identifier: Some("btkn1test".to_string()),
+        }
+        .into();
+        assert!(!SparkWalletError::from(flattened).is_insufficient_funds());
+    }
 }
