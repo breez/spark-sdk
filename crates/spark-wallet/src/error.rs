@@ -62,7 +62,7 @@ pub enum SparkWalletError {
 
 impl SparkWalletError {
     /// Whether the leaves cannot cover a sats amount. A token shortfall is
-    /// `TokenOutputServiceError::InsufficientFunds`.
+    /// never one, whichever service reports it.
     pub fn is_insufficient_funds(&self) -> bool {
         use spark::tree::TreeServiceError;
         matches!(
