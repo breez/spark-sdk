@@ -8,9 +8,6 @@ pub enum SparkWalletError {
     #[error("Validation error: {0}")]
     ValidationError(String),
 
-    #[error("Insufficient funds")]
-    InsufficientFunds,
-
     #[error("Invalid network")]
     InvalidNetwork,
 
@@ -64,6 +61,19 @@ pub enum SparkWalletError {
 }
 
 impl SparkWalletError {
+    /// Whether the leaves cannot cover a sats amount. A token shortfall is
+    /// `TokenOutputServiceError::InsufficientFunds`.
+    pub fn is_insufficient_funds(&self) -> bool {
+        use spark::tree::TreeServiceError;
+        matches!(
+            self,
+            Self::TreeServiceError(
+                TreeServiceError::InsufficientFunds
+                    | TreeServiceError::ServiceError(ServiceError::InsufficientFunds)
+            ) | Self::ServiceError(ServiceError::InsufficientFunds)
+        )
+    }
+
     /// Whether the service provider refused a static deposit because its credit
     /// after fees would be below the dust limit.
     pub fn is_deposit_below_dust_limit(&self) -> bool {
@@ -213,5 +223,34 @@ mod tests {
             OperatorRpcError::from(Status::internal("operator")),
         ));
         assert!(!tree_service.is_operator_unavailable());
+    }
+
+    #[test]
+    fn a_sat_shortfall_is_insufficient_funds() {
+        use spark::tree::TreeServiceError;
+        let shortfalls: [SparkWalletError; 3] = [
+            TreeServiceError::InsufficientFunds.into(),
+            ServiceError::InsufficientFunds.into(),
+            TreeServiceError::ServiceError(ServiceError::InsufficientFunds).into(),
+        ];
+        for error in shortfalls {
+            assert!(error.is_insufficient_funds(), "{error}");
+        }
+    }
+
+    #[test]
+    fn other_wallet_errors_are_not_a_shortfall() {
+        let others: [SparkWalletError; 4] = [
+            TokenOutputServiceError::InsufficientFunds {
+                token_identifier: None,
+            }
+            .into(),
+            OperatorRpcError::Transport("refused".to_string()).into(),
+            SparkWalletError::ValidationError("invalid".to_string()),
+            spark::tree::TreeServiceError::UnselectableAmount.into(),
+        ];
+        for error in others {
+            assert!(!error.is_insufficient_funds(), "{error}");
+        }
     }
 }

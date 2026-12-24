@@ -531,9 +531,6 @@ impl From<SparkWalletError> for crate::SyncError {
 impl From<SparkWalletError> for SdkError {
     fn from(e: SparkWalletError) -> Self {
         match e {
-            SparkWalletError::InsufficientFunds => SdkError::InsufficientFunds {
-                token_identifier: None,
-            },
             SparkWalletError::TokenOutputServiceError(
                 spark_wallet::TokenOutputServiceError::InsufficientFunds { token_identifier },
             ) => SdkError::InsufficientFunds { token_identifier },
@@ -550,6 +547,9 @@ impl From<SparkWalletError> for SdkError {
                 failure,
                 message,
             }) => SdkError::token_allowance(failure.into(), message),
+            _ if e.is_insufficient_funds() => SdkError::InsufficientFunds {
+                token_identifier: None,
+            },
             _ if e.is_operator_unavailable() || e.is_service_provider_unavailable() => {
                 SdkError::NetworkError(e.to_string())
             }
@@ -1119,7 +1119,10 @@ mod docs_url_tests {
 
 #[cfg(test)]
 mod spark_wallet_error_tests {
-    use spark_wallet::{ServiceProviderError, SparkWalletError};
+    use spark_wallet::{
+        ServiceError, ServiceProviderError, SparkWalletError, TokenOutputServiceError,
+        TreeServiceError,
+    };
 
     use super::SdkError;
     use crate::SyncError;
@@ -1154,6 +1157,41 @@ mod spark_wallet_error_tests {
         assert!(matches!(
             SyncError::from(provider(Some(400))),
             SyncError::Generic { .. }
+        ));
+    }
+
+    fn sat_shortfalls() -> [SparkWalletError; 3] {
+        [
+            TreeServiceError::InsufficientFunds.into(),
+            ServiceError::InsufficientFunds.into(),
+            TreeServiceError::ServiceError(ServiceError::InsufficientFunds).into(),
+        ]
+    }
+
+    #[test]
+    fn a_sat_shortfall_is_insufficient_funds() {
+        for error in sat_shortfalls() {
+            let shown = error.to_string();
+            assert!(
+                matches!(
+                    SdkError::from(error),
+                    SdkError::InsufficientFunds {
+                        token_identifier: None
+                    }
+                ),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_token_shortfall_keeps_its_token() {
+        let error = SparkWalletError::from(TokenOutputServiceError::InsufficientFunds {
+            token_identifier: Some("btkn1test".to_string()),
+        });
+        assert!(matches!(
+            SdkError::from(error),
+            SdkError::InsufficientFunds { token_identifier: Some(token) } if token == "btkn1test"
         ));
     }
 }
