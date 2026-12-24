@@ -82,6 +82,7 @@ class WebTreeStore {
     this.dbName = dbName;
     this.db = null;
     this.logger = logger;
+    this.leftoverSwapIds = null;
   }
 
   async initialize() {
@@ -216,6 +217,16 @@ class WebTreeStore {
         // that connection closes (see onversionchange above).
       };
     });
+
+    if (!this.leftoverSwapIds) {
+      this.leftoverSwapIds = await this._txRun(
+        [STORE_RESERVATIONS],
+        "readonly",
+        [{ name: "reservations", store: STORE_RESERVATIONS }],
+        (res) =>
+          new Set(res.reservations.filter((r) => r.purpose === "Swap").map((r) => r.id))
+      );
+    }
 
     return this;
   }
@@ -741,11 +752,28 @@ class WebTreeStore {
 
           // Swap guard: skip the refresh body if a swap is in flight or one
           // completed during the refresh (its change would otherwise be lost).
-          const hasActiveSwap = remainingReservations.some((r) => r.purpose === "Swap");
+          const hasActiveSwap = remainingReservations.some(
+            (r) => r.purpose === "Swap" && !this.leftoverSwapIds.has(r.id)
+          );
           const swapCompletedDuringRefresh =
             !!res.swap && res.swap.last_completed_at >= refreshMs;
           if (hasActiveSwap || swapCompletedDuringRefresh) {
             return; // stale-reservation cleanup above still commits
+          }
+
+          // A Swap reservation that predates this store has no swap running to
+          // finish it, so it does not count as active. Any still here is such a
+          // leftover. It is released only when the refresh runs, so that its
+          // leaves become available only if this refresh reports them.
+          const leftoverIds = new Set(
+            remainingReservations.filter((r) => r.purpose === "Swap").map((r) => r.id)
+          );
+          for (const id of leftoverIds) reservationsStore.delete(id);
+          for (const row of leafMap.values()) {
+            if (leftoverIds.has(row.reservation_id)) {
+              row.reservation_id = null;
+              leavesStore.put(row);
+            }
           }
 
           // Prune old spent markers, then collect the ones still fresh enough to
