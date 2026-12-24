@@ -913,6 +913,19 @@ fn another_error_after_an_earlier_try_is_kept() {
     assert!(matches!(reported, SparkWalletError::InvalidNetwork));
 }
 
+#[macros::async_test_not_wasm]
+async fn a_send_the_wallet_cannot_fund_fails_as_a_shortfall() {
+    let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
+    let receiver = SparkAddress::new(test_public_key(9), Network::Regtest, None);
+
+    let result = wallet.transfer(1_000, &receiver, None).await;
+
+    assert!(
+        matches!(&result, Err(e) if e.is_insufficient_funds()),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn missing_entity_error_matches_error_info_reason() {
     let err = error_with_reason(tonic::Code::NotFound, MISSING_ENTITY_REASON);
