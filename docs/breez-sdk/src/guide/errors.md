@@ -22,7 +22,7 @@ Deposits the SDK claims in the background don't throw. When one of those claims 
 
 An operation on the Spark network failed, such as a transfer or a call to the Spark operators. The message carries the underlying cause.
 
-In rare cases a send still completes after this error, because its funds were already locked for it. Before paying again, check for it as described under [NetworkError](#network-error).
+In rare cases a Lightning send still completes after this error, because its funds were already locked for it. Before paying again, check for it as described under [NetworkError](#network-error).
 
 <h3 id="insufficient-funds">
     <a class="header" href="#insufficient-funds">InsufficientFunds</a>

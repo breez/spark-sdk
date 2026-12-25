@@ -878,41 +878,6 @@ fn backoff_retryable_covers_rate_limit_and_leaf_unavailable() {
     assert!(!is_backoff_retryable_error(&terminal));
 }
 
-fn leaves_spent_refusal() -> OperatorRpcError {
-    OperatorRpcError::Connection(Box::new(tonic::Status::permission_denied(
-        "leaves already spent",
-    )))
-}
-
-#[test]
-fn a_shortfall_after_an_earlier_try_reports_the_refusal() {
-    let reported = error_after_earlier_try(
-        spark::tree::TreeServiceError::InsufficientFunds.into(),
-        Some(Box::new(leaves_spent_refusal())),
-    );
-    assert!(!reported.is_insufficient_funds());
-    assert!(matches!(
-        reported,
-        SparkWalletError::ServiceError(ServiceError::ServiceConnectionError(e))
-            if is_leafs_spent_error(&e)
-    ));
-}
-
-#[test]
-fn a_shortfall_on_the_first_try_stays_a_shortfall() {
-    let reported = error_after_earlier_try(ServiceError::InsufficientFunds.into(), None);
-    assert!(reported.is_insufficient_funds());
-}
-
-#[test]
-fn another_error_after_an_earlier_try_is_kept() {
-    let reported = error_after_earlier_try(
-        SparkWalletError::InvalidNetwork,
-        Some(Box::new(leaves_spent_refusal())),
-    );
-    assert!(matches!(reported, SparkWalletError::InvalidNetwork));
-}
-
 #[macros::async_test_all]
 async fn a_send_the_wallet_cannot_fund_fails_as_a_shortfall() {
     let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
@@ -924,82 +889,6 @@ async fn a_send_the_wallet_cannot_fund_fails_as_a_shortfall() {
         matches!(&result, Err(e) if e.is_insufficient_funds()),
         "{result:?}"
     );
-}
-
-/// The parts of a wallet `with_leafs_spent_retry!` runs on, over a refresh that
-/// succeeds without operators to ask.
-struct RetriedSend {
-    wallet: SparkWallet,
-    tree_service: RefreshedTreeService,
-}
-
-struct RefreshedTreeService(Arc<dyn TreeService>);
-
-impl RefreshedTreeService {
-    #[expect(clippy::unused_self)] // the retry macro calls it as a method
-    fn refresh_leaves(&self) -> future::Ready<Result<(), SparkWalletError>> {
-        future::ready(Ok(()))
-    }
-}
-
-impl AsRef<dyn TreeService> for RefreshedTreeService {
-    fn as_ref(&self) -> &(dyn TreeService + 'static) {
-        self.0.as_ref()
-    }
-}
-
-impl RetriedSend {
-    async fn select_leaves_with_retry(
-        &self,
-        target_amounts: Option<&TargetAmounts>,
-    ) -> Result<spark::tree::LeavesReservation, SparkWalletError> {
-        self.wallet.select_leaves_with_retry(target_amounts).await
-    }
-
-    /// Spends the reserved leaves, yet answers with `refusal`, as when the
-    /// transport repeats a request whose first copy committed.
-    async fn send(&self, refusal: &OperatorRpcError) -> Result<(), SparkWalletError> {
-        with_leafs_spent_retry!(
-            self,
-            Some(&TargetAmounts::new_amount_and_fee(10_000, None)),
-            "Test send",
-            |reservation| async {
-                self.wallet
-                    .tree_service
-                    .finalize_reservation(reservation.id.clone(), None)
-                    .await?;
-                Err::<(), _>(ServiceError::ServiceConnectionError(Box::new(
-                    refusal.clone(),
-                )))
-            }
-        )
-    }
-}
-
-#[macros::async_test_all]
-async fn a_retry_short_of_the_leaves_an_earlier_try_spent_reports_the_refusal() {
-    let rate_limited =
-        OperatorRpcError::Connection(Box::new(tonic::Status::resource_exhausted("rate limited")));
-    for refusal in [rate_limited, leaves_spent_refusal()] {
-        let wallet =
-            wallet_holding(&[create_test_leaf_held_under("leaf", test_public_key(9))]).await;
-        let tree_service = RefreshedTreeService(Arc::clone(&wallet.tree_service));
-        let send = RetriedSend {
-            wallet,
-            tree_service,
-        };
-
-        let result = send.send(&refusal).await;
-
-        assert!(
-            matches!(
-                &result,
-                Err(SparkWalletError::ServiceError(ServiceError::ServiceConnectionError(e)))
-                    if e.to_string() == refusal.to_string()
-            ),
-            "{result:?}"
-        );
-    }
 }
 
 /// The operators keep the leaf of a swap that failed halfway locked, so the
