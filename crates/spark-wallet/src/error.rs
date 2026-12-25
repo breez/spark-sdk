@@ -8,6 +8,9 @@ pub enum SparkWalletError {
     #[error("Validation error: {0}")]
     ValidationError(String),
 
+    #[error("Insufficient funds")]
+    InsufficientFunds,
+
     #[error("Invalid network")]
     InvalidNetwork,
 
@@ -45,13 +48,13 @@ pub enum SparkWalletError {
     AddressError(#[from] spark::address::error::AddressError),
 
     #[error("Tree service error: {0}")]
-    TreeServiceError(#[from] spark::tree::TreeServiceError),
+    TreeServiceError(#[source] spark::tree::TreeServiceError),
 
     #[error("Token output service error: {0}")]
     TokenOutputServiceError(#[from] spark::token::TokenOutputServiceError),
 
     #[error("Service error: {0}")]
-    ServiceError(#[from] spark::services::ServiceError),
+    ServiceError(#[source] spark::services::ServiceError),
 
     #[error("SSP error: {0}")]
     SspError(#[from] spark::ssp::ServiceProviderError),
@@ -61,19 +64,6 @@ pub enum SparkWalletError {
 }
 
 impl SparkWalletError {
-    /// Whether the leaves cannot cover a sats amount. A token shortfall is
-    /// never one, whichever service reports it.
-    pub fn is_insufficient_funds(&self) -> bool {
-        use spark::tree::TreeServiceError;
-        matches!(
-            self,
-            Self::TreeServiceError(
-                TreeServiceError::InsufficientFunds
-                    | TreeServiceError::ServiceError(ServiceError::InsufficientFunds)
-            ) | Self::ServiceError(ServiceError::InsufficientFunds)
-        )
-    }
-
     /// Whether the service provider refused a static deposit because its credit
     /// after fees would be below the dust limit.
     pub fn is_deposit_below_dust_limit(&self) -> bool {
@@ -91,6 +81,33 @@ impl SparkWalletError {
 impl From<spark::operator::rpc::OperatorRpcError> for SparkWalletError {
     fn from(error: spark::operator::rpc::OperatorRpcError) -> Self {
         SparkWalletError::OperatorRpcError(Box::new(error))
+    }
+}
+
+/// A sats shortfall becomes [`SparkWalletError::InsufficientFunds`], whichever
+/// service reports it.
+impl From<spark::tree::TreeServiceError> for SparkWalletError {
+    fn from(error: spark::tree::TreeServiceError) -> Self {
+        use spark::tree::TreeServiceError;
+        if matches!(
+            error,
+            TreeServiceError::InsufficientFunds
+                | TreeServiceError::ServiceError(ServiceError::InsufficientFunds)
+        ) {
+            SparkWalletError::InsufficientFunds
+        } else {
+            SparkWalletError::TreeServiceError(error)
+        }
+    }
+}
+
+impl From<ServiceError> for SparkWalletError {
+    fn from(error: ServiceError) -> Self {
+        if matches!(error, ServiceError::InsufficientFunds) {
+            SparkWalletError::InsufficientFunds
+        } else {
+            SparkWalletError::ServiceError(error)
+        }
     }
 }
 
@@ -234,7 +251,10 @@ mod tests {
             TreeServiceError::ServiceError(ServiceError::InsufficientFunds).into(),
         ];
         for error in shortfalls {
-            assert!(error.is_insufficient_funds(), "{error}");
+            assert!(
+                matches!(error, SparkWalletError::InsufficientFunds),
+                "{error}"
+            );
         }
     }
 
@@ -250,7 +270,10 @@ mod tests {
             spark::tree::TreeServiceError::UnselectableAmount.into(),
         ];
         for error in others {
-            assert!(!error.is_insufficient_funds(), "{error}");
+            assert!(
+                !matches!(error, SparkWalletError::InsufficientFunds),
+                "{error}"
+            );
         }
     }
 
@@ -260,6 +283,9 @@ mod tests {
             token_identifier: Some("btkn1test".to_string()),
         }
         .into();
-        assert!(!SparkWalletError::from(flattened).is_insufficient_funds());
+        assert!(!matches!(
+            SparkWalletError::from(flattened),
+            SparkWalletError::InsufficientFunds
+        ));
     }
 }

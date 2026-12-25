@@ -531,6 +531,9 @@ impl From<SparkWalletError> for crate::SyncError {
 impl From<SparkWalletError> for SdkError {
     fn from(e: SparkWalletError) -> Self {
         match e {
+            SparkWalletError::InsufficientFunds => SdkError::InsufficientFunds {
+                token_identifier: None,
+            },
             SparkWalletError::TokenOutputServiceError(
                 spark_wallet::TokenOutputServiceError::InsufficientFunds { token_identifier },
             ) => SdkError::InsufficientFunds { token_identifier },
@@ -547,9 +550,6 @@ impl From<SparkWalletError> for SdkError {
                 failure,
                 message,
             }) => SdkError::token_allowance(failure.into(), message),
-            _ if e.is_insufficient_funds() => SdkError::InsufficientFunds {
-                token_identifier: None,
-            },
             _ if e.is_operator_unavailable() || e.is_service_provider_unavailable() => {
                 SdkError::NetworkError(e.to_string())
             }
