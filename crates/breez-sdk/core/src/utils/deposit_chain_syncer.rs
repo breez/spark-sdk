@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{StreamExt, future::join_all};
 use spark_wallet::SparkWallet;
 use tracing::{error, info, warn};
 
@@ -498,10 +498,12 @@ pub(crate) async fn sync_chain_watch(
         .await;
     }
 
-    let (answered, mut complete) = lookup_watched_addresses(chain_service, plan.poll).await;
+    let polled = plan.poll.len();
+    let answered = lookup_watched_addresses(chain_service, plan.poll).await;
+    let mut complete = answered.len() == polled;
 
     let mut observations = HashMap::new();
-    for (address, utxos) in answered {
+    for AddressUtxos { address, utxos } in answered {
         let (confirmed_utxos, unconfirmed_utxos): (Vec<Utxo>, Vec<Utxo>) =
             utxos.into_iter().partition(|utxo| utxo.status.confirmed);
         confirmed.extend(confirmed_utxos.into_iter().map(|utxo| TxOutput {
@@ -557,59 +559,57 @@ pub(crate) async fn sync_chain_watch(
     }
 }
 
-/// Returns the addresses that were read, and whether every address was. The
-/// caller records deposits only after this returns: an open lookup makes no
-/// progress while the caller awaits something else, and could time out.
+/// A watched address the chain service answered for.
+struct AddressUtxos {
+    address: String,
+    utxos: Vec<Utxo>,
+}
+
+/// Returns the addresses that were read. The caller records deposits only after
+/// this returns: an open lookup makes no progress while the caller awaits
+/// something else, and could time out.
 ///
-/// Each failure with no answer after it takes one place from the open lookups.
-/// When none is left the chain service is taken to be failing, and the addresses
-/// not looked up yet wait for the next pass. Open lookups are always finished.
+/// The first lookups, as many as run at once, are sent together. When the chain
+/// service answers none of them it is taken to be down, and the other addresses
+/// wait for the next pass: each of their lookups would wait out its timeout.
 async fn lookup_watched_addresses(
     chain_service: &dyn BitcoinChainService,
-    addresses: Vec<String>,
-) -> (Vec<(String, Vec<Utxo>)>, bool) {
+    mut addresses: Vec<String>,
+) -> Vec<AddressUtxos> {
     let lookup = |address: String| async move {
-        let utxos = chain_service.get_address_utxos(address.clone()).await;
-        (address, utxos)
+        let result = chain_service.get_address_utxos(address.clone()).await;
+        if let Err(e) = &result {
+            warn!("Failed to read the UTXOs of watched address {address}: {e}");
+        }
+        (address, result)
     };
-    let mut waiting = addresses.into_iter();
-    let mut open = FuturesUnordered::new();
-    let mut answered = Vec::new();
-    let mut complete = true;
-    let mut failed_in_a_row = 0_usize;
-    loop {
-        while open.len().saturating_add(failed_in_a_row) < CONCURRENT_ADDRESS_LOOKUPS
-            && let Some(address) = waiting.next()
-        {
-            open.push(lookup(address));
-        }
-        let Some((address, utxos)) = open.next().await else {
-            break;
-        };
-        match utxos {
-            Ok(utxos) => {
-                failed_in_a_row = 0;
-                answered.push((address, utxos));
-            }
-            Err(e) => {
-                warn!("Failed to read the UTXOs of watched address {address}: {e}");
-                complete = false;
-                // `NotFound` is an answer too: the chain service is working.
-                failed_in_a_row = if e.should_fall_back() {
-                    failed_in_a_row.saturating_add(1)
-                } else {
-                    0
-                };
-            }
-        }
-    }
-    let unread = waiting.len();
-    if unread > 0 {
+
+    let rest = addresses.split_off(addresses.len().min(CONCURRENT_ADDRESS_LOOKUPS));
+    let first = join_all(addresses.into_iter().map(lookup)).await;
+    let service_is_down = first
+        .iter()
+        .all(|(_, result)| matches!(result, Err(e) if e.is_service_failure()));
+    let rest = if service_is_down && !rest.is_empty() {
         warn!(
-            "{failed_in_a_row} address lookups in a row failed, leaving {unread} watched addresses to the next pass"
+            "The chain service answered none of the first {} address lookups, leaving {} watched addresses to the next pass",
+            first.len(),
+            rest.len()
         );
-    }
-    (answered, complete)
+        Vec::new()
+    } else {
+        rest
+    };
+    let later: Vec<_> = futures::stream::iter(rest)
+        .map(lookup)
+        .buffer_unordered(CONCURRENT_ADDRESS_LOOKUPS)
+        .collect()
+        .await;
+
+    first
+        .into_iter()
+        .chain(later)
+        .filter_map(|(address, result)| result.ok().map(|utxos| AddressUtxos { address, utxos }))
+        .collect()
 }
 
 /// Whether a deposit neither the operators nor the chain watch reported this
@@ -1170,7 +1170,7 @@ mod chain_watch_tests {
     }
 
     #[tokio::test]
-    async fn a_round_of_failed_lookups_stops_the_pass() {
+    async fn a_first_round_with_no_answer_stops_the_pass() {
         let mut readable = vec![false; CONCURRENT_ADDRESS_LOOKUPS];
         readable.extend([true; 20]);
 
@@ -1184,18 +1184,30 @@ mod chain_watch_tests {
     }
 
     #[tokio::test]
-    async fn answers_before_a_stop_are_kept() {
+    async fn one_answer_in_the_first_round_keeps_the_pass_going() {
+        let mut readable = vec![false; CONCURRENT_ADDRESS_LOOKUPS - 1];
+        readable.extend([true; 3]);
+
+        let watch = pass_over(&readable).await;
+
+        assert!(!watch.complete);
+        assert_eq!(watch.unconfirmed.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn failed_lookups_after_an_answer_do_not_stop_the_pass() {
+        // A chain service that answers, then refuses for longer than a round.
         let readable = [
-            vec![true; CONCURRENT_ADDRESS_LOOKUPS],
-            vec![false; CONCURRENT_ADDRESS_LOOKUPS],
-            vec![true; CONCURRENT_ADDRESS_LOOKUPS],
+            vec![true],
+            vec![false; 3 * CONCURRENT_ADDRESS_LOOKUPS],
+            vec![true],
         ]
         .concat();
 
         let watch = pass_over(&readable).await;
 
         assert!(!watch.complete);
-        assert_eq!(watch.unconfirmed.len(), CONCURRENT_ADDRESS_LOOKUPS);
+        assert_eq!(watch.unconfirmed.len(), 2);
     }
 
     #[tokio::test]
@@ -1207,35 +1219,6 @@ mod chain_watch_tests {
 
         assert!(!watch.complete);
         assert_eq!(watch.unconfirmed.len(), 3);
-    }
-
-    #[tokio::test]
-    async fn fewer_failed_lookups_than_a_round_do_not_stop_the_pass() {
-        let mut readable = vec![false; CONCURRENT_ADDRESS_LOOKUPS - 1];
-        readable.extend([true; 3]);
-
-        let watch = pass_over(&readable).await;
-
-        assert!(!watch.complete);
-        assert_eq!(watch.unconfirmed.len(), 3);
-    }
-
-    #[tokio::test]
-    async fn an_answer_between_failed_lookups_starts_the_count_again() {
-        // More failed lookups than the limit, never that many in a row.
-        let failed = vec![false; CONCURRENT_ADDRESS_LOOKUPS - 1];
-        let readable = [
-            failed.clone(),
-            vec![true; CONCURRENT_ADDRESS_LOOKUPS],
-            failed,
-            vec![true],
-        ]
-        .concat();
-
-        let watch = pass_over(&readable).await;
-
-        assert!(!watch.complete);
-        assert_eq!(watch.unconfirmed.len(), CONCURRENT_ADDRESS_LOOKUPS + 1);
     }
 
     #[tokio::test]

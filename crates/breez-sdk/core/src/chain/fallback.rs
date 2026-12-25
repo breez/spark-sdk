@@ -96,7 +96,7 @@ impl FallbackChainService {
                     self.record_success(i, &failed);
                     return Ok(value);
                 }
-                Err(e) if e.should_fall_back() => {
+                Err(e) if e.is_service_failure() => {
                     warn!("Chain service backend {i} failed, trying the next one: {e}");
                     failed.push(i);
                     // Later backends are the demoted ones, so the first error
