@@ -1770,43 +1770,46 @@ async fn test_13_token_send_beyond_balance(#[future] env: Result<Environment>) -
     let alice = env.create_wallet().await?;
     let bob = env.create_wallet().await?;
     let token_metadata = create_mint_test_token(&alice).await?;
-    let bob_spark_address = bob
-        .sdk
-        .receive_payment(ReceivePaymentRequest {
-            payment_method: ReceivePaymentMethod::SparkAddress,
-        })
-        .await?
-        .payment_request;
 
-    let prepare = alice
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
-            payment_request: PaymentRequest::Input {
-                input: bob_spark_address,
-            },
-            amount: Some(1_000_001),
-            token_identifier: Some(token_metadata.identifier.clone()),
-            conversion_options: None,
-            fee_policy: None,
-        })
-        .await?;
-    let result = alice
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare,
-            options: None,
-            idempotency_key: None,
-        })
-        .await;
+    // Alice holds 1,000,000 of the token and Bob none of it.
+    for (sender, receiver, amount) in [(&alice, &bob, 1_000_001), (&bob, &alice, 1)] {
+        let receiver_spark_address = receiver
+            .sdk
+            .receive_payment(ReceivePaymentRequest {
+                payment_method: ReceivePaymentMethod::SparkAddress,
+            })
+            .await?
+            .payment_request;
+        let prepare = sender
+            .sdk
+            .prepare_send_payment(PrepareSendPaymentRequest {
+                payment_request: PaymentRequest::Input {
+                    input: receiver_spark_address,
+                },
+                amount: Some(amount),
+                token_identifier: Some(token_metadata.identifier.clone()),
+                conversion_options: None,
+                fee_policy: None,
+            })
+            .await?;
+        let result = sender
+            .sdk
+            .send_payment(SendPaymentRequest {
+                prepare_response: prepare,
+                options: None,
+                idempotency_key: None,
+            })
+            .await;
 
-    assert!(
-        matches!(
-            &result,
-            Err(SdkError::InsufficientFunds { token_identifier: Some(token) })
-                if *token == token_metadata.identifier
-        ),
-        "{result:?}"
-    );
+        assert!(
+            matches!(
+                &result,
+                Err(SdkError::InsufficientFunds { token_identifier: Some(token) })
+                    if *token == token_metadata.identifier
+            ),
+            "sending {amount}: {result:?}"
+        );
+    }
 
     info!("=== Test test_13_token_send_beyond_balance PASSED ===");
     Ok(())
