@@ -45,8 +45,10 @@ fn a_shortfall_keeps_the_token_the_store_named() {
     );
 }
 
+/// A store names no token when the outputs asked for are spent or held, so the
+/// send does not report a shortfall.
 #[wasm_bindgen_test]
-fn a_shortfall_that_names_no_token_has_none() {
+fn a_store_error_that_names_no_token_is_not_a_shortfall() {
     let error = thrown_by_the_store("InsufficientFunds");
     assert!(
         matches!(
@@ -57,15 +59,9 @@ fn a_shortfall_that_names_no_token_has_none() {
         ),
         "{error:?}"
     );
-
-    let thrown = thrown_by_a_send(error);
     assert_eq!(
-        property(&thrown, "kind").as_deref(),
-        Some("insufficientFunds")
-    );
-    assert_eq!(
-        property(&thrown, "message").as_deref(),
-        Some("Insufficient funds")
+        property(&thrown_by_a_send(error), "kind").as_deref(),
+        Some("sparkError")
     );
 }
 

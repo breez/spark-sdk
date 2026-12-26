@@ -1232,15 +1232,15 @@ mod spark_wallet_error_tests {
         }
     }
 
+    /// A package whose outputs are spent or held fails this way, also when it
+    /// is published again after it went out.
     #[test]
-    fn a_token_shortfall_that_names_no_token_has_none() {
-        for error in token_shortfalls(None) {
-            assert!(matches!(
-                SdkError::from(error),
-                SdkError::InsufficientFunds {
-                    token_identifier: None
-                }
-            ));
-        }
+    fn a_token_error_that_names_no_token_is_not_a_shortfall() {
+        let [sent, direct] = token_shortfalls(None).map(SdkError::from);
+        assert!(
+            matches!(&sent, SdkError::SparkError(message) if message == "Service error: insufficient funds"),
+            "{sent:?}"
+        );
+        assert!(matches!(&direct, SdkError::SparkError(_)), "{direct:?}");
     }
 }

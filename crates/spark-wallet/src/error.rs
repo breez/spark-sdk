@@ -11,7 +11,7 @@ pub enum SparkWalletError {
     #[error("Insufficient funds{}", .token_identifier.as_deref().map(|t| format!(" for token {t}")).unwrap_or_default())]
     InsufficientFunds {
         /// The token that cannot cover the payment. Unset when the shortfall is
-        /// in sats or when no single token can be named.
+        /// in sats.
         token_identifier: Option<String>,
     },
 
@@ -89,8 +89,9 @@ impl From<spark::operator::rpc::OperatorRpcError> for SparkWalletError {
 }
 
 /// A shortfall becomes [`SparkWalletError::InsufficientFunds`], whichever
-/// service reports it: without a token for sats, with the token the token
-/// service named for a token.
+/// service reports it: without a token for sats, with its token for a token.
+/// A token error that names no token stays as it is: its outputs are spent or
+/// held, as after a payment that went out, so it is no proof of a shortfall.
 impl From<spark::tree::TreeServiceError> for SparkWalletError {
     fn from(error: spark::tree::TreeServiceError) -> Self {
         use spark::tree::TreeServiceError;
@@ -115,8 +116,13 @@ impl From<ServiceError> for SparkWalletError {
                 token_identifier: None,
             };
         }
-        if let ServiceError::InsufficientTokenFunds { token_identifier } = error {
-            return SparkWalletError::InsufficientFunds { token_identifier };
+        if let ServiceError::InsufficientTokenFunds {
+            token_identifier: Some(token),
+        } = error
+        {
+            return SparkWalletError::InsufficientFunds {
+                token_identifier: Some(token),
+            };
         }
         SparkWalletError::ServiceError(error)
     }
@@ -124,8 +130,13 @@ impl From<ServiceError> for SparkWalletError {
 
 impl From<TokenOutputServiceError> for SparkWalletError {
     fn from(error: TokenOutputServiceError) -> Self {
-        if let TokenOutputServiceError::InsufficientFunds { token_identifier } = error {
-            return SparkWalletError::InsufficientFunds { token_identifier };
+        if let TokenOutputServiceError::InsufficientFunds {
+            token_identifier: Some(token),
+        } = error
+        {
+            return SparkWalletError::InsufficientFunds {
+                token_identifier: Some(token),
+            };
         }
         SparkWalletError::TokenOutputServiceError(error)
     }
@@ -320,16 +331,30 @@ mod tests {
         }
     }
 
+    /// A package whose outputs are spent or held fails this way, also when it
+    /// is published again after it went out.
     #[test]
-    fn a_token_shortfall_that_names_no_token_has_none() {
-        for error in token_shortfalls(None) {
-            assert_eq!(error.to_string(), "Insufficient funds");
-            assert!(matches!(
-                error,
-                SparkWalletError::InsufficientFunds {
+    fn a_token_error_that_names_no_token_is_not_a_shortfall() {
+        let [sent, direct] = token_shortfalls(None);
+        assert!(
+            matches!(
+                &sent,
+                SparkWalletError::ServiceError(ServiceError::InsufficientTokenFunds {
                     token_identifier: None
-                }
-            ));
-        }
+                })
+            ),
+            "{sent}"
+        );
+        assert!(
+            matches!(
+                &direct,
+                SparkWalletError::TokenOutputServiceError(
+                    TokenOutputServiceError::InsufficientFunds {
+                        token_identifier: None
+                    }
+                )
+            ),
+            "{direct}"
+        );
     }
 }
