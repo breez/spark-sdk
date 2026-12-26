@@ -452,6 +452,11 @@ impl From<flashnet::FlashnetError> for SdkError {
             flashnet::FlashnetError::RequestInProgress { reason } => {
                 SdkError::NetworkError(format!("{reason} (code: 409)"))
             }
+            flashnet::FlashnetError::Wallet(SparkWalletError::InsufficientFunds) => {
+                SdkError::InsufficientFunds {
+                    token_identifier: None,
+                }
+            }
             _ => SdkError::Generic(e.to_string()),
         }
     }
@@ -1195,6 +1200,28 @@ mod spark_wallet_error_tests {
                 "{shown}"
             );
         }
+    }
+
+    #[test]
+    fn a_sat_shortfall_on_a_cross_chain_send_is_insufficient_funds() {
+        for error in sat_shortfalls() {
+            let shown = error.to_string();
+            assert!(
+                matches!(
+                    SdkError::from(flashnet::FlashnetError::from(error)),
+                    SdkError::InsufficientFunds {
+                        token_identifier: None
+                    }
+                ),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_wallet_error_on_a_cross_chain_send_stays_generic() {
+        let error = flashnet::FlashnetError::from(provider(Some(400)));
+        assert!(matches!(SdkError::from(error), SdkError::Generic(_)));
     }
 
     #[test]
