@@ -52,6 +52,28 @@ Future<void> createBridge(BridgingClient client) async {
   // ANCHOR_END: create-bridge
 }
 
+Future<void> quoteBridge(BridgingClient client, BridgeRoutePair route) async {
+  // ANCHOR: quote-bridge
+  // Price the bridge with the request you would create it with. It returns
+  // nothing the payer could pay.
+  final response = await client.quoteBridge(
+    request: CreateBridgeRequest(
+      recipient: "<recipient>",
+      route: route,
+      amount: BigInt.from(10000000),
+      refundAddress: null,
+      feePolicy: null,
+      maxSlippageBps: null,
+    ),
+  );
+
+  print("Payer pays: ${response.depositAmount}");
+  print(
+    "Recipient receives: ${response.expectedReceivedAmount} ${response.destinationAsset}",
+  );
+  // ANCHOR_END: quote-bridge
+}
+
 Future<void> getBridgeStatus(
   BridgingClient client,
   String bridgeId,

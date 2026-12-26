@@ -25,7 +25,7 @@ mod watchtower_exit;
 pub use bridging::{
     BridgeAmountSide, BridgeRoutePair, BridgeRoutePairSide, BridgeStatus, BridgingClient,
     BridgingConfig, CreateBridgeRequest, CreateBridgeResponse, GetBridgeRoutesRequest,
-    GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse,
+    GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse, QuoteBridgeResponse,
     default_bridging_config, new_bridging_client,
 };
 pub(crate) use helpers::{fill_lnurl_success_action, partner_id};

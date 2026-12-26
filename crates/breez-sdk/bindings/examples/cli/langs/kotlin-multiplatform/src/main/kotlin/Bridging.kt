@@ -16,6 +16,7 @@ data class BridgingCliCommand(
  */
 val BRIDGING_COMMAND_NAMES = listOf(
     "create",
+    "quote",
     "from-cash-app",
     "to-cash-app",
     "status",
@@ -27,6 +28,7 @@ val BRIDGING_COMMAND_NAMES = listOf(
 fun buildBridgingRegistry(): Map<String, BridgingCliCommand> {
     return mapOf(
         "create" to BridgingCliCommand("create", "Create a bridge that pays a recipient from another chain or over Lightning", ::handleBridgingCreate),
+        "quote" to BridgingCliCommand("quote", "Price a bridge without creating it: what the payer would pay and what the recipient would receive", ::handleBridgingQuote),
         "from-cash-app" to BridgingCliCommand("from-cash-app", "Bridge from Cash App to USDC/USDT or a native coin on an external chain, or to Bitcoin on-chain", ::handleBridgingFromCashApp),
         "to-cash-app" to BridgingCliCommand("to-cash-app", "Bridge USDC/USDT from an external chain to a Cash App user", ::handleBridgingToCashApp),
         "status" to BridgingCliCommand("status", "Read a bridge's status", ::handleBridgingStatus),
@@ -116,6 +118,48 @@ suspend fun handleBridgingCreate(sdk: BreezSdk, reader: LineReader, args: List<S
     println(response.paymentRequest)
     printValue(response)
     printBridgeTracking(response)
+}
+
+// --- quote ---
+
+suspend fun handleBridgingQuote(sdk: BreezSdk, reader: LineReader, args: List<String>) {
+    val fp = FlagParser(args)
+    val amountStr = fp.getString("amount")
+    val refundAddress = fp.getString("refund-address")
+    val feesIncluded = fp.hasFlag("fees-included")
+    val maxSlippageBps = fp.getUInt("max-slippage-bps")
+
+    if (fp.positional.isEmpty()) {
+        println("Usage: bridging quote <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+        return
+    }
+
+    val recipient = fp.positional[0]
+    val amount = if (amountStr != null) {
+        try {
+            BigInteger.parseString(amountStr)
+        } catch (e: Exception) {
+            println("Invalid amount: $amountStr")
+            return
+        }
+    } else null
+
+    val client = sdk.getBridgingClient()
+    val routes = client.getRoutes(GetBridgeRoutesRequest(recipient = recipient)).routes
+    val route = chooseBridgeRoute(reader, routes)
+    val feePolicy = if (feesIncluded) FeePolicy.FEES_INCLUDED else null
+
+    val response = client.quoteBridge(
+        CreateBridgeRequest(
+            recipient = recipient,
+            route = route,
+            amount = amount,
+            refundAddress = refundAddress,
+            feePolicy = feePolicy,
+            maxSlippageBps = maxSlippageBps,
+        )
+    )
+    printValue(response)
 }
 
 // --- from-cash-app ---

@@ -7,6 +7,7 @@ const { printValue } = require('./serialization')
  */
 const BRIDGING_COMMAND_NAMES = [
   'bridging create',
+  'bridging quote',
   'bridging from-cash-app',
   'bridging to-cash-app',
   'bridging status'
@@ -30,7 +31,7 @@ function registerBridgingCommands(program, getSdk, rl) {
     .description('Create a bridge that pays a recipient from another chain or over Lightning. Returns what the payer pays.')
     .argument('<recipient>', 'Who to pay: a Spark address, a Lightning address or Cash App $cashtag, a Bitcoin address, or an EVM/Solana/Tron/XRP/Zcash address')
     .option('--amount <number>', 'Amount in the base units the chosen route names. Omit it to pay the amount the recipient\'s URI requests')
-    .option('--refund-address <address>', 'The payer\'s address on the source chain, refunded if delivery fails')
+    .option('--refund-address <address>', 'The payer\'s address on the source chain (a Bitcoin address when paying on-chain), refunded if delivery fails. Required to pay a Lightning address')
     .option('--fees-included', 'Deduct fees from the amount instead of adding them on top', false)
     .option('--max-slippage-bps <bps>', 'Maximum slippage in basis points', parseInt)
     .action(async (recipient, options) => {
@@ -51,6 +52,32 @@ function registerBridgingCommands(program, getSdk, rl) {
       console.log(response.paymentRequest)
       printValue(response)
       printBridgeTracking(response)
+    })
+
+  // --- quote ---
+  bridging
+    .command('quote')
+    .description('Price a bridge without creating it: what the payer would pay and what the recipient would receive')
+    .argument('<recipient>', 'Who to pay, as for create')
+    .option('--amount <number>', 'Amount in the base units the chosen route names, as for create')
+    .option('--refund-address <address>', 'The payer\'s refund address, as for create. Required to pay a Lightning address')
+    .option('--fees-included', 'Deduct fees from the amount instead of adding them on top', false)
+    .option('--max-slippage-bps <bps>', 'Maximum slippage in basis points', parseInt)
+    .action(async (recipient, options) => {
+      const sdk = getSdk()
+      const client = sdk.getBridgingClient()
+      const { routes } = await client.getRoutes({ recipient })
+      const route = await chooseBridgeRoute(rl, routes)
+      const feePolicy = options.feesIncluded ? 'feesIncluded' : undefined
+      const response = await client.quoteBridge({
+        recipient,
+        route,
+        amount: options.amount != null ? BigInt(options.amount) : undefined,
+        refundAddress: options.refundAddress,
+        feePolicy,
+        maxSlippageBps: options.maxSlippageBps
+      })
+      printValue(response)
     })
 
   // --- from-cash-app ---

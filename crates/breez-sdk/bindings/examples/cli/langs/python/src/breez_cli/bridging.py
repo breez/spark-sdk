@@ -12,6 +12,7 @@ from breez_cli.serialization import print_value
 
 BRIDGING_COMMAND_NAMES = [
     "bridging create",
+    "bridging quote",
     "bridging from-cash-app",
     "bridging to-cash-app",
     "bridging status",
@@ -112,7 +113,9 @@ def _build_create_parser():
                    help="Amount in the base units the chosen route names. "
                    "Omit it to pay the amount the recipient's URI requests")
     p.add_argument("--refund-address", default=None,
-                   help="The payer's address on the source chain, refunded if delivery fails")
+                   help="The payer's address on the source chain (a Bitcoin address when "
+                   "paying on-chain), refunded if delivery fails. Required to pay a "
+                   "Lightning address")
     p.add_argument("--fees-included", action="store_true", default=False,
                    help="Deduct fees from the amount instead of adding them on top")
     p.add_argument("--max-slippage-bps", type=int, default=None,
@@ -144,6 +147,48 @@ async def _handle_create(sdk, session, args):
     print(response.payment_request)
     print_value(response)
     _print_bridge_tracking(response)
+
+
+# --- quote ---
+
+def _build_quote_parser():
+    p = _parser("quote",
+                "Price a bridge without creating it: what the payer would pay and what "
+                "the recipient would receive")
+    p.add_argument("recipient", help="Who to pay, as for create")
+    p.add_argument("--amount", type=int, default=None,
+                   help="Amount in the base units the chosen route names, as for create")
+    p.add_argument("--refund-address", default=None,
+                   help="The payer's refund address, as for create. Required to pay a "
+                   "Lightning address")
+    p.add_argument("--fees-included", action="store_true", default=False,
+                   help="Deduct fees from the amount instead of adding them on top")
+    p.add_argument("--max-slippage-bps", type=int, default=None,
+                   help="Maximum slippage in basis points")
+    return p
+
+
+async def _handle_quote(sdk, session, args):
+    client = sdk.get_bridging_client()
+    routes_response = await client.get_routes(
+        request=GetBridgeRoutesRequest(recipient=args.recipient)
+    )
+    route = await _choose_bridge_route(session, routes_response.routes)
+    if route is None:
+        return
+
+    fee_policy = FeePolicy.FEES_INCLUDED if args.fees_included else None
+    response = await client.quote_bridge(
+        request=CreateBridgeRequest(
+            recipient=args.recipient,
+            route=route,
+            amount=args.amount,
+            refund_address=args.refund_address,
+            fee_policy=fee_policy,
+            max_slippage_bps=args.max_slippage_bps,
+        )
+    )
+    print_value(response)
 
 
 # --- from-cash-app ---
@@ -287,6 +332,7 @@ async def _handle_status(sdk, _session, args):
 def _build_bridging_registry():
     return {
         "create": (_build_create_parser(), _handle_create),
+        "quote": (_build_quote_parser(), _handle_quote),
         "from-cash-app": (_build_from_cash_app_parser(), _handle_from_cash_app),
         "to-cash-app": (_build_to_cash_app_parser(), _handle_to_cash_app),
         "status": (_build_status_parser(), _handle_status),

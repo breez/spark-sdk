@@ -59,6 +59,28 @@ namespace BreezSdkSnippets
             // ANCHOR_END: create-bridge
         }
 
+        async Task QuoteBridge(BridgingClient client, BridgeRoutePair route)
+        {
+            // ANCHOR: quote-bridge
+            // Price the bridge with the request you would create it with. It returns
+            // nothing the payer could pay.
+            var request = new CreateBridgeRequest(
+                recipient: "<recipient>",
+                route: route,
+                amount: new BigInteger(10_000_000),
+                refundAddress: null,
+                feePolicy: null,
+                maxSlippageBps: null
+            );
+            var response = await client.QuoteBridge(request: request);
+
+            Console.WriteLine($"Payer pays: {response.depositAmount}");
+            Console.WriteLine(
+                $"Recipient receives: {response.expectedReceivedAmount} {response.destinationAsset}"
+            );
+            // ANCHOR_END: quote-bridge
+        }
+
         async Task GetBridgeStatus(
             BridgingClient client,
             string bridgeId,

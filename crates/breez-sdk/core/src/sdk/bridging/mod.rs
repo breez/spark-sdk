@@ -205,6 +205,21 @@ impl BridgingClient {
             .await
     }
 
+    /// Prices a bridge without creating it: what the payer would pay and what
+    /// the recipient would receive, as [`Self::create_bridge`] would quote it
+    /// now for the same `request`. It returns nothing the payer could pay,
+    /// and the provider opens no order. A bridge from Cash App can be priced
+    /// slightly differently.
+    pub async fn quote_bridge(
+        &self,
+        request: CreateBridgeRequest,
+    ) -> Result<QuoteBridgeResponse, SdkError> {
+        let response = self
+            .create_bridge_with(request, LightningInvoice::PriceOnly)
+            .await?;
+        Ok(QuoteBridgeResponse::from_info(response.info))
+    }
+
     /// Reads a bridge's status from the provider.
     pub async fn get_bridge_status(
         &self,
@@ -541,30 +556,67 @@ impl BridgingClient {
                 Ok(create_bridge_response(prepared))
             }
             BridgeRecipient::Lightning(details) => {
-                let source = external_pair(
+                self.create_bridge_to_lightning_address(
+                    details,
                     &route,
-                    &route.source,
-                    Some((SparkAsset::Bitcoin, DeliveryMethod::Lightning)),
-                );
-                let refund = self
-                    .validate_refund_address(refund_address.as_deref(), &source)
-                    .await?;
-                let prepared = self
-                    .quote_external_funded(
-                        &source,
-                        amount,
-                        SparkAsset::Bitcoin,
-                        DeliveryMethod::Lightning,
-                        &details.address,
-                        refund.as_deref(),
-                        fee_policy,
-                        max_slippage_bps,
-                    )
-                    .await?;
-                check_lightning_address_accepts(details, prepared.info.expected_received_amount)?;
-                Ok(create_bridge_response(prepared))
+                    amount,
+                    refund_address.as_deref(),
+                    fee_policy,
+                    max_slippage_bps,
+                )
+                .await
             }
         }
+    }
+
+    /// Creates a bridge to a Lightning address, funded by a stablecoin
+    /// deposit on another chain or by an on-chain Bitcoin deposit, as `route`
+    /// says.
+    async fn create_bridge_to_lightning_address(
+        &self,
+        details: &LightningAddressDetails,
+        route: &BridgeRoutePair,
+        amount: u128,
+        refund_address: Option<&str>,
+        fee_policy: Option<FeePolicy>,
+        max_slippage_bps: Option<u32>,
+    ) -> Result<CreateBridgeResponse, SdkError> {
+        if is_onchain_btc(&route.source) {
+            let funded = self
+                .quote_bitcoin_funded(
+                    &details.address,
+                    route,
+                    amount,
+                    refund_address,
+                    fee_policy,
+                    max_slippage_bps,
+                )
+                .await?;
+            check_lightning_address_accepts(details, funded.prepared.estimated_out)?;
+            return bitcoin_funded_bridge_response(funded);
+        }
+        let source = external_pair(
+            route,
+            &route.source,
+            Some((SparkAsset::Bitcoin, DeliveryMethod::Lightning)),
+        );
+        let refund = self
+            .validate_refund_address(refund_address, &source)
+            .await?;
+        let prepared = self
+            .quote_external_funded(
+                &source,
+                amount,
+                SparkAsset::Bitcoin,
+                DeliveryMethod::Lightning,
+                &details.address,
+                refund.as_deref(),
+                fee_policy,
+                max_slippage_bps,
+            )
+            .await?;
+        check_lightning_address_accepts(details, prepared.info.expected_received_amount)?;
+        Ok(create_bridge_response(prepared))
     }
 
     /// Checks that `recipient` can be paid over `route`, before anything is
@@ -586,7 +638,9 @@ impl BridgingClient {
                 .await
             }
             // Orchestra only pays out over Lightning with a refund address.
-            BridgeRecipient::Lightning(_) if refund_address.is_none() => {
+            BridgeRecipient::Lightning(_)
+                if refund_address.is_none_or(|address| address.trim().is_empty()) =>
+            {
                 Err(SdkError::InvalidInput(
                     "A refund address is required to pay a Lightning address".to_string(),
                 ))
@@ -660,46 +714,14 @@ impl BridgingClient {
         max_slippage_bps: Option<u32>,
         invoice: LightningInvoice,
         refund_address: Option<&str>,
-    ) -> Result<LightningFunded, SdkError> {
+    ) -> Result<BtcFunded, SdkError> {
         let slippage_bps = resolve_slippage_bps(max_slippage_bps, self.default_slippage_bps())?;
         let refund = self.lightning_refund_address(refund_address).await?;
         let refund_address = refund.as_ref().map(|r| r.address.as_str());
-
-        // A stablecoin `amount` is in the destination's base units (the
-        // route's `decimals`), the USD value at parity, and goes to sats at the
-        // live rate, rounded up. Any other `amount` is already in sats.
-        let source_sats = if amount_side(&route.asset) == BridgeAmountSide::Destination {
-            let btc_usd =
-                fetch_btc_usd_rate(self.cross_chain_context.fiat_service().as_ref()).await?;
-            convert_destination_amount_to_sats_rounded_up(amount, btc_usd, route.decimals.into())?
-        } else {
-            amount
-        };
-        if source_sats == 0 {
-            return Err(SdkError::InvalidInput(
-                "Amount is too small to fund over Lightning".to_string(),
-            ));
-        }
-
-        // Match the send path: on `FeesExcluded` pad the source so the recipient
-        // lands at or above target despite provider slippage. The pad comes from
-        // config (no per-request override on a Lightning-funded bridge). A route
-        // that only moves BTC has no price to slip, and its fees are sized
-        // exactly, so it takes none.
-        let fee_policy = fee_policy.unwrap_or_default();
-        let overpay_bps = crate::cross_chain::resolve_target_overpay_bps(
-            None,
-            self.default_target_overpay_bps(),
-        )?;
-        let overpay_bps = if route.asset.eq_ignore_ascii_case("BTC") {
-            0
-        } else {
-            overpay_bps
-        };
-        let source_sats = resolve_direct_overpay_amount(source_sats, fee_policy, overpay_bps);
+        let (source_sats, fee_policy) = self.btc_funded_amount(route, amount, fee_policy).await?;
 
         let (mut prepared, order_id) = match invoice {
-            LightningInvoice::Quote => {
+            LightningInvoice::Quote | LightningInvoice::PriceOnly => {
                 let prepared = self
                     .quoter
                     .quote_send(
@@ -741,17 +763,112 @@ impl BridgingClient {
                 tracing::warn!("Bridging: discarding order {order_id}: {e}");
             }
         })?;
-        let order_id = match order_id {
-            Some(order_id) => Some(order_id),
-            None => self.submit_lightning_quote(&mut prepared).await,
+        let order_id = match (order_id, invoice) {
+            (Some(order_id), _) => Some(order_id),
+            (None, LightningInvoice::PriceOnly) => None,
+            (None, _) => self.submit_lightning_quote(&mut prepared).await,
         };
 
-        Ok(LightningFunded {
+        Ok(BtcFunded {
             prepared,
             deposit_target,
             amount_sats,
             order_id,
         })
+    }
+
+    /// Quotes an order the payer funds with an on-chain Bitcoin deposit,
+    /// delivering `amount` of `route`'s destination to `recipient_address`.
+    /// The deposit is refunded to `refund_address`, a mainnet Bitcoin address,
+    /// if the recipient can't be paid.
+    async fn quote_bitcoin_funded(
+        &self,
+        recipient_address: &str,
+        route: &BridgeRoutePair,
+        amount: u128,
+        refund_address: Option<&str>,
+        fee_policy: Option<FeePolicy>,
+        max_slippage_bps: Option<u32>,
+    ) -> Result<BtcFunded, SdkError> {
+        let route = &external_pair(
+            route,
+            &route.destination,
+            Some((SparkAsset::Bitcoin, DeliveryMethod::Bitcoin)),
+        );
+        let slippage_bps = resolve_slippage_bps(max_slippage_bps, self.default_slippage_bps())?;
+        let refund = self.bitcoin_refund_address(refund_address).await?;
+        let (source_sats, fee_policy) = self.btc_funded_amount(route, amount, fee_policy).await?;
+        let prepared = self
+            .quoter
+            .quote_send(
+                recipient_address,
+                route,
+                source_sats,
+                DeliveryMethod::Bitcoin,
+                None,
+                slippage_bps,
+                fee_policy.into(),
+                refund.as_deref(),
+            )
+            .await?;
+        let amount_sats = u64::try_from(prepared.amount_in).map_err(|e| {
+            SdkError::Generic(format!(
+                "Deposit amount {} sats exceeds u64::MAX: {e}",
+                prepared.amount_in
+            ))
+        })?;
+        let deposit_target = deposit_target(&prepared.provider_context);
+        check_bitcoin_deposit_target(&self.parse(&deposit_target).await)?;
+        Ok(BtcFunded {
+            prepared,
+            deposit_target,
+            amount_sats,
+            order_id: None,
+        })
+    }
+
+    /// The sats a payer funding in Bitcoin pays for `amount` on `route`, and
+    /// the fee policy they are quoted with. A stablecoin `amount` is in the
+    /// destination's base units, the USD value at parity, and goes to sats at
+    /// the live rate, rounded up. Any other `amount` is already in sats.
+    async fn btc_funded_amount(
+        &self,
+        route: &CrossChainRoutePair,
+        amount: u128,
+        fee_policy: Option<FeePolicy>,
+    ) -> Result<(u128, FeePolicy), SdkError> {
+        let source_sats = if amount_side(&route.asset) == BridgeAmountSide::Destination {
+            let btc_usd =
+                fetch_btc_usd_rate(self.cross_chain_context.fiat_service().as_ref()).await?;
+            convert_destination_amount_to_sats_rounded_up(amount, btc_usd, route.decimals.into())?
+        } else {
+            amount
+        };
+        if source_sats == 0 {
+            return Err(SdkError::InvalidInput(
+                "Amount is too small to fund in Bitcoin".to_string(),
+            ));
+        }
+
+        // Match the send path: on `FeesExcluded` pad the source so the recipient
+        // lands at or above target despite provider slippage. The pad comes from
+        // config (no per-request override on a Bitcoin-funded bridge). A route
+        // that only moves BTC has no price to slip, and its fees are sized
+        // exactly, so it takes none.
+        let fee_policy = fee_policy.unwrap_or_default();
+        let overpay_bps = crate::cross_chain::resolve_target_overpay_bps(
+            None,
+            self.default_target_overpay_bps(),
+        )?;
+        let overpay_bps = if route.asset.eq_ignore_ascii_case("BTC") {
+            0
+        } else {
+            overpay_bps
+        };
+        Ok((
+            resolve_direct_overpay_amount(source_sats, fee_policy, overpay_bps),
+            fee_policy,
+        ))
     }
 
     /// The BOLT11 the payer funds and its amount in sats, checked against the
@@ -860,6 +977,29 @@ impl BridgingClient {
             })
     }
 
+    /// The address an on-chain Bitcoin deposit is refunded to:
+    /// `refund_address`, when given, which must be a mainnet Bitcoin address.
+    async fn bitcoin_refund_address(
+        &self,
+        refund_address: Option<&str>,
+    ) -> Result<Option<String>, SdkError> {
+        let Some(input) = refund_address.map(str::trim).filter(|a| !a.is_empty()) else {
+            return Ok(None);
+        };
+        match self.parse(input).await {
+            Ok(InputType::BitcoinAddress(details))
+                if details.network == BitcoinNetwork::Bitcoin =>
+            {
+                Ok(Some(details.address))
+            }
+            _ => Err(SdkError::InvalidInput(
+                "The refund address for an on-chain Bitcoin deposit must be a mainnet Bitcoin \
+                 address"
+                    .to_string(),
+            )),
+        }
+    }
+
     /// Quotes an order the payer funds with a deposit on `route`'s chain,
     /// delivering `destination` to `recipient` over `delivery_method`.
     #[allow(clippy::too_many_arguments)]
@@ -898,7 +1038,8 @@ impl BridgingClient {
     }
 
     /// Creates a bridge to `recipient_address` on another chain, funded over
-    /// Lightning or by a stablecoin deposit, as `route` says.
+    /// Lightning, by an on-chain Bitcoin deposit or by a stablecoin deposit,
+    /// as `route` says.
     #[allow(clippy::too_many_arguments)]
     async fn create_bridge_to_other_chain(
         &self,
@@ -910,24 +1051,41 @@ impl BridgingClient {
         max_slippage_bps: Option<u32>,
         invoice: LightningInvoice,
     ) -> Result<CreateBridgeResponse, SdkError> {
-        if delivery_method(&route.source) == Some(DeliveryMethod::Lightning) {
-            let destination = external_pair(
-                route,
-                &route.destination,
-                Some((SparkAsset::Bitcoin, DeliveryMethod::Lightning)),
-            );
-            let funded = self
-                .quote_lightning_funded(
-                    recipient_address,
-                    &destination,
-                    amount,
-                    fee_policy,
-                    max_slippage_bps,
-                    invoice,
-                    refund_address,
-                )
-                .await?;
-            return lightning_funded_bridge_response(funded);
+        match delivery_method(&route.source) {
+            Some(DeliveryMethod::Lightning) => {
+                let destination = external_pair(
+                    route,
+                    &route.destination,
+                    Some((SparkAsset::Bitcoin, DeliveryMethod::Lightning)),
+                );
+                let funded = self
+                    .quote_lightning_funded(
+                        recipient_address,
+                        &destination,
+                        amount,
+                        fee_policy,
+                        max_slippage_bps,
+                        invoice,
+                        refund_address,
+                    )
+                    .await?;
+                let payment_request = funded.deposit_target.clone();
+                return btc_funded_bridge_response(funded, payment_request);
+            }
+            Some(DeliveryMethod::Bitcoin) => {
+                let funded = self
+                    .quote_bitcoin_funded(
+                        recipient_address,
+                        route,
+                        amount,
+                        refund_address,
+                        fee_policy,
+                        max_slippage_bps,
+                    )
+                    .await?;
+                return bitcoin_funded_bridge_response(funded);
+            }
+            _ => {}
         }
 
         let source = external_pair(route, &route.source, None);
@@ -1051,22 +1209,28 @@ enum BridgeRecipient {
     Bitcoin(BitcoinAddressDetails),
 }
 
-/// The order routes are listed in: by what the payer pays, then stablecoin
-/// destinations ahead of native coins, then by what the recipient receives.
-fn route_order(route: &BridgeRoutePair) -> (&str, &str, bool, &str, &str) {
+/// The order routes are listed in: routes paid in Bitcoin on-chain last, then
+/// by what the payer pays, with stablecoin destinations ahead of native coins,
+/// then by what the recipient receives.
+fn route_order(route: &BridgeRoutePair) -> (bool, &str, &str, bool, &str, &str) {
+    let paid_on_chain = delivery_method(&route.source) == Some(DeliveryMethod::Bitcoin);
+    let pays_native_coin = is_native_coin(&route.destination);
     (
+        paid_on_chain,
         &route.source.asset,
         &route.source.chain,
-        is_native_coin(&route.destination),
+        pays_native_coin,
         &route.destination.asset,
         &route.destination.chain,
     )
 }
 
-/// Whether `route` pays `recipient`. A Spark or Lightning recipient is paid
-/// from a stablecoin deposit on another chain. A recipient on another chain
-/// is paid a stablecoin from one too, or over Lightning, and only Lightning
-/// pays a native coin or Bitcoin on-chain.
+/// Whether `route` pays `recipient`. A Spark recipient is paid from a
+/// stablecoin deposit on another chain, and a Lightning recipient from one
+/// too or from Bitcoin on-chain. A recipient on another chain is paid a
+/// stablecoin from a deposit, or from Bitcoin over Lightning or on-chain, and
+/// only Bitcoin pays a native coin. Only Bitcoin over Lightning pays Bitcoin
+/// on-chain.
 fn route_pays(recipient: &BridgeRecipient, route: &BridgeRoutePair) -> bool {
     let (source, destination) = (&route.source, &route.destination);
     match recipient {
@@ -1078,11 +1242,12 @@ fn route_pays(recipient: &BridgeRecipient, route: &BridgeRoutePair) -> bool {
                         && is_usd_stable_asset(&destination.asset)))
         }
         BridgeRecipient::Lightning(_) => {
-            is_deposit(source) && delivery_method(destination) == Some(DeliveryMethod::Lightning)
+            (is_deposit(source) || is_onchain_btc(source))
+                && delivery_method(destination) == Some(DeliveryMethod::Lightning)
         }
         BridgeRecipient::CrossChain(details) => {
-            let funded = delivery_method(source) == Some(DeliveryMethod::Lightning)
-                || (is_deposit(source) && !is_native_coin(destination));
+            let funded =
+                is_btc_funding(source) || (is_deposit(source) && !is_native_coin(destination));
             funded && pays_address(destination, details)
         }
         BridgeRecipient::Bitcoin(_) => {
@@ -1167,6 +1332,20 @@ fn delivery_method(side: &BridgeRoutePairSide) -> Option<DeliveryMethod> {
 
 fn is_bitcoin(side: &BridgeRoutePairSide) -> bool {
     side.asset.eq_ignore_ascii_case("BTC")
+}
+
+/// Bitcoin the payer pays over Lightning or on-chain.
+fn is_btc_funding(side: &BridgeRoutePairSide) -> bool {
+    is_bitcoin(side)
+        && matches!(
+            delivery_method(side),
+            Some(DeliveryMethod::Lightning | DeliveryMethod::Bitcoin)
+        )
+}
+
+/// Bitcoin the payer pays on-chain.
+fn is_onchain_btc(side: &BridgeRoutePairSide) -> bool {
+    is_bitcoin(side) && delivery_method(side) == Some(DeliveryMethod::Bitcoin)
 }
 
 /// A stablecoin on another chain whose token contract names its address
@@ -1312,14 +1491,21 @@ fn create_bridge_response(prepared: CrossChainReceivePrepared) -> CreateBridgeRe
     }
 }
 
-/// The response for a bridge the payer funds over Lightning: the deposit is
-/// the provider's BOLT11 for `amount_sats`, and the recipient receives the
-/// route's destination asset. The bridge is the order when there is one,
-/// otherwise the quote.
-fn lightning_funded_bridge_response(
-    funded: LightningFunded,
+/// The bridge for an on-chain Bitcoin deposit, paid through a BIP21 URI.
+fn bitcoin_funded_bridge_response(funded: BtcFunded) -> Result<CreateBridgeResponse, SdkError> {
+    let payment_request = bip21_uri(&funded.deposit_target, funded.amount_sats);
+    btc_funded_bridge_response(funded, payment_request)
+}
+
+/// The response for a bridge the payer funds in Bitcoin by paying
+/// `payment_request`: the deposit is the provider's BOLT11 or Bitcoin address
+/// for `amount_sats`, and the recipient receives the route's destination
+/// asset. The bridge is the order when there is one, otherwise the quote.
+fn btc_funded_bridge_response(
+    funded: BtcFunded,
+    payment_request: String,
 ) -> Result<CreateBridgeResponse, SdkError> {
-    let LightningFunded {
+    let BtcFunded {
         prepared,
         deposit_target,
         amount_sats,
@@ -1333,7 +1519,7 @@ fn lightning_funded_bridge_response(
     Ok(CreateBridgeResponse {
         bridge_id: order_id.unwrap_or_else(|| quote_id.clone()),
         status_token: prepared.quote_read_token,
-        payment_request: deposit_target.clone(),
+        payment_request,
         info: CrossChainReceiveInfo {
             quote_id,
             deposit_address: deposit_target,
@@ -1356,12 +1542,14 @@ enum LightningInvoice {
     Quote,
     /// An onramp order's invoice.
     CashApp,
+    /// A quote's invoice, never submitted, for a bridge that is only priced.
+    PriceOnly,
 }
 
-/// A bridge the payer funds over Lightning, before it is reported.
-struct LightningFunded {
+/// A bridge the payer funds in Bitcoin, before it is reported.
+struct BtcFunded {
     prepared: CrossChainSendPrepared,
-    /// The BOLT11 invoice the payer pays.
+    /// The BOLT11 invoice or Bitcoin address the payer pays.
     deposit_target: String,
     amount_sats: u64,
     /// The order, created before payment by `/onramp` or by submitting the
@@ -1468,6 +1656,28 @@ pub(super) fn check_deposit_target(
     Ok(())
 }
 
+/// Verifies the provider's deposit target for an on-chain Bitcoin deposit is a
+/// mainnet Bitcoin address. Anything else indicates a provider bug.
+fn check_bitcoin_deposit_target(
+    parsed_target: &Result<InputType, SdkError>,
+) -> Result<(), SdkError> {
+    match parsed_target {
+        Ok(InputType::BitcoinAddress(details)) if details.network == BitcoinNetwork::Bitcoin => {
+            Ok(())
+        }
+        _ => Err(SdkError::Generic(
+            "The provider returned a deposit target that is not a mainnet Bitcoin address"
+                .to_string(),
+        )),
+    }
+}
+
+/// A BIP21 URI paying `amount_sats` to `address`.
+fn bip21_uri(address: &str, amount_sats: u64) -> String {
+    let btc = bitcoin::Amount::from_sat(amount_sats).to_string_in(bitcoin::Denomination::Bitcoin);
+    format!("bitcoin:{address}?amount={btc}")
+}
+
 /// The BOLT11 an external payer funds, read from the provider context
 /// (Orchestra `deposit_address` or Boltz `invoice`).
 fn deposit_target(context: &CrossChainProviderContext) -> String {
@@ -1512,10 +1722,10 @@ mod tests {
 
     use super::{
         BridgeAmountSide, BridgeRecipient, BridgeRoutePair, BridgeRoutePairSide, BridgeStatus,
-        BridgingClient, CreateBridgeRequest, GetBridgeStatusRequest, LightningFunded,
-        LightningInvoice, LightningRefund, accepted_lightning_refund, amount_side,
-        bridge_from_cash_app_response, check_lightning_address_accepts, check_refund_outlives,
-        deposit_target, external_pair, is_listed, is_order_id, lightning_funded_bridge_response,
+        BridgingClient, BtcFunded, CreateBridgeRequest, GetBridgeStatusRequest, LightningInvoice,
+        LightningRefund, accepted_lightning_refund, amount_side, bip21_uri,
+        bridge_from_cash_app_response, btc_funded_bridge_response, check_lightning_address_accepts,
+        check_refund_outlives, deposit_target, external_pair, is_listed, is_order_id,
         requested_amount, resolve_amount, route_order, route_pays, route_supports_delivery_method,
         source_units, validate_spark_recipient,
     };
@@ -2088,15 +2298,21 @@ mod tests {
         }
     }
 
-    /// Orchestra serving one Lightning to Base USDC route. Its quotes charge
-    /// what was asked, with a mainnet BOLT11 for that amount. `/submit`
-    /// answers `submit`, `/status` by quote id answers `quote_status`, and
-    /// each POST is recorded.
+    /// Orchestra serving Base USDC from Lightning and from Bitcoin on-chain,
+    /// and Lightning from Bitcoin on-chain. Its quotes charge what was asked,
+    /// with a mainnet BOLT11 for that amount over Lightning and
+    /// `bitcoin_deposit` on-chain. `/submit` answers
+    /// `submit`, `/status` by quote id answers `quote_status`, and each POST
+    /// is recorded.
     struct LightningQuoting {
         submit: (u16, serde_json::Value),
         quote_status: (u16, serde_json::Value),
+        bitcoin_deposit: &'static str,
         posts: std::sync::Mutex<Vec<String>>,
     }
+
+    const MAINNET_ADDRESS: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const TESTNET_ADDRESS: &str = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 
     impl LightningQuoting {
         fn new(submit: (u16, serde_json::Value)) -> Arc<Self> {
@@ -2116,8 +2332,19 @@ mod tests {
             Arc::new(Self {
                 submit,
                 quote_status,
+                bitcoin_deposit: MAINNET_ADDRESS,
                 posts: std::sync::Mutex::new(Vec::new()),
             })
+        }
+
+        fn with_bitcoin_deposit(bitcoin_deposit: &'static str) -> Arc<Self> {
+            let unsubmittable = (
+                500,
+                serde_json::json!({ "error": { "code": "internal", "message": "No submit" } }),
+            );
+            let mut http = Arc::into_inner(Self::new(unsubmittable)).unwrap();
+            http.bitcoin_deposit = bitcoin_deposit;
+            Arc::new(http)
         }
 
         fn posts(&self) -> Vec<String> {
@@ -2166,21 +2393,43 @@ mod tests {
                 url.contains("/v1/orchestration/limits"),
                 "unexpected GET {url}"
             );
-            let routes = serde_json::json!({ "routes": [{
-                "sourceChain": "lightning", "sourceAsset": "BTC",
-                "destinationChain": "base", "destinationAsset": "USDC",
-                "source": {
-                    "chain": "lightning", "asset": "BTC", "contractAddress": null,
+            let route = |source_chain: &str| {
+                serde_json::json!({
+                    "sourceChain": source_chain, "sourceAsset": "BTC",
+                    "destinationChain": "base", "destinationAsset": "USDC",
+                    "source": {
+                        "chain": source_chain, "asset": "BTC", "contractAddress": null,
+                        "decimals": 8, "chainId": null,
+                    },
+                    "destination": {
+                        "chain": "base", "asset": "USDC",
+                        "contractAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+                        "decimals": 6, "chainId": "8453",
+                    },
+                    "limits": {},
+                })
+            };
+            let btc = |chain: &str| {
+                serde_json::json!({
+                    "chain": chain, "asset": "BTC", "contractAddress": null,
                     "decimals": 8, "chainId": null,
-                },
-                "destination": {
-                    "chain": "base", "asset": "USDC",
-                    "contractAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-                    "decimals": 6, "chainId": "8453",
-                },
-                "limits": {},
-            }]});
-            Ok(Self::respond(200, &routes))
+                })
+            };
+            let to_lightning = serde_json::json!({
+                "sourceChain": "bitcoin", "sourceAsset": "BTC",
+                "destinationChain": "lightning", "destinationAsset": "BTC",
+                "source": btc("bitcoin"), "destination": btc("lightning"), "limits": {},
+            });
+            let routes = if url.contains("sourceChain=lightning") {
+                vec![route("lightning")]
+            } else if url.contains("sourceChain=bitcoin") {
+                vec![route("bitcoin"), to_lightning]
+            } else if url.contains("destinationChain=lightning") {
+                vec![to_lightning]
+            } else {
+                vec![route("lightning"), route("bitcoin")]
+            };
+            Ok(Self::respond(200, &serde_json::json!({ "routes": routes })))
         }
 
         async fn post(
@@ -2198,10 +2447,20 @@ mod tests {
             assert_eq!(path, "quote", "unexpected POST {url}");
             let request: serde_json::Value = serde_json::from_str(&body).unwrap();
             let amount_sats: u64 = request["amount"].as_str().unwrap().parse().unwrap();
+            let deposit_address = if request["sourceChain"] == "bitcoin" {
+                self.bitcoin_deposit.to_string()
+            } else {
+                mainnet_invoice(amount_sats)
+            };
+            let (estimated_out, fee, fee_asset) = if request["destinationChain"] == "lightning" {
+                (amount_sats.saturating_sub(300).to_string(), "50", "BTC")
+            } else {
+                ("4950000".to_string(), "50000", "USDC")
+            };
             let quote = serde_json::json!({
-                "quoteId": "q_ln", "depositAddress": mainnet_invoice(amount_sats),
-                "amountIn": request["amount"], "estimatedOut": "4950000",
-                "feeAmount": "50000", "totalFeeAmount": "50000", "feeAsset": "USDC",
+                "quoteId": "q_ln", "depositAddress": deposit_address,
+                "amountIn": request["amount"], "estimatedOut": estimated_out,
+                "feeAmount": fee, "totalFeeAmount": fee, "feeAsset": fee_asset,
                 "feeBps": 100, "expiresAt": "2026-12-08T10:02:00Z", "readToken": "rt_quote",
             });
             Ok(Self::respond(200, &quote))
@@ -2254,8 +2513,19 @@ mod tests {
     async fn create_lightning_bridge_with(
         http: Arc<LightningQuoting>,
     ) -> (super::CreateBridgeResponse, Vec<String>) {
+        let (client, request) = bridge_from(&http, "lightning").await;
+        let response = client.create_bridge(request).await.unwrap();
+        (response, http.posts())
+    }
+
+    /// A client on `http`, and a request paying 5 USDC on Base, fees
+    /// included, from Bitcoin on `source_chain`.
+    async fn bridge_from(
+        http: &Arc<LightningQuoting>,
+        source_chain: &str,
+    ) -> (BridgingClient, CreateBridgeRequest) {
         let client = client_with_fiat(
-            Arc::clone(&http) as Arc<dyn platform_utils::HttpClient>,
+            Arc::clone(http) as Arc<dyn platform_utils::HttpClient>,
             Arc::new(FixedConfig),
             Arc::new(FixedFiat),
         );
@@ -2268,17 +2538,180 @@ mod tests {
             .unwrap()
             .routes
             .into_iter()
-            .find(|route| route.source.chain == "lightning")
+            .find(|route| route.source.chain == source_chain)
             .unwrap();
-        let response = client
+        let request = CreateBridgeRequest {
+            amount: Some(5_000_000),
+            fee_policy: Some(crate::FeePolicy::FeesIncluded),
+            ..create_request(recipient, route)
+        };
+        (client, request)
+    }
+
+    /// The body of the recorded POST `post`.
+    fn posted_body(post: &str) -> serde_json::Value {
+        let (_, body) = post.split_once(' ').unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[async_test_all]
+    async fn a_bitcoin_bridge_is_its_quote_paid_through_a_bip21_uri() {
+        let http = LightningQuoting::with_bitcoin_deposit(MAINNET_ADDRESS);
+        let (client, request) = bridge_from(&http, "bitcoin").await;
+        let response = client.create_bridge(request).await.unwrap();
+        assert_eq!(response.bridge_id, "q_ln");
+        assert_eq!(response.status_token.as_deref(), Some("rt_quote"));
+        assert_eq!(
+            response.payment_request,
+            format!("bitcoin:{MAINNET_ADDRESS}?amount=0.00005")
+        );
+        assert_eq!(response.info.deposit_address, MAINNET_ADDRESS);
+        assert_eq!(response.info.deposit_amount, 5000);
+        assert_eq!(response.info.expected_received_amount, 4_950_000);
+        let posts = http.posts();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        let quote = posted_body(&posts[0]);
+        assert_eq!(quote["sourceChain"], "bitcoin");
+        assert_eq!(quote["sourceAsset"], "BTC");
+        assert_eq!(quote["amount"], "5000");
+    }
+
+    #[async_test_all]
+    async fn a_bitcoin_bridge_takes_only_a_mainnet_bitcoin_refund_address() {
+        let http = LightningQuoting::with_bitcoin_deposit(MAINNET_ADDRESS);
+        let (client, request) = bridge_from(&http, "bitcoin").await;
+        for refund_address in [
+            "0x0000000000000000000000000000000000000002",
+            TESTNET_ADDRESS,
+        ] {
+            let result = client
+                .create_bridge(CreateBridgeRequest {
+                    refund_address: Some(refund_address.to_string()),
+                    ..request.clone()
+                })
+                .await;
+            assert_invalid_input(result, "mainnet Bitcoin address");
+        }
+        assert!(http.posts().is_empty());
+
+        client
             .create_bridge(CreateBridgeRequest {
-                amount: Some(5_000_000),
-                fee_policy: Some(crate::FeePolicy::FeesIncluded),
-                ..create_request(recipient, route)
+                refund_address: Some(MAINNET_ADDRESS.to_string()),
+                ..request
             })
             .await
             .unwrap();
-        (response, http.posts())
+        assert_eq!(
+            posted_body(&http.posts()[0])["refundAddress"],
+            MAINNET_ADDRESS
+        );
+    }
+
+    #[async_test_all]
+    async fn a_lightning_address_is_paid_from_bitcoin_on_chain() {
+        let http = LightningQuoting::with_bitcoin_deposit(MAINNET_ADDRESS);
+        let client = client_with_fiat(
+            Arc::clone(&http) as Arc<dyn platform_utils::HttpClient>,
+            Arc::new(FixedConfig),
+            Arc::new(FixedFiat),
+        );
+        let recipient = BridgeRecipient::Lightning(lightning_address(1_000, 100_000_000));
+        let route = client
+            .listed_routes("lightning", false)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|route| route_pays(&recipient, route))
+            .unwrap();
+        let request = CreateBridgeRequest {
+            amount: Some(5_000),
+            refund_address: Some(MAINNET_ADDRESS.to_string()),
+            fee_policy: Some(crate::FeePolicy::FeesIncluded),
+            ..create_request("alice@cash.app", route)
+        };
+        let response = client
+            .create_bridge_for(&recipient, request, LightningInvoice::Quote)
+            .await
+            .unwrap();
+        assert_eq!(response.bridge_id, "q_ln");
+        assert_eq!(
+            response.payment_request,
+            format!("bitcoin:{MAINNET_ADDRESS}?amount=0.00005")
+        );
+        assert_eq!(response.info.expected_received_amount, 4_700);
+        let posts = http.posts();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        let quote = posted_body(&posts[0]);
+        assert_eq!(quote["sourceChain"], "bitcoin");
+        assert_eq!(quote["destinationChain"], "lightning");
+        assert_eq!(quote["recipientAddress"], "alice@cash.app");
+        assert_eq!(quote["refundAddress"], MAINNET_ADDRESS);
+    }
+
+    #[async_test_all]
+    async fn a_bitcoin_bridge_rejects_a_deposit_target_that_is_not_mainnet_bitcoin() {
+        let http = LightningQuoting::with_bitcoin_deposit(TESTNET_ADDRESS);
+        let (client, request) = bridge_from(&http, "bitcoin").await;
+        match client.create_bridge(request).await {
+            Err(SdkError::Generic(message)) => {
+                assert!(
+                    message.contains("not a mainnet Bitcoin address"),
+                    "{message}"
+                );
+            }
+            other => panic!("expected a Generic error, got {other:?}"),
+        }
+    }
+
+    #[async_test_all]
+    async fn a_quoted_lightning_bridge_is_priced_as_created_and_never_submitted() {
+        let http = LightningQuoting::new((
+            200,
+            serde_json::json!({
+                "orderId": "ord_ln", "status": "processing", "readToken": "rt_order",
+            }),
+        ));
+        let (client, request) = bridge_from(&http, "lightning").await;
+        let quoted = client.quote_bridge(request.clone()).await.unwrap();
+        assert_eq!(http.posts().len(), 1, "{:?}", http.posts());
+        assert!(http.posts()[0].starts_with("quote "));
+
+        let created = client.create_bridge(request).await.unwrap().info;
+        assert_eq!(quoted.deposit_amount, created.deposit_amount);
+        assert_eq!(quoted.deposit_amount, 5000);
+        assert_eq!(
+            quoted.expected_received_amount,
+            created.expected_received_amount
+        );
+        assert_eq!(quoted.destination_asset, "USDC");
+        assert_eq!(quoted.token_identifier, None);
+        assert_eq!(quoted.service_fee_amount, created.service_fee_amount);
+        assert_eq!(quoted.service_fee_asset, created.service_fee_asset);
+        assert_eq!(
+            quoted.service_fee_asset_decimals,
+            created.service_fee_asset_decimals
+        );
+        let posts = http.posts();
+        assert_eq!(posts.len(), 3, "{posts:?}");
+        assert_eq!(posts[2], r#"submit {"quoteId":"q_ln"}"#);
+    }
+
+    #[async_test_all]
+    async fn a_bitcoin_bridge_can_be_quoted() {
+        let http = LightningQuoting::with_bitcoin_deposit(MAINNET_ADDRESS);
+        let (client, request) = bridge_from(&http, "bitcoin").await;
+        let quoted = client.quote_bridge(request).await.unwrap();
+        assert_eq!(quoted.deposit_amount, 5000);
+        assert_eq!(quoted.expected_received_amount, 4_950_000);
+        assert_eq!(http.posts().len(), 1);
+    }
+
+    #[test_all]
+    fn bip21_uri_gives_the_amount_in_bitcoin() {
+        assert_eq!(bip21_uri("bc1q", 5_000), "bitcoin:bc1q?amount=0.00005");
+        assert_eq!(bip21_uri("bc1q", 1), "bitcoin:bc1q?amount=0.00000001");
+        assert_eq!(bip21_uri("bc1q", 150_000_000), "bitcoin:bc1q?amount=1.5");
+        assert_eq!(bip21_uri("bc1q", 200_000_000), "bitcoin:bc1q?amount=2");
     }
 
     #[async_test_all]
@@ -2780,6 +3213,7 @@ mod tests {
     fn route_pays_bitcoin_on_chain_only_from_lightning() {
         let bitcoin = bitcoin_recipient();
         assert!(route_pays(&bitcoin, &pair(lightning_btc(), bitcoin_btc())));
+        assert!(!route_pays(&bitcoin, &pair(bitcoin_btc(), bitcoin_btc())));
         assert!(!route_pays(&bitcoin, &pair(base_usdc(), bitcoin_btc())));
         assert!(!route_pays(&bitcoin, &pair(lightning_btc(), base_usdc())));
         assert!(!route_pays(&bitcoin, &pair(lightning_btc(), spark_btc())));
@@ -2794,8 +3228,34 @@ mod tests {
     }
 
     #[test_all]
+    fn route_pays_from_bitcoin_on_chain_wherever_lightning_pays() {
+        let base = base_recipient();
+        for source in [lightning_btc(), bitcoin_btc()] {
+            assert!(route_pays(&base, &pair(source.clone(), base_usdc())));
+            assert!(route_pays(&base, &pair(source.clone(), base_eth())));
+            assert!(!route_pays(&base, &pair(source.clone(), tron_usdt())));
+            assert!(!route_pays(&spark_recipient(), &pair(source, spark_btc())));
+        }
+        // A Lightning address is paid from Bitcoin on-chain, not over Lightning.
+        assert!(route_pays(
+            &lightning_recipient(),
+            &pair(bitcoin_btc(), lightning_btc())
+        ));
+        assert!(!route_pays(
+            &lightning_recipient(),
+            &pair(lightning_btc(), lightning_btc())
+        ));
+        // Only Bitcoin funds a bridge from the `bitcoin` chain.
+        assert!(!route_pays(
+            &base,
+            &pair(side("bitcoin", "USDC", None, 6), base_usdc())
+        ));
+    }
+
+    #[test_all]
     fn routes_list_stablecoins_ahead_of_native_coins_for_each_source() {
         let mut routes = [
+            pair(bitcoin_btc(), base_usdc()),
             pair(lightning_btc(), base_eth()),
             pair(tron_usdt(), base_usdc()),
             pair(lightning_btc(), bsc_bnb()),
@@ -2805,17 +3265,42 @@ mod tests {
         routes.sort_by(|a, b| route_order(a).cmp(&route_order(b)));
         let listed: Vec<_> = routes
             .iter()
-            .map(|r| (r.source.asset.as_str(), r.destination.asset.as_str()))
+            .map(|r| {
+                (
+                    r.source.chain.as_str(),
+                    r.source.asset.as_str(),
+                    r.destination.asset.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             listed,
             [
-                ("BTC", "USDC"),
-                ("BTC", "USDT"),
-                ("BTC", "BNB"),
-                ("BTC", "ETH"),
-                ("USDT", "USDC"),
+                ("lightning", "BTC", "USDC"),
+                ("lightning", "BTC", "USDT"),
+                ("lightning", "BTC", "BNB"),
+                ("lightning", "BTC", "ETH"),
+                ("tron", "USDT", "USDC"),
+                ("bitcoin", "BTC", "USDC"),
             ]
+        );
+    }
+
+    #[test_all]
+    fn routes_list_bitcoin_on_chain_last_for_a_lightning_address() {
+        let mut routes = [
+            pair(bitcoin_btc(), lightning_btc()),
+            pair(tron_usdt(), lightning_btc()),
+            pair(base_usdc(), lightning_btc()),
+        ];
+        routes.sort_by(|a, b| route_order(a).cmp(&route_order(b)));
+        let sources: Vec<_> = routes
+            .iter()
+            .map(|r| (r.source.chain.as_str(), r.source.asset.as_str()))
+            .collect();
+        assert_eq!(
+            sources,
+            [("base", "USDC"), ("tron", "USDT"), ("bitcoin", "BTC")]
         );
     }
 
@@ -2972,14 +3457,20 @@ mod tests {
 
     #[async_test_all]
     async fn create_bridge_requires_a_refund_address_to_pay_a_lightning_address() {
-        let result = offline_client()
-            .create_bridge_for(
-                &lightning_recipient(),
-                create_request("", pair(base_usdc(), lightning_btc())),
-                LightningInvoice::Quote,
-            )
-            .await;
-        assert_invalid_input(result, "refund address is required");
+        for invoice in [LightningInvoice::Quote, LightningInvoice::PriceOnly] {
+            for source in [base_usdc(), bitcoin_btc()] {
+                for refund_address in [None, Some(""), Some("  ")] {
+                    let request = CreateBridgeRequest {
+                        refund_address: refund_address.map(str::to_string),
+                        ..create_request("", pair(source.clone(), lightning_btc()))
+                    };
+                    let result = offline_client()
+                        .create_bridge_for(&lightning_recipient(), request, invoice)
+                        .await;
+                    assert_invalid_input(result, "refund address is required");
+                }
+            }
+        }
     }
 
     #[async_test_all]
@@ -3086,12 +3577,15 @@ mod tests {
 
     #[test_all]
     fn lightning_funded_response_describes_the_invoice_and_the_stablecoin() {
-        let response = lightning_funded_bridge_response(LightningFunded {
-            prepared: prepared(orchestra_context()),
-            deposit_target: "lnbc100u1pxyz".to_string(),
-            amount_sats: 5000,
-            order_id: None,
-        })
+        let response = btc_funded_bridge_response(
+            BtcFunded {
+                prepared: prepared(orchestra_context()),
+                deposit_target: "lnbc100u1pxyz".to_string(),
+                amount_sats: 5000,
+                order_id: None,
+            },
+            "lnbc100u1pxyz".to_string(),
+        )
         .unwrap();
         assert_eq!(response.bridge_id, "q1");
         assert_eq!(response.payment_request, "lnbc100u1pxyz");
@@ -3106,12 +3600,15 @@ mod tests {
 
     #[test_all]
     fn an_onramp_bridge_is_identified_by_its_order() {
-        let response = lightning_funded_bridge_response(LightningFunded {
-            prepared: prepared(orchestra_context()),
-            deposit_target: "lnbc100u1pxyz".to_string(),
-            amount_sats: 5000,
-            order_id: Some("ord_1".to_string()),
-        })
+        let response = btc_funded_bridge_response(
+            BtcFunded {
+                prepared: prepared(orchestra_context()),
+                deposit_target: "lnbc100u1pxyz".to_string(),
+                amount_sats: 5000,
+                order_id: Some("ord_1".to_string()),
+            },
+            "lnbc100u1pxyz".to_string(),
+        )
         .unwrap();
         assert_eq!(response.bridge_id, "ord_1");
         assert_eq!(response.info.quote_id, "q1");
