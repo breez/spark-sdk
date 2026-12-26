@@ -483,9 +483,10 @@ class NodeTreeStore {
           return;
         }
 
-        // A swap reserved before this store opened has no task left to finish it,
-        // so the guard ignores it. It is released only by a refresh that runs, in
-        // the same transaction that puts back the leaves the wallet still owns.
+        // A Swap reservation from before this store opened is a leftover: no swap
+        // this store runs holds it, so the guard does not count it. It is released
+        // only here, in the transaction that applies the operators' report, which
+        // keeps or drops its leaves.
         this._releaseLeftoverSwaps();
         this._cleanupSpentMarkers(refreshMs);
         const spentIds = this._spentIdsSince(refreshMs);

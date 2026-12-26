@@ -1207,6 +1207,20 @@ async fn a_young_counter_swap_transfer_is_claimed_when_nothing_is_reserved() {
 }
 
 #[macros::async_test_all]
+async fn an_old_counter_swap_transfer_is_claimed_while_a_young_one_is_left_to_its_swap() {
+    let pending = [
+        plain(),
+        counter_swap(TransferType::CounterSwap, Some(NOW - 1)),
+        counter_swap(TransferType::CounterSwapV3, Some(NOW - 301)),
+    ];
+    let claimed = transfers_to_claim_now(&pending, NOW, async || true).await;
+    assert_eq!(
+        ids_of(&claimed),
+        ids_of(&[pending[0].clone(), pending[2].clone()])
+    );
+}
+
+#[macros::async_test_all]
 async fn an_old_counter_swap_transfer_is_claimed_without_reading_the_store() {
     let read = Cell::new(false);
     let pending = [
@@ -1225,14 +1239,14 @@ async fn an_old_counter_swap_transfer_is_claimed_without_reading_the_store() {
 #[macros::test_all]
 fn a_reservation_of_either_purpose_holds_counter_swap_claims() {
     let leaf = || vec![create_test_tree_node("node1", 100)];
-    assert!(!anything_reserved(Ok(leaves(vec![], vec![]))));
-    assert!(anything_reserved(Ok(leaves(leaf(), vec![]))));
-    assert!(anything_reserved(Ok(leaves(vec![], leaf()))));
+    assert!(!has_reservation(Ok(leaves(vec![], vec![]))));
+    assert!(has_reservation(Ok(leaves(leaf(), vec![]))));
+    assert!(has_reservation(Ok(leaves(vec![], leaf()))));
 }
 
 #[macros::test_all]
 fn an_unreadable_store_holds_counter_swap_claims() {
-    assert!(anything_reserved(Err(TreeServiceError::Generic(
+    assert!(has_reservation(Err(TreeServiceError::Generic(
         "closed".to_string()
     ))));
 }

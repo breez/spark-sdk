@@ -2744,13 +2744,13 @@ impl SparkWallet {
 
 /// The pending transfers this claim pass takes.
 ///
-/// A swap claims its own counter swap transfer, straight into its reservation, so the pass
-/// must not take it first. Every swap holds a reservation in the tree store from before its
-/// leaves are handed over until its result is stored: with nothing reserved, no swap waits.
+/// A swap claims its own counter swap transfer, straight into its reservation, so the pass must not
+/// take it first. Every swap holds a reservation in the tree store from before its leaves are
+/// handed over until its result is stored: with nothing reserved, no swap of this store waits.
 async fn transfers_to_claim_now(
     pending: &[Transfer],
     now_secs: u64,
-    anything_reserved: impl AsyncFnOnce() -> bool,
+    is_anything_reserved: impl AsyncFnOnce() -> bool,
 ) -> Vec<Transfer> {
     let is_young_counter_swap = |t: &Transfer| {
         matches!(
@@ -2762,7 +2762,13 @@ async fn transfers_to_claim_now(
     if !pending.iter().any(is_young_counter_swap) {
         return pending.to_vec();
     }
-    if anything_reserved().await {
+    if is_anything_reserved().await {
+        for transfer in pending.iter().filter(|t| is_young_counter_swap(t)) {
+            debug!(
+                "The tree store holds a reservation, leaving counter swap transfer {} to its swap",
+                transfer.id
+            );
+        }
         return pending
             .iter()
             .filter(|t| !is_young_counter_swap(t))
@@ -2779,7 +2785,7 @@ async fn transfers_to_claim_now(
 }
 
 /// Whether the tree store holds a reservation. A store that cannot be read counts as holding one.
-fn anything_reserved(leaves: Result<Leaves, TreeServiceError>) -> bool {
+fn has_reservation(leaves: Result<Leaves, TreeServiceError>) -> bool {
     match leaves {
         Ok(leaves) => {
             !leaves.reserved_for_payment.is_empty() || !leaves.reserved_for_swap.is_empty()
@@ -2815,19 +2821,19 @@ async fn claim_pending_transfers(
         max_concurrent_claims
     );
 
-    // A recent counter swap transfer is left to the swap that waits for it, but only while
-    // the tree store holds a reservation.
     let now_secs = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
 
-    // Concurrent claiming with best-effort error handling
+    // The store is read after the list was fetched, so a swap that starts later has no
+    // transfer in the list.
     let transfers_to_claim = transfers_to_claim_now(&transfers.items, now_secs, async || {
-        anything_reserved(tree_service.list_leaves().await)
+        has_reservation(tree_service.list_leaves().await)
     })
     .await;
 
+    // Concurrent claiming with best-effort error handling
     let claims = stream::iter(transfers_to_claim.clone())
         .enumerate()
         .map(|(i, transfer)| {

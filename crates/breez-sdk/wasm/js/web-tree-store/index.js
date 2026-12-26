@@ -764,10 +764,10 @@ class WebTreeStore {
             return; // stale-reservation cleanup above still commits
           }
 
-          // A Swap reservation that predates this store is treated as abandoned:
-          // nothing this store started can finish it, so it does not count as
-          // active. It is released only here, where the refresh keeps or drops
-          // its leaves like any other unreserved leaf.
+          // A Swap reservation from before this store opened is a leftover: no swap
+          // this store runs holds it, so the guard does not count it. It is released
+          // only here, in the transaction that applies the operators' report, which
+          // keeps or drops its leaves.
           const leftoverIds = new Set(
             remainingReservations.filter(isLeftoverSwap).map((r) => r.id)
           );
