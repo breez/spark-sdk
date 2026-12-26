@@ -64,7 +64,8 @@ namespace BreezSdkSnippets
                         expirySecs: null,
                         paymentHash: paymentHash,
                         receiverIdentityPublicKey: null,
-                        preimage: null
+                        preimage: null,
+                        feePolicy: null
                     )
                 )
             );
@@ -134,7 +135,7 @@ namespace BreezSdkSnippets
             var preimage = "<preimage hex>";
             // Optionally, set the ID of the payment to claim
             var optionalTransferId = "<payment id>";
-            // Optionally, set the least the HTLC has to lock
+            // Optionally, set the least you expect to receive
             var optionalMinAmountSats = 50_000UL;
             var response = await sdk.ClaimHtlcPayment(
                 request: new ClaimHtlcPaymentRequest(

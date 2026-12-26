@@ -23,6 +23,7 @@ const WRAPPED_TYPES: &[(&str, &str)] = &[
 /// wasm cannot pass (`LnurlServerClient`, `SparkWallet`).
 const RUST_ONLY_METHODS: &[(&str, &str)] = &[
     ("SdkBuilder", "with_lnurl_server_client"),
+    ("SdkBuilder", "with_partner_jwt"),
     ("TokenIssuer", "new"),
 ];
 

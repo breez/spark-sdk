@@ -47,6 +47,7 @@ async fn test_01_lightning_hodl_success(
                 payment_hash: Some(payment_hash.clone()),
                 receiver_identity_public_key: Some(alice_identity_pubkey),
                 preimage: None,
+                fee_policy: None,
             },
         })
         .await?
@@ -255,6 +256,7 @@ async fn test_02_lightning_send_stored_while_in_flight(
                 payment_hash: Some(payment_hash),
                 receiver_identity_public_key: Some(alice_identity_pubkey),
                 preimage: None,
+                fee_policy: None,
             },
         })
         .await?

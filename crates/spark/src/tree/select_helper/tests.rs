@@ -657,3 +657,73 @@ fn shared_vectors_match_this_selection() {
          stores agree"
     );
 }
+
+fn sums(groups: &[Vec<Leaf>]) -> Vec<u64> {
+    groups
+        .iter()
+        .map(|group| group.iter().map(|leaf| leaf.value).sum())
+        .collect()
+}
+
+#[test]
+fn splits_leaves_into_groups_in_the_order_asked() {
+    let groups =
+        partition_by_exact_amounts(&leaves(&[8_192, 2_048, 256, 64, 16, 4]), &[64, 10_496, 20])
+            .unwrap();
+    assert_eq!(sums(&groups), vec![64, 10_496, 20]);
+    let used: usize = groups.iter().map(Vec::len).sum();
+    assert_eq!(used, 6, "every leaf lands in exactly one group");
+}
+
+/// What a swap returns for several receivers: each amount in its own
+/// power-of-two pieces, some of them shared between the amounts.
+#[test]
+fn splits_each_amounts_power_of_two_pieces_back_into_it() {
+    let pieces = [
+        8_192, 1_024, 512, 256, 16, // 10,000
+        128, 32, 8, 2, // 170
+        16, 8, 4, 2, // 30
+    ];
+    let groups = partition_by_exact_amounts(&leaves(&pieces), &[10_000, 170, 30]).unwrap();
+    assert_eq!(sums(&groups), vec![10_000, 170, 30]);
+}
+
+#[test]
+fn picks_each_amounts_pieces_out_from_among_change() {
+    let swapped = [
+        8_192, 1_024, 512, 256, 16, // 10,000
+        16, 8, 4, 2, // 30
+        4_096, 64, 32, 16, // change
+    ];
+    let groups = select_leaves_by_exact_amounts(&leaves(&swapped), &[10_000, 30]).unwrap();
+    assert_eq!(sums(&groups), vec![10_000, 30]);
+}
+
+#[test]
+fn refuses_amounts_that_do_not_add_up_to_the_leaves() {
+    assert!(partition_by_exact_amounts(&leaves(&[1_024, 512]), &[1_024]).is_none());
+    assert!(partition_by_exact_amounts(&leaves(&[1_024]), &[1_024, 1]).is_none());
+}
+
+#[test]
+fn refuses_a_split_no_subset_makes() {
+    // 3 + 3 cannot be carved out of a single 6-sat leaf.
+    assert!(partition_by_exact_amounts(&leaves(&[6]), &[3, 3]).is_none());
+}
+
+/// Groups found among more leaves can hold a set that, taken alone, splits
+/// into the amounts another way the search does not find.
+#[test]
+fn picks_only_leaves_that_split_back_into_the_amounts() {
+    let all = leaves(&[3, 4, 8, 9, 10, 19, 31, 32]);
+    let amounts = [22, 40, 44];
+    let picked = select_leaves_by_exact_amounts(&all, &amounts)
+        .unwrap()
+        .concat();
+    assert!(partition_by_exact_amounts(&picked, &amounts).is_none());
+
+    assert!(select_resplittable_leaves(&all, &amounts).is_none());
+    let pieces = leaves(&[16, 4, 2, 32, 8, 32, 8, 4]);
+    let picked = select_resplittable_leaves(&pieces, &amounts).unwrap();
+    assert!(partition_by_exact_amounts(&picked, &amounts).is_some());
+}

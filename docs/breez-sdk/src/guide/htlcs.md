@@ -17,7 +17,7 @@ HTLC payments use the standard payment API described in [Sending payments](send_
 
 ## Receiving using HODL invoices
 
-You can receive using HODL invoices — Lightning invoices where the payment is held until you claim it by revealing the preimage. To create one, provide a {{#name payment_hash}} when calling {{#name receive_payment}} with the {{#enum ReceivePaymentMethod::Bolt11Invoice}} payment method.
+You can receive using HODL invoices: Lightning invoices where the payment is held until you claim it by revealing the preimage. To create one, provide a {{#name payment_hash}} when calling {{#name receive_payment}} with the {{#enum ReceivePaymentMethod::Bolt11Invoice}} payment method. To create one for another Spark wallet, also set {{#name receiver_identity_public_key}}. That wallet then claims the payment, so it needs the preimage. The wallet that created the invoice cannot claim it.
 
 {{#tabs htlcs:receive-hodl-invoice-payment}}
 
@@ -31,7 +31,9 @@ To list only claimable HTLC payments, you can filter by HTLC status. This works 
 
 ## Looking up conditional payments by payment hash
 
-To see every HTLC payment locked to a payment hash, call {{#name fetch_htlc_payments}}. It queries the Spark operators directly, so the result does not depend on the local payment history. Payments that were already claimed or returned are included, newest first. Each one carries its payment ID, whether it was sent or received, the amount and the HTLC details. This works for both Spark HTLC payments and HODL invoices.
+To see every HTLC payment locked to a payment hash, call {{#name fetch_htlc_payments}}. It queries the Spark operators directly, so the result does not depend on the local payment history. Payments that were already claimed or returned are included, newest first. Each one carries its payment ID, whether it was sent or received, the amount and the HTLC details. The amount of a received payment is what your wallet gets. The amount of a sent one includes the fees.
+
+This works for both Spark HTLC payments and HODL invoices. When a [partner fee](./lightning_partner_fees.md) applies, a payment to an invoice that another wallet created for yours is missing: a HODL invoice created on your behalf, or a payment to your Lightning address. That payment is still in the list of payments.
 
 {{#tabs htlcs:fetch-htlc-payments}}
 
@@ -41,7 +43,7 @@ To claim an HTLC payment, provide the preimage that matches the payment hash. Th
 
 A payment hash can be locked again by a new HTLC after an earlier one was returned to the sender. To claim one specific payment, set {{#name transfer_id}} to its payment ID. The claim then fails if the claimable HTLC is a different payment.
 
-Set {{#name min_amount_sats}} to the least you expect to receive. If the HTLC locks less, the claim fails and the preimage is not revealed. When you don't set it, the SDK uses the amount of the HODL invoice your wallet created for that payment hash. If you created several, the highest amount counts, even after the invoice with that amount has expired.
+Set {{#name min_amount_sats}} to the least you expect to receive, after any [partner fee](./lightning_partner_fees.md). If the HTLC pays your wallet less, the claim fails and the preimage is not revealed. When you don't set it, the SDK uses what your wallet gets from the HODL invoice it created for that payment hash. If you created several, the highest amount counts, even after the invoice with that amount has expired.
 
 <div class="warning">
 <h4>Developer note</h4>

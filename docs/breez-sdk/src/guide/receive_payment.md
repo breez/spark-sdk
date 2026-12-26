@@ -14,6 +14,8 @@ To create an invoice for another Spark wallet, set {{#name receiver_identity_pub
 
 To create the invoice with your own preimage, set {{#name preimage}}. Each invoice needs a new random preimage. An invoice with a user-created preimage never includes a Spark address.
 
+The response's {{#name fee}} is what receiving costs, so show it to the user. It is zero unless your [partner fee](./lightning_partner_fees.md) applies to the invoice. By default the payer covers it: the invoice is issued for the amount plus the fee, and you receive the amount. Set {{#name fee_policy}} to {{#enum FeePolicy::FeesIncluded}} to issue the invoice for exactly the amount and deduct the fee from what you receive. An invoice without an amount always deducts the fee, so its fee is a {{#enum ReceiveFee::Rate}} of what the payer sends. With {{#name prefer_spark_over_lightning}} enabled the invoice carries your Spark address, which a payer could use to skip the fee, so no partner fee applies to it.
+
 {{#tabs receive_payment:receive-payment-lightning-bolt11}}
 
 If you serve your own LNURL-pay endpoint ([LUD-06](https://github.com/lnurl/luds/blob/luds/06.md)), the invoice you return must commit to the metadata you sent the payer. Set {{#name description}} to {{#enum Bolt11InvoiceDescription::Hash}} with the hex-encoded SHA-256 of that exact metadata string. The invoice then carries the hash instead of a text description.

@@ -77,6 +77,7 @@ async def receive_hodl_invoice_payment(sdk: BreezSdk):
                 payment_hash=payment_hash,
                 receiver_identity_public_key=None,
                 preimage=None,
+                fee_policy=None,
             )
         )
     )
@@ -133,7 +134,7 @@ async def claim_htlc_payment(sdk: BreezSdk):
     preimage = "<preimage hex>"
     # Optionally, set the ID of the payment to claim
     optional_transfer_id = "<payment id>"
-    # Optionally, set the least the HTLC has to lock
+    # Optionally, set the least you expect to receive
     optional_min_amount_sats = 50_000
     response = await sdk.claim_htlc_payment(
         request=ClaimHtlcPaymentRequest(

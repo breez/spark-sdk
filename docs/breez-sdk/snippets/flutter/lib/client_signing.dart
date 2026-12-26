@@ -17,13 +17,19 @@ Future<SignedTransferPackage> signPackage(
     }
     print("Approve sending ${unsigned.amountSat} sats"
         " (fee ${unsigned.feeSat} sats) to $destination");
+    // Set when a partner fee quote prices the send: sign its payment split too
+    final signQuote = unsigned.signQuote;
+    final signedQuote =
+        signQuote != null ? await signer.signQuote(signQuote) : null;
     signature = TransferSignature.transfer(
-        await signer.prepareTransfer(unsigned.prepareTransfer));
+        signed: await signer.prepareTransfer(unsigned.prepareTransfer),
+        signedQuote: signedQuote);
   } else if (unsigned is SwapUnsignedTransferPackage) {
     print("Approve re-shaping funds for a ${unsigned.amountSat} sat send"
         " (fee ${unsigned.feeSat} sats)");
     signature = TransferSignature.transfer(
-        await signer.prepareTransfer(unsigned.prepareTransfer));
+        signed: await signer.prepareTransfer(unsigned.prepareTransfer),
+        signedQuote: null);
   } else if (unsigned is TokenUnsignedTransferPackage) {
     if (unsigned.isSwap) {
       print("Approve combining token outputs for a ${unsigned.tokenIdentifier} send");

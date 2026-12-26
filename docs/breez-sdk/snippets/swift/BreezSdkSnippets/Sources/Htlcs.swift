@@ -79,7 +79,8 @@ func receiveHodlInvoicePayment(sdk: BreezSdk) async throws {
                 expirySecs: nil,
                 paymentHash: paymentHash,
                 receiverIdentityPublicKey: nil,
-                preimage: nil
+                preimage: nil,
+                feePolicy: nil
             )
         )
     )
@@ -139,7 +140,7 @@ func claimHtlcPayment(sdk: BreezSdk) async throws -> Payment {
     let preimage = "<preimage hex>"
     // Optionally, set the ID of the payment to claim
     let optionalTransferId: String? = "<payment id>"
-    // Optionally, set the least the HTLC has to lock
+    // Optionally, set the least you expect to receive
     let optionalMinAmountSats: UInt64? = 50_000
     let response = try await sdk.claimHtlcPayment(
         request: ClaimHtlcPaymentRequest(

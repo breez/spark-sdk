@@ -7,8 +7,11 @@ use tracing::warn;
 
 use crate::{
     ClaimHtlcPaymentRequest, ClaimHtlcPaymentResponse, FetchHtlcPaymentsRequest,
-    FetchHtlcPaymentsResponse, HtlcPayment, error::SdkError, models::Payment,
-    persist::ObjectCacheRepository, sdk::BreezSdk,
+    FetchHtlcPaymentsResponse, HtlcPayment,
+    error::SdkError,
+    models::{Payment, adaptors::own_amount_sat},
+    persist::ObjectCacheRepository,
+    sdk::BreezSdk,
 };
 
 pub(super) async fn claim_htlc_payment(
@@ -80,13 +83,13 @@ fn claimable_htlc<'a>(
             transfer.id
         )));
     }
+    let own_amount_sats = own_amount_sat(transfer);
     if let Some(min_amount_sats) = min_amount_sats
-        && transfer.total_value_sat < min_amount_sats
+        && own_amount_sats < min_amount_sats
     {
         return Err(SdkError::InvalidInput(format!(
-            "The claimable HTLC with the given payment hash locks {} sats, less than the \
-             minimum of {min_amount_sats} sats",
-            transfer.total_value_sat
+            "The claimable HTLC with the given payment hash pays this wallet {own_amount_sats} \
+             sats, less than the minimum of {min_amount_sats} sats"
         )));
     }
     Ok(transfer)
@@ -122,7 +125,8 @@ mod tests {
     use macros::test_all;
     use platform_utils::time::SystemTime;
     use spark_wallet::{
-        PreimageRequest, PreimageRequestStatus, PublicKey, Transfer, TransferStatus, TransferType,
+        PreimageRequest, PreimageRequestStatus, PublicKey, Transfer, TransferReceiver,
+        TransferStatus, TransferType,
     };
 
     use super::*;
@@ -139,6 +143,7 @@ mod tests {
 
     const OURS: u8 = 1;
     const OTHER: u8 = 7;
+    const FEE_PAYEE: u8 = 9;
 
     fn received_htlc(payment_hash: sha256::Hash, created_time: u64) -> WalletTransfer {
         htlc(
@@ -157,20 +162,41 @@ mod tests {
         receiver: PublicKey,
         status: PreimageRequestStatus,
     ) -> WalletTransfer {
+        wallet_transfer(
+            htlc_transfer(created_time, sender, receiver),
+            payment_hash,
+            status,
+        )
+    }
+
+    fn htlc_transfer(created_time: u64, sender: PublicKey, receiver: PublicKey) -> Transfer {
+        Transfer {
+            id: TransferId::generate(),
+            sender_identity_public_key: sender,
+            receiver_identity_public_key: receiver,
+            status: TransferStatus::SenderKeyTweakPending,
+            expiry_time: None,
+            leaves: Vec::new(),
+            created_time: Some(created_time),
+            updated_time: Some(created_time),
+            transfer_type: TransferType::PreimageSwap,
+            spark_invoice: None,
+            receivers: vec![TransferReceiver {
+                id: String::new(),
+                identity_public_key: receiver,
+                amount_sats: 1_000,
+                completed: false,
+            }],
+        }
+    }
+
+    fn wallet_transfer(
+        transfer: Transfer,
+        payment_hash: sha256::Hash,
+        status: PreimageRequestStatus,
+    ) -> WalletTransfer {
         WalletTransfer::from_transfer(
-            Transfer {
-                id: TransferId::generate(),
-                sender_identity_public_key: sender,
-                receiver_identity_public_key: receiver,
-                status: TransferStatus::SenderKeyTweakPending,
-                total_value: 1_000,
-                expiry_time: None,
-                leaves: Vec::new(),
-                created_time: Some(created_time),
-                updated_time: Some(created_time),
-                transfer_type: TransferType::PreimageSwap,
-                spark_invoice: None,
-            },
+            transfer,
             None,
             Some(PreimageRequest {
                 payment_hash,
@@ -259,6 +285,29 @@ mod tests {
     }
 
     #[test_all]
+    fn only_what_this_wallet_gets_counts_toward_the_minimum() {
+        let payment_hash = sha256::Hash::hash(b"preimage");
+        let mut transfer = htlc_transfer(100, pk(OTHER), pk(OURS));
+        transfer.receivers.push(TransferReceiver {
+            id: String::new(),
+            identity_public_key: pk(FEE_PAYEE),
+            amount_sats: 9_000,
+            completed: false,
+        });
+        let status = PreimageRequestStatus::WaitingForPreimage;
+        let claimable = [wallet_transfer(transfer, payment_hash, status)];
+
+        let enough = claimable_htlc(&claimable, payment_hash, None, Some(1_000));
+        let too_little = claimable_htlc(&claimable, payment_hash, None, Some(1_001));
+
+        assert!(enough.is_ok(), "{enough:?}");
+        assert!(
+            matches!(&too_little, Err(SdkError::InvalidInput(msg)) if msg.contains("1000")),
+            "{too_little:?}"
+        );
+    }
+
+    #[test_all]
     fn htlc_payments_are_listed_newest_first() {
         let payment_hash = sha256::Hash::hash(b"preimage");
         let older = received_htlc(payment_hash, 100);
@@ -291,6 +340,31 @@ mod tests {
             SparkHtlcStatus::WaitingForPreimage
         );
         assert_eq!(payment.htlc_details.preimage, None);
+    }
+
+    #[test_all]
+    fn an_htlc_that_also_pays_a_fee_shows_what_the_wallet_gets_or_sends() {
+        let payment_hash = sha256::Hash::hash(b"preimage");
+        // (case, sender, receiver, expected)
+        let cases = [
+            ("received", pk(OTHER), pk(OURS), 1_000),
+            ("sent", pk(OURS), pk(OTHER), 1_020),
+        ];
+        for (case, sender, receiver, expected) in cases {
+            let status = PreimageRequestStatus::WaitingForPreimage;
+            let mut transfer = htlc_transfer(100, sender, receiver);
+            transfer.receivers.push(TransferReceiver {
+                id: String::new(),
+                identity_public_key: pk(FEE_PAYEE),
+                amount_sats: 20,
+                completed: false,
+            });
+            let transfer = wallet_transfer(transfer, payment_hash, status);
+
+            let payments = htlc_payments(&[transfer]).unwrap();
+
+            assert_eq!(payments[0].amount_sats, expected, "{case}");
+        }
     }
 
     #[test_all]

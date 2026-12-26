@@ -1600,6 +1600,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum 0.7.9",
+ "base64 0.22.1",
  "bech32 0.11.1",
  "bip39",
  "bitcoin",
@@ -1610,6 +1611,7 @@ dependencies = [
  "macros",
  "mysql_async",
  "nostr",
+ "p256 0.13.2",
  "platform-utils",
  "rand 0.8.6",
  "reqwest",
@@ -7376,6 +7378,7 @@ name = "spark-wallet"
 version = "0.1.0"
 dependencies = [
  "bitcoin",
+ "chrono",
  "frost-secp256k1-tr",
  "futures",
  "hex",

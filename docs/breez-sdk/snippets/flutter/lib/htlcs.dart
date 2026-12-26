@@ -55,7 +55,8 @@ Future<void> receiveHodlInvoicePayment(BreezSdk sdk) async {
               expirySecs: null,
               paymentHash: paymentHash,
               receiverIdentityPublicKey: null,
-              preimage: null)));
+              preimage: null,
+              feePolicy: null)));
 
   final invoice = response.paymentRequest;
   print("HODL invoice: $invoice");
@@ -110,7 +111,7 @@ Future<Payment> claimHtlcPayment(BreezSdk sdk) async {
   String preimage = "<preimage hex>";
   // Optionally, set the ID of the payment to claim
   String? optionalTransferId = "<payment id>";
-  // Optionally, set the least the HTLC has to lock
+  // Optionally, set the least you expect to receive
   BigInt? optionalMinAmountSats = BigInt.from(50000);
   final response = await sdk.claimHtlcPayment(
       request: ClaimHtlcPaymentRequest(

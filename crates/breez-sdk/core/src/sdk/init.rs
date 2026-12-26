@@ -47,6 +47,8 @@ impl BreezSdk {
             orchestra: params.orchestra,
             lightning_sender: params.lightning_sender,
             _shutdown_handle: Some(Arc::new(super::ShutdownHandle::new(params.shutdown_sender))),
+            quote_lightning_payments: params.quote_lightning_payments,
+            quote_lightning_sends: params.quote_lightning_sends,
         };
 
         if let Err(e) = sdk.clear_lightning_address_on_other_domain().await {

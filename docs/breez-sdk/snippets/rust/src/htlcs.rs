@@ -65,6 +65,7 @@ async fn receive_hodl_invoice_payment(sdk: &BreezSdk) -> Result<()> {
                 payment_hash: Some(payment_hash),
                 receiver_identity_public_key: None,
                 preimage: None,
+                fee_policy: None,
             },
         })
         .await?;
@@ -135,7 +136,7 @@ async fn claim_htlc_payment(sdk: &BreezSdk) -> Result<Payment> {
     let preimage = "<preimage hex>".to_string();
     // Optionally, set the ID of the payment to claim
     let optional_transfer_id = Some("<payment id>".to_string());
-    // Optionally, set the least the HTLC has to lock
+    // Optionally, set the least you expect to receive
     let optional_min_amount_sats = Some(50_000);
     let response = sdk
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
