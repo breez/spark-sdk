@@ -18,6 +18,7 @@ use crate::token_conversion::{
 };
 use crate::utils::conversions::extract_conversion_info;
 use crate::utils::payments::insert_payment_metadata_and_emit;
+use crate::utils::time::now_secs;
 
 use super::{StableBalance, StableBalanceCore, per_receive_transfer_id};
 
@@ -329,6 +330,8 @@ impl StableBalance {
             }
             self.spark_wallet.get_balance().await?
         };
+        // After the read, so every payment in this balance was made before it.
+        let balance_read_at = now_secs();
 
         // Check if balance exceeds the threshold
         let (threshold, _) = self
@@ -364,6 +367,10 @@ impl StableBalance {
             return Ok(false);
         }
 
+        // Before converting, because the sats leave the balance before it returns.
+        self.core
+            .last_batch_at
+            .store(balance_read_at, Ordering::Relaxed);
         info!(
             "Auto-conversion triggered: converting {balance_sats} sats to {active_token_identifier}",
         );

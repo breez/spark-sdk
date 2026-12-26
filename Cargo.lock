@@ -7375,6 +7375,7 @@ dependencies = [
 name = "spark-wallet"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bitcoin",
  "frost-secp256k1-tr",
  "futures",

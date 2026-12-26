@@ -45,7 +45,7 @@ use crate::{
     BitcoinChainService, LeafOptimizationConfig, Logger, Network, SyncError,
     TokenOptimizationConfig, error::SdkError, events::EventEmitter, lnurl::LnurlServerClient,
     logger, models::Config, models::SparkConfig, persist::Storage, rewards::RewardsDelegator,
-    signer::lnurl_auth::LnurlAuthSignerAdapter, stable_balance::StableBalance,
+    signer::lnurl_auth::LnurlAuthSignerAdapter, stable_balance::StableBalance, sync::TransferReads,
     token_conversion::TokenConverter,
 };
 
@@ -126,6 +126,7 @@ pub struct BreezSdk {
     pub(crate) initial_synced_watcher: watch::Receiver<bool>,
     /// The latest wallet sync's failure, cleared when one succeeds.
     pub(crate) last_sync_error: Arc<Mutex<Option<SyncError>>>,
+    pub(crate) transfer_reads: Arc<TransferReads>,
     /// Parses payment inputs over the SDK's own transports, so lightning-address
     /// and LNURL lookups honour the proxy and ride the redirect-validating
     /// LNURL client (their hosts are chosen by remote parties).

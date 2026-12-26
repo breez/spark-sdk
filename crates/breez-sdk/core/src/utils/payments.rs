@@ -315,6 +315,9 @@ pub(crate) async fn update_balances(
 ) -> Result<CachedAccountInfo, SdkError> {
     let total_start = Instant::now();
 
+    // Before the balance: a claim adds to the balance first and then lowers the
+    // count, so this order never counts too few.
+    let pending_claims = spark_wallet.pending_claims();
     let t = Instant::now();
     let balance_sats = spark_wallet.get_balance().await?;
     let get_balance_dt = t.elapsed();
@@ -333,6 +336,7 @@ pub(crate) async fn update_balances(
     let account_info = CachedAccountInfo {
         balance_sats,
         token_balances,
+        pending_claims,
     };
     let t = Instant::now();
     object_repository.save_account_info(&account_info).await?;
@@ -648,6 +652,27 @@ mod tests {
             PaymentStatus, PaymentTokenMetadata, PaymentType, TokenTransactionType,
         },
     };
+
+    #[test]
+    fn a_transfer_claimed_after_the_balance_was_read_still_counts_as_missing() {
+        let account_info = CachedAccountInfo {
+            pending_claims: 60,
+            ..Default::default()
+        };
+
+        assert_eq!(account_info.claims_missing(0), 60);
+        assert_eq!(account_info.claims_missing(75), 75);
+    }
+
+    #[test]
+    fn a_balance_saved_without_a_claim_count_can_be_read() {
+        let saved = r#"{"balance_sats":21,"token_balances":{}}"#;
+
+        let account_info: CachedAccountInfo = serde_json::from_str(saved).unwrap();
+
+        assert_eq!(account_info.balance_sats, 21);
+        assert_eq!(account_info.pending_claims, 0);
+    }
 
     fn test_token_metadata() -> PaymentTokenMetadata {
         PaymentTokenMetadata {

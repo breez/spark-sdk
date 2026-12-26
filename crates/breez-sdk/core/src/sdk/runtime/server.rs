@@ -64,6 +64,8 @@ impl RuntimeProfile for ServerRuntime {
             ));
         }
 
+        // Before the balance, so that zero means the balance holds every claim.
+        let pending_claims = sdk.spark_wallet.pending_claims();
         let (balance_sats, token_balances) = tokio::try_join!(
             sdk.spark_wallet.get_balance(),
             sdk.spark_wallet.get_token_balances(),
@@ -84,6 +86,7 @@ impl RuntimeProfile for ServerRuntime {
             last_synced_at: ObjectCacheRepository::new(sdk.storage.clone())
                 .get_last_synced_at()
                 .await?,
+            pending_claims,
         })
     }
 

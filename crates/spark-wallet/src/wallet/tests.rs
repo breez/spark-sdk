@@ -1054,22 +1054,26 @@ fn test_public_key(n: u8) -> PublicKey {
         .public_key(&Secp256k1::new())
 }
 
-/// Incoming transfers that are not claimed yet.
+/// An incoming transfer that is not claimed yet.
+fn claimable_transfer(transfer_type: TransferType, created_time: Option<u64>) -> Transfer {
+    Transfer {
+        id: TransferId::generate(),
+        sender_identity_public_key: test_public_key(1),
+        receiver_identity_public_key: test_public_key(2),
+        status: TransferStatus::SenderKeyTweaked,
+        total_value: 1_000,
+        expiry_time: None,
+        leaves: Vec::new(),
+        created_time,
+        updated_time: None,
+        transfer_type,
+        spark_invoice: None,
+    }
+}
+
 fn claimable_transfers(count: usize) -> Vec<Transfer> {
     (0..count)
-        .map(|_| Transfer {
-            id: TransferId::generate(),
-            sender_identity_public_key: test_public_key(1),
-            receiver_identity_public_key: test_public_key(2),
-            status: TransferStatus::SenderKeyTweaked,
-            total_value: 1_000,
-            expiry_time: None,
-            leaves: Vec::new(),
-            created_time: None,
-            updated_time: None,
-            transfer_type: TransferType::Transfer,
-            spark_invoice: None,
-        })
+        .map(|_| claimable_transfer(TransferType::Transfer, None))
         .collect()
 }
 
@@ -1154,4 +1158,195 @@ async fn an_unclaimed_transfer_that_fails_the_lookup_does_not_hide_the_claimed_o
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].id, claimed_id);
     assert_eq!(claimed[0].status, TransferStatus::Completed);
+}
+
+/// Lists `pages` and returns the listed ids with the claim count after each page.
+async fn list_pages(pages: Vec<Vec<Transfer>>) -> (Vec<TransferId>, Vec<u32>) {
+    let (listed, mut counts) = list_pages_counted_by(&ClaimCount::default(), pages).await;
+    assert_eq!(
+        counts.remove(0),
+        0,
+        "nothing is counted before a page is read"
+    );
+    (listed, counts)
+}
+
+/// Like [`list_pages`] with a count of the caller's, whose value before the first
+/// page is returned too.
+async fn list_pages_counted_by(
+    count: &ClaimCount,
+    pages: Vec<Vec<Transfer>>,
+) -> (Vec<TransferId>, Vec<u32>) {
+    let count_at_each_query = std::sync::Mutex::new(Vec::new());
+    let query_page = |filter: PagingFilter| {
+        count_at_each_query.lock().unwrap().push(count.get());
+        let page = usize::try_from(filter.offset / filter.limit).unwrap();
+        let next = (page + 1 < pages.len()).then(|| filter.next());
+        future::ready(Ok(PagingResult {
+            items: pages[page].clone(),
+            next,
+        }))
+    };
+
+    let listed = list_claimable(query_page, count).await.unwrap();
+
+    let mut counts = count_at_each_query.into_inner().unwrap();
+    counts.push(count.get());
+    (listed.into_iter().map(|t| t.id).collect(), counts)
+}
+
+fn counter_swap_created(seconds_ago: u64) -> Transfer {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    claimable_transfer(TransferType::CounterSwapV3, Some(now - seconds_ago))
+}
+
+#[macros::async_test_all]
+async fn the_claim_count_grows_with_each_page_and_leaves_out_recent_counter_swaps() {
+    let transfer = claimable_transfer(TransferType::Transfer, None);
+    let recent_swap = counter_swap_created(0);
+    let old_swap = counter_swap_created(COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS + 60);
+    let expected = vec![transfer.id.clone(), old_swap.id.clone()];
+
+    let (listed, counts) = list_pages(vec![vec![transfer, recent_swap], vec![old_swap]]).await;
+
+    assert_eq!(listed, expected);
+    assert_eq!(counts, [1, 2]);
+}
+
+#[macros::async_test_all]
+async fn a_claim_count_left_by_an_earlier_pass_does_not_drop_while_the_list_is_read() {
+    let pages = vec![
+        vec![claimable_transfer(TransferType::Transfer, None)],
+        vec![claimable_transfer(TransferType::Transfer, None)],
+    ];
+    let count = ClaimCount::default();
+    count.set(5);
+
+    let (_, counts) = list_pages_counted_by(&count, pages).await;
+
+    assert_eq!(counts, [5, 5, 2]);
+}
+
+#[macros::async_test_all]
+async fn a_page_that_cannot_be_read_is_remembered_until_the_list_is_read() {
+    let count = ClaimCount::default();
+    let query_page = |filter: PagingFilter| {
+        future::ready(if filter.offset == 0 {
+            Ok(PagingResult {
+                items: vec![claimable_transfer(TransferType::Transfer, None)],
+                next: Some(filter.next()),
+            })
+        } else {
+            Err(ServiceError::Generic("page failed".to_string()))
+        })
+    };
+
+    assert!(list_claimable(query_page, &count).await.is_err());
+    assert_eq!(count.get(), 1);
+    assert!(count.list_error().is_some());
+
+    list_pages_counted_by(&count, vec![Vec::new()]).await;
+    assert!(count.list_error().is_none());
+}
+
+#[macros::async_test_all]
+async fn a_page_of_recent_counter_swaps_does_not_end_the_list() {
+    let transfer = claimable_transfer(TransferType::Transfer, None);
+    let expected = vec![transfer.id.clone()];
+
+    let (listed, counts) = list_pages(vec![vec![counter_swap_created(0)], vec![transfer]]).await;
+
+    assert_eq!(listed, expected);
+    assert_eq!(counts, [0, 1]);
+}
+
+#[macros::async_test_all]
+async fn the_claim_count_drops_only_for_claimed_transfers() {
+    let transfers = claimable_transfers(3);
+    let [first, failing, last] = [0, 1, 2].map(|i: usize| transfers[i].id.clone());
+    let count = ClaimCount::default();
+    count.set(transfers.len());
+
+    let claim = |transfer: Transfer| {
+        future::ready(if transfer.id == failing {
+            Err(SparkWalletError::Generic("claim failed".to_string()))
+        } else {
+            Ok(())
+        })
+    };
+    let claimed = claim_each(transfers, 2, claim, &count).await;
+
+    assert_eq!(claimed, HashSet::from([first, last]));
+    assert_eq!(count.get(), 1);
+}
+
+/// A claim pass that reads its list and then never ends.
+struct EndlessPass;
+
+#[macros::async_trait]
+impl ClaimPass for EndlessPass {
+    async fn run(&self, count: &ClaimCount) -> ClaimResult {
+        count.set(6_600);
+        future::pending().await
+    }
+}
+
+#[macros::async_test_all]
+async fn a_reconnect_is_reported_while_a_long_pass_goes_on() {
+    let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
+    let (_cancel, cancellation_token) = watch::channel(());
+    let pending_claims = Arc::new(PendingClaims::new(
+        Arc::new(EndlessPass),
+        Duration::from_millis(20),
+    ));
+    pending_claims.start_job(cancellation_token);
+    let processor = BackgroundProcessor::new(
+        Arc::clone(&wallet.operator_pool),
+        Arc::clone(&wallet.event_manager),
+        wallet.identity_public_key,
+        Duration::from_secs(1),
+        Arc::clone(&wallet.tree_service),
+        Arc::clone(&wallet.ssp_client),
+        Arc::clone(&wallet.transfer_service),
+        Arc::clone(&wallet.htlc_service),
+        Arc::clone(&wallet.leaf_optimizer),
+        false,
+        wallet.exit_state_changed_rx.clone(),
+        Arc::clone(&wallet.token_service),
+        wallet.config.token_outputs_optimization_options.clone(),
+        pending_claims,
+    );
+    let mut events = wallet.subscribe_events();
+
+    tokio::time::timeout(Duration::from_secs(5), processor.process_connected_event())
+        .await
+        .expect("the reconnect waited for the whole pass")
+        .unwrap();
+
+    assert!(matches!(
+        events.try_recv(),
+        Ok(WalletEvent::StreamConnected)
+    ));
+    assert!(matches!(events.try_recv(), Ok(WalletEvent::Synced)));
+}
+
+#[macros::async_test_all]
+async fn background_processing_runs_claims_on_a_job_that_stops_with_the_wallet() {
+    let mut wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
+    wallet.start_background_processing().await;
+
+    drop(wallet.cancel.take());
+
+    let claimed =
+        tokio::time::timeout(Duration::from_secs(5), wallet.claim_pending_transfers()).await;
+    assert!(
+        matches!(
+            &claimed,
+            Ok(Err(SparkWalletError::Generic(m))) if m.contains("claiming has stopped")
+        ),
+        "{claimed:?}"
+    );
 }

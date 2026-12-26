@@ -23,7 +23,8 @@
 //! │                                                                     │
 //! │  PaymentSucceeded ──┬─► Sent leg of a deferred task? ──► Wake       │
 //! │                     │                                               │
-//! │                     ├─► Sats receive ≥ min, no delay? ─► PerReceive │
+//! │                     ├─► Sats receive ≥ min, no delay, not older     │
+//! │                     │   than a batch amid a backlog? ──► PerReceive │
 //! │                     │                                               │
 //! │                     └─► Otherwise ──────────────────► AutoConvert   │
 //! │                                                                     │
@@ -157,7 +158,7 @@ mod conversions;
 mod queue;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use platform_utils::tokio;
 use spark_wallet::{SparkWallet, TransferId};
@@ -276,6 +277,15 @@ pub(crate) struct StableBalanceCore {
     /// Held across each guarded status write, so one writer's check and write
     /// cannot interleave with another's.
     pub(super) status_lock: Mutex<()>,
+
+    /// When the last batch conversion read the balance it converts, in seconds
+    /// since the Unix epoch. Zero until one runs.
+    pub(super) last_batch_at: AtomicU64,
+
+    /// Set for the rest of the session once a sync saved a balance while
+    /// transfers were left to claim. From then on the balance can hold sats of
+    /// a payment that is not reported yet.
+    pub(super) claims_outran_a_sync: AtomicBool,
 }
 
 /// Event middleware that feeds the conversion queue from payment and sync
@@ -363,6 +373,8 @@ impl StableBalance {
             queue: ConversionQueue::load(storage).await,
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
+            claims_outran_a_sync: AtomicBool::new(false),
         });
 
         event_emitter
@@ -405,6 +417,15 @@ impl StableBalance {
             && token_identifier == self.core.get_active_token_identifier().await
         {
             self.core.queue.clear_backoff().await;
+        }
+    }
+
+    /// Tells how many transfers were left to claim when a sync read the balance.
+    pub(crate) fn balance_synced(&self, left_to_claim: u32) {
+        if left_to_claim > 0 {
+            self.core
+                .claims_outran_a_sync
+                .store(true, Ordering::Relaxed);
         }
     }
 
@@ -731,6 +752,8 @@ impl StableBalanceCore {
     /// - Stable balance is active
     /// - Payment amount meets the minimum conversion threshold
     /// - No retry delay from a previous failure is running
+    /// - No batch conversion ran since the payment was made, in a session where
+    ///   a sync ended with transfers left to claim
     async fn should_trigger_per_receive(&self, payment: &Payment) -> bool {
         if payment.payment_type != PaymentType::Receive || payment.method == PaymentMethod::Token {
             return false;
@@ -747,6 +770,19 @@ impl StableBalanceCore {
         if self.queue.retry_delay().await.is_some() {
             debug!(
                 "Skipping per-receive for {}: conversions are delayed",
+                payment.id
+            );
+            return false;
+        }
+
+        // While many transfers are claimed, a payment is reported long after its
+        // sats joined the balance, so a batch may have converted them already.
+        // Any sats that are left go to the next batch.
+        if self.claims_outran_a_sync.load(Ordering::Relaxed)
+            && payment.timestamp <= self.last_batch_at.load(Ordering::Relaxed)
+        {
+            debug!(
+                "Skipping per-receive for {}: a batch conversion ran since",
                 payment.id
             );
             return false;
@@ -1158,6 +1194,8 @@ mod tests {
             queue: ConversionQueue::new(storage),
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
+            claims_outran_a_sync: AtomicBool::new(false),
         };
         let payment = Payment {
             id: "received".to_string(),
@@ -1203,6 +1241,8 @@ mod tests {
             queue: ConversionQueue::new(storage),
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
+            claims_outran_a_sync: AtomicBool::new(false),
         };
 
         core.queue.push_per_receive("payment-1".to_string()).await;
@@ -1239,6 +1279,8 @@ mod tests {
             queue: ConversionQueue::load(storage).await,
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
+            claims_outran_a_sync: AtomicBool::new(false),
         })
     }
 
