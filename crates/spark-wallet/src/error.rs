@@ -8,8 +8,12 @@ pub enum SparkWalletError {
     #[error("Validation error: {0}")]
     ValidationError(String),
 
-    #[error("Insufficient funds")]
-    InsufficientFunds,
+    #[error("Insufficient funds{}", .token_identifier.as_deref().map(|t| format!(" for token {t}")).unwrap_or_default())]
+    InsufficientFunds {
+        /// The token that cannot cover the payment. Unset when the shortfall is
+        /// in sats.
+        token_identifier: Option<String>,
+    },
 
     #[error("Invalid network")]
     InvalidNetwork,
@@ -48,13 +52,13 @@ pub enum SparkWalletError {
     AddressError(#[from] spark::address::error::AddressError),
 
     #[error("Tree service error: {0}")]
-    TreeServiceError(#[from] spark::tree::TreeServiceError),
+    TreeServiceError(#[source] spark::tree::TreeServiceError),
 
     #[error("Token output service error: {0}")]
-    TokenOutputServiceError(#[from] spark::token::TokenOutputServiceError),
+    TokenOutputServiceError(#[source] spark::token::TokenOutputServiceError),
 
     #[error("Service error: {0}")]
-    ServiceError(#[from] spark::services::ServiceError),
+    ServiceError(#[source] spark::services::ServiceError),
 
     #[error("SSP error: {0}")]
     SspError(#[from] spark::ssp::ServiceProviderError),
@@ -81,6 +85,60 @@ impl SparkWalletError {
 impl From<spark::operator::rpc::OperatorRpcError> for SparkWalletError {
     fn from(error: spark::operator::rpc::OperatorRpcError) -> Self {
         SparkWalletError::OperatorRpcError(Box::new(error))
+    }
+}
+
+/// A shortfall becomes [`SparkWalletError::InsufficientFunds`], whichever
+/// service reports it: without a token for sats, with its token for a token.
+/// A token error that names no token stays as it is: its outputs are spent or
+/// held, as after a payment that went out, so it is no proof of a shortfall.
+impl From<spark::tree::TreeServiceError> for SparkWalletError {
+    fn from(error: spark::tree::TreeServiceError) -> Self {
+        use spark::tree::TreeServiceError;
+        if matches!(
+            error,
+            TreeServiceError::InsufficientFunds
+                | TreeServiceError::ServiceError(ServiceError::InsufficientFunds)
+        ) {
+            SparkWalletError::InsufficientFunds {
+                token_identifier: None,
+            }
+        } else {
+            SparkWalletError::TreeServiceError(error)
+        }
+    }
+}
+
+impl From<ServiceError> for SparkWalletError {
+    fn from(error: ServiceError) -> Self {
+        if matches!(error, ServiceError::InsufficientFunds) {
+            return SparkWalletError::InsufficientFunds {
+                token_identifier: None,
+            };
+        }
+        if let ServiceError::InsufficientTokenFunds {
+            token_identifier: Some(token),
+        } = error
+        {
+            return SparkWalletError::InsufficientFunds {
+                token_identifier: Some(token),
+            };
+        }
+        SparkWalletError::ServiceError(error)
+    }
+}
+
+impl From<TokenOutputServiceError> for SparkWalletError {
+    fn from(error: TokenOutputServiceError) -> Self {
+        if let TokenOutputServiceError::InsufficientFunds {
+            token_identifier: Some(token),
+        } = error
+        {
+            return SparkWalletError::InsufficientFunds {
+                token_identifier: Some(token),
+            };
+        }
+        SparkWalletError::TokenOutputServiceError(error)
     }
 }
 
@@ -213,5 +271,90 @@ mod tests {
             OperatorRpcError::from(Status::internal("operator")),
         ));
         assert!(!tree_service.is_operator_unavailable());
+    }
+
+    #[test]
+    fn a_sat_shortfall_is_insufficient_funds() {
+        use spark::tree::TreeServiceError;
+        let shortfalls: [SparkWalletError; 3] = [
+            TreeServiceError::InsufficientFunds.into(),
+            ServiceError::InsufficientFunds.into(),
+            TreeServiceError::ServiceError(ServiceError::InsufficientFunds).into(),
+        ];
+        for error in shortfalls {
+            assert!(
+                matches!(
+                    error,
+                    SparkWalletError::InsufficientFunds {
+                        token_identifier: None
+                    }
+                ),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_wallet_errors_are_not_a_shortfall() {
+        let others: [SparkWalletError; 5] = [
+            OperatorRpcError::Transport("refused".to_string()).into(),
+            SparkWalletError::ValidationError("invalid".to_string()),
+            spark::tree::TreeServiceError::UnselectableAmount.into(),
+            ServiceError::NeededTooManyOutputs.into(),
+            TokenOutputServiceError::Generic("store".to_string()).into(),
+        ];
+        for error in others {
+            assert!(
+                !matches!(error, SparkWalletError::InsufficientFunds { .. }),
+                "{error}"
+            );
+        }
+    }
+
+    /// A token send reports its shortfall as a service error, any other use of
+    /// the token outputs as the token service's own error.
+    fn token_shortfalls(token_identifier: Option<&str>) -> [SparkWalletError; 2] {
+        let shortfall = || TokenOutputServiceError::InsufficientFunds {
+            token_identifier: token_identifier.map(ToString::to_string),
+        };
+        [ServiceError::from(shortfall()).into(), shortfall().into()]
+    }
+
+    #[test]
+    fn a_token_shortfall_is_insufficient_funds_for_its_token() {
+        for error in token_shortfalls(Some("btkn1test")) {
+            assert_eq!(error.to_string(), "Insufficient funds for token btkn1test");
+            assert!(matches!(
+                error,
+                SparkWalletError::InsufficientFunds { token_identifier: Some(token) } if token == "btkn1test"
+            ));
+        }
+    }
+
+    /// A package whose outputs are spent or held fails this way, also when it
+    /// is published again after it went out.
+    #[test]
+    fn a_token_error_that_names_no_token_is_not_a_shortfall() {
+        let [sent, direct] = token_shortfalls(None);
+        assert!(
+            matches!(
+                &sent,
+                SparkWalletError::ServiceError(ServiceError::InsufficientTokenFunds {
+                    token_identifier: None
+                })
+            ),
+            "{sent}"
+        );
+        assert!(
+            matches!(
+                &direct,
+                SparkWalletError::TokenOutputServiceError(
+                    TokenOutputServiceError::InsufficientFunds {
+                        token_identifier: None
+                    }
+                )
+            ),
+            "{direct}"
+        );
     }
 }

@@ -2640,15 +2640,16 @@ impl SparkWallet {
                 .try_select_leaves_with_optimization_retry(target_amounts)
                 .await;
 
-            match reserve_result {
+            let selection_error = match reserve_result {
                 Ok(r) => {
                     reservation = Some(r);
                     break;
                 }
                 Err(e) => {
                     error!("Failed to select leaves: {e:?}");
+                    e
                 }
-            }
+            };
 
             // Refresh leaves at most once per wallet instance from this code
             // path. The first failure may be the startup race (payment fires
@@ -2673,12 +2674,14 @@ impl SparkWallet {
                 })
                 .await;
 
-            // Check if we have enough funds after refresh
+            // Check if we have enough funds after refresh. A failed swap can
+            // leave its leaves locked, so a low balance alone is no shortfall:
+            // report what the selection failed with.
             if let Some(target_amounts) = target_amounts {
                 let available_balance = self.tree_service.get_available_balance().await?;
                 if available_balance < target_amounts.total_sats() {
                     info!("Not enough funds to select leaves after refresh");
-                    return Err(TreeServiceError::InsufficientFunds.into());
+                    return Err(selection_error);
                 }
             }
 
