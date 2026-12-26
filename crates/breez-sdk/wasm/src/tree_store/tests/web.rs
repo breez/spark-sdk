@@ -1,7 +1,3 @@
-use std::time::Duration;
-
-use breez_sdk_spark::tree_store_tests::{create_test_tree_node, reserve_leaves};
-use spark_wallet::{ReservationPurpose, StoreInstant, TargetAmounts, TreeNode, TreeStore};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
@@ -39,18 +35,6 @@ async fn reopen_test_tree_store(db_name: &str) -> WasmTreeStore {
         .await
         .expect("Failed to reopen web tree store instance");
     WasmTreeStore::new(tree_store_js)
-}
-
-/// A refresh start later than every leaf stored so far.
-async fn refresh_start(store: &WasmTreeStore) -> StoreInstant {
-    platform_utils::tokio::time::sleep(Duration::from_millis(10)).await;
-    store.now().await.unwrap()
-}
-
-fn ids(leaves: &[TreeNode]) -> Vec<String> {
-    let mut ids: Vec<String> = leaves.iter().map(|leaf| leaf.id.to_string()).collect();
-    ids.sort();
-    ids
 }
 
 #[wasm_bindgen_test]
@@ -653,196 +637,53 @@ async fn test_model_traces() {
 async fn test_leftover_swap_is_released_by_the_first_refresh() {
     let db = "wtree_leftover_swap_released";
     let first = create_test_tree_store(db).await;
-    first
-        .add_leaves(&[
-            create_test_tree_node("node1", 100),
-            create_test_tree_node("node2", 200),
-        ])
-        .await
-        .unwrap();
-    reserve_leaves(
+    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_swap_is_released_by_the_first_refresh(
         &first,
-        Some(&TargetAmounts::new_amount_and_fee(300, None)),
-        false,
-        ReservationPurpose::Swap,
+        async || reopen_test_tree_store(db).await,
     )
-    .await
-    .unwrap();
-
-    let second = reopen_test_tree_store(db).await;
-    let before = second.get_leaves().await.unwrap();
-    assert_eq!(before.reserved_for_swap.len(), 2);
-    assert!(before.available.is_empty());
-
-    let started = refresh_start(&second).await;
-    second
-        .set_leaves(
-            &[
-                create_test_tree_node("node2", 200),
-                create_test_tree_node("node3", 300),
-            ],
-            &[],
-            started,
-        )
-        .await
-        .unwrap();
-    let after = second.get_leaves().await.unwrap();
-    assert!(after.reserved_for_swap.is_empty());
-    assert_eq!(ids(&after.available), ["node2", "node3"]);
-    assert_eq!(second.get_available_balance().await.unwrap(), 500);
+    .await;
 }
 
 #[wasm_bindgen_test]
 async fn test_leftover_swap_waits_for_a_refresh_that_runs() {
     let db = "wtree_leftover_swap_waits";
     let first = create_test_tree_store(db).await;
-    first
-        .add_leaves(&[create_test_tree_node("node1", 100)])
-        .await
-        .unwrap();
-    reserve_leaves(
+    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_swap_waits_for_a_refresh_that_runs(
         &first,
-        Some(&TargetAmounts::new_amount_and_fee(100, None)),
-        false,
-        ReservationPurpose::Swap,
+        async || reopen_test_tree_store(db).await,
     )
-    .await
-    .unwrap();
-
-    let second = reopen_test_tree_store(db).await;
-    second
-        .add_leaves(&[create_test_tree_node("node2", 200)])
-        .await
-        .unwrap();
-    let own = second
-        .try_reserve_leaves_by_ids(
-            &[create_test_tree_node("node2", 200).id],
-            ReservationPurpose::Swap,
-        )
-        .await
-        .unwrap();
-
-    let started = refresh_start(&second).await;
-    second
-        .set_leaves(&[create_test_tree_node("node3", 300)], &[], started)
-        .await
-        .unwrap();
-    let skipped = second.get_leaves().await.unwrap();
-    assert_eq!(ids(&skipped.reserved_for_swap), ["node1", "node2"]);
-    assert!(skipped.available.is_empty());
-
-    second
-        .cancel_reservation(&own.id, &own.leaves)
-        .await
-        .unwrap();
-    let started = refresh_start(&second).await;
-    second
-        .set_leaves(
-            &[
-                create_test_tree_node("node2", 200),
-                create_test_tree_node("node3", 300),
-            ],
-            &[],
-            started,
-        )
-        .await
-        .unwrap();
-    let after = second.get_leaves().await.unwrap();
-    assert!(after.reserved_for_swap.is_empty());
-    assert_eq!(ids(&after.available), ["node2", "node3"]);
+    .await;
 }
 
 #[wasm_bindgen_test]
 async fn test_leftover_swap_leaf_added_again_is_spendable() {
     let db = "wtree_leftover_swap_readded";
     let first = create_test_tree_store(db).await;
-    first
-        .add_leaves(&[create_test_tree_node("node1", 100)])
-        .await
-        .unwrap();
-    reserve_leaves(
+    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_swap_leaf_added_again_is_spendable(
         &first,
-        Some(&TargetAmounts::new_amount_and_fee(100, None)),
-        false,
-        ReservationPurpose::Swap,
+        async || reopen_test_tree_store(db).await,
     )
-    .await
-    .unwrap();
-
-    let second = reopen_test_tree_store(db).await;
-    let started = refresh_start(&second).await;
-    second
-        .add_leaves(&[create_test_tree_node("node1", 100)])
-        .await
-        .unwrap();
-    second.set_leaves(&[], &[], started).await.unwrap();
-    let after = second.get_leaves().await.unwrap();
-    assert!(after.reserved_for_swap.is_empty());
-    assert_eq!(second.get_available_balance().await.unwrap(), 100);
-    assert_eq!(ids(&after.available), ["node1"]);
+    .await;
 }
 
 #[wasm_bindgen_test]
-async fn test_swap_started_after_open_still_holds_the_refresh() {
+async fn test_swap_started_after_open_is_not_a_leftover() {
     let db = "wtree_swap_after_open_holds";
     let first = create_test_tree_store(db).await;
     let second = reopen_test_tree_store(db).await;
-    first
-        .add_leaves(&[create_test_tree_node("node1", 100)])
-        .await
-        .unwrap();
-    reserve_leaves(
-        &first,
-        Some(&TargetAmounts::new_amount_and_fee(100, None)),
-        false,
-        ReservationPurpose::Swap,
+    breez_sdk_spark::tree_store_tests::leftover_swap::test_swap_started_after_open_is_not_a_leftover(
+        &first, &second,
     )
-    .await
-    .unwrap();
-
-    let started = refresh_start(&second).await;
-    second
-        .set_leaves(&[create_test_tree_node("node3", 300)], &[], started)
-        .await
-        .unwrap();
-    let after = second.get_leaves().await.unwrap();
-    assert_eq!(ids(&after.reserved_for_swap), ["node1"]);
-    assert!(after.available.is_empty());
+    .await;
 }
 
 #[wasm_bindgen_test]
 async fn test_leftover_payment_reservation_stays_reserved() {
     let db = "wtree_leftover_payment_stays";
     let first = create_test_tree_store(db).await;
-    first
-        .add_leaves(&[
-            create_test_tree_node("node1", 100),
-            create_test_tree_node("node2", 200),
-        ])
-        .await
-        .unwrap();
-    first
-        .try_reserve_leaves_by_ids(
-            &[create_test_tree_node("node1", 100).id],
-            ReservationPurpose::Payment,
-        )
-        .await
-        .unwrap();
-
-    let second = reopen_test_tree_store(db).await;
-    let started = refresh_start(&second).await;
-    second
-        .set_leaves(
-            &[
-                create_test_tree_node("node1", 100),
-                create_test_tree_node("node2", 200),
-            ],
-            &[],
-            started,
-        )
-        .await
-        .unwrap();
-    let after = second.get_leaves().await.unwrap();
-    assert_eq!(ids(&after.reserved_for_payment), ["node1"]);
-    assert_eq!(ids(&after.available), ["node2"]);
+    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_payment_reservation_stays_reserved(
+        &first,
+        async || reopen_test_tree_store(db).await,
+    )
+    .await;
 }
