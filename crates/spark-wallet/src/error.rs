@@ -8,8 +8,12 @@ pub enum SparkWalletError {
     #[error("Validation error: {0}")]
     ValidationError(String),
 
-    #[error("Insufficient funds")]
-    InsufficientFunds,
+    #[error("Insufficient funds{}", .token_identifier.as_deref().map(|t| format!(" for token {t}")).unwrap_or_default())]
+    InsufficientFunds {
+        /// The token that cannot cover the payment. Unset when the shortfall is
+        /// in sats or when no single token can be named.
+        token_identifier: Option<String>,
+    },
 
     #[error("Invalid network")]
     InvalidNetwork,
@@ -51,7 +55,7 @@ pub enum SparkWalletError {
     TreeServiceError(#[source] spark::tree::TreeServiceError),
 
     #[error("Token output service error: {0}")]
-    TokenOutputServiceError(#[from] spark::token::TokenOutputServiceError),
+    TokenOutputServiceError(#[source] spark::token::TokenOutputServiceError),
 
     #[error("Service error: {0}")]
     ServiceError(#[source] spark::services::ServiceError),
@@ -84,8 +88,9 @@ impl From<spark::operator::rpc::OperatorRpcError> for SparkWalletError {
     }
 }
 
-/// A sats shortfall becomes [`SparkWalletError::InsufficientFunds`], whichever
-/// service reports it.
+/// A shortfall becomes [`SparkWalletError::InsufficientFunds`], whichever
+/// service reports it: without a token for sats, with the token the token
+/// service named for a token.
 impl From<spark::tree::TreeServiceError> for SparkWalletError {
     fn from(error: spark::tree::TreeServiceError) -> Self {
         use spark::tree::TreeServiceError;
@@ -94,7 +99,9 @@ impl From<spark::tree::TreeServiceError> for SparkWalletError {
             TreeServiceError::InsufficientFunds
                 | TreeServiceError::ServiceError(ServiceError::InsufficientFunds)
         ) {
-            SparkWalletError::InsufficientFunds
+            SparkWalletError::InsufficientFunds {
+                token_identifier: None,
+            }
         } else {
             SparkWalletError::TreeServiceError(error)
         }
@@ -104,10 +111,23 @@ impl From<spark::tree::TreeServiceError> for SparkWalletError {
 impl From<ServiceError> for SparkWalletError {
     fn from(error: ServiceError) -> Self {
         if matches!(error, ServiceError::InsufficientFunds) {
-            SparkWalletError::InsufficientFunds
-        } else {
-            SparkWalletError::ServiceError(error)
+            return SparkWalletError::InsufficientFunds {
+                token_identifier: None,
+            };
         }
+        if let ServiceError::InsufficientTokenFunds { token_identifier } = error {
+            return SparkWalletError::InsufficientFunds { token_identifier };
+        }
+        SparkWalletError::ServiceError(error)
+    }
+}
+
+impl From<TokenOutputServiceError> for SparkWalletError {
+    fn from(error: TokenOutputServiceError) -> Self {
+        if let TokenOutputServiceError::InsufficientFunds { token_identifier } = error {
+            return SparkWalletError::InsufficientFunds { token_identifier };
+        }
+        SparkWalletError::TokenOutputServiceError(error)
     }
 }
 
@@ -252,7 +272,12 @@ mod tests {
         ];
         for error in shortfalls {
             assert!(
-                matches!(error, SparkWalletError::InsufficientFunds),
+                matches!(
+                    error,
+                    SparkWalletError::InsufficientFunds {
+                        token_identifier: None
+                    }
+                ),
                 "{error}"
             );
         }
@@ -260,32 +285,51 @@ mod tests {
 
     #[test]
     fn other_wallet_errors_are_not_a_shortfall() {
-        let others: [SparkWalletError; 4] = [
-            TokenOutputServiceError::InsufficientFunds {
-                token_identifier: None,
-            }
-            .into(),
+        let others: [SparkWalletError; 5] = [
             OperatorRpcError::Transport("refused".to_string()).into(),
             SparkWalletError::ValidationError("invalid".to_string()),
             spark::tree::TreeServiceError::UnselectableAmount.into(),
+            ServiceError::NeededTooManyOutputs.into(),
+            TokenOutputServiceError::Generic("store".to_string()).into(),
         ];
         for error in others {
             assert!(
-                !matches!(error, SparkWalletError::InsufficientFunds),
+                !matches!(error, SparkWalletError::InsufficientFunds { .. }),
                 "{error}"
             );
         }
     }
 
+    /// A token send reports its shortfall as a service error, any other use of
+    /// the token outputs as the token service's own error.
+    fn token_shortfalls(token_identifier: Option<&str>) -> [SparkWalletError; 2] {
+        let shortfall = || TokenOutputServiceError::InsufficientFunds {
+            token_identifier: token_identifier.map(ToString::to_string),
+        };
+        [ServiceError::from(shortfall()).into(), shortfall().into()]
+    }
+
     #[test]
-    fn a_token_shortfall_from_the_token_service_is_not_a_sat_shortfall() {
-        let flattened: ServiceError = TokenOutputServiceError::InsufficientFunds {
-            token_identifier: Some("btkn1test".to_string()),
+    fn a_token_shortfall_is_insufficient_funds_for_its_token() {
+        for error in token_shortfalls(Some("btkn1test")) {
+            assert_eq!(error.to_string(), "Insufficient funds for token btkn1test");
+            assert!(matches!(
+                error,
+                SparkWalletError::InsufficientFunds { token_identifier: Some(token) } if token == "btkn1test"
+            ));
         }
-        .into();
-        assert!(!matches!(
-            SparkWalletError::from(flattened),
-            SparkWalletError::InsufficientFunds
-        ));
+    }
+
+    #[test]
+    fn a_token_shortfall_that_names_no_token_has_none() {
+        for error in token_shortfalls(None) {
+            assert_eq!(error.to_string(), "Insufficient funds");
+            assert!(matches!(
+                error,
+                SparkWalletError::InsufficientFunds {
+                    token_identifier: None
+                }
+            ));
+        }
     }
 }

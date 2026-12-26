@@ -886,7 +886,12 @@ async fn a_send_the_wallet_cannot_fund_fails_as_a_shortfall() {
     let result = wallet.transfer(1_000, &receiver, None).await;
 
     assert!(
-        matches!(&result, Err(SparkWalletError::InsufficientFunds)),
+        matches!(
+            &result,
+            Err(SparkWalletError::InsufficientFunds {
+                token_identifier: None
+            })
+        ),
         "{result:?}"
     );
 }

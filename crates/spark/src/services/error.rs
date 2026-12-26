@@ -84,10 +84,13 @@ pub enum ServiceError {
     // Token related errors
     #[error("needed too many outputs to transfer tokens")]
     NeededTooManyOutputs,
-    // Same text as `InsufficientFunds`, but not a sats shortfall: the token
-    // outputs may also be ones that are no longer available.
+    /// A token shortfall. `InsufficientFunds` is the sats one.
     #[error("insufficient funds")]
-    InsufficientTokenFunds,
+    InsufficientTokenFunds {
+        /// The token that cannot cover its requested amount, when a single one
+        /// can be named.
+        token_identifier: Option<String>,
+    },
 
     // Common errors
     #[error("bitcoin error: {0}")]

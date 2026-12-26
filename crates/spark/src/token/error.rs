@@ -34,8 +34,8 @@ impl From<TokenOutputServiceError> for crate::services::ServiceError {
     fn from(error: TokenOutputServiceError) -> Self {
         use crate::services::ServiceError;
         match error {
-            TokenOutputServiceError::InsufficientFunds { .. } => {
-                ServiceError::InsufficientTokenFunds
+            TokenOutputServiceError::InsufficientFunds { token_identifier } => {
+                ServiceError::InsufficientTokenFunds { token_identifier }
             }
             TokenOutputServiceError::RpcError(e) => ServiceError::ServiceConnectionError(e),
             TokenOutputServiceError::SignerError(e) => ServiceError::SignerError(e),
