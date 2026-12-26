@@ -184,6 +184,7 @@ impl LeafLike for SlimLeaf {
 /// WAL instead of serializing on a mutex held across blocking I/O.
 pub struct SqliteTreeStore {
     db_path: String,
+    leftover_swap_ids: Vec<String>,
     balance_changed_tx: watch::Sender<()>,
     balance_changed_rx: watch::Receiver<()>,
 }
@@ -192,8 +193,9 @@ impl SqliteTreeStore {
     /// Opens the tree store at `db_path`, creating its tables if needed.
     pub fn new(db_path: &str) -> Result<Self, TreeServiceError> {
         let (balance_changed_tx, balance_changed_rx) = watch::channel(());
-        let store = Self {
+        let mut store = Self {
             db_path: db_path.to_string(),
+            leftover_swap_ids: Vec::new(),
             balance_changed_tx,
             balance_changed_rx,
         };
@@ -203,6 +205,7 @@ impl SqliteTreeStore {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| generic("enable WAL", e))?;
         run_tree_migrations(&mut conn)?;
+        store.leftover_swap_ids = Self::swap_reservation_ids(&conn)?;
         Ok(store)
     }
 
@@ -494,16 +497,43 @@ impl SqliteTreeStore {
         Ok(())
     }
 
-    /// `(has_active_swap, swap_completed_during_refresh)`.
-    fn swap_guard(conn: &Connection, refresh_ms: i64) -> Result<(bool, bool), TreeServiceError> {
-        let has_active_swap: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM brz_tree_reservations WHERE purpose = 'Swap')",
-                [],
-                |row| row.get::<_, i64>(0),
+    fn swap_reservation_ids(conn: &Connection) -> Result<Vec<String>, TreeServiceError> {
+        let mut stmt = conn
+            .prepare("SELECT id FROM brz_tree_reservations WHERE purpose = 'Swap'")
+            .map_err(|e| generic("prepare swap reservations", e))?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| generic("query swap reservations", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| generic("read swap reservations", e))?;
+        Ok(ids)
+    }
+
+    fn release_leftover_swaps(&self, conn: &Connection) -> Result<(), TreeServiceError> {
+        for id in &self.leftover_swap_ids {
+            conn.execute(
+                "UPDATE brz_tree_leaves SET reservation_id = NULL WHERE reservation_id = ?1",
+                params![id],
             )
-            .map_err(|e| generic("query active swap", e))?
-            != 0;
+            .map_err(|e| generic("release leftover swap", e))?;
+            conn.execute(
+                "DELETE FROM brz_tree_reservations WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| generic("delete leftover swap", e))?;
+        }
+        Ok(())
+    }
+
+    /// `(has_active_swap, swap_completed_during_refresh)`.
+    fn swap_guard(
+        &self,
+        conn: &Connection,
+        refresh_ms: i64,
+    ) -> Result<(bool, bool), TreeServiceError> {
+        let has_active_swap = Self::swap_reservation_ids(conn)?
+            .iter()
+            .any(|id| !self.leftover_swap_ids.contains(id));
         let completed: Option<i64> = conn
             .query_row(
                 "SELECT last_completed_at FROM brz_tree_swap_status WHERE id = 1",
@@ -926,7 +956,7 @@ impl TreeStore for SqliteTreeStore {
         // Release abandoned reservations before evaluating the swap guard so a
         // stale swap cannot pin set_leaves forever.
         Self::cleanup_stale_reservations(&tx)?;
-        let (has_active_swap, swap_completed) = Self::swap_guard(&tx, refresh_ms)?;
+        let (has_active_swap, swap_completed) = self.swap_guard(&tx, refresh_ms)?;
         if has_active_swap || swap_completed {
             // Skip the potentially-inconsistent refresh but commit the stale-
             // reservation cleanup, so every backend converges on the same state.
@@ -935,6 +965,10 @@ impl TreeStore for SqliteTreeStore {
             return Ok(());
         }
 
+        // A swap reserved before this store opened has no task left to finish it,
+        // so the guard ignores it. It is released only by a refresh that runs, in
+        // the same transaction that puts back the leaves the wallet still owns.
+        self.release_leftover_swaps(&tx)?;
         Self::cleanup_spent_markers(&tx, refresh_ms)?;
         let spent = Self::spent_ids_since(&tx, refresh_ms)?;
 
@@ -1476,6 +1510,46 @@ mod tests {
             .map(|n| n.id.to_string())
             .collect();
         assert_eq!(ids, vec!["root"]);
+    }
+
+    #[tokio::test]
+    async fn test_leftover_swap_is_released_by_the_first_refresh() {
+        let first = store();
+        let reopen = async || SqliteTreeStore::new(first.path.to_str().unwrap()).unwrap();
+        shared::leftover_swap::test_leftover_swap_is_released_by_the_first_refresh(&*first, reopen)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_leftover_swap_waits_for_a_refresh_that_runs() {
+        let first = store();
+        let reopen = async || SqliteTreeStore::new(first.path.to_str().unwrap()).unwrap();
+        shared::leftover_swap::test_leftover_swap_waits_for_a_refresh_that_runs(&*first, reopen)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_leftover_swap_leaf_added_again_is_spendable() {
+        let first = store();
+        let reopen = async || SqliteTreeStore::new(first.path.to_str().unwrap()).unwrap();
+        shared::leftover_swap::test_leftover_swap_leaf_added_again_is_spendable(&*first, reopen)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_leftover_payment_reservation_stays_reserved() {
+        let first = store();
+        let reopen = async || SqliteTreeStore::new(first.path.to_str().unwrap()).unwrap();
+        shared::leftover_swap::test_leftover_payment_reservation_stays_reserved(&*first, reopen)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_swap_started_after_open_is_not_a_leftover() {
+        let first = store();
+        let second = SqliteTreeStore::new(first.path.to_str().unwrap()).unwrap();
+        shared::leftover_swap::test_swap_started_after_open_is_not_a_leftover(&*first, &second)
+            .await;
     }
 
     // Sharing: the tree store coexists in the wallet's main database file and does
