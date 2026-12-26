@@ -2194,7 +2194,7 @@ impl Storage for MysqlStorage {
         let rows_deleted = result.affected_rows();
         let _: Vec<Row> = result.collect().await.map_err(map_db_error)?;
 
-        if rows_deleted == 0 {
+        if rows_deleted == 0 && local_revision != 0 {
             warn!(
                 "complete_outgoing_sync: DELETE from brz_sync_outgoing matched 0 rows \
                  (type={}, data_id={}, revision={})",
@@ -2227,13 +2227,19 @@ impl Storage for MysqlStorage {
         .await
         .map_err(map_db_error)?;
 
-        // Upsert this tenant's revision row. Migration 16 created a row at
-        // backfill, but a fresh tenant joining a shared DB after the migration
-        // won't have one yet.
+        // A fresh tenant has no revision row, which counts as revision 0.
         tx.exec_drop(
-            "INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
-             ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))",
-            (self.identity.clone(), i64::try_from(record.revision)?),
+            "INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, 0)
+             ON DUPLICATE KEY UPDATE revision = revision",
+            (self.identity.clone(),),
+        )
+        .await
+        .map_err(map_db_error)?;
+        let revision = i64::try_from(record.revision)?;
+        tx.exec_drop(
+            "UPDATE brz_sync_revision SET revision = ?
+             WHERE user_id = ? AND revision + 1 = ?",
+            (revision, self.identity.clone(), revision),
         )
         .await
         .map_err(map_db_error)?;
@@ -2313,12 +2319,17 @@ impl Storage for MysqlStorage {
         }
 
         let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+        let mut tx = conn
+            .start_transaction(tx_opts())
+            .await
+            .map_err(map_db_error)?;
         let commit_time = chrono::Utc::now().timestamp();
+        let highest_revision = records.iter().map(|record| record.revision).max();
 
         for record in records {
             let data_json = serde_json::to_string(&record.data)
                 .map_err(|e| StorageError::Serialization(e.to_string()))?;
-            conn.exec_drop(
+            tx.exec_drop(
                 "INSERT INTO brz_sync_incoming (user_id, record_type, data_id, schema_version, commit_time, data, revision)
                  VALUES (?, ?, ?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE
@@ -2338,6 +2349,18 @@ impl Storage for MysqlStorage {
             .await
             .map_err(map_db_error)?;
         }
+
+        if let Some(revision) = highest_revision {
+            tx.exec_drop(
+                "INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
+                 ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))",
+                (self.identity.clone(), i64::try_from(revision)?),
+            )
+            .await
+            .map_err(map_db_error)?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(())
     }
@@ -2496,6 +2519,64 @@ impl Storage for MysqlStorage {
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(())
+    }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+        let mut tx = conn
+            .start_transaction(tx_opts())
+            .await
+            .map_err(map_db_error)?;
+
+        // Runs first: it compares revisions that the next statements overwrite.
+        for statement in [
+            "DELETE FROM brz_sync_incoming WHERE user_id = ? AND NOT EXISTS (
+                SELECT 1 FROM brz_sync_state s
+                WHERE s.user_id = brz_sync_incoming.user_id
+                  AND s.record_type = brz_sync_incoming.record_type
+                  AND s.data_id = brz_sync_incoming.data_id
+                  AND s.revision = brz_sync_incoming.revision
+             )",
+            "UPDATE brz_sync_incoming SET revision = 0 WHERE user_id = ?",
+            "UPDATE brz_sync_state SET revision = 0 WHERE user_id = ?",
+            "UPDATE brz_sync_revision SET revision = 0 WHERE user_id = ?",
+        ] {
+            tx.exec_drop(statement, (self.identity.clone(),))
+                .await
+                .map_err(map_db_error)?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(())
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+
+        let rows: Vec<Row> = conn
+            .exec(
+                "SELECT record_type, data_id, schema_version, data, revision
+                 FROM brz_sync_state
+                 WHERE user_id = ? AND revision = ?",
+                (self.identity.clone(), i64::try_from(revision)?),
+            )
+            .await
+            .map_err(map_db_error)?;
+
+        let mut results = Vec::new();
+        for row in &rows {
+            let data_str: String = get_str(row, 3)?;
+            results.push(Record {
+                id: RecordId::new(get_str(row, 0)?, get_str(row, 1)?),
+                schema_version: get_str(row, 2)?,
+                data: serde_json::from_str(&data_str)
+                    .map_err(|e| StorageError::Serialization(e.to_string()))?,
+                revision: u64::try_from(get_i64(row, 4)?)?,
+            });
+        }
+
+        Ok(results)
     }
 }
 
@@ -2876,6 +2957,24 @@ mod tests {
     async fn test_sync_storage() {
         let fixture = MysqlTestFixture::new().await;
         crate::persist::tests::test_sync_storage(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_cursor() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_sync_cursor(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_reset() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_sync_reset(Box::new(fixture.storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_get_records() {
+        let fixture = MysqlTestFixture::new().await;
+        crate::persist::tests::test_sync_get_records(Box::new(fixture.storage)).await;
     }
 
     #[tokio::test]
@@ -3434,6 +3533,17 @@ mod tests {
         }
 
         // --- sync state (brz_sync_outgoing, brz_sync_state, brz_sync_revision) ---
+        // B has no revision row yet: it counts as 0, so revision 7 is not next.
+        let rec_b_only = Record {
+            id: RecordId::new("contact".to_string(), "rec_b_only".to_string()),
+            schema_version: "1".to_string(),
+            data: HashMap::new(),
+            revision: 7,
+        };
+        fx.b.reset_sync_state().await.unwrap();
+        fx.b.complete_outgoing_sync(rec_b_only, 0).await.unwrap();
+        assert_eq!(fx.b.get_last_revision().await.unwrap(), 0);
+
         let rec_id = RecordId::new("contact".to_string(), "rec_shared".to_string());
         let updated_a: HashMap<String, String> = HashMap::new();
         fx.a.add_outgoing_change(UnversionedRecordChange {
@@ -3454,14 +3564,14 @@ mod tests {
             id: rec_id.clone(),
             schema_version: "1".to_string(),
             data: HashMap::new(),
-            revision: 7,
+            revision: 1,
         };
         let a_pending = fx.a.get_pending_outgoing_changes(100).await.unwrap();
         let a_local_rev = a_pending[0].change.local_revision;
         fx.a.complete_outgoing_sync(rec.clone(), a_local_rev)
             .await
             .unwrap();
-        assert_eq!(fx.a.get_last_revision().await.unwrap(), 7);
+        assert_eq!(fx.a.get_last_revision().await.unwrap(), 1);
         assert_eq!(
             fx.b.get_last_revision().await.unwrap(),
             0,
@@ -3477,6 +3587,8 @@ mod tests {
         fx.a.insert_incoming_records(vec![rec_b.clone()])
             .await
             .unwrap();
+        assert_eq!(fx.a.get_last_revision().await.unwrap(), 11);
+        assert_eq!(fx.b.get_last_revision().await.unwrap(), 0);
         let b_incoming = fx.b.get_incoming_records(100).await.unwrap();
         assert!(
             b_incoming.is_empty(),
@@ -3489,6 +3601,17 @@ mod tests {
             1,
             "tenant A's incoming must survive B's delete on the same key"
         );
+
+        // A reset stays within its tenant. B's stored version of the record
+        // matches A's incoming one, and must not make A keep it.
+        fx.b.update_record_from_incoming(rec_b.clone())
+            .await
+            .unwrap();
+        fx.a.reset_sync_state().await.unwrap();
+        assert_eq!(fx.a.get_last_revision().await.unwrap(), 0);
+        assert!(fx.a.get_incoming_records(100).await.unwrap().is_empty());
+        assert_eq!(fx.b.get_last_revision().await.unwrap(), 11);
+        assert_eq!(fx.b.get_sync_records(11).await.unwrap().len(), 1);
 
         let list_b_final =
             fx.b.list_payments(StorageListPaymentsRequest::default())

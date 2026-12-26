@@ -2,17 +2,33 @@ use platform_utils::time::SystemTime;
 use platform_utils::tokio;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 use tracing::{debug, error, warn};
 
 use crate::sync::{
-    model::{IncomingChange, OutgoingChange, RecordId},
+    model::{IncomingChange, OutgoingChange, Record, RecordId},
     signing_client::SigningClient,
     storage::SyncStorage,
 };
+
+/// Revision of a synced record that is not known to be on the server. Server
+/// revisions start at 1.
+const UNSYNCED_REVISION: u64 = 0;
+
+/// Local queue id for a push that has no queued change to complete.
+const NO_QUEUED_CHANGE: u64 = 0;
+
+/// The most records a server returns for one `ListChanges` request.
+const LIST_CHANGES_PAGE_SIZE: usize = 1_000;
+
+/// Wait before the first retry of a failed sync. Each further one waits 1.5 times longer.
+const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 
 #[allow(clippy::ref_option)]
 #[cfg_attr(test, mockall::automock)]
@@ -20,6 +36,9 @@ use crate::sync::{
 pub trait NewRecordHandler: Send + Sync {
     async fn on_incoming_change(&self, change: IncomingChange) -> anyhow::Result<RecordOutcome>;
     async fn on_replay_outgoing_change(&self, change: OutgoingChange) -> anyhow::Result<()>;
+    /// Merges a record not known to be on the server with the server's copy.
+    /// `None` means this version cannot read one of the two.
+    fn merge_unsynced(&self, local: &Record, remote: &Record) -> Option<Record>;
     async fn on_sync_completed(
         &self,
         incoming_count: Option<u32>,
@@ -59,6 +78,15 @@ pub struct SyncProcessor {
     new_record_handler: Arc<dyn NewRecordHandler>,
     client: SigningClient,
     storage: Arc<dyn SyncStorage>,
+    /// Unsynced records whose merge with the server's copy was applied, each with the
+    /// revision of that copy, which its push goes on top of. An unsynced record that
+    /// has an incoming copy and is not in here must not be pushed.
+    merged_revisions: Mutex<HashMap<RecordId, u64>>,
+    /// Set once no unsynced record is left. Only a reset creates new ones.
+    all_records_synced: AtomicBool,
+    /// Set once a pull completed, which includes the check that the server still has
+    /// the content this device synced with. Nothing is pushed before that.
+    server_checked: AtomicBool,
 }
 
 impl SyncProcessor {
@@ -73,14 +101,17 @@ impl SyncProcessor {
             new_record_handler,
             client,
             storage,
+            merged_revisions: Mutex::new(HashMap::new()),
+            all_records_synced: AtomicBool::new(false),
+            server_checked: AtomicBool::new(false),
         }
     }
 
-    pub async fn start(
-        self: &Arc<Self>,
-        shutdown_receiver: watch::Receiver<()>,
-    ) -> anyhow::Result<()> {
-        debug!("Starting sync processor");
+    /// Brings the local data into a consistent state before [`Self::start`]. Never
+    /// uses the network. `server_changed` marks every synced record as not known
+    /// to be on the server, so that all of them are merged and pushed again.
+    pub async fn prepare(&self, server_changed: bool) -> anyhow::Result<()> {
+        debug!("Preparing sync processor");
 
         // Apply the LATEST outgoing record to the relational data store before starting the sync loops.
         // It's possible this outgoing record was inserted, while the database update after that was not completed yet.
@@ -94,10 +125,62 @@ impl SyncProcessor {
             error!("Failed to process pending incoming records during real-time sync startup: {e}");
         }
 
-        // Now the storage is consistent. Background services can start.
+        if server_changed {
+            self.reset_sync_state().await?;
+        }
+        Ok(())
+    }
+
+    /// Starts the background tasks. Call [`Self::prepare`] first.
+    pub fn start(self: &Arc<Self>, shutdown_receiver: watch::Receiver<()>) {
+        debug!("Starting sync processor");
         let (pull_trigger_tx, pull_trigger) = watch::channel(());
         self.start_subscribe_updates_task(shutdown_receiver.clone(), pull_trigger_tx);
         self.start_sync_loop_task(shutdown_receiver, pull_trigger);
+    }
+
+    /// Pulls once, then pushes everything the server does not have yet.
+    pub async fn sync_once(&self) -> anyhow::Result<()> {
+        self.sync_step(true).await
+    }
+
+    /// Pulls if `pull` is set or the server was not checked yet, then pushes. Reports
+    /// each of the two to the handler as soon as it is done, and any failure.
+    async fn sync_step(&self, pull: bool) -> anyhow::Result<()> {
+        let result = self.pull_and_push(pull).await;
+        if let Err(e) = &result {
+            error!("Failed to sync once: {e}");
+            self.new_record_handler.on_sync_failed().await;
+        }
+        result
+    }
+
+    async fn pull_and_push(&self, pull: bool) -> anyhow::Result<()> {
+        if pull || !self.server_checked.load(Ordering::Relaxed) {
+            let incoming_count = self.pull_sync_once().await?;
+            self.report_completed(incoming_count, None).await;
+        }
+        let outgoing_count = self.push_sync_once().await?;
+        if outgoing_count.is_some() {
+            self.report_completed(None, outgoing_count).await;
+        }
+        Ok(())
+    }
+
+    async fn report_completed(&self, incoming_count: Option<u32>, outgoing_count: Option<u32>) {
+        if let Err(e) = self
+            .new_record_handler
+            .on_sync_completed(incoming_count, outgoing_count)
+            .await
+        {
+            error!("Failed to notify of real-time sync completion: {e:?}");
+        }
+    }
+
+    async fn reset_sync_state(&self) -> anyhow::Result<()> {
+        self.storage.reset_sync_state().await?;
+        self.merged_revisions.lock().await.clear();
+        self.all_records_synced.store(false, Ordering::Relaxed);
         Ok(())
     }
 
@@ -138,26 +221,22 @@ impl SyncProcessor {
         mut shutdown_receiver: watch::Receiver<()>,
         pull_trigger_tx: watch::Sender<()>,
     ) {
-        loop {
-            self.subscribe_updates(shutdown_receiver.clone(), pull_trigger_tx.clone())
-                .await;
-            tokio::select! {
-                () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+        tokio::select! {
+            biased;
+            _ = shutdown_receiver.changed() => {
+                debug!("Shutdown signal received, stopping update subscription");
+            }
+            () = async {
+                loop {
+                    self.subscribe_updates(&pull_trigger_tx).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     debug!("Re-establishing update subscription after disconnection");
                 }
-
-                _ = shutdown_receiver.changed() => {
-                    return;
-                }
-            }
+            } => {}
         }
     }
 
-    async fn subscribe_updates(
-        &self,
-        mut shutdown_receiver: watch::Receiver<()>,
-        tx: watch::Sender<()>,
-    ) {
+    async fn subscribe_updates(&self, pull_trigger_tx: &watch::Sender<()>) {
         debug!("Subscribing to real-time sync update subscription");
         let mut stream = match self.client.listen_changes().await {
             Ok(stream) => stream,
@@ -168,37 +247,33 @@ impl SyncProcessor {
         };
 
         loop {
-            tokio::select! {
-                _ = shutdown_receiver.changed() => {
-                    debug!("Shutdown signal received, stopping update subscription");
+            match stream.message().await {
+                Ok(Some(notification)) => {
+                    debug!(
+                        "Received notification for client id: {:?}",
+                        notification.client_id
+                    );
+                    if let Some(client_id) = notification.client_id
+                        && client_id == self.client.client_id
+                    {
+                        debug!("Ignoring notification for ourselves");
+                        continue;
+                    }
+
+                    if let Err(e) = pull_trigger_tx.send(()) {
+                        error!("Failed to send update notification: {}", e);
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    debug!("Notification stream closed by server");
                     break;
                 }
-
-                maybe_notification = stream.message() => {
-                    match maybe_notification {
-                        Ok(Some(notification)) => {
-                            debug!("Received notification for client id: {:?}", notification.client_id);
-                            if let Some(client_id) = notification.client_id && client_id == self.client.client_id {
-                                debug!("Ignoring notification for ourselves");
-                                continue;
-                            }
-
-                            if let Err(e) = tx.send(()) {
-                                error!("Failed to send update notification: {}", e);
-                                break;
-                            }
-                        }
-                        Ok(None) => {
-                            debug!("Notification stream closed by server");
-                            break;
-                        }
-                        Err(e) => {
-                            // An idle stream is torn down by the HTTP client's
-                            // own read timeout, so a drop here is routine.
-                            warn!("Update subscription dropped, reconnecting: {e}");
-                            break;
-                        }
-                    }
+                Err(e) => {
+                    // An idle stream is torn down by the HTTP client's
+                    // own read timeout, so a drop here is routine.
+                    warn!("Update subscription dropped, reconnecting: {e}");
+                    break;
                 }
             }
         }
@@ -219,172 +294,42 @@ impl SyncProcessor {
     async fn sync_loop(
         &self,
         mut shutdown_receiver: watch::Receiver<()>,
-        mut pull_trigger: watch::Receiver<()>,
+        pull_trigger: watch::Receiver<()>,
     ) {
-        // Initial remote pull to fetch the latest state from the sync server.
-        // This ensures we do an initial pull, regardless of whether the subscription
-        // delivers a notification.
-        match self.pull_sync_once().await {
-            Ok(count) => {
-                if let Err(e) = self.new_record_handler.on_sync_completed(count, None).await {
-                    error!("Failed to notify of initial real-time sync completion: {e:?}");
-                }
+        // A step dropped halfway leaves the same state as a crash, which the next
+        // start recovers from.
+        tokio::select! {
+            biased;
+            _ = shutdown_receiver.changed() => {
+                debug!("Shutdown signal received, stopping sync loop");
             }
-            Err(e) => {
-                error!("Failed initial remote pull: {e}");
-                self.new_record_handler.on_sync_failed().await;
-            }
+            () = self.sync_on_triggers(pull_trigger) => {}
         }
+    }
 
+    /// Syncs at startup, then on every trigger. Never returns.
+    async fn sync_on_triggers(&self, mut pull_trigger: watch::Receiver<()>) {
+        // Goes before the startup step, so that a change queued during it is not missed.
         let mut push_trigger = self.push_sync_trigger.resubscribe();
         let (backoff_trigger_tx, mut backoff_trigger_rx) = mpsc::channel::<Duration>(10);
 
         // Mutex to ensure there is only one backoff running at a time.
         let backoff_handle: Mutex<Option<BackoffHandle>> = Mutex::new(None);
 
+        // The startup step pulls whether or not the subscription delivers a notification.
+        let mut pull = true;
+        let mut retry_delay = INITIAL_BACKOFF;
         loop {
-            let (incoming_count, outgoing_count) = tokio::select! {
-                _ = shutdown_receiver.changed() => {
-                    debug!("Shutdown signal received, stopping push sync loop");
-                    break;
-                }
-                _ = pull_trigger.changed() => {
-                    debug!("Received incoming sync notification");
-                    match self.pull_sync_once().await {
-                        Ok(count) => (count, None),
-                        Err(e) => {
-                            error!("Failed to sync once: {}", e);
-                            self.new_record_handler.on_sync_failed().await;
-                            (None, None)
-                        }
-                    }
-                }
-                Some(last_backoff) = backoff_trigger_rx.recv() => {
-                    self.handle_backoff(
-                        &backoff_handle,
-                        &mut backoff_trigger_rx,
-                        &backoff_trigger_tx,
-                        last_backoff
-                    ).await
-                }
-                result = push_trigger.recv() => {
-                    self.handle_push(
-                        result,
-                        &pull_trigger,
-                        &backoff_handle,
-                        &backoff_trigger_tx
-                    ).await
-                }
-            };
-
-            if (incoming_count.is_some() || outgoing_count.is_some())
-                && let Err(e) = self
-                    .new_record_handler
-                    .on_sync_completed(incoming_count, outgoing_count)
-                    .await
-            {
-                error!("Failed to notify of real-time sync completion: {e:?}");
+            if self.sync_step(pull).await.is_err() {
+                self.schedule_backoff(&backoff_handle, &backoff_trigger_tx, retry_delay)
+                    .await;
             }
-        }
-    }
-
-    async fn handle_backoff(
-        &self,
-        backoff_handle: &Mutex<Option<BackoffHandle>>,
-        backoff_trigger_rx: &mut mpsc::Receiver<Duration>,
-        backoff_trigger_tx: &mpsc::Sender<Duration>,
-        mut last_backoff: Duration,
-    ) -> (Option<u32>, Option<u32>) {
-        // Clear the backoff queue to avoid piling up requests.
-        while let Ok(new_last_backoff) = backoff_trigger_rx.try_recv() {
-            last_backoff = last_backoff.min(new_last_backoff);
-        }
-        debug!("Backoff trigger received, waiting before next sync attempt");
-        let incoming_count = match self.pull_sync_once().await {
-            Ok(count) => count,
-            Err(e) => {
-                error!("Failed to pull sync once in backoff mode: {}", e);
-                self.new_record_handler.on_sync_failed().await;
-                self.schedule_backoff(
-                    backoff_handle,
-                    backoff_trigger_tx,
-                    last_backoff.mul_f32(1.5),
-                )
-                .await;
-                return (None, None);
-            }
-        };
-        let outgoing_count = match self.push_sync_once().await {
-            Ok(count) => count,
-            Err(e) => {
-                error!("Failed to push sync once in backoff mode: {}", e);
-                self.new_record_handler.on_sync_failed().await;
-                self.schedule_backoff(
-                    backoff_handle,
-                    backoff_trigger_tx,
-                    last_backoff.mul_f32(1.5),
-                )
-                .await;
-                return (None, None);
-            }
-        };
-        debug!("Backoff sync attempt succeeded, resuming normal operation");
-        (incoming_count, outgoing_count)
-    }
-
-    async fn handle_push(
-        &self,
-        result: Result<RecordId, broadcast::error::RecvError>,
-        pull_trigger: &watch::Receiver<()>,
-        backoff_handle: &Mutex<Option<BackoffHandle>>,
-        backoff_trigger_tx: &mpsc::Sender<Duration>,
-    ) -> (Option<u32>, Option<u32>) {
-        match result {
-            Ok(record_id) => {
-                debug!("Received sync trigger for record id {:?}", record_id);
-                let incoming_count = if pull_trigger.has_changed().unwrap_or(false) {
-                    match self.pull_sync_once().await {
-                        Ok(count) => count,
-                        Err(e) => {
-                            error!("Failed to sync once: {}", e);
-                            self.new_record_handler.on_sync_failed().await;
-                            self.schedule_backoff(
-                                backoff_handle,
-                                backoff_trigger_tx,
-                                Duration::from_secs(1),
-                            )
-                            .await;
-                            return (None, None);
-                        }
-                    }
-                } else {
-                    None
-                };
-                let outgoing_count = match self.push_sync_once().await {
-                    Ok(count) => count,
-                    Err(e) => {
-                        error!("Failed to sync once: {}", e);
-                        self.new_record_handler.on_sync_failed().await;
-                        self.schedule_backoff(
-                            backoff_handle,
-                            backoff_trigger_tx,
-                            Duration::from_secs(1),
-                        )
-                        .await;
-                        return (None, None);
-                    }
-                };
-                debug!("Push sync attempt succeeded");
-                (incoming_count, outgoing_count)
-            }
-            Err(broadcast::error::RecvError::Closed) => {
-                debug!("Push sync trigger channel closed, stopping push sync loop");
-                (None, None)
-            }
-            Err(broadcast::error::RecvError::Lagged(count)) => {
-                warn!("Lagged {} messages in push sync trigger channel", count);
-                (None, None)
-            }
+            (pull, retry_delay) = next_trigger(
+                &mut pull_trigger,
+                &mut push_trigger,
+                &mut backoff_trigger_rx,
+            )
+            .await;
         }
     }
 
@@ -406,7 +351,6 @@ impl SyncProcessor {
                 );
                 return;
             }
-            existing.handle.abort();
             debug!(
                 "New backoff of {:?} is better than existing backoff of {:?} (remaining {:?}), replacing it",
                 duration, existing.duration, remaining
@@ -431,18 +375,77 @@ impl SyncProcessor {
     }
 
     async fn push_sync_once(&self) -> anyhow::Result<Option<u32>> {
-        debug!("Push syncing once");
-
-        let changes = self.storage.get_pending_outgoing_changes(u32::MAX).await?;
-        if changes.is_empty() {
+        if !self.server_checked.load(Ordering::Relaxed) {
+            debug!("Not pushing: the sync server was not checked yet");
             return Ok(None);
         }
-        let count = self.push_sync_batch(changes).await?;
+        debug!("Push syncing once");
 
-        Ok(match count {
+        let unsynced_count = self.push_unsynced_records().await?;
+
+        // Read after the unsynced records went out: a queued change goes on top of
+        // the revision its record has by then.
+        let changes = self.storage.get_pending_outgoing_changes(u32::MAX).await?;
+        let queued_count = if changes.is_empty() {
+            0
+        } else {
+            self.push_sync_batch(changes).await?
+        };
+
+        Ok(match unsynced_count.saturating_add(queued_count) {
             0 => None,
-            other => Some(other),
+            count => Some(count),
         })
+    }
+
+    async fn push_unsynced_records(&self) -> anyhow::Result<u32> {
+        if self.all_records_synced.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
+        let records = self.storage.get_sync_records(UNSYNCED_REVISION).await?;
+        if records.is_empty() {
+            self.all_records_synced.store(true, Ordering::Relaxed);
+            return Ok(0);
+        }
+        debug!("Processing {} unsynced records", records.len());
+
+        let mut incoming = self.storage.get_incoming_records(u32::MAX).await?;
+        incoming.sort_by_key(|change| change.new_state.revision);
+        let mut newest_incoming: HashMap<RecordId, crate::sync::storage::Record> = incoming
+            .into_iter()
+            .map(|change| (change.new_state.id.clone(), change.new_state))
+            .collect();
+
+        let mut pushed_count: u32 = 0;
+        for record in records {
+            let server_copy = newest_incoming.remove(&record.id);
+            let mut record = Record::try_from(&record)?;
+            if let Some(server_copy) = &server_copy {
+                if !self.is_merged(server_copy).await {
+                    debug!(
+                        "Deferring push of unsynced record {:?}: not merged with revision {}",
+                        record.id, server_copy.revision
+                    );
+                    continue;
+                }
+                record.revision = server_copy.revision;
+            }
+
+            let record_id = record.id.clone();
+            self.push_record(record, NO_QUEUED_CHANGE).await?;
+            if let Some(server_copy) = server_copy {
+                self.storage.delete_incoming_record(server_copy).await?;
+                self.merged_revisions.lock().await.remove(&record_id);
+            }
+            pushed_count = pushed_count.saturating_add(1);
+        }
+        Ok(pushed_count)
+    }
+
+    /// Whether the local record was merged with exactly this server copy.
+    async fn is_merged(&self, server_copy: &crate::sync::storage::Record) -> bool {
+        let merged_revisions = self.merged_revisions.lock().await;
+        merged_revisions.get(&server_copy.id) == Some(&server_copy.revision)
     }
 
     async fn push_sync_batch(
@@ -476,7 +479,12 @@ impl SyncProcessor {
 
     async fn push_sync_record(&self, change: OutgoingChange) -> anyhow::Result<()> {
         let local_revision = change.change.local_revision;
-        let mut record = change.merge();
+        self.push_record(change.merge(), local_revision).await
+    }
+
+    /// Pushes a full record, with its revision as the parent revision, and stores
+    /// it at the revision the server gave it.
+    async fn push_record(&self, mut record: Record, local_revision: u64) -> anyhow::Result<()> {
         debug!(
             "Pushing outgoing record {:?} to remote with parent revision {} (local queue id {})",
             record.id, record.revision, local_revision
@@ -520,39 +528,100 @@ impl SyncProcessor {
         Ok(())
     }
 
+    /// Pulls until the end of the server's data. The first pull also checks the server.
     async fn pull_sync_once(&self) -> anyhow::Result<Option<u32>> {
         debug!("Pull syncing once");
 
-        let since_revision = self.storage.get_last_revision().await?;
+        let cursor = self.storage.get_last_revision().await?;
+        let mut page = if cursor == 0 || self.server_checked.load(Ordering::Relaxed) {
+            self.list_changes_page(cursor).await?
+        } else {
+            self.list_changes_checking_server(cursor).await?
+        };
 
+        let mut count: u32 = 0;
+        loop {
+            if !page.records.is_empty() {
+                let db_records = page
+                    .records
+                    .iter()
+                    .map(crate::sync::storage::Record::try_from)
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.storage.insert_incoming_records(db_records).await?;
+            }
+            count = count.saturating_add(self.pull_sync_once_local().await?);
+
+            let Some(next_since_revision) = page.next_since_revision else {
+                break;
+            };
+            page = self.list_changes_page(next_since_revision).await?;
+        }
+        self.server_checked.store(true, Ordering::Relaxed);
+
+        // NOTE: Might return Some(0) if pull was successful without pulling records.
+        Ok(Some(count))
+    }
+
+    async fn list_changes_page(&self, since_revision: u64) -> anyhow::Result<ChangesPage> {
         let mut records = self.client.list_changes(since_revision).await?;
-
         debug!(
             "real-time sync list_changes since {} yielded {} results.",
             since_revision,
             records.len()
         );
         records.sort_by_key(|a| a.revision);
-        let db_records = records
-            .iter()
-            .map(crate::sync::storage::Record::try_from)
-            .collect::<Result<Vec<_>, _>>()?;
 
-        if !records.is_empty() {
-            self.storage.insert_incoming_records(db_records).await?;
+        let next_since_revision = records
+            .last()
+            .map(|record| record.revision)
+            .filter(|last| records.len() >= LIST_CHANGES_PAGE_SIZE && *last > since_revision);
+        Ok(ChangesPage {
+            records,
+            next_since_revision,
+        })
+    }
+
+    /// The changes since `cursor`, or since 0 after a reset if the server turns out to
+    /// have different content than the one this device synced with. Stores no record:
+    /// those of a different server must not replace local ones without a merge.
+    async fn list_changes_checking_server(&self, cursor: u64) -> anyhow::Result<ChangesPage> {
+        // From one revision earlier, so that the last synced record is in the reply.
+        let mut page = self.list_changes_page(cursor.saturating_sub(1)).await?;
+        let last_synced = match self.storage.get_sync_records(cursor).await?.first() {
+            Some(record) => Some(Record::try_from(record)?),
+            None => None,
+        };
+
+        let mut received = Vec::new();
+        loop {
+            received.append(&mut page.records);
+            let reached_end = page.next_since_revision.is_none();
+            let is_same = is_same_server(last_synced.as_ref(), cursor, &received, reached_end);
+            match (is_same, page.next_since_revision) {
+                (Some(true), next_since_revision) => {
+                    received.retain(|record| record.revision > cursor);
+                    return Ok(ChangesPage {
+                        records: received,
+                        next_since_revision,
+                    });
+                }
+                (None, Some(next_since_revision)) => {
+                    page = self.list_changes_page(next_since_revision).await?;
+                }
+                (Some(false), _) | (None, None) => {
+                    warn!("The sync server has different content, merging all records with it");
+                    self.reset_sync_state().await?;
+                    return self.list_changes_page(0).await;
+                }
+            }
         }
-
-        let count = self.pull_sync_once_local().await?;
-
-        // NOTE: Might return Some(0) if pull was successful without pulling records.
-        Ok(Some(count))
     }
 
     async fn pull_sync_once_local(&self) -> anyhow::Result<u32> {
         // Fetch all pending incoming records at once. Records are small, so batching is likely
         // unnecessary. Batching would require cursor-based pagination (offset-based
         // breaks due to mid-iteration deletes).
-        let incoming_records = self.storage.get_incoming_records(u32::MAX).await?;
+        let (incoming_records, mut kept_records) = self.incoming_records_to_apply().await?;
         let total_count = u32::try_from(incoming_records.len())?;
         let mut incoming_applied: u32 = 0;
         let mut incoming_deferred: u32 = 0;
@@ -562,22 +631,8 @@ impl SyncProcessor {
             debug!("Processing {} incoming records", total_count);
         }
 
-        // Build a map of pending outgoing changes grouped by RecordId. When an incoming
-        // record has pending outgoing changes for the same RecordId, we overlay the
-        // outgoing fields onto the incoming data so the handler sees the merged state.
         let outgoing_by_record = if total_count > 0 {
-            let pending_outgoing = self.storage.get_pending_outgoing_changes(u32::MAX).await?;
-            let mut map: HashMap<RecordId, Vec<crate::sync::storage::RecordChange>> =
-                HashMap::new();
-            for outgoing in pending_outgoing {
-                map.entry(outgoing.change.id.clone())
-                    .or_default()
-                    .push(outgoing.change);
-            }
-            for changes in map.values_mut() {
-                changes.sort_by_key(|c| c.local_revision);
-            }
-            map
+            self.pending_outgoing_by_record().await?
         } else {
             HashMap::new()
         };
@@ -590,6 +645,18 @@ impl SyncProcessor {
                 .as_ref()
                 .map(|state| state.revision);
 
+            let mut merged_incoming: IncomingChange = (&incoming_record).try_into()?;
+            let Some(resolved) = self.resolve_incoming(&merged_incoming) else {
+                incoming_deferred = incoming_deferred.saturating_add(1);
+                continue;
+            };
+            let needs_push = resolved.revision < incoming_revision;
+
+            // Goes first: left behind, a later reset would bring its outdated data back.
+            if let Some(kept_record) = kept_records.remove(&incoming_record.new_state.id) {
+                self.storage.delete_incoming_record(kept_record).await?;
+            }
+
             // Update sync state if we haven't already. We don't remove the incoming record yet,
             // to ensure we'll update the relational database state if we turn off now.
             // We should do this even if we later fail to apply the change (e.g. due to a schema change)
@@ -601,15 +668,12 @@ impl SyncProcessor {
                     incoming_record.new_state.id, incoming_revision
                 );
                 self.storage
-                    .update_record_from_incoming(incoming_record.new_state.clone())
+                    .update_record_from_incoming((&resolved).try_into()?)
                     .await?;
             }
 
-            // Build merged IncomingChange for the handler. Start from the raw incoming
-            // state, then overlay any pending outgoing fields so the handler sees the
-            // true combined state.
-            let mut merged_incoming: crate::sync::model::IncomingChange =
-                (&incoming_record).try_into()?;
+            // Overlay any pending outgoing fields so the handler sees the true combined state.
+            merged_incoming.new_state = resolved;
             if let Some(outgoing_changes) = outgoing_by_record.get(&incoming_record.new_state.id) {
                 for outgoing_change in outgoing_changes {
                     for (k, v) in &outgoing_change.updated_fields {
@@ -629,6 +693,15 @@ impl SyncProcessor {
                 .on_incoming_change(merged_incoming)
                 .await
             {
+                Ok(RecordOutcome::Completed) if needs_push => {
+                    // The incoming record stays: the push of the merged record goes on
+                    // top of its revision.
+                    self.merged_revisions
+                        .lock()
+                        .await
+                        .insert(incoming_record.new_state.id, incoming_revision);
+                    incoming_applied = incoming_applied.saturating_add(1);
+                }
                 Ok(RecordOutcome::Completed) => {
                     debug!(
                         "Removing incoming record after processing completion {:?}, revision {}",
@@ -661,31 +734,195 @@ impl SyncProcessor {
         );
         Ok(incoming_applied)
     }
+
+    /// The newest incoming record of each id, without those that already are merged
+    /// and wait for their push. Deletes the outdated ones, except for rows a reset
+    /// kept for an app upgrade. The second value has those: the newer copy may be
+    /// unreadable too, and another reset would delete it.
+    async fn incoming_records_to_apply(
+        &self,
+    ) -> anyhow::Result<(
+        Vec<crate::sync::storage::IncomingChange>,
+        HashMap<RecordId, crate::sync::storage::Record>,
+    )> {
+        let incoming_records = self.storage.get_incoming_records(u32::MAX).await?;
+        let mut newest_revisions: HashMap<RecordId, u64> = HashMap::new();
+        for incoming in &incoming_records {
+            let newest = newest_revisions
+                .entry(incoming.new_state.id.clone())
+                .or_default();
+            *newest = incoming.new_state.revision.max(*newest);
+        }
+
+        let mut to_apply = Vec::new();
+        let mut kept_records = HashMap::new();
+        for incoming in incoming_records {
+            let revision = incoming.new_state.revision;
+            let local_revision = incoming.old_state.as_ref().map(|state| state.revision);
+            let has_newer_copy = newest_revisions.get(&incoming.new_state.id) > Some(&revision);
+            if has_newer_copy
+                && revision == UNSYNCED_REVISION
+                && local_revision == Some(UNSYNCED_REVISION)
+            {
+                kept_records.insert(incoming.new_state.id.clone(), incoming.new_state);
+            } else if has_newer_copy || local_revision > Some(revision) {
+                debug!(
+                    "Dropping outdated incoming record {:?}, revision {}",
+                    incoming.new_state.id, revision
+                );
+                self.storage
+                    .delete_incoming_record(incoming.new_state)
+                    .await?;
+            } else if !self.is_merged(&incoming.new_state).await {
+                to_apply.push(incoming);
+            }
+        }
+        Ok((to_apply, kept_records))
+    }
+
+    /// The record to store and apply for an incoming one: the server's copy, or its
+    /// merge with an unsynced local record when that differs from it. Such a merge
+    /// stays unsynced. `None` if this version cannot merge the two.
+    fn resolve_incoming(&self, incoming: &IncomingChange) -> Option<Record> {
+        let server_copy = &incoming.new_state;
+        if let Some(local) = &incoming.old_state
+            && local.revision == UNSYNCED_REVISION
+            && server_copy.revision > UNSYNCED_REVISION
+        {
+            let merged = self.new_record_handler.merge_unsynced(local, server_copy)?;
+            if merged.data != server_copy.data {
+                return Some(Record {
+                    revision: UNSYNCED_REVISION,
+                    ..merged
+                });
+            }
+        }
+        Some(server_copy.clone())
+    }
+
+    /// Pending outgoing changes grouped by record, in queue order. When an incoming
+    /// record has some, their fields are overlaid onto the incoming data so the
+    /// handler sees the merged state.
+    async fn pending_outgoing_by_record(
+        &self,
+    ) -> anyhow::Result<HashMap<RecordId, Vec<crate::sync::storage::RecordChange>>> {
+        let mut pending = self.storage.get_pending_outgoing_changes(u32::MAX).await?;
+        pending.sort_by_key(|outgoing| outgoing.change.local_revision);
+
+        let mut map: HashMap<RecordId, Vec<crate::sync::storage::RecordChange>> = HashMap::new();
+        for outgoing in pending {
+            map.entry(outgoing.change.id.clone())
+                .or_default()
+                .push(outgoing.change);
+        }
+        Ok(map)
+    }
 }
 
-/// Used for sync backoff timer management
+/// One reply to a `ListChanges` request, in ascending revision order.
+struct ChangesPage {
+    records: Vec<Record>,
+    /// Where the next page starts. `None` on the last page.
+    next_since_revision: Option<u64>,
+}
+
+/// Whether the server still has the content this device synced with, judged by the
+/// last record synced. `received` is what the server has since the revision before
+/// `cursor`, up to its end if `reached_end`. `None` means more pages are needed.
+fn is_same_server(
+    last_synced: Option<&Record>,
+    cursor: u64,
+    received: &[Record],
+    reached_end: bool,
+) -> Option<bool> {
+    if received.is_empty() {
+        return Some(false);
+    }
+    let Some(last_synced) = last_synced else {
+        return Some(true);
+    };
+    match received.iter().find(|record| record.id == last_synced.id) {
+        Some(record) if record.revision == cursor => Some(record.data == last_synced.data),
+        Some(_) => Some(true),
+        None if reached_end => Some(false),
+        None => None,
+    }
+}
+
+/// Waits for a reason to sync. Returns whether to pull, and how long to wait
+/// before a retry if that sync fails.
+async fn next_trigger(
+    pull_trigger: &mut watch::Receiver<()>,
+    push_trigger: &mut broadcast::Receiver<RecordId>,
+    backoff_trigger_rx: &mut mpsc::Receiver<Duration>,
+) -> (bool, Duration) {
+    loop {
+        tokio::select! {
+            _ = pull_trigger.changed() => {
+                debug!("Received incoming sync notification");
+                return (true, INITIAL_BACKOFF);
+            }
+            Some(mut last_backoff) = backoff_trigger_rx.recv() => {
+                debug!("Received backoff trigger");
+                // Clear the backoff queue to avoid piling up requests.
+                while let Ok(new_last_backoff) = backoff_trigger_rx.try_recv() {
+                    last_backoff = last_backoff.min(new_last_backoff);
+                }
+                return (true, last_backoff.mul_f32(1.5));
+            }
+            result = push_trigger.recv() => match result {
+                Ok(record_id) => {
+                    debug!("Received sync trigger for record id {:?}", record_id);
+                    let pull = pull_trigger.has_changed().unwrap_or(false);
+                    return (pull, INITIAL_BACKOFF);
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    debug!("Push sync trigger channel closed");
+                }
+                Err(broadcast::error::RecvError::Lagged(count)) => {
+                    warn!("Lagged {} messages in push sync trigger channel", count);
+                }
+            }
+        }
+    }
+}
+
+/// A running backoff timer, which ends when this is dropped.
 struct BackoffHandle {
     started_at: SystemTime,
     duration: Duration,
     handle: tokio::task::JoinHandle<()>,
 }
 
+impl Drop for BackoffHandle {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::sync::proto::SetRecordReply;
+    use super::{INITIAL_BACKOFF, is_same_server, next_trigger};
+    use crate::sync::proto::{
+        GetLockReply, GetLockRequest, ListChangesReply, ListChangesRequest, ListenChangesRequest,
+        Notification, SetLockReply, SetLockRequest, SetRecordReply, SetRecordRequest,
+        SetRecordStatus,
+    };
     use crate::sync::storage::{self, MockSyncStorage};
     use crate::sync::{
-        MockNewRecordHandler, MockSyncSigner, MockSyncerClient, RecordId, RecordOutcome,
-        SigningClient, SyncProcessor,
+        IncomingChange, MockNewRecordHandler, MockSyncSigner, MockSyncerClient, NewRecordHandler,
+        OutgoingChange, Record, RecordId, RecordOutcome, SigningClient, SyncProcessor,
+        SyncerClient,
     };
 
     use anyhow::anyhow;
     use mockall::{Sequence, predicate::eq};
-    use platform_utils::tokio;
+    use platform_utils::{time::Instant, tokio};
     use std::collections::HashMap;
-    use std::sync::Arc;
+    use std::sync::{Arc, atomic::Ordering};
     use std::time::Duration;
-    use tokio::sync::{Mutex, broadcast, mpsc, watch};
+    use tokio::sync::{Mutex, Semaphore, broadcast, mpsc, watch};
+    use tonic::Streaming;
 
     // Helper function to create test records
     fn create_record(id_type: &str, id_data: &str, revision: u64) -> crate::sync::storage::Record {
@@ -732,7 +969,7 @@ mod tests {
 
     // Helper to create a SigningClient with mocks
     fn create_signing_client(
-        client: MockSyncerClient,
+        client: impl SyncerClient + 'static,
         mut signer: MockSyncSigner,
     ) -> SigningClient {
         // Setup default expectations for the signer methods with .returning() to handle any number of calls
@@ -774,14 +1011,39 @@ mod tests {
         )
     }
 
+    fn create_processor(
+        storage: MockSyncStorage,
+        handler: MockNewRecordHandler,
+        client: MockSyncerClient,
+    ) -> SyncProcessor {
+        SyncProcessor::new(
+            create_signing_client(client, MockSyncSigner::new()),
+            broadcast::channel(10).1,
+            Arc::new(handler),
+            Arc::new(storage),
+        )
+    }
+
+    /// Skips the check of the server, which the first pull does otherwise.
+    fn checked(processor: SyncProcessor) -> SyncProcessor {
+        processor.server_checked.store(true, Ordering::Relaxed);
+        processor
+    }
+
     #[macros::async_test_all]
-    async fn test_ensure_outgoing_record_committed_no_record() {
+    async fn test_prepare_without_outgoing_record() {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         mock_storage
             .expect_get_latest_outgoing_change()
             .times(1)
             .returning(|| Ok(None));
+
+        mock_storage
+            .expect_get_incoming_records()
+            .times(1)
+            .with(eq(u32::MAX))
+            .returning(|_| Ok(Vec::new()));
 
         let (_tx, rx) = broadcast::channel(10);
         let mock_handler = Arc::new(MockNewRecordHandler::new());
@@ -790,14 +1052,14 @@ mod tests {
         let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
 
         // Execute
-        let result = sync_processor.ensure_outgoing_record_committed().await;
+        let result = sync_processor.prepare(false).await;
 
         // Verify
         assert!(result.is_ok());
     }
 
     #[macros::async_test_all]
-    async fn test_ensure_outgoing_record_committed_with_record() {
+    async fn test_prepare_replays_latest_outgoing_record() {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         let test_change = create_outgoing_change("test", "123", 1);
@@ -813,6 +1075,12 @@ mod tests {
             .times(1)
             .returning(|_| Ok(()));
 
+        mock_storage
+            .expect_get_incoming_records()
+            .times(1)
+            .with(eq(u32::MAX))
+            .returning(|_| Ok(Vec::new()));
+
         let (_tx, rx) = broadcast::channel(10);
         let client = create_signing_client(MockSyncerClient::new(), MockSyncSigner::new());
 
@@ -820,14 +1088,14 @@ mod tests {
             SyncProcessor::new(client, rx, Arc::new(mock_handler), Arc::new(mock_storage));
 
         // Execute
-        let result = sync_processor.ensure_outgoing_record_committed().await;
+        let result = sync_processor.prepare(false).await;
 
         // Verify
         assert!(result.is_ok());
     }
 
     #[macros::async_test_all]
-    async fn test_ensure_outgoing_record_committed_handler_failure() {
+    async fn test_prepare_fails_when_replay_fails() {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         let test_change = create_outgoing_change("test", "123", 1);
@@ -850,7 +1118,7 @@ mod tests {
             SyncProcessor::new(client, rx, Arc::new(mock_handler), Arc::new(mock_storage));
 
         // Execute
-        let result = sync_processor.ensure_outgoing_record_committed().await;
+        let result = sync_processor.prepare(false).await;
 
         // Verify
         assert!(result.is_err());
@@ -862,6 +1130,12 @@ mod tests {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
+
+        mock_storage
             .expect_get_pending_outgoing_changes()
             .times(1)
             .with(eq(u32::MAX))
@@ -871,7 +1145,12 @@ mod tests {
         let mock_handler = Arc::new(MockNewRecordHandler::new());
         let client = create_signing_client(MockSyncerClient::new(), MockSyncSigner::new());
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         // Execute
         let result = sync_processor.push_sync_once().await;
@@ -885,6 +1164,12 @@ mod tests {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         let test_change = create_outgoing_change("test", "123", 1);
+
+        mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
 
         mock_storage
             .expect_get_pending_outgoing_changes()
@@ -915,7 +1200,12 @@ mod tests {
         let mock_handler = Arc::new(MockNewRecordHandler::new());
         let client = create_signing_client(mock_client, MockSyncSigner::new());
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         // Execute
         let result = sync_processor.push_sync_once().await;
@@ -929,6 +1219,12 @@ mod tests {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         let test_change = create_outgoing_change("test", "123", 1);
+
+        mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
 
         mock_storage
             .expect_get_pending_outgoing_changes()
@@ -952,7 +1248,12 @@ mod tests {
         let mock_handler = Arc::new(MockNewRecordHandler::new());
         let client = create_signing_client(mock_client, MockSyncSigner::new());
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         // Execute
         let result = sync_processor.push_sync_once().await;
@@ -966,6 +1267,12 @@ mod tests {
     async fn test_push_sync_once_unknown_status_keeps_change_queued() {
         let mut mock_storage = MockSyncStorage::new();
         let test_change = create_outgoing_change("test", "123", 1);
+
+        mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
 
         mock_storage
             .expect_get_pending_outgoing_changes()
@@ -993,7 +1300,12 @@ mod tests {
         let mock_handler = Arc::new(MockNewRecordHandler::new());
         let client = create_signing_client(mock_client, MockSyncSigner::new());
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         let result = sync_processor.push_sync_once().await;
 
@@ -1026,7 +1338,12 @@ mod tests {
         let mock_handler = Arc::new(MockNewRecordHandler::new());
         let client = create_signing_client(mock_client, MockSyncSigner::new());
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         // Execute
         let result = sync_processor.pull_sync_once().await;
@@ -1092,7 +1409,12 @@ mod tests {
         let mock_handler = Arc::new(MockNewRecordHandler::new());
         let client = create_signing_client(mock_client, mock_signer);
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         // Execute
         let result = sync_processor.pull_sync_once().await;
@@ -1259,6 +1581,12 @@ mod tests {
 
         let mut mock_storage = MockSyncStorage::new();
         mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
+
+        mock_storage
             .expect_get_pending_outgoing_changes()
             .times(1)
             .with(eq(u32::MAX))
@@ -1298,12 +1626,12 @@ mod tests {
             })
         });
 
-        let sync_processor = SyncProcessor::new(
+        let sync_processor = checked(SyncProcessor::new(
             create_signing_client(mock_client, MockSyncSigner::new()),
             broadcast::channel(10).1,
             Arc::new(MockNewRecordHandler::new()),
             Arc::new(mock_storage),
-        );
+        ));
 
         // Execute
         let result = sync_processor.push_sync_once().await;
@@ -1313,7 +1641,7 @@ mod tests {
     }
 
     #[macros::async_test_all]
-    async fn test_handle_push_skips_outgoing_when_pull_fails() {
+    async fn test_sync_step_skips_outgoing_when_pull_fails() {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         mock_storage
@@ -1334,76 +1662,18 @@ mod tests {
             .expect_on_sync_failed()
             .times(1)
             .returning(|| ());
-        let sync_processor = SyncProcessor::new(
+        let sync_processor = checked(SyncProcessor::new(
             create_signing_client(mock_client, MockSyncSigner::new()),
             broadcast::channel(10).1,
             Arc::new(mock_handler),
             Arc::new(mock_storage),
-        );
-
-        let (pull_trigger_tx, pull_trigger) = watch::channel(());
-        let _ = pull_trigger_tx.send(());
-        let backoff_handle = Mutex::new(None);
-        let (backoff_trigger_tx, _backoff_trigger_rx) = mpsc::channel::<Duration>(1);
+        ));
 
         // Execute
-        let result = sync_processor
-            .handle_push(
-                Ok(RecordId::new("test", "123")),
-                &pull_trigger,
-                &backoff_handle,
-                &backoff_trigger_tx,
-            )
-            .await;
+        let error = sync_processor.sync_step(true).await.unwrap_err();
 
         // Verify
-        assert_eq!(result, (None, None));
-    }
-
-    #[macros::async_test_all]
-    async fn test_handle_backoff_skips_outgoing_when_pull_fails() {
-        // Setup
-        let mut mock_storage = MockSyncStorage::new();
-        mock_storage
-            .expect_get_last_revision()
-            .times(1)
-            .returning(|| Ok(5));
-        mock_storage.expect_get_pending_outgoing_changes().times(0);
-
-        let mut mock_client = MockSyncerClient::new();
-        mock_client
-            .expect_list_changes()
-            .times(1)
-            .returning(|_| Err(anyhow!("pull failed")));
-        mock_client.expect_set_record().times(0);
-
-        let mut mock_handler = MockNewRecordHandler::new();
-        mock_handler
-            .expect_on_sync_failed()
-            .times(1)
-            .returning(|| ());
-        let sync_processor = SyncProcessor::new(
-            create_signing_client(mock_client, MockSyncSigner::new()),
-            broadcast::channel(10).1,
-            Arc::new(mock_handler),
-            Arc::new(mock_storage),
-        );
-
-        let backoff_handle = Mutex::new(None);
-        let (backoff_trigger_tx, mut backoff_trigger_rx) = mpsc::channel::<Duration>(1);
-
-        // Execute
-        let result = sync_processor
-            .handle_backoff(
-                &backoff_handle,
-                &mut backoff_trigger_rx,
-                &backoff_trigger_tx,
-                Duration::from_millis(10),
-            )
-            .await;
-
-        // Verify
-        assert_eq!(result, (None, None));
+        assert_eq!(error.to_string(), "pull failed");
     }
 
     #[macros::async_test_all]
@@ -1495,12 +1765,12 @@ mod tests {
                 })
             });
 
-        let old_processor = SyncProcessor::new(
+        let old_processor = checked(SyncProcessor::new(
             create_signing_client(old_client, MockSyncSigner::new()),
             broadcast::channel(10).1,
             Arc::new(old_handler),
             Arc::new(old_storage),
-        );
+        ));
 
         let first_pull = old_processor.pull_sync_once().await.unwrap();
         let second_pull = old_processor.pull_sync_once().await.unwrap();
@@ -1548,55 +1818,36 @@ mod tests {
     }
 
     #[macros::async_test_all]
-    async fn test_start_includes_all_initialization_steps() {
-        // Setup
-        let mut mock_storage = MockSyncStorage::new();
-
-        // For ensure_outgoing_record_committed
-        mock_storage
+    async fn test_prepare_resets_last_and_without_network() {
+        let mut storage = MockSyncStorage::new();
+        let mut sequence = Sequence::new();
+        storage
             .expect_get_latest_outgoing_change()
             .times(1)
+            .in_sequence(&mut sequence)
             .returning(|| Ok(None));
-
-        // For pull_sync_once_local
-        mock_storage
+        storage
             .expect_get_incoming_records()
             .times(1)
-            .with(eq(u32::MAX))
+            .in_sequence(&mut sequence)
             .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_reset_sync_state()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|| Ok(()));
 
-        let (_tx, rx) = broadcast::channel::<RecordId>(10);
-        let mock_handler = Arc::new(MockNewRecordHandler::new());
-        let mut mock_client = MockSyncerClient::new();
-        mock_client
-            .expect_listen_changes()
-            .returning(|_| Err(anyhow!("subscription not configured in this test")));
-        let client = create_signing_client(mock_client, MockSyncSigner::new());
+        let processor = create_processor(
+            storage,
+            MockNewRecordHandler::new(),
+            MockSyncerClient::new(),
+        );
 
-        let sync_processor = Arc::new(SyncProcessor::new(
-            client,
-            rx,
-            mock_handler,
-            Arc::new(mock_storage),
-        ));
-
-        let (shutdown_tx, shutdown_rx) = watch::channel(());
-
-        // Execute
-        let result = sync_processor.start(shutdown_rx).await;
-
-        // Verify
-        assert!(result.is_ok());
-
-        // Allow background tasks to run briefly
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // Send shutdown signal to clean up
-        let _ = shutdown_tx.send(());
+        processor.prepare(true).await.unwrap();
     }
 
     #[macros::async_test_all]
-    async fn test_start_does_not_fail_when_pull_sync_once_local_fails() {
+    async fn test_prepare_does_not_fail_when_applying_stored_records_fails() {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         let pending_incoming = crate::sync::storage::IncomingChange {
@@ -1633,30 +1884,9 @@ mod tests {
             .times(1)
             .returning(|_| Err(anyhow!("incoming failed")));
 
-        let (_tx, rx) = broadcast::channel::<RecordId>(10);
-        let mut mock_client = MockSyncerClient::new();
-        mock_client
-            .expect_listen_changes()
-            .returning(|_| Err(anyhow!("subscription not configured in this test")));
-        let client = create_signing_client(mock_client, MockSyncSigner::new());
+        let processor = create_processor(mock_storage, mock_handler, MockSyncerClient::new());
 
-        let sync_processor = Arc::new(SyncProcessor::new(
-            client,
-            rx,
-            Arc::new(mock_handler),
-            Arc::new(mock_storage),
-        ));
-
-        let (shutdown_tx, shutdown_rx) = watch::channel(());
-
-        // Execute
-        let result = sync_processor.start(shutdown_rx).await;
-
-        // Verify - pull_sync_once_local failure should not cause start to fail
-        assert!(result.is_ok());
-
-        // Send shutdown signal to clean up
-        let _ = shutdown_tx.send(());
+        processor.prepare(false).await.unwrap();
     }
 
     #[macros::async_test_all]
@@ -1668,9 +1898,9 @@ mod tests {
         mock_storage
             .expect_get_last_revision()
             .times(1)
-            .returning(|| Ok(5));
+            .returning(|| Ok(0));
 
-        // For initial pull + push_sync_batch (checks for pending incoming)
+        // For initial pull + push_sync_batch after the trigger (checks for pending incoming)
         mock_storage
             .expect_get_incoming_records()
             .times(2)
@@ -1678,6 +1908,19 @@ mod tests {
             .returning(|_| Ok(Vec::new()));
 
         // For push_sync_once
+        mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
+
+        // Nothing is queued at startup
+        mock_storage
+            .expect_get_pending_outgoing_changes()
+            .times(1)
+            .with(eq(u32::MAX))
+            .returning(|_| Ok(Vec::new()));
+
         mock_storage
             .expect_get_pending_outgoing_changes()
             .times(1)
@@ -1753,7 +1996,10 @@ mod tests {
 
         // Shutdown and cleanup
         let _ = shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_millis(500), task_handle).await;
+        tokio::time::timeout(Duration::from_millis(500), task_handle)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[macros::async_test_all]
@@ -1765,7 +2011,7 @@ mod tests {
         mock_storage
             .expect_get_last_revision()
             .times(2)
-            .returning(|| Ok(5));
+            .returning(|| Ok(0));
 
         let mut mock_client = MockSyncerClient::new();
         // Initial pull + triggered pull
@@ -1778,6 +2024,17 @@ mod tests {
         // Initial pull + triggered pull
         mock_storage
             .expect_get_incoming_records()
+            .times(2)
+            .returning(|_| Ok(Vec::new()));
+
+        // For push_sync_once after each pull
+        mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
+        mock_storage
+            .expect_get_pending_outgoing_changes()
             .times(2)
             .returning(|_| Ok(Vec::new()));
 
@@ -1817,7 +2074,10 @@ mod tests {
 
         // Shutdown and cleanup
         let _ = shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_millis(500), task_handle).await;
+        tokio::time::timeout(Duration::from_millis(500), task_handle)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[macros::async_test_all]
@@ -1825,6 +2085,12 @@ mod tests {
         // Setup
         let mut mock_storage = MockSyncStorage::new();
         let test_change = create_outgoing_change("test", "123", 1);
+
+        mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
 
         mock_storage
             .expect_get_pending_outgoing_changes()
@@ -1856,7 +2122,12 @@ mod tests {
         let (_tx, rx) = broadcast::channel(10);
         let mock_handler = Arc::new(MockNewRecordHandler::new());
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         // Execute
         let result = sync_processor.push_sync_once().await;
@@ -1981,6 +2252,12 @@ mod tests {
         let test_change = create_outgoing_change("test", "123", 1);
 
         mock_storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
+
+        mock_storage
             .expect_get_pending_outgoing_changes()
             .times(1)
             .with(eq(u32::MAX))
@@ -2008,7 +2285,12 @@ mod tests {
         let (_tx, rx) = broadcast::channel(10);
         let mock_handler = Arc::new(MockNewRecordHandler::new());
 
-        let sync_processor = SyncProcessor::new(client, rx, mock_handler, Arc::new(mock_storage));
+        let sync_processor = checked(SyncProcessor::new(
+            client,
+            rx,
+            mock_handler,
+            Arc::new(mock_storage),
+        ));
 
         // Execute
         let result = sync_processor.push_sync_once().await;
@@ -2278,5 +2560,944 @@ mod tests {
 
         let result = sync_processor.pull_sync_once_local().await;
         assert_eq!(result.unwrap(), 1);
+    }
+
+    fn create_contact(revision: u64, name: &str) -> storage::Record {
+        let data = HashMap::from([("name".to_string(), format!("\"{name}\""))]);
+        create_record_with_data("Contact", "c1", revision, data)
+    }
+
+    /// Storage that holds one record at revision 0, with the server's copy at
+    /// revision 7 waiting to be merged with it, and no queued changes.
+    fn storage_with_unmerged_record() -> MockSyncStorage {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_incoming_records().returning(|_| {
+            Ok(vec![storage::IncomingChange {
+                new_state: create_contact(7, "Server"),
+                old_state: Some(create_contact(0, "Local")),
+            }])
+        });
+        storage
+            .expect_get_sync_records()
+            .with(eq(0))
+            .returning(|_| Ok(vec![create_contact(0, "Local")]));
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage
+    }
+
+    fn expect_local_win(handler: &mut MockNewRecordHandler) {
+        handler.expect_merge_unsynced().returning(|local, remote| {
+            Some(Record {
+                revision: remote.revision,
+                ..local.clone()
+            })
+        });
+    }
+
+    fn expect_push(client: &mut MockSyncerClient, parent_revision: u64, new_revision: u64) {
+        client
+            .expect_set_record()
+            .times(1)
+            .withf(move |req| req.record.as_ref().unwrap().revision == parent_revision)
+            .returning(move |_| {
+                Ok(SetRecordReply {
+                    status: crate::sync::proto::SetRecordStatus::Success as i32,
+                    new_revision,
+                })
+            });
+    }
+
+    #[macros::async_test_all]
+    async fn failed_merge_is_not_pushed() {
+        for outcome in [None, Some(RecordOutcome::Deferred)] {
+            let mut storage = storage_with_unmerged_record();
+            storage
+                .expect_update_record_from_incoming()
+                .returning(|_| Ok(()));
+            let mut handler = MockNewRecordHandler::new();
+            expect_local_win(&mut handler);
+            handler
+                .expect_on_incoming_change()
+                .times(1)
+                .returning(move |_| outcome.ok_or_else(|| anyhow!("Handler error")));
+            let mut client = MockSyncerClient::new();
+            client.expect_set_record().times(0);
+            let processor = checked(create_processor(storage, handler, client));
+
+            assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
+            assert_eq!(processor.push_sync_once().await.unwrap(), None);
+        }
+    }
+
+    #[macros::async_test_all]
+    async fn unreadable_server_copy_waits_for_an_upgrade() {
+        let mut storage = storage_with_unmerged_record();
+        storage.expect_update_record_from_incoming().times(0);
+        storage.expect_delete_incoming_record().times(0);
+        let mut handler = MockNewRecordHandler::new();
+        handler
+            .expect_merge_unsynced()
+            .times(1)
+            .returning(|_, _| None);
+        handler.expect_on_incoming_change().times(0);
+        let mut client = MockSyncerClient::new();
+        client.expect_set_record().times(0);
+        let processor = checked(create_processor(storage, handler, client));
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
+        assert_eq!(processor.push_sync_once().await.unwrap(), None);
+
+        let mut storage = storage_with_unmerged_record();
+        storage
+            .expect_update_record_from_incoming()
+            .times(1)
+            .withf(|record| record.revision == 0)
+            .returning(|_| Ok(()));
+        storage
+            .expect_complete_outgoing_sync()
+            .times(1)
+            .withf(|record, local_revision| record.revision == 8 && *local_revision == 0)
+            .returning(|_, _| Ok(()));
+        storage
+            .expect_delete_incoming_record()
+            .times(1)
+            .withf(|record| record.revision == 7)
+            .returning(|_| Ok(()));
+        let mut upgraded_handler = MockNewRecordHandler::new();
+        expect_local_win(&mut upgraded_handler);
+        upgraded_handler
+            .expect_on_incoming_change()
+            .times(1)
+            .returning(|_| Ok(RecordOutcome::Completed));
+        let mut client = MockSyncerClient::new();
+        expect_push(&mut client, 7, 8);
+        let processor = checked(create_processor(storage, upgraded_handler, client));
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
+        assert_eq!(processor.push_sync_once().await.unwrap(), Some(1));
+    }
+
+    /// A reset puts a record this app could not apply at revision 0 on both sides.
+    #[macros::async_test_all]
+    async fn deferred_record_is_pushed_only_once_applied() {
+        let mut storage = MockSyncStorage::new();
+        let mut sequence = Sequence::new();
+        for incoming_count in [1, 1, 1, 0] {
+            storage
+                .expect_get_incoming_records()
+                .times(1)
+                .in_sequence(&mut sequence)
+                .returning(move |_| {
+                    let change = storage::IncomingChange {
+                        new_state: create_contact(0, "Local"),
+                        old_state: Some(create_contact(0, "Local")),
+                    };
+                    Ok(vec![change; incoming_count])
+                });
+        }
+        storage
+            .expect_get_sync_records()
+            .returning(|_| Ok(vec![create_contact(0, "Local")]));
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_delete_incoming_record()
+            .times(1)
+            .withf(|record| record.revision == 0)
+            .returning(|_| Ok(()));
+        storage
+            .expect_complete_outgoing_sync()
+            .times(1)
+            .returning(|_, _| Ok(()));
+        let mut handler = MockNewRecordHandler::new();
+        let mut outcomes = vec![RecordOutcome::Completed, RecordOutcome::Deferred];
+        handler
+            .expect_on_incoming_change()
+            .times(2)
+            .returning(move |_| Ok(outcomes.pop().unwrap()));
+        let mut client = MockSyncerClient::new();
+        expect_push(&mut client, 0, 1);
+        let processor = checked(create_processor(storage, handler, client));
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
+        assert_eq!(processor.push_sync_once().await.unwrap(), None);
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
+        assert_eq!(processor.push_sync_once().await.unwrap(), Some(1));
+    }
+
+    #[macros::async_test_all]
+    async fn outdated_incoming_row_is_dropped() {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_incoming_records().returning(|_| {
+            Ok(vec![storage::IncomingChange {
+                new_state: create_contact(7, "Server"),
+                old_state: Some(create_contact(9, "Local")),
+            }])
+        });
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_delete_incoming_record()
+            .times(1)
+            .withf(|record| record.revision == 7)
+            .returning(|_| Ok(()));
+        let processor = create_processor(
+            storage,
+            MockNewRecordHandler::new(),
+            MockSyncerClient::new(),
+        );
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
+    }
+
+    #[macros::async_test_all]
+    async fn only_the_newest_incoming_revision_is_applied() {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_incoming_records().returning(|_| {
+            Ok([6, 7]
+                .map(|revision| storage::IncomingChange {
+                    new_state: create_contact(revision, "Server"),
+                    old_state: Some(create_contact(5, "Local")),
+                })
+                .to_vec())
+        });
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_update_record_from_incoming()
+            .times(1)
+            .withf(|record| record.revision == 7)
+            .returning(|_| Ok(()));
+        storage
+            .expect_delete_incoming_record()
+            .times(2)
+            .returning(|_| Ok(()));
+        let mut handler = MockNewRecordHandler::new();
+        handler
+            .expect_on_incoming_change()
+            .times(1)
+            .withf(|change| change.new_state.revision == 7)
+            .returning(|_| Ok(RecordOutcome::Completed));
+        let processor = create_processor(storage, handler, MockSyncerClient::new());
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
+    }
+
+    #[macros::async_test_all]
+    async fn local_win_is_stored_before_the_wallet_tables() {
+        let mut storage = storage_with_unmerged_record();
+        let mut handler = MockNewRecordHandler::new();
+        expect_local_win(&mut handler);
+        let mut sequence = Sequence::new();
+        storage
+            .expect_update_record_from_incoming()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .withf(|record| {
+                record.revision == 0
+                    && record.data.get("name").map(String::as_str) == Some("\"Local\"")
+            })
+            .returning(|_| Ok(()));
+        handler
+            .expect_on_incoming_change()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .withf(|change| change.new_state.data.get("name") == Some(&serde_json::json!("Local")))
+            .returning(|_| Ok(RecordOutcome::Completed));
+        let processor = create_processor(storage, handler, MockSyncerClient::new());
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
+        // Waits for its push, and is not applied again.
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
+    }
+
+    /// Storage with a record at revision 0, the incoming row a reset kept for it, and
+    /// a newer server copy at revision 7.
+    fn storage_with_kept_record() -> MockSyncStorage {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_incoming_records().returning(|_| {
+            Ok([create_contact(0, "Local"), create_contact(7, "Server")]
+                .map(|new_state| storage::IncomingChange {
+                    new_state,
+                    old_state: Some(create_contact(0, "Local")),
+                })
+                .to_vec())
+        });
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage
+    }
+
+    #[macros::async_test_all]
+    async fn kept_record_is_deleted_before_a_resolved_merge_is_stored() {
+        let mut storage = storage_with_kept_record();
+        let mut handler = MockNewRecordHandler::new();
+        let mut sequence = Sequence::new();
+        handler
+            .expect_merge_unsynced()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|local, _| Some(local.clone()));
+        storage
+            .expect_delete_incoming_record()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .withf(|record| record.revision == 0)
+            .returning(|_| Ok(()));
+        storage
+            .expect_update_record_from_incoming()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(()));
+        handler
+            .expect_on_incoming_change()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(RecordOutcome::Completed));
+        let processor = create_processor(storage, handler, MockSyncerClient::new());
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
+    }
+
+    #[macros::async_test_all]
+    async fn kept_record_stays_while_the_newer_copy_is_unreadable() {
+        let mut storage = storage_with_kept_record();
+        storage.expect_delete_incoming_record().times(0);
+        let mut handler = MockNewRecordHandler::new();
+        handler
+            .expect_merge_unsynced()
+            .times(1)
+            .returning(|_, _| None);
+        let processor = create_processor(storage, handler, MockSyncerClient::new());
+
+        assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
+    }
+
+    #[macros::async_test_all]
+    async fn unsynced_records_are_queried_until_none_is_left() {
+        let mut storage = MockSyncStorage::new();
+        storage
+            .expect_get_sync_records()
+            .times(2)
+            .with(eq(0))
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_get_latest_outgoing_change()
+            .returning(|| Ok(None));
+        storage
+            .expect_get_incoming_records()
+            .returning(|_| Ok(Vec::new()));
+        storage.expect_reset_sync_state().returning(|| Ok(()));
+        let processor = checked(create_processor(
+            storage,
+            MockNewRecordHandler::new(),
+            MockSyncerClient::new(),
+        ));
+
+        processor.push_sync_once().await.unwrap();
+        processor.push_sync_once().await.unwrap();
+        processor.prepare(true).await.unwrap();
+        processor.push_sync_once().await.unwrap();
+    }
+
+    fn contact_model(revision: u64, name: &str) -> Record {
+        Record::try_from(&create_contact(revision, name)).unwrap()
+    }
+
+    fn other_model(revision: u64) -> Record {
+        Record::try_from(&create_record("Contact", "other", revision)).unwrap()
+    }
+
+    #[macros::test_all]
+    fn server_without_records_is_different() {
+        let last_synced = contact_model(5, "Local");
+        for reached_end in [true, false] {
+            assert_eq!(
+                is_same_server(Some(&last_synced), 5, &[], reached_end),
+                Some(false)
+            );
+            assert_eq!(is_same_server(None, 5, &[], reached_end), Some(false));
+        }
+    }
+
+    #[macros::test_all]
+    fn server_is_the_same_without_a_local_record_to_compare() {
+        for reached_end in [true, false] {
+            assert_eq!(
+                is_same_server(None, 5, &[other_model(5)], reached_end),
+                Some(true)
+            );
+        }
+    }
+
+    #[macros::test_all]
+    fn last_synced_record_at_its_revision_decides_by_its_data() {
+        let last_synced = contact_model(5, "Local");
+        for reached_end in [true, false] {
+            for (name, expected) in [("Local", true), ("Other", false)] {
+                let received = [contact_model(5, name), other_model(6)];
+                assert_eq!(
+                    is_same_server(Some(&last_synced), 5, &received, reached_end),
+                    Some(expected)
+                );
+            }
+        }
+    }
+
+    #[macros::test_all]
+    fn last_synced_record_edited_since_is_the_same_server() {
+        let last_synced = contact_model(5, "Local");
+        let received = [other_model(6), contact_model(7, "Edited")];
+        for reached_end in [true, false] {
+            assert_eq!(
+                is_same_server(Some(&last_synced), 5, &received, reached_end),
+                Some(true)
+            );
+        }
+    }
+
+    #[macros::test_all]
+    fn missing_last_synced_record_decides_only_at_the_end() {
+        let last_synced = contact_model(5, "Local");
+        // Another record holds the revision of the last synced one.
+        let received = [other_model(5)];
+        assert_eq!(
+            is_same_server(Some(&last_synced), 5, &received, true),
+            Some(false)
+        );
+        assert_eq!(
+            is_same_server(Some(&last_synced), 5, &received, false),
+            None
+        );
+    }
+
+    #[macros::async_test_all]
+    async fn nothing_is_stored_before_the_check_decides() {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_last_revision().returning(|| Ok(5));
+        storage
+            .expect_get_sync_records()
+            .with(eq(5))
+            .returning(|_| Ok(vec![create_contact(5, "Local")]));
+        storage.expect_insert_incoming_records().times(0);
+        storage.expect_reset_sync_state().times(0);
+        let mut client = MockSyncerClient::new();
+        client
+            .expect_list_changes()
+            .times(1)
+            .withf(|req| req.since_revision == 4)
+            .returning(|_| {
+                let changes = (6..1_006)
+                    .map(|revision| crate::sync::proto::Record {
+                        id: format!("test:{revision}"),
+                        revision,
+                        schema_version: "1.0.0".to_string(),
+                        data: format!(
+                            r#"{{"id":{{"type":"test","data_id":"{revision}"}},"data":{{}}}}"#
+                        )
+                        .into_bytes(),
+                    })
+                    .collect();
+                Ok(crate::sync::proto::ListChangesReply { changes })
+            });
+        client
+            .expect_list_changes()
+            .times(1)
+            .withf(|req| req.since_revision == 1_005)
+            .returning(|_| Err(anyhow!("second page failed")));
+        client.expect_set_record().times(0);
+        let processor = create_processor(storage, MockNewRecordHandler::new(), client);
+
+        let error = processor.pull_sync_once().await.unwrap_err();
+
+        assert_eq!(error.to_string(), "second page failed");
+        assert_eq!(processor.push_sync_once().await.unwrap(), None);
+    }
+
+    #[macros::async_test_all]
+    async fn server_is_checked_once() {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_last_revision().returning(|| Ok(5));
+        storage
+            .expect_get_sync_records()
+            .times(1)
+            .with(eq(5))
+            .returning(|_| Ok(vec![create_contact(5, "Local")]));
+        storage
+            .expect_get_incoming_records()
+            .returning(|_| Ok(Vec::new()));
+        storage.expect_insert_incoming_records().times(0);
+        storage.expect_reset_sync_state().times(0);
+        let mut client = MockSyncerClient::new();
+        let mut sequence = Sequence::new();
+        client
+            .expect_list_changes()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .withf(|req| req.since_revision == 4)
+            .returning(|_| {
+                let data = r#"{"id":{"type":"Contact","data_id":"c1"},"data":{"name":"Local"}}"#;
+                Ok(crate::sync::proto::ListChangesReply {
+                    changes: vec![crate::sync::proto::Record {
+                        id: "Contact:c1".to_string(),
+                        revision: 5,
+                        schema_version: "1.0.0".to_string(),
+                        data: data.as_bytes().to_vec(),
+                    }],
+                })
+            });
+        client
+            .expect_list_changes()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .withf(|req| req.since_revision == 5)
+            .returning(|_| {
+                Ok(crate::sync::proto::ListChangesReply {
+                    changes: Vec::new(),
+                })
+            });
+        let processor = create_processor(storage, MockNewRecordHandler::new(), client);
+
+        assert_eq!(processor.pull_sync_once().await.unwrap(), Some(0));
+        assert_eq!(processor.pull_sync_once().await.unwrap(), Some(0));
+    }
+
+    #[macros::async_test_all]
+    async fn different_server_makes_earlier_merges_run_again() {
+        let mut storage = storage_with_unmerged_record();
+        storage
+            .expect_get_latest_outgoing_change()
+            .returning(|| Ok(None));
+        storage.expect_get_last_revision().returning(|| Ok(7));
+        storage
+            .expect_get_sync_records()
+            .with(eq(7))
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_reset_sync_state()
+            .times(1)
+            .returning(|| Ok(()));
+        storage
+            .expect_update_record_from_incoming()
+            .returning(|_| Ok(()));
+        let mut handler = MockNewRecordHandler::new();
+        expect_local_win(&mut handler);
+        handler
+            .expect_on_incoming_change()
+            .times(2)
+            .returning(|_| Ok(RecordOutcome::Completed));
+        let mut client = MockSyncerClient::new();
+        let mut sequence = Sequence::new();
+        for since_revision in [6, 0] {
+            client
+                .expect_list_changes()
+                .times(1)
+                .in_sequence(&mut sequence)
+                .withf(move |req| req.since_revision == since_revision)
+                .returning(|_| {
+                    Ok(crate::sync::proto::ListChangesReply {
+                        changes: Vec::new(),
+                    })
+                });
+        }
+        let processor = create_processor(storage, handler, client);
+
+        processor.prepare(false).await.unwrap();
+
+        assert_eq!(processor.pull_sync_once().await.unwrap(), Some(1));
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Call {
+        ListenChanges,
+        ListChanges,
+        SetRecord,
+        Completed(Option<u32>, Option<u32>),
+        Failed,
+    }
+
+    /// The server and the wallet around a sync loop. Reports every call to the test
+    /// before answering it. The server has no changes to pull.
+    #[derive(Clone)]
+    struct FakePeers {
+        calls: mpsc::UnboundedSender<Call>,
+        /// The first call of this kind fails.
+        failing_call: Arc<std::sync::Mutex<Option<Call>>>,
+        blocked_call: Option<Call>,
+        /// `blocked_call` is answered once this is closed.
+        gate: Arc<Semaphore>,
+    }
+
+    impl FakePeers {
+        async fn report(&self, call: Call) -> anyhow::Result<()> {
+            self.calls.send(call).unwrap();
+            if self.blocked_call == Some(call) {
+                let _ = self.gate.acquire().await;
+            }
+            let mut failing_call = self.failing_call.lock().unwrap();
+            if failing_call.take_if(|failing| *failing == call).is_some() {
+                return Err(anyhow!("{call:?} failed"));
+            }
+            Ok(())
+        }
+    }
+
+    #[macros::async_trait]
+    impl SyncerClient for FakePeers {
+        async fn set_record(&self, _: SetRecordRequest) -> anyhow::Result<SetRecordReply> {
+            let status = match self.report(Call::SetRecord).await {
+                Ok(()) => SetRecordStatus::Success,
+                Err(_) => SetRecordStatus::Conflict,
+            };
+            Ok(SetRecordReply {
+                status: status.into(),
+                new_revision: 1,
+            })
+        }
+
+        async fn list_changes(&self, _: ListChangesRequest) -> anyhow::Result<ListChangesReply> {
+            self.report(Call::ListChanges).await?;
+            Ok(ListChangesReply {
+                changes: Vec::new(),
+            })
+        }
+
+        async fn listen_changes(
+            &self,
+            _: ListenChangesRequest,
+        ) -> anyhow::Result<Streaming<Notification>> {
+            self.report(Call::ListenChanges).await?;
+            Err(anyhow!("not supported"))
+        }
+
+        async fn set_lock(&self, _: SetLockRequest) -> anyhow::Result<SetLockReply> {
+            Err(anyhow!("not supported"))
+        }
+
+        async fn get_lock(&self, _: GetLockRequest) -> anyhow::Result<GetLockReply> {
+            Err(anyhow!("not supported"))
+        }
+    }
+
+    #[macros::async_trait]
+    impl NewRecordHandler for FakePeers {
+        async fn on_incoming_change(&self, _: IncomingChange) -> anyhow::Result<RecordOutcome> {
+            Ok(RecordOutcome::Completed)
+        }
+
+        async fn on_replay_outgoing_change(&self, _: OutgoingChange) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn merge_unsynced(&self, _: &Record, _: &Record) -> Option<Record> {
+            None
+        }
+
+        async fn on_sync_completed(
+            &self,
+            incoming_count: Option<u32>,
+            outgoing_count: Option<u32>,
+        ) -> anyhow::Result<()> {
+            self.report(Call::Completed(incoming_count, outgoing_count))
+                .await
+        }
+
+        async fn on_sync_failed(&self) {
+            let _ = self.report(Call::Failed).await;
+        }
+    }
+
+    type Queue = Arc<std::sync::Mutex<Vec<storage::OutgoingChange>>>;
+
+    fn storage_with_queue(queue: &Queue) -> MockSyncStorage {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_last_revision().returning(|| Ok(0));
+        storage
+            .expect_get_incoming_records()
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_get_sync_records()
+            .returning(|_| Ok(Vec::new()));
+        let pending = Arc::clone(queue);
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(move |_| Ok(pending.lock().unwrap().clone()));
+        let pending = Arc::clone(queue);
+        storage
+            .expect_complete_outgoing_sync()
+            .returning(move |_, local_revision| {
+                pending
+                    .lock()
+                    .unwrap()
+                    .retain(|change| change.change.local_revision != local_revision);
+                Ok(())
+            });
+        storage
+    }
+
+    /// A running sync loop that starts with one queued change.
+    struct RunningLoop {
+        queue: Queue,
+        calls: mpsc::UnboundedReceiver<Call>,
+        gate: Arc<Semaphore>,
+        push_trigger: broadcast::Sender<RecordId>,
+        pull_trigger: watch::Sender<()>,
+        shutdown: watch::Sender<()>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl RunningLoop {
+        fn start(failing_call: Option<Call>, blocked_call: Option<Call>) -> Self {
+            let (calls_tx, calls) = mpsc::unbounded_channel();
+            let gate = Arc::new(Semaphore::new(0));
+            let peers = FakePeers {
+                calls: calls_tx,
+                failing_call: Arc::new(std::sync::Mutex::new(failing_call)),
+                blocked_call,
+                gate: Arc::clone(&gate),
+            };
+            let queue = Queue::default();
+            queue
+                .lock()
+                .unwrap()
+                .push(create_outgoing_change("test", "1", 1));
+            let (push_trigger, push_trigger_rx) = broadcast::channel(10);
+            let processor = SyncProcessor::new(
+                create_signing_client(peers.clone(), MockSyncSigner::new()),
+                push_trigger_rx,
+                Arc::new(peers),
+                Arc::new(storage_with_queue(&queue)),
+            );
+            let (pull_trigger, pull_trigger_rx) = watch::channel(());
+            let (shutdown, shutdown_rx) = watch::channel(());
+            let task =
+                tokio::spawn(
+                    async move { processor.sync_loop(shutdown_rx, pull_trigger_rx).await },
+                );
+            Self {
+                queue,
+                calls,
+                gate,
+                push_trigger,
+                pull_trigger,
+                shutdown,
+                task,
+            }
+        }
+
+        async fn expect_calls(&mut self, expected: &[Call]) {
+            for expected in expected {
+                let call = tokio::time::timeout(Duration::from_secs(3), self.calls.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("{expected:?} did not come within 3 seconds"));
+                assert_eq!(call.as_ref(), Some(expected));
+            }
+        }
+
+        /// Expects the loop to end soon, without further calls.
+        async fn shut_down(mut self) {
+            self.shutdown.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(1), self.task)
+                .await
+                .expect("the sync loop is still running")
+                .unwrap();
+            assert_eq!(self.calls.recv().await, None);
+        }
+    }
+
+    const PULLED: Call = Call::Completed(Some(0), None);
+    const PUSHED: Call = Call::Completed(None, Some(1));
+
+    #[macros::async_test_all]
+    async fn queued_changes_are_pushed_at_startup() {
+        let mut sync = RunningLoop::start(None, None);
+
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, PUSHED])
+            .await;
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn change_queued_during_the_startup_push_is_pushed() {
+        let mut sync = RunningLoop::start(None, Some(Call::SetRecord));
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord])
+            .await;
+
+        sync.queue
+            .lock()
+            .unwrap()
+            .push(create_outgoing_change("test", "2", 2));
+        sync.push_trigger.send(RecordId::new("test", "2")).unwrap();
+        sync.gate.close();
+
+        sync.expect_calls(&[PUSHED, Call::SetRecord, PUSHED]).await;
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn queued_changes_are_pushed_after_a_notification() {
+        let started_at = Instant::now();
+        let mut sync = RunningLoop::start(Some(Call::ListChanges), None);
+        sync.expect_calls(&[Call::ListChanges, Call::Failed]).await;
+
+        sync.pull_trigger.send(()).unwrap();
+
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, PUSHED])
+            .await;
+        assert!(
+            started_at.elapsed() < INITIAL_BACKOFF,
+            "only the retry pulled"
+        );
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn failed_startup_pull_is_retried() {
+        let mut sync = RunningLoop::start(Some(Call::ListChanges), None);
+
+        sync.expect_calls(&[Call::ListChanges, Call::Failed, Call::ListChanges])
+            .await;
+        sync.expect_calls(&[PULLED, Call::SetRecord, PUSHED]).await;
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn conflicting_push_is_retried_after_a_pull() {
+        let mut sync = RunningLoop::start(Some(Call::SetRecord), None);
+
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, Call::Failed])
+            .await;
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, PUSHED])
+            .await;
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn pending_notification_is_pulled_whichever_trigger_wins() {
+        let (_backoff_trigger, mut backoff_trigger_rx) = mpsc::channel(1);
+        // The winner is random, so each trigger wins some of the rounds.
+        for _ in 0..64 {
+            let (pull_trigger, mut pull_trigger_rx) = watch::channel(());
+            let (push_trigger, mut push_trigger_rx) = broadcast::channel(1);
+            pull_trigger.send(()).unwrap();
+            push_trigger.send(RecordId::new("test", "1")).unwrap();
+
+            let (pull, _) = next_trigger(
+                &mut pull_trigger_rx,
+                &mut push_trigger_rx,
+                &mut backoff_trigger_rx,
+            )
+            .await;
+
+            assert!(pull);
+        }
+    }
+
+    #[macros::async_test_all]
+    async fn backoff_timer_ends_with_its_handle() {
+        let processor = create_processor(
+            MockSyncStorage::new(),
+            MockNewRecordHandler::new(),
+            MockSyncerClient::new(),
+        );
+        let (backoff_trigger, mut backoff_trigger_rx) = mpsc::channel(1);
+        let backoff_handle = Mutex::new(None);
+        processor
+            .schedule_backoff(&backoff_handle, &backoff_trigger, Duration::from_secs(60))
+            .await;
+        drop(backoff_trigger);
+
+        drop(backoff_handle);
+
+        let trigger = tokio::time::timeout(Duration::from_secs(1), backoff_trigger_rx.recv())
+            .await
+            .expect("the backoff timer is still running");
+        assert_eq!(trigger, None);
+    }
+
+    #[macros::async_test_all]
+    async fn synced_is_reported_before_the_push() {
+        let mut sync = RunningLoop::start(None, Some(Call::SetRecord));
+
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord])
+            .await;
+    }
+
+    #[macros::async_test_all]
+    async fn shutdown_interrupts_a_push() {
+        let mut sync = RunningLoop::start(None, Some(Call::SetRecord));
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord])
+            .await;
+
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn shutdown_interrupts_a_pull_and_its_report() {
+        let mut sync = RunningLoop::start(None, Some(Call::ListChanges));
+        sync.expect_calls(&[Call::ListChanges]).await;
+        sync.shut_down().await;
+
+        let mut sync = RunningLoop::start(None, Some(PULLED));
+        sync.expect_calls(&[Call::ListChanges, PULLED]).await;
+        sync.shut_down().await;
+    }
+
+    #[macros::async_test_all]
+    async fn shutdown_interrupts_a_subscription() {
+        let (calls_tx, mut calls) = mpsc::unbounded_channel();
+        let peers = FakePeers {
+            calls: calls_tx,
+            failing_call: Arc::default(),
+            blocked_call: Some(Call::ListenChanges),
+            gate: Arc::new(Semaphore::new(0)),
+        };
+        let processor = SyncProcessor::new(
+            create_signing_client(peers.clone(), MockSyncSigner::new()),
+            broadcast::channel(1).1,
+            Arc::new(peers),
+            Arc::new(MockSyncStorage::new()),
+        );
+        let (shutdown, shutdown_rx) = watch::channel(());
+        let (pull_trigger, _pull_trigger_rx) = watch::channel(());
+        let task = tokio::spawn(async move {
+            processor
+                .subscribe_updates_forever(shutdown_rx, pull_trigger)
+                .await;
+        });
+        assert_eq!(calls.recv().await, Some(Call::ListenChanges));
+
+        shutdown.send(()).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the subscription is still running")
+            .unwrap();
+    }
+
+    #[macros::async_test_all]
+    async fn nothing_is_pushed_before_the_check() {
+        let started_at = Instant::now();
+        let mut sync = RunningLoop::start(Some(Call::ListChanges), None);
+        sync.expect_calls(&[Call::ListChanges, Call::Failed]).await;
+
+        sync.push_trigger.send(RecordId::new("test", "1")).unwrap();
+
+        sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, PUSHED])
+            .await;
+        assert!(
+            started_at.elapsed() < INITIAL_BACKOFF,
+            "only the retry pulled"
+        );
+        sync.shut_down().await;
     }
 }

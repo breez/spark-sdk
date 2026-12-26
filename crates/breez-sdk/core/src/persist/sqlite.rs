@@ -1578,7 +1578,7 @@ impl Storage for SqliteStorage {
             )
             .map_err(map_sqlite_error)?;
 
-        if rows_deleted == 0 {
+        if rows_deleted == 0 && local_revision != 0 {
             warn!(
                 "complete_outgoing_sync: DELETE from sync_outgoing matched 0 rows \
                  (type={}, data_id={}, revision={})",
@@ -1607,7 +1607,7 @@ impl Storage for SqliteStorage {
         .map_err(map_sqlite_error)?;
 
         tx.execute(
-            "UPDATE sync_revision SET revision = MAX(revision, ?)",
+            "UPDATE sync_revision SET revision = ?1 WHERE revision + 1 = ?1",
             params![record.revision],
         )
         .map_err(map_sqlite_error)?;
@@ -1694,6 +1694,11 @@ impl Storage for SqliteStorage {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
+        let highest_revision = records
+            .iter()
+            .map(|record| record.revision)
+            .max()
+            .unwrap_or(0);
 
         for record in records {
             tx.execute(
@@ -1716,6 +1721,12 @@ impl Storage for SqliteStorage {
             )
             .map_err(map_sqlite_error)?;
         }
+
+        tx.execute(
+            "UPDATE sync_revision SET revision = MAX(revision, ?)",
+            params![highest_revision],
+        )
+        .map_err(map_sqlite_error)?;
 
         tx.commit().map_err(map_sqlite_error)?;
         Ok(())
@@ -1884,6 +1895,57 @@ impl Storage for SqliteStorage {
 
         tx.commit().map_err(map_sqlite_error)?;
         Ok(())
+    }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let mut connection = self.get_connection()?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_error)?;
+
+        // Runs first: it compares revisions that the next statements overwrite.
+        tx.execute_batch(
+            "DELETE FROM sync_incoming WHERE NOT EXISTS (
+                SELECT 1 FROM sync_state s
+                WHERE s.record_type = sync_incoming.record_type
+                  AND s.data_id = sync_incoming.data_id
+                  AND s.revision = sync_incoming.revision
+             );
+             UPDATE sync_incoming SET revision = 0;
+             UPDATE sync_state SET revision = 0;
+             UPDATE sync_revision SET revision = 0;",
+        )
+        .map_err(map_sqlite_error)?;
+
+        tx.commit().map_err(map_sqlite_error)?;
+        Ok(())
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        let connection = self.get_connection()?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT record_type, data_id, schema_version, data, revision
+                 FROM sync_state
+                 WHERE revision = ?",
+            )
+            .map_err(map_sqlite_error)?;
+        let mut rows = stmt.query(params![revision]).map_err(map_sqlite_error)?;
+        let mut results = Vec::new();
+        while let Some(row) = rows.next().map_err(map_sqlite_error)? {
+            results.push(Record {
+                id: RecordId::new(
+                    row.get::<_, String>(0).map_err(map_sqlite_error)?,
+                    row.get::<_, String>(1).map_err(map_sqlite_error)?,
+                ),
+                schema_version: row.get(2).map_err(map_sqlite_error)?,
+                data: serde_json::from_str(&row.get::<_, String>(3).map_err(map_sqlite_error)?)?,
+                revision: row.get(4).map_err(map_sqlite_error)?,
+            });
+        }
+
+        Ok(results)
     }
 }
 
@@ -2565,6 +2627,30 @@ mod tests {
         let storage = SqliteStorage::new(&temp_dir).unwrap();
 
         crate::persist::tests::test_sync_storage(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_cursor() {
+        let temp_dir = create_temp_dir("sqlite_sync_cursor");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_sync_cursor(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_reset() {
+        let temp_dir = create_temp_dir("sqlite_sync_reset");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_sync_reset(Box::new(storage)).await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_get_records() {
+        let temp_dir = create_temp_dir("sqlite_sync_get_records");
+        let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+        crate::persist::tests::test_sync_get_records(Box::new(storage)).await;
     }
 
     #[tokio::test]

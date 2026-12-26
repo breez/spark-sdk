@@ -10,8 +10,8 @@ use std::{
 
 use breez_sdk_common::sync::{
     IncomingChange as CommonIncomingChange, NewRecordHandler,
-    OutgoingChange as CommonOutgoingChange, RecordChangeRequest, RecordId, RecordOutcome,
-    SchemaVersion, SyncService,
+    OutgoingChange as CommonOutgoingChange, Record as CommonRecord, RecordChangeRequest, RecordId,
+    RecordOutcome, SchemaVersion, SyncService,
 };
 use serde_json::Value;
 use tracing::{debug, error, warn};
@@ -30,9 +30,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::merge;
+
 const INITIAL_SYNC_CACHE_KEY: &str = "sync_initial_complete";
 
-enum RecordType {
+pub(super) enum RecordType {
     PaymentMetadata,
     Contact,
     LightningAddress,
@@ -41,7 +43,7 @@ enum RecordType {
 
 impl RecordType {
     #[allow(clippy::match_same_arms)] // Arms will diverge as types evolve independently.
-    const fn schema_version(&self) -> SchemaVersion {
+    pub(super) const fn schema_version(&self) -> SchemaVersion {
         match self {
             Self::PaymentMetadata => SchemaVersion::new(1, 0, 0),
             Self::Contact => SchemaVersion::new(1, 0, 0),
@@ -78,7 +80,7 @@ impl FromStr for RecordType {
 }
 
 const LIGHTNING_ADDRESS_DATA_ID: &str = "current";
-const DELETED_AT_FIELD: &str = "deleted_at";
+pub(super) const DELETED_AT_FIELD: &str = "deleted_at";
 
 /// Internal sync model for contacts
 #[derive(Serialize, Deserialize)]
@@ -130,6 +132,10 @@ impl NewRecordHandler for SyncedRecordHandler {
 
     async fn on_replay_outgoing_change(&self, change: CommonOutgoingChange) -> anyhow::Result<()> {
         self.handle_outgoing_change(change).await
+    }
+
+    fn merge_unsynced(&self, local: &CommonRecord, remote: &CommonRecord) -> Option<CommonRecord> {
+        merge::merge_unsynced(local, remote)
     }
 
     async fn on_sync_completed(
@@ -784,6 +790,14 @@ impl Storage for SyncedStorage {
 
     async fn update_record_from_incoming(&self, record: Record) -> Result<(), StorageError> {
         self.inner.update_record_from_incoming(record).await
+    }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        self.inner.reset_sync_state().await
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        self.inner.get_sync_records(revision).await
     }
 }
 

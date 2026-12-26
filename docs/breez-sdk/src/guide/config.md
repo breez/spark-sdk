@@ -74,6 +74,10 @@ The SDK's parsing module can be extended by providing external parsers that are 
 
 The SDK synchronizes user data across different SDK instances using a [real-time synchronization server](https://github.com/breez/data-sync). By default, a Breez instance will be used, but you may configure a different instance by providing its URL, or disable it entirely by providing no URL.
 
+You can change the server of an app that is already in use, for example to host your own. Each device moves its user's data to the new server the next time it starts and syncs, and combines it with what other devices have already moved. Until all of a user's devices have moved, those on different servers do not see each other's changes, so keep the old server running until most of your users have updated.
+
+Data moves only from devices that already have it. A wallet restored from its seed before any of its devices has moved starts without its contacts, and its past payments lack LNURL and conversion details. Its balance and payment history are not affected.
+
 ## Private mode enabled by default
 
 Configures whether the Spark private mode should be enabled by default. By default, it is enabled. When enabled, the Spark private mode will be enabled on the first initialization of the SDK. If disabled, no changes will be made to the Spark private mode.

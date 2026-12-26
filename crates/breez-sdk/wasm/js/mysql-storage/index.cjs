@@ -46,7 +46,11 @@ const { MysqlMigrationManager } = require("./migrations.cjs");
 // SDK reads back as BigInts.
 function toJson(value) {
   return JSON.stringify(value, (_key, v) =>
-    typeof v === "bigint" ? v.toString() : v
+    typeof v === "bigint"
+      ? v.toString()
+      : v instanceof Map
+        ? Object.fromEntries(v)
+        : v
   );
 }
 
@@ -1330,6 +1334,57 @@ class MysqlStorage {
     };
   }
 
+  async syncResetState() {
+    try {
+      await this._withTransaction(async (conn) => {
+        // Runs first: it compares revisions that the next statements overwrite.
+        for (const statement of [
+          `DELETE FROM brz_sync_incoming WHERE user_id = ? AND NOT EXISTS (
+             SELECT 1 FROM brz_sync_state s
+             WHERE s.user_id = brz_sync_incoming.user_id
+               AND s.record_type = brz_sync_incoming.record_type
+               AND s.data_id = brz_sync_incoming.data_id
+               AND s.revision = brz_sync_incoming.revision
+           )`,
+          "UPDATE brz_sync_incoming SET revision = 0 WHERE user_id = ?",
+          "UPDATE brz_sync_state SET revision = 0 WHERE user_id = ?",
+          "UPDATE brz_sync_revision SET revision = 0 WHERE user_id = ?",
+        ]) {
+          await conn.query(statement, [this.identity]);
+        }
+      });
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageError(
+        `Failed to reset sync state: ${error.message}`,
+        error
+      );
+    }
+  }
+
+  async syncGetRecords(revision) {
+    try {
+      const [rows] = await this.pool.query(
+        `SELECT record_type, data_id, schema_version, data, revision
+         FROM brz_sync_state
+         WHERE user_id = ? AND revision = ?`,
+        [this.identity, revision.toString()]
+      );
+
+      return rows.map((row) => ({
+        id: { type: row.record_type, dataId: row.data_id },
+        revision: BigInt(row.revision),
+        schemaVersion: row.schema_version,
+        data: typeof row.data === "string" ? JSON.parse(row.data) : row.data,
+      }));
+    } catch (error) {
+      throw new StorageError(
+        `Failed to get sync records: ${error.message}`,
+        error
+      );
+    }
+  }
+
   // ===== Contact Operations =====
 
   async listContacts(request) {
@@ -1547,7 +1602,7 @@ class MysqlStorage {
           [this.identity, record.id.type, record.id.dataId, localRevision.toString()]
         );
 
-        if (deleteResult.affectedRows === 0) {
+        if (deleteResult.affectedRows === 0 && BigInt(localRevision) !== BigInt(0)) {
           const msg = `complete_outgoing_sync: DELETE from brz_sync_outgoing matched 0 rows (type=${record.id.type}, data_id=${record.id.dataId}, revision=${localRevision})`;
           this._log("WARN", msg);
         }
@@ -1578,11 +1633,16 @@ class MysqlStorage {
           ]
         );
 
-        // Upsert this tenant's revision row; fresh tenants without a row get one.
+        // A fresh tenant has no revision row, which counts as revision 0.
         await conn.query(
-          `INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
-           ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))`,
-          [this.identity, record.revision.toString()]
+          `INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, 0)
+           ON DUPLICATE KEY UPDATE revision = revision`,
+          [this.identity]
+        );
+        await conn.query(
+          `UPDATE brz_sync_revision SET revision = CAST(? AS SIGNED)
+           WHERE user_id = ? AND revision + 1 = CAST(? AS SIGNED)`,
+          [record.revision.toString(), this.identity, record.revision.toString()]
         );
       });
     } catch (error) {
@@ -1670,6 +1730,7 @@ class MysqlStorage {
       }
 
       await this._withTransaction(async (conn) => {
+        let highestRevision = BigInt(0);
         for (const record of records) {
           await conn.query(
             `INSERT INTO brz_sync_incoming (
@@ -1695,7 +1756,16 @@ class MysqlStorage {
               record.revision.toString(),
             ]
           );
+          if (BigInt(record.revision) > highestRevision) {
+            highestRevision = BigInt(record.revision);
+          }
         }
+
+        await conn.query(
+          `INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))`,
+          [this.identity, highestRevision.toString()]
+        );
       });
     } catch (error) {
       if (error instanceof StorageError) throw error;
