@@ -47,12 +47,16 @@ pub fn validate_lightning_address_format(input: &str) -> bool {
     let Some((user, domain)) = input.split_once('@') else {
         return false;
     };
-    let user = user.to_lowercase();
-    let domain = domain.to_lowercase();
-    if !user
-        .chars()
-        .all(|c| c.is_alphanumeric() || ['-', '_', '.'].contains(&c))
+    if user.is_empty()
+        || user.chars().all(|c| c == '.')
+        || !user
+            .chars()
+            .all(|c| c.is_alphanumeric() || ['-', '_', '.', '+'].contains(&c))
     {
+        return false;
+    }
+    // `Url::parse` also accepts a user name, a path, a query and a fragment.
+    if domain.contains(['@', '/', '\\', '?', '#']) || domain.contains(char::is_whitespace) {
         return false;
     }
     url::Url::parse(&format!("https://{domain}")).is_ok()
@@ -454,7 +458,7 @@ where
             }
 
             // Check other input types
-            if let Ok(input_type) = self.parse_core(body).await {
+            if let Ok(input_type) = self.parse_core(body.trim()).await {
                 return Ok(input_type);
             }
         }

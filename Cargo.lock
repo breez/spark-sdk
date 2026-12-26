@@ -1572,6 +1572,7 @@ dependencies = [
  "rand 0.8.6",
  "regex-lite",
  "reqwest",
+ "rstest",
  "serde",
  "serde_json",
  "spark",
