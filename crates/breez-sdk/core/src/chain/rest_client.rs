@@ -1,4 +1,5 @@
 use bitcoin::{Address, address::NetworkUnchecked};
+use platform_utils::time::Instant;
 use platform_utils::tokio;
 use platform_utils::{
     ContentType, HttpClient, HttpError, HttpResponse, REQUEST_TIMEOUT, add_basic_auth_header,
@@ -6,9 +7,9 @@ use platform_utils::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::chain::RecommendedFees;
 use crate::{
@@ -17,6 +18,8 @@ use crate::{
 };
 
 use super::BitcoinChainService;
+
+const TOO_MANY_REQUESTS: u16 = 429;
 
 pub const RETRYABLE_ERROR_CODES: [u16; 3] = [
     429, // TOO_MANY_REQUESTS
@@ -30,6 +33,24 @@ const BASE_BACKOFF_MILLIS: Duration = Duration::from_millis(256);
 /// Ceiling on a whole retrying call, so retries cost attempts rather than
 /// multiplying how long a caller can be blocked for.
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(REQUEST_TIMEOUT);
+
+/// How long a 429 holds off requests when it carries no usable `Retry-After`.
+const DEFAULT_RATE_LIMIT_DELAY: Duration = Duration::from_secs(10);
+
+/// Ceiling on the hold-off a `Retry-After` can ask for, so a misconfigured
+/// server cannot cut the SDK off from its chain service for hours.
+#[allow(clippy::duration_suboptimal_units)]
+const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(600);
+
+/// What a request does while the chain service is rate limiting the SDK.
+#[derive(Clone, Copy)]
+enum OnRateLimit {
+    /// Fail at once. For reads, which the SDK repeats on its next sync anyway.
+    FailFast,
+    /// Wait for the rate limit to clear and try again, if that fits in the
+    /// call's time budget. For broadcasts, which nothing repeats for the caller.
+    Wait,
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 struct TxInfo {
@@ -72,6 +93,9 @@ struct RestClientChainServiceInner {
     basic_auth: Option<BasicAuth>,
     api_type: ChainApiType,
     total_timeout: Duration,
+    /// When the service last answered 429, the time its rate limit clears.
+    /// Shared by every request, so parallel callers hold off too.
+    rate_limited_until: Mutex<Option<Instant>>,
 }
 
 /// REST-backed [`BitcoinChainService`].
@@ -146,6 +170,7 @@ impl RestClientChainService {
                 basic_auth,
                 api_type,
                 total_timeout: TOTAL_TIMEOUT,
+                rate_limited_until: Mutex::new(None),
             }),
             // Captured here so each trait-method body can re-enter the
             // surrounding runtime even when invoked from a `UniFFI`
@@ -233,6 +258,73 @@ impl RestClientChainServiceInner {
         true
     }
 
+    /// How much of the service's rate limit is left, if it is rate limiting
+    /// the SDK right now.
+    fn rate_limit_remaining(&self) -> Option<Duration> {
+        let until = (*self
+            .rate_limited_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))?;
+        until
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+    }
+
+    /// Holds off every request until the rate limit a 429 announced clears.
+    /// A later 429 can extend the hold-off but never shortens it.
+    fn record_rate_limit(&self, headers: &HashMap<String, String>) {
+        let delay = retry_after(headers)
+            .unwrap_or(DEFAULT_RATE_LIMIT_DELAY)
+            .min(MAX_RATE_LIMIT_DELAY);
+        warn!(
+            "Chain service {} is rate limiting requests, holding off for {}s",
+            self.base_url,
+            delay.as_secs()
+        );
+        let Some(until) = Instant::now().checked_add(delay) else {
+            return;
+        };
+        let mut rate_limited_until = self
+            .rate_limited_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if rate_limited_until.is_none_or(|current| current < until) {
+            *rate_limited_until = Some(until);
+        }
+    }
+
+    /// Lets a request through once the service is not rate limiting the SDK.
+    /// `FailFast` requests fail while it is, without a request; `Wait` ones
+    /// sleep it out unless it lasts past `deadline`.
+    async fn pass_rate_limit(
+        &self,
+        on_rate_limit: OnRateLimit,
+        deadline: Option<Instant>,
+    ) -> Result<(), ChainServiceError> {
+        let Some(remaining) = self.rate_limit_remaining() else {
+            return Ok(());
+        };
+        let fits_budget = deadline.is_some_and(|deadline| {
+            Instant::now()
+                .checked_add(remaining)
+                .is_some_and(|ready| ready < deadline)
+        });
+        match on_rate_limit {
+            OnRateLimit::Wait if fits_budget => {
+                tokio::time::sleep(remaining).await;
+                Ok(())
+            }
+            _ => Err(HttpError::Status {
+                status: TOO_MANY_REQUESTS,
+                body: format!(
+                    "rate limited by the chain service for another {}s",
+                    remaining.as_secs().saturating_add(1)
+                ),
+            }
+            .into()),
+        }
+    }
+
     async fn get_with_retry(
         &self,
         url: &str,
@@ -250,6 +342,7 @@ impl RestClientChainServiceInner {
         let mut attempts = 0;
 
         loop {
+            self.pass_rate_limit(OnRateLimit::FailFast, None).await?;
             let mut headers = HashMap::new();
             if let Some(basic_auth) = &self.basic_auth {
                 add_basic_auth_header(&mut headers, &basic_auth.username, &basic_auth.password);
@@ -265,7 +358,17 @@ impl RestClientChainServiceInner {
                 }
             };
 
-            let HttpResponse { body, status, .. } = response;
+            let HttpResponse {
+                body,
+                status,
+                headers,
+            } = response;
+            if status == TOO_MANY_REQUESTS {
+                // Asking again before the limit clears only extends it, and the
+                // read is repeated on the next sync.
+                self.record_rate_limit(&headers);
+                return Err(HttpError::Status { status, body }.into());
+            }
             if is_status_retryable(status) && self.backoff(&mut attempts, &mut delay).await {
                 continue;
             }
@@ -294,8 +397,10 @@ impl RestClientChainServiceInner {
 
         let mut delay = BASE_BACKOFF_MILLIS;
         let mut attempts = 0;
+        let deadline = Instant::now().checked_add(self.total_timeout);
 
         loop {
+            self.pass_rate_limit(OnRateLimit::Wait, deadline).await?;
             let mut headers: HashMap<String, String> = HashMap::new();
             add_content_type_header(&mut headers, ContentType::TextPlain);
             if let Some(basic_auth) = &self.basic_auth {
@@ -316,7 +421,21 @@ impl RestClientChainServiceInner {
                 }
             };
 
-            let HttpResponse { body, status, .. } = response;
+            let HttpResponse {
+                body,
+                status,
+                headers,
+            } = response;
+            if status == TOO_MANY_REQUESTS {
+                // The next pass through the loop waits the limit out, or fails
+                // if it outlasts the time budget.
+                self.record_rate_limit(&headers);
+                if attempts < self.max_retries {
+                    attempts = attempts.saturating_add(1);
+                    continue;
+                }
+                return Err(HttpError::Status { status, body }.into());
+            }
             if is_status_retryable(status) && self.backoff(&mut attempts, &mut delay).await {
                 continue;
             }
@@ -500,6 +619,13 @@ fn is_status_retryable(status: u16) -> bool {
 
 fn is_transport_retryable(error: &HttpError) -> bool {
     matches!(error, HttpError::Request(_))
+}
+
+/// The delay a `Retry-After` header asks for, in its delta-seconds form. The
+/// HTTP-date form is not parsed, so the caller falls back to its default.
+fn retry_after(headers: &HashMap<String, String>) -> Option<Duration> {
+    let secs: u64 = headers.get("retry-after")?.trim().parse().ok()?;
+    Some(Duration::from_secs(secs))
 }
 
 /// Fails `work` once `timeout` has elapsed, whatever attempt it is on.

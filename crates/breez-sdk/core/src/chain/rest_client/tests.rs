@@ -359,3 +359,231 @@ async fn test_get_does_not_retry_body_errors() {
     ));
     assert_eq!(*transport.attempts.lock().unwrap(), 1);
 }
+
+/// Answers each request with the next scripted status (and its
+/// `Retry-After`, if any), then with 200 once the script runs out.
+struct ScriptedStatuses {
+    script: Mutex<Vec<(u16, Option<&'static str>)>>,
+    attempts: Mutex<usize>,
+    response: String,
+}
+
+impl ScriptedStatuses {
+    fn answer(&self) -> HttpResponse {
+        {
+            let mut attempts = self.attempts.lock().unwrap();
+            *attempts = attempts.saturating_add(1);
+        }
+        let mut script = self.script.lock().unwrap();
+        let (status, retry_after) = if script.is_empty() {
+            (200, None)
+        } else {
+            script.remove(0)
+        };
+        let headers = retry_after
+            .map(|value| ("retry-after".to_string(), value.to_string()))
+            .into_iter()
+            .collect();
+        HttpResponse {
+            status,
+            body: self.response.clone(),
+            headers,
+        }
+    }
+}
+
+#[macros::async_trait]
+impl HttpClient for ScriptedStatuses {
+    async fn get(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+    ) -> Result<HttpResponse, HttpError> {
+        Ok(self.answer())
+    }
+
+    async fn post(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<HttpResponse, HttpError> {
+        Ok(self.answer())
+    }
+
+    async fn delete(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<HttpResponse, HttpError> {
+        Ok(self.answer())
+    }
+}
+
+fn scripted_service(
+    script: Vec<(u16, Option<&'static str>)>,
+    response: &str,
+) -> (RestClientChainService, Arc<ScriptedStatuses>) {
+    let transport = Arc::new(ScriptedStatuses {
+        script: Mutex::new(script),
+        attempts: Mutex::new(0),
+        response: response.to_string(),
+    });
+    let service = RestClientChainService::new(
+        "http://localhost:8080".to_string(),
+        Network::Mainnet,
+        3,
+        transport.clone(),
+        None,
+        ChainApiType::Esplora,
+    );
+    (service, transport)
+}
+
+/// Asking again within the window only extends the rate limit, so a 429
+/// fails the read at once.
+#[async_test_all]
+async fn test_get_does_not_retry_a_429() {
+    let (service, transport) = scripted_service(vec![(429, Some("120"))], TX_STATUS_RESPONSE);
+
+    let result = service.get_transaction_status("aaaa".to_string()).await;
+
+    assert!(matches!(
+        result,
+        Err(ChainServiceError::ServiceConnectivity(_))
+    ));
+    assert_eq!(*transport.attempts.lock().unwrap(), 1);
+}
+
+/// The rate limit covers the service, not the one request: every other
+/// read fails without a request until it clears.
+#[async_test_all]
+async fn test_a_429_holds_off_every_read_until_retry_after() {
+    let (service, transport) = scripted_service(vec![(429, Some("120"))], TX_STATUS_RESPONSE);
+
+    let _ = service.get_transaction_status("aaaa".to_string()).await;
+    let tip = service.tip_height().await;
+    let hex = service.get_transaction_hex("aaaa".to_string()).await;
+
+    assert!(matches!(
+        tip,
+        Err(ChainServiceError::ServiceConnectivity(_))
+    ));
+    assert!(matches!(
+        hex,
+        Err(ChainServiceError::ServiceConnectivity(_))
+    ));
+    assert_eq!(*transport.attempts.lock().unwrap(), 1);
+}
+
+#[async_test_all]
+async fn test_reads_resume_once_retry_after_has_passed() {
+    let (service, transport) = scripted_service(vec![(429, Some("1"))], TX_STATUS_RESPONSE);
+
+    let _ = service.get_transaction_status("aaaa".to_string()).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let status = service
+        .get_transaction_status("aaaa".to_string())
+        .await
+        .unwrap();
+
+    assert!(status.confirmed);
+    assert_eq!(*transport.attempts.lock().unwrap(), 2);
+}
+
+/// A broadcast is not repeated by a later sync, so it waits out a rate
+/// limit that ends within its time budget.
+#[async_test_all]
+async fn test_broadcast_waits_out_a_short_retry_after() {
+    let (service, transport) = scripted_service(vec![(429, Some("1"))], "aaaa");
+    let started = Instant::now();
+
+    service
+        .broadcast_transaction("00".to_string())
+        .await
+        .unwrap();
+
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(*transport.attempts.lock().unwrap(), 2);
+}
+
+/// Waiting for a rate limit that outlasts the time budget would only end in
+/// a timeout, so the broadcast fails at once.
+#[async_test_all]
+async fn test_broadcast_fails_fast_when_retry_after_outlasts_the_budget() {
+    let (service, transport) = scripted_service(vec![(429, Some("3600"))], "aaaa");
+    let started = Instant::now();
+
+    let result = service.broadcast_transaction("00".to_string()).await;
+
+    assert!(matches!(
+        result,
+        Err(ChainServiceError::ServiceConnectivity(_))
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(*transport.attempts.lock().unwrap(), 1);
+}
+
+/// Other retryable statuses keep their backoff retries.
+#[async_test_all]
+async fn test_get_still_retries_a_503() {
+    let (service, transport) = scripted_service(vec![(503, None)], TX_STATUS_RESPONSE);
+
+    let status = service
+        .get_transaction_status("aaaa".to_string())
+        .await
+        .unwrap();
+
+    assert!(status.confirmed);
+    assert_eq!(*transport.attempts.lock().unwrap(), 2);
+}
+
+fn retry_after_header(value: &str) -> HashMap<String, String> {
+    std::iter::once(("retry-after".to_string(), value.to_string())).collect()
+}
+
+#[test]
+fn retry_after_reads_delta_seconds_only() {
+    assert_eq!(
+        retry_after(&retry_after_header(" 120 ")),
+        Some(Duration::from_secs(120))
+    );
+    assert_eq!(
+        retry_after(&retry_after_header("Wed, 21 Oct 2026 07:28:00 GMT")),
+        None
+    );
+    assert_eq!(retry_after(&HashMap::new()), None);
+}
+
+/// A huge `Retry-After` is capped, and a missing one falls back to the
+/// default rather than disabling the hold-off.
+#[async_test_all]
+async fn test_rate_limit_hold_off_is_bounded() {
+    let (service, _) = scripted_service(vec![], TX_STATUS_RESPONSE);
+
+    service
+        .inner
+        .record_rate_limit(&retry_after_header("999999"));
+    let capped = service.inner.rate_limit_remaining().unwrap();
+    assert!(capped <= MAX_RATE_LIMIT_DELAY);
+    assert!(capped > MAX_RATE_LIMIT_DELAY.saturating_sub(Duration::from_secs(5)));
+
+    let (service, _) = scripted_service(vec![], TX_STATUS_RESPONSE);
+    service.inner.record_rate_limit(&HashMap::new());
+    let default = service.inner.rate_limit_remaining().unwrap();
+    assert!(default <= DEFAULT_RATE_LIMIT_DELAY);
+    assert!(default > DEFAULT_RATE_LIMIT_DELAY.saturating_sub(Duration::from_secs(5)));
+}
+
+/// A shorter `Retry-After` on a later 429 does not cut an earlier, longer
+/// hold-off short.
+#[async_test_all]
+async fn test_a_later_429_never_shortens_the_hold_off() {
+    let (service, _) = scripted_service(vec![], TX_STATUS_RESPONSE);
+
+    service.inner.record_rate_limit(&retry_after_header("300"));
+    service.inner.record_rate_limit(&retry_after_header("1"));
+
+    assert!(service.inner.rate_limit_remaining().unwrap() > Duration::from_secs(250));
+}
