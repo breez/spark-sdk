@@ -1,5 +1,6 @@
 use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use crate::{
             },
         },
     },
-    services::{RenewalCandidate, Swap, TimelockManager},
+    services::{RenewalCandidate, Swap, TimelockManager, TransferId, TransferStatus},
     signer::{LeafSigningKey, SparkSigner},
     tree::{
         LeavesReservation, LeavesReservationId, TargetAmounts, TreeNodeId, TreeService, TreeStore,
@@ -52,6 +53,9 @@ pub struct SynchronousTreeService {
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
     swap_service: Option<Arc<Swap>>,
+    /// Whether the swaps an earlier run left reserved need no further look.
+    /// Held locked for the whole check, so an overlapping refresh skips it.
+    leftover_swaps_checked: tokio::sync::Mutex<bool>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
     /// exited with, replacing the data a unilateral exit is built from.
@@ -107,6 +111,52 @@ fn well_formed(leaf: &TreeNode, source: &str) -> bool {
             false
         }
     }
+}
+
+/// What to do about a swap reservation an earlier run left behind.
+#[derive(Debug, PartialEq, Eq)]
+enum LeftoverSwapAction {
+    /// The service provider took the leaves: claim the swap's output.
+    Complete,
+    /// The transfer can still complete: check again at the next refresh.
+    LookAgain,
+    Leave,
+}
+
+/// `status` is `None` for a transfer the operators do not know.
+fn leftover_swap_action(status: Option<TransferStatus>) -> LeftoverSwapAction {
+    match status {
+        Some(TransferStatus::Completed) => LeftoverSwapAction::Complete,
+        Some(
+            TransferStatus::SenderInitiated
+            | TransferStatus::SenderInitiatedCoordinator
+            | TransferStatus::SenderKeyTweakPending
+            | TransferStatus::ApplyingSenderKeyTweak
+            | TransferStatus::SenderKeyTweaked
+            | TransferStatus::ReceiverKeyTweaked
+            | TransferStatus::ReceiverKeyTweakLocked
+            | TransferStatus::ReceiverKeyTweakApplied
+            | TransferStatus::ReceiverRefundSigned,
+        ) => LeftoverSwapAction::LookAgain,
+        None
+        | Some(TransferStatus::Expired | TransferStatus::Returned | TransferStatus::Unknown) => {
+            LeftoverSwapAction::Leave
+        }
+    }
+}
+
+/// Pairs each reservation with the transfer named by its id, dropping an id
+/// that is no transfer id.
+fn swap_transfer_ids(
+    reservation_ids: Vec<LeavesReservationId>,
+) -> Vec<(LeavesReservationId, TransferId)> {
+    reservation_ids
+        .into_iter()
+        .filter_map(|id| {
+            let transfer_id = TransferId::from_str(&id).ok()?;
+            Some((id, transfer_id))
+        })
+        .collect()
 }
 
 /// Notifications buffered per listener before it starts missing them. Each one
@@ -376,6 +426,8 @@ impl TreeService for SynchronousTreeService {
 
     #[expect(clippy::too_many_lines)]
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError> {
+        self.check_leftover_swaps().await;
+
         // Capture the start time before any network calls from the store's clock.
         // This uses the DB server time for database-backed stores to avoid clock skew.
         // Leaves added after this time will be preserved even if not in the refresh data.
@@ -621,11 +673,84 @@ impl SynchronousTreeService {
             timelock_manager,
             spark_signer,
             swap_service,
+            leftover_swaps_checked: tokio::sync::Mutex::new(false),
             leaves_added: broadcast::channel(LEAVES_ADDED_CAPACITY).0,
             exit_state_changed,
             #[cfg(test)]
             renew_stub: None,
         }
+    }
+
+    /// Completes the swaps an earlier run left reserved after the service
+    /// provider took their leaves. A failure is logged and retried at the next
+    /// refresh.
+    async fn check_leftover_swaps(&self) {
+        let Some(swap) = &self.swap_service else {
+            return;
+        };
+        let Ok(mut checked) = self.leftover_swaps_checked.try_lock() else {
+            return;
+        };
+        if *checked {
+            return;
+        }
+        match self.leftover_swaps_pass(swap).await {
+            Ok(over) => *checked = over,
+            Err(e) => warn!("Could not check the swaps left by an earlier run: {e:?}"),
+        }
+    }
+
+    /// Returns whether no leftover swap needs another look.
+    async fn leftover_swaps_pass(&self, swap: &Swap) -> Result<bool, TreeServiceError> {
+        let swaps = swap_transfer_ids(self.state.swap_reservation_ids().await?);
+        if swaps.is_empty() {
+            return Ok(true);
+        }
+        let transfer_ids: Vec<TransferId> = swaps.iter().map(|(_, id)| id.clone()).collect();
+        let statuses = swap.swap_transfer_statuses(&transfer_ids).await?;
+
+        let mut over = true;
+        for (reservation_id, transfer_id) in swaps {
+            match leftover_swap_action(statuses.get(&transfer_id).copied()) {
+                LeftoverSwapAction::Leave => {}
+                LeftoverSwapAction::LookAgain => over = false,
+                LeftoverSwapAction::Complete => {
+                    if let Err(e) = self
+                        .complete_leftover_swap(swap, &reservation_id, &transfer_id)
+                        .await
+                    {
+                        warn!("Could not complete leftover swap {reservation_id}: {e:?}");
+                        over = false;
+                    }
+                }
+            }
+        }
+        Ok(over)
+    }
+
+    async fn complete_leftover_swap(
+        &self,
+        swap: &Swap,
+        reservation_id: &LeavesReservationId,
+        transfer_id: &TransferId,
+    ) -> Result<(), TreeServiceError> {
+        let leaves = swap.complete_swap(transfer_id).await?;
+        if !self
+            .state
+            .swap_reservation_ids()
+            .await?
+            .contains(reservation_id)
+        {
+            return Ok(());
+        }
+        // Finalizing with leaves records a swap completion, which can make the
+        // store skip the refresh that follows. With no output to store, that
+        // refresh is what brings the output in.
+        let new_leaves = (!leaves.is_empty()).then_some(leaves.as_slice());
+        self.finalize_reservation(reservation_id.clone(), new_leaves)
+            .await?;
+        info!("Completed leftover swap {reservation_id}");
+        Ok(())
     }
 
     /// Publishes an exit state change. Raised by the write that changed it, once
@@ -1481,8 +1606,6 @@ fn leaf_copies_disagree(a: &TreeNode, b: &TreeNode) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr;
-
     use bitcoin::{Transaction, absolute::LockTime, transaction::Version};
     use frost_secp256k1_tr::Identifier;
     use macros::{async_test_all, test_all};
@@ -2800,5 +2923,105 @@ mod tests {
                 if message.contains("not held under the key derived from its node id")),
             "{result:?}"
         );
+    }
+
+    #[test_all]
+    fn leftover_swap_action_by_status() {
+        use TransferStatus::{
+            ApplyingSenderKeyTweak, Completed, Expired, ReceiverKeyTweakApplied,
+            ReceiverKeyTweakLocked, ReceiverKeyTweaked, ReceiverRefundSigned, Returned,
+            SenderInitiated, SenderInitiatedCoordinator, SenderKeyTweakPending, SenderKeyTweaked,
+            Unknown,
+        };
+        assert_eq!(
+            leftover_swap_action(Some(Completed)),
+            LeftoverSwapAction::Complete
+        );
+        for status in [
+            SenderInitiated,
+            SenderInitiatedCoordinator,
+            SenderKeyTweakPending,
+            ApplyingSenderKeyTweak,
+            SenderKeyTweaked,
+            ReceiverKeyTweaked,
+            ReceiverKeyTweakLocked,
+            ReceiverKeyTweakApplied,
+            ReceiverRefundSigned,
+        ] {
+            assert_eq!(
+                leftover_swap_action(Some(status)),
+                LeftoverSwapAction::LookAgain
+            );
+        }
+        for status in [Expired, Returned, Unknown] {
+            assert_eq!(
+                leftover_swap_action(Some(status)),
+                LeftoverSwapAction::Leave
+            );
+        }
+        assert_eq!(leftover_swap_action(None), LeftoverSwapAction::Leave);
+    }
+
+    #[test_all]
+    fn leftover_swap_ids_that_are_no_transfer_ids_are_left() {
+        let id = "95c1f9b4-51f1-4426-8cc4-177b210273cc".to_string();
+        assert_eq!(
+            swap_transfer_ids(vec!["fake-reservation-id".to_string(), id.clone()]),
+            vec![(id.clone(), TransferId::from_str(&id).unwrap())]
+        );
+    }
+
+    /// A service over a store holding one leaf reserved for `purpose`, and the
+    /// reservation's id.
+    async fn service_with_reservation(
+        purpose: ReservationPurpose,
+    ) -> (SynchronousTreeService, LeavesReservationId) {
+        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
+        let leaf = leaf_with_refund_sequence("leaf", 2_000);
+        service
+            .state
+            .add_leaves(std::slice::from_ref(&leaf))
+            .await
+            .unwrap();
+        let reservation = service
+            .reserve_leaves_by_ids(&[leaf.id], purpose)
+            .await
+            .unwrap();
+        (service, reservation.id)
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_check_without_reservations_is_over() {
+        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
+
+        service.check_leftover_swaps().await;
+
+        // The endpoints are unroutable, so a request would have left it open.
+        assert!(*service.leftover_swaps_checked.lock().await);
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_check_stays_open_when_the_lookup_fails() {
+        let (service, id) = service_with_reservation(ReservationPurpose::Swap).await;
+
+        service.check_leftover_swaps().await;
+
+        assert!(!*service.leftover_swaps_checked.lock().await);
+        assert_eq!(
+            service.state.swap_reservation_ids().await.unwrap(),
+            vec![id]
+        );
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_check_is_not_run_twice() {
+        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
+        let checked = service.leftover_swaps_checked.lock().await;
+
+        tokio::time::timeout(Duration::from_secs(1), service.check_leftover_swaps())
+            .await
+            .unwrap();
+
+        assert!(!*checked);
     }
 }
