@@ -84,7 +84,13 @@ lockfile installs without a C++ toolchain (npm/cli#9837).
 
 A PR runs the CI workflow (`ci.yaml`) unless it changes only files that cannot fail a job there, such as skills or these pages: the `paths-ignore` list in that workflow has them. Add a path only after checking that no job reads it, or that Lint makes the same check. The Lint workflow (`lint.yml`) runs on every PR and every push to main.
 
-On main, CI and the CLI workflow (`cli-ci.yml`) run every 6 hours, not on every push. Those runs save the caches PRs restore, and always include the Postgres and MySQL itests, which a PR runs only when it changes the stores or has the `itest-sql` label. To run them sooner, such as after a change to `Cargo.lock`: `gh workflow run ci.yaml --ref main`.
+On main, CI and the CLI workflow (`cli-ci.yml`) run every 6 hours, not on every push. Those runs save the caches PRs restore, and always include the Postgres and MySQL itests, which a PR runs only when it changes the stores or has the `itest-sql` label.
+
+To run CI by hand, on main after a change to `Cargo.lock` or on a branch that has no PR, start all three workflows. CI alone does not lint, and Lint on main applies the rules for new code only to the newest commit.
+
+```bash
+for w in ci.yaml cli-ci.yml lint.yml; do gh workflow run "$w" --ref <branch>; done
+```
 
 ## Mutation testing
 
