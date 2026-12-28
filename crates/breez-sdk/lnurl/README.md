@@ -409,8 +409,8 @@ volumes:
 
 ## Testing
 
-The tests run against a real PostgreSQL instance, started per test as a
-throwaway container, so Docker has to be running.
+The tests share one PostgreSQL container, each with its own database. They need
+Docker running and the `docker` command.
 
 ```shell
 cargo test -p lnurl
