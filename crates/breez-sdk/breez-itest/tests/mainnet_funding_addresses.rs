@@ -18,6 +18,11 @@ use breez_sdk_itest::*;
 use breez_sdk_spark::*;
 use tracing::warn;
 
+const ARBITRUM_STABLECOINS: [(&str, &str); 2] = [
+    ("USDC", "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"),
+    ("USDT", "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"),
+];
+
 #[test_log::test(tokio::test)]
 async fn test_mainnet_funding_addresses() -> Result<()> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
@@ -29,21 +34,21 @@ async fn test_mainnet_funding_addresses() -> Result<()> {
         .prefix("breez-sdk-mainnet-funding")
         .tempdir()?;
     let alice_path = alice_dir.path().to_string_lossy().to_string();
-    let alice = build_mainnet_sdk_from_mnemonic(
+    // Server mode runs no leaf optimizer, whose swap this test would exit in the
+    // middle of.
+    let alice = build_mainnet_sdk_server_mode_from_mnemonic(
         alice_path,
         mnemonic.clone(),
         None,
         api_key,
         Some(alice_dir),
-        None,
-        None,
     )
     .await?;
 
     let info = alice
         .sdk
         .get_info(GetInfoRequest {
-            ensure_synced: Some(true),
+            ensure_synced: Some(false),
         })
         .await?;
     let spark_address = alice
@@ -72,15 +77,26 @@ async fn test_mainnet_funding_addresses() -> Result<()> {
     writeln!(report, "- Spark address: `{spark_address}`")?;
     writeln!(report, "- Lightning address: `{lightning_address}`")?;
     writeln!(report, "- Arbitrum address (ETH for gas): `{evm_address}`")?;
-    writeln!(report, "- Balance: {} sats", info.balance_sats)?;
-    for (token_id, balance) in &info.token_balances {
-        writeln!(
-            report,
-            "- Token {} ({token_id}): {} base units",
-            balance.token_metadata.ticker, balance.balance
-        )?;
+    if let Some(e) = &info.last_sync_error {
+        writeln!(report, "- Balance: unknown ({e:?})")?;
+    } else {
+        writeln!(report, "- Balance: {} sats", info.balance_sats)?;
+        for (token_id, balance) in &info.token_balances {
+            writeln!(
+                report,
+                "- Token {} ({token_id}): {} base units",
+                balance.token_metadata.ticker, balance.balance
+            )?;
+        }
     }
     writeln!(report, "- Arbitrum ETH: {eth_wei} wei")?;
+    for (ticker, contract) in ARBITRUM_STABLECOINS {
+        let balance = match evm_erc20_balance(&rpc_url, contract, &evm_address).await {
+            Ok(units) => format!("{units} base units"),
+            Err(e) => format!("unknown ({e:#})"),
+        };
+        writeln!(report, "- Arbitrum {ticker}: {balance}")?;
+    }
 
     println!("{report}");
     if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
