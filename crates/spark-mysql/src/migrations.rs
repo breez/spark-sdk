@@ -579,8 +579,7 @@ mod tests {
     use super::*;
     use crate::config::MysqlStorageConfig;
     use crate::pool::create_pool;
-    use testcontainers::{ContainerAsync, runners::AsyncRunner};
-    use testcontainers_modules::mysql::Mysql;
+    use test_databases::MYSQL;
 
     /// Simulates a partially-applied migration: the DDL gets executed once but
     /// the version row never gets recorded (e.g. a crash between the DDL and
@@ -588,20 +587,8 @@ mod tests {
     /// detect the existing state and no-op rather than abort.
     #[tokio::test]
     async fn test_partial_migration_replay_is_idempotent() {
-        // Container must outlive the test — drop binds the lifetime to the
-        // function scope while clippy is happy with a non-underscore name.
-        let container: ContainerAsync<Mysql> = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start `MySQL` container");
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-        let pool = create_pool(&MysqlStorageConfig::with_defaults(format!(
-            "mysql://root@127.0.0.1:{host_port}/test"
-        )))
-        .expect("Failed to create pool");
+        let pool = create_pool(&MysqlStorageConfig::with_defaults(MYSQL.database().await))
+            .expect("Failed to create pool");
 
         // Pre-create the schema state that a previous half-finished migration
         // would have left behind: a base table plus an extra column / index.
@@ -659,18 +646,8 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn test_bootstrap_rename_upgrades_legacy_schema() {
-        let container: ContainerAsync<Mysql> = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start `MySQL` container");
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-        let pool = create_pool(&MysqlStorageConfig::with_defaults(format!(
-            "mysql://root@127.0.0.1:{host_port}/test"
-        )))
-        .expect("Failed to create pool");
+        let pool = create_pool(&MysqlStorageConfig::with_defaults(MYSQL.database().await))
+            .expect("Failed to create pool");
 
         // Pre-populate as a pre-prefix deployment would: legacy parent +
         // child with an explicit FK, an index on the child, and a
@@ -833,18 +810,8 @@ mod tests {
     /// schema, e.g. a customer at an older migration version).
     #[tokio::test]
     async fn test_bootstrap_rename_tolerates_missing_objects() {
-        let container: ContainerAsync<Mysql> = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-        let pool = create_pool(&MysqlStorageConfig::with_defaults(format!(
-            "mysql://root@127.0.0.1:{host_port}/test"
-        )))
-        .expect("Failed to create pool");
+        let pool = create_pool(&MysqlStorageConfig::with_defaults(MYSQL.database().await))
+            .expect("Failed to create pool");
 
         // Pre-populate the canary + a bare table — no index, no FK. The
         // rename map below lists objects that don't exist.

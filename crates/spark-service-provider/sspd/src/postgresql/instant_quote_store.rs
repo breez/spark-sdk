@@ -149,7 +149,6 @@ mod tests {
 
     struct Fixture {
         store: PostgresInstantStaticDepositQuoteStore,
-        _database: TestDatabase,
     }
 
     impl Fixture {
@@ -157,7 +156,6 @@ mod tests {
             let database = TestDatabase::new().await;
             Self {
                 store: PostgresInstantStaticDepositQuoteStore::new(Arc::clone(&database.pool)),
-                _database: database,
             }
         }
     }

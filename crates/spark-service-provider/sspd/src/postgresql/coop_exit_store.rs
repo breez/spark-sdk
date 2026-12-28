@@ -397,7 +397,6 @@ mod tests {
     struct Fixture {
         store: PostgresCoopExitStore,
         pool: Arc<Pool>,
-        _database: TestDatabase,
     }
 
     impl Fixture {
@@ -407,7 +406,6 @@ mod tests {
             Self {
                 store: PostgresCoopExitStore::new(Arc::clone(&pool)),
                 pool,
-                _database: database,
             }
         }
 

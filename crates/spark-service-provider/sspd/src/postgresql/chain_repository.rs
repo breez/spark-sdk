@@ -461,7 +461,6 @@ mod tests {
 
     struct Fixture {
         chain: ChainRepository,
-        _database: TestDatabase,
     }
 
     impl Fixture {
@@ -469,7 +468,6 @@ mod tests {
             let database = TestDatabase::new().await;
             Self {
                 chain: ChainRepository::new(Arc::clone(&database.pool), Network::Regtest),
-                _database: database,
             }
         }
 

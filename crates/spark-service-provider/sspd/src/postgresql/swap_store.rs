@@ -275,7 +275,6 @@ mod tests {
     struct Fixture {
         store: SwapRepository,
         pool: Arc<Pool>,
-        _database: TestDatabase,
     }
 
     impl Fixture {
@@ -285,7 +284,6 @@ mod tests {
             Self {
                 store: SwapRepository::new(Arc::clone(&pool)),
                 pool,
-                _database: database,
             }
         }
 

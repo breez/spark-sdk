@@ -730,7 +730,7 @@ mod tests {
         use axum::http::{Method, StatusCode};
         use lnurl_models::{RegisterLnurlPayRequest, RegisterLnurlPayResponse, signed_message};
 
-        let (_pg, db) = test_db().await;
+        let db = test_db().await;
         let state = test_state(db).await;
         state
             .domains

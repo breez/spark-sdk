@@ -696,7 +696,6 @@ mod tests {
         store: PostgresLightningStore,
         chain: ChainRepository,
         pool: Arc<Pool>,
-        _database: TestDatabase,
     }
 
     impl Fixture {
@@ -707,7 +706,6 @@ mod tests {
                 store: PostgresLightningStore::new(Arc::clone(&pool)),
                 chain: ChainRepository::new(Arc::clone(&pool), Network::Regtest),
                 pool,
-                _database: database,
             }
         }
 

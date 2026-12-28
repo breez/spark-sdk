@@ -568,7 +568,6 @@ mod tests {
         chain: Arc<ChainRepository>,
         wallet: OnchainWallet<ChainRepository>,
         pool: Arc<Pool>,
-        _database: TestDatabase,
     }
 
     impl Fixture {
@@ -589,7 +588,6 @@ mod tests {
                 chain,
                 wallet,
                 pool,
-                _database: database,
             }
         }
 

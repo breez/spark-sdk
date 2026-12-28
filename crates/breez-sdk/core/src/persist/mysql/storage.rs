@@ -2767,45 +2767,24 @@ fn get_opt_u32(row: &Row, idx: usize) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testcontainers::{ContainerAsync, runners::AsyncRunner};
-    use testcontainers_modules::mysql::Mysql;
-
-    /// A fixed 33-byte test identity used by single-tenant test fixtures.
-    /// Two-tenant isolation tests use a different identity for the second tenant.
-    pub(super) const TEST_IDENTITY_A: [u8; 33] = [
-        0x02, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
-        0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
-        0x1e, 0x1f, 0x20,
-    ];
+    use test_databases::{MYSQL, unique_identity};
 
     struct MysqlTestFixture {
         storage: MysqlStorage,
-        #[allow(dead_code)]
-        container: ContainerAsync<Mysql>,
     }
 
     impl MysqlTestFixture {
         async fn new() -> Self {
-            let container = Mysql::default()
-                .start()
-                .await
-                .expect("Failed to start MySQL container");
-
-            let host_port = container
-                .get_host_port_ipv4(3306)
-                .await
-                .expect("Failed to get host port");
-
-            let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+            let connection_string = MYSQL.database().await;
 
             let storage = MysqlStorage::new(
                 MysqlStorageConfig::with_defaults(connection_string),
-                &TEST_IDENTITY_A,
+                &unique_identity(),
             )
             .await
             .expect("Failed to create MysqlStorage");
 
-            Self { storage, container }
+            Self { storage }
         }
     }
 
@@ -3016,20 +2995,13 @@ mod tests {
     async fn test_migration_conversion_info_type_discriminator() {
         use crate::{ConversionInfo, ConversionStatus, PaymentDetails, Storage};
 
-        let container = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+        let connection_string = MYSQL.database().await;
+        let identity = unique_identity();
 
         // Apply all migrations up to (but not including) the discriminator
         // backfill. Locate it by content so later appended migrations don't
         // shift it off the end.
-        let migrations = MysqlStorage::migrations(&TEST_IDENTITY_A);
+        let migrations = MysqlStorage::migrations(&identity);
         let backfill_index = migrations
             .iter()
             .position(|m| {
@@ -3051,7 +3023,7 @@ mod tests {
         .expect("partial migrations");
 
         // Insert a Spark payment + an untyped (pre-migration) AMM row.
-        let id_lit = format!("UNHEX('{}')", hex::encode(TEST_IDENTITY_A));
+        let id_lit = format!("UNHEX('{}')", hex::encode(identity));
         let untyped = serde_json::json!({
             "pool_id": "pool-pre",
             "conversion_id": "conv-pre",
@@ -3089,7 +3061,7 @@ mod tests {
         // Open via MysqlStorage to trigger the remaining backfill migration.
         let storage = MysqlStorage::new(
             MysqlStorageConfig::with_defaults(connection_string),
-            &TEST_IDENTITY_A,
+            &identity,
         )
         .await
         .expect("MysqlStorage::new (runs backfill)");
@@ -3142,7 +3114,7 @@ mod tests {
              (user_id, id, payment_type, status, amount, fees, timestamp, method)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                TEST_IDENTITY_A.to_vec(),
+                fixture.storage.identity.clone(),
                 "legacy-deposit-1",
                 "receive",
                 "completed",
@@ -3174,47 +3146,28 @@ mod tests {
         assert_eq!(p.method, PaymentMethod::Deposit);
     }
 
-    /// A second 33-byte test identity (must differ from `TEST_IDENTITY_A`).
-    const TEST_IDENTITY_B: [u8; 33] = [
-        0x03, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae,
-        0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd,
-        0xbe, 0xbf, 0xc0,
-    ];
-
     /// Two `MysqlStorage` instances with distinct identities sharing one
-    /// connection pool / DB. The container must be kept alive for the test.
+    /// connection pool / DB.
     struct TwoTenantFixture {
         a: MysqlStorage,
         b: MysqlStorage,
-        #[allow(dead_code)]
-        container: ContainerAsync<Mysql>,
     }
 
     impl TwoTenantFixture {
         async fn new() -> Self {
-            let container = Mysql::default()
-                .start()
-                .await
-                .expect("Failed to start MySQL container");
-
-            let host_port = container
-                .get_host_port_ipv4(3306)
-                .await
-                .expect("Failed to get host port");
-
-            let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+            let connection_string = MYSQL.database().await;
 
             let config = MysqlStorageConfig::with_defaults(connection_string);
             let pool = create_pool(&config).expect("Failed to create pool");
 
-            let a = MysqlStorage::new_with_pool(pool.clone(), &TEST_IDENTITY_A, true)
+            let a = MysqlStorage::new_with_pool(pool.clone(), &unique_identity(), true)
                 .await
                 .expect("Failed to create tenant A");
-            let b = MysqlStorage::new_with_pool(pool, &TEST_IDENTITY_B, true)
+            let b = MysqlStorage::new_with_pool(pool, &unique_identity(), true)
                 .await
                 .expect("Failed to create tenant B");
 
-            Self { a, b, container }
+            Self { a, b }
         }
     }
 
@@ -3504,21 +3457,14 @@ mod tests {
     /// rename map (table, index, or FK name) would fail here.
     #[tokio::test]
     async fn test_rename_against_real_legacy_schema() {
-        let container = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+        let connection_string = MYSQL.database().await;
+        let identity = unique_identity();
 
         let pool = create_pool(&MysqlStorageConfig::with_defaults(
             connection_string.clone(),
         ))
         .expect("create pool");
-        let id_lit = format!("UNHEX('{}')", hex::encode(TEST_IDENTITY_A));
+        let id_lit = format!("UNHEX('{}')", hex::encode(identity));
         {
             let mut conn = pool.get_conn().await.expect("get_conn");
             for stmt in legacy_schema_sql() {
@@ -3543,7 +3489,7 @@ mod tests {
 
         let storage = MysqlStorage::new(
             MysqlStorageConfig::with_defaults(connection_string),
-            &TEST_IDENTITY_A,
+            &identity,
         )
         .await
         .expect("migrate against legacy schema");
@@ -3773,15 +3719,8 @@ mod tests {
     /// on any brz_ table.
     #[tokio::test]
     async fn test_rename_against_pre_tenant_legacy_schema() {
-        let container = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+        let connection_string = MYSQL.database().await;
+        let identity = unique_identity();
 
         let pool = create_pool(&MysqlStorageConfig::with_defaults(
             connection_string.clone(),
@@ -3810,7 +3749,7 @@ mod tests {
 
         let storage = MysqlStorage::new(
             MysqlStorageConfig::with_defaults(connection_string),
-            &TEST_IDENTITY_A,
+            &identity,
         )
         .await
         .expect("migrate against pre-tenant schema");

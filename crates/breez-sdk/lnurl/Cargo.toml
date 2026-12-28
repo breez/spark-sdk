@@ -33,8 +33,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 x509-parser = { version = "0.18.0", features = ["verify"] }
 
 [dev-dependencies]
-testcontainers.workspace = true
-testcontainers-modules = { workspace = true, features = ["postgres"] }
+test-databases = { workspace = true, features = ["postgres"] }
 
 [features]
 dev = []

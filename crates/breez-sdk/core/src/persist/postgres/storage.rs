@@ -2582,15 +2582,10 @@ fn map_payment(row: &Row) -> Result<Payment, StorageError> {
 mod tests {
     use super::*;
     use spark_postgres::pool::parse_pem_to_root_store;
-    use testcontainers::{ContainerAsync, runners::AsyncRunner};
-    use testcontainers_modules::postgres::Postgres;
+    use test_databases::POSTGRES;
 
-    /// Helper struct that holds the container and storage together.
-    /// The container must be kept alive for the duration of the test.
     struct PostgresTestFixture {
         storage: PostgresStorage,
-        #[allow(dead_code)]
-        container: ContainerAsync<Postgres>,
     }
 
     /// A fixed 33-byte test identity used by single-tenant test fixtures.
@@ -2603,22 +2598,7 @@ mod tests {
 
     impl PostgresTestFixture {
         async fn new() -> Self {
-            // Start a PostgreSQL container using testcontainers
-            let container = Postgres::default()
-                .start()
-                .await
-                .expect("Failed to start PostgreSQL container");
-
-            // Get the host port that maps to PostgreSQL's port 5432
-            let host_port = container
-                .get_host_port_ipv4(5432)
-                .await
-                .expect("Failed to get host port");
-
-            // Build connection string for the container
-            let connection_string = format!(
-                "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-            );
+            let connection_string = POSTGRES.database().await;
 
             let storage = PostgresStorage::new(
                 PostgresStorageConfig::with_defaults(connection_string),
@@ -2627,7 +2607,7 @@ mod tests {
             .await
             .expect("Failed to create PostgresStorage");
 
-            Self { storage, container }
+            Self { storage }
         }
     }
 
@@ -2877,29 +2857,15 @@ mod tests {
     ];
 
     /// Two `PostgresStorage` instances with distinct identities sharing one
-    /// connection pool / DB. The container must be kept alive for the test.
+    /// connection pool / DB.
     struct TwoTenantFixture {
         a: PostgresStorage,
         b: PostgresStorage,
-        #[allow(dead_code)]
-        container: ContainerAsync<Postgres>,
     }
 
     impl TwoTenantFixture {
         async fn new() -> Self {
-            let container = Postgres::default()
-                .start()
-                .await
-                .expect("Failed to start PostgreSQL container");
-
-            let host_port = container
-                .get_host_port_ipv4(5432)
-                .await
-                .expect("Failed to get host port");
-
-            let connection_string = format!(
-                "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-            );
+            let connection_string = POSTGRES.database().await;
 
             let config = PostgresStorageConfig::with_defaults(connection_string);
             let pool = create_pool(&config).expect("Failed to create pool");
@@ -2911,7 +2877,7 @@ mod tests {
                 .await
                 .expect("Failed to create tenant B");
 
-            Self { a, b, container }
+            Self { a, b }
         }
     }
 
@@ -3243,18 +3209,7 @@ mod tests {
             persist::{StorageListPaymentsRequest, StoragePaymentDetailsFilter},
         };
 
-        // Start a PostgreSQL container
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("Failed to start PostgreSQL container");
-        let host_port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!(
-            "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-        );
+        let connection_string = POSTGRES.database().await;
 
         // Step 1: Connect directly and apply migrations 1-6 (before the htlc_status backfill)
         {
@@ -3498,17 +3453,7 @@ mod tests {
     async fn test_migration_conversion_info_type_discriminator() {
         use crate::{ConversionInfo, ConversionStatus, PaymentDetails, Storage};
 
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("Failed to start PostgreSQL container");
-        let host_port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!(
-            "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-        );
+        let connection_string = POSTGRES.database().await;
 
         // Bring the DB up to the state right before the discriminator backfill.
         // Locate it by content so later appended migrations don't shift it off
@@ -3650,17 +3595,7 @@ mod tests {
     /// hit a missing identifier.
     #[tokio::test]
     async fn test_rename_against_real_legacy_schema() {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("Failed to start PostgreSQL container");
-        let host_port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!(
-            "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-        );
+        let connection_string = POSTGRES.database().await;
 
         // Seed the legacy (pre-prefix) post-multi-tenant schema directly.
         // Captures the state of a customer at the migration version
@@ -3948,17 +3883,7 @@ mod tests {
     /// survive on any brz_ table.
     #[tokio::test]
     async fn test_rename_against_pre_tenant_legacy_schema() {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("Failed to start PostgreSQL container");
-        let host_port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!(
-            "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-        );
+        let connection_string = POSTGRES.database().await;
 
         let pool = create_pool(&PostgresStorageConfig::with_defaults(
             connection_string.clone(),

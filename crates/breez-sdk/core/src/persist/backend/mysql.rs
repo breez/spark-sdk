@@ -113,8 +113,7 @@ mod tests {
     use crate::persist::mysql::{MysqlStorageConfig, create_pool};
     use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
     use spark_wallet::SessionStoreError;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::mysql::Mysql;
+    use test_databases::MYSQL;
 
     /// Two distinct 33-byte tenant identities sharing one pool / database.
     const TENANT_A: [u8; 33] = [
@@ -182,15 +181,7 @@ mod tests {
     /// are provisioned over the same pool.
     #[tokio::test]
     async fn test_create_stores_migrates_once_for_all_tenants() {
-        let container = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-        let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+        let connection_string = MYSQL.database().await;
         let pool = create_pool(&MysqlStorageConfig::with_defaults(connection_string))
             .expect("Failed to create pool");
 

@@ -70,6 +70,11 @@ Run a single test:
 cargo test <test_name> -p <package>
 ```
 
+The tests of a binary that need MySQL or Postgres share one server, which
+`crates/test-databases` starts in a container, and each test gets a database of its
+own. The `docker` command removes the container when the tests end, so it has to
+reach the same Docker as the tests: set `DOCKER_HOST` where the two differ.
+
 Through cargo test, `cargo xtask test` ends with one summary line, and fails when
 no test ran. Core's tests build with the features its dev-dependency on itself
 lists, so a test module behind any other feature does not run.
