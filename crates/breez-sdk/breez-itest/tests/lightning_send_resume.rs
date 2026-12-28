@@ -63,7 +63,7 @@ async fn balance_of(sdk: &BreezSdk) -> Result<u64> {
         .balance_sats)
 }
 
-async fn completed_lightning_sends(sdk: &BreezSdk) -> Result<usize> {
+async fn completed_send_ids(sdk: &BreezSdk) -> Result<Vec<String>> {
     Ok(sdk
         .list_payments(ListPaymentsRequest {
             status_filter: Some(vec![PaymentStatus::Completed]),
@@ -72,13 +72,16 @@ async fn completed_lightning_sends(sdk: &BreezSdk) -> Result<usize> {
         })
         .await?
         .payments
-        .len())
+        .into_iter()
+        .map(|payment| payment.id)
+        .collect())
 }
 
 /// A send commits leaves to the operators under a preimage condition, and only
 /// the SSP request that follows settles them. When that request never lands the
 /// amount is stuck until the operators expire it 16 days later, so the SDK
-/// records the send beforehand and finishes it on a later sync.
+/// records the send beforehand, returns it as pending and finishes it on a
+/// later sync.
 ///
 /// The orphan is produced by failing only `RequestLightningSend`: the send has
 /// to reach the operators to commit anything, and refusing the whole SSP would
@@ -162,14 +165,16 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
             }),
             idempotency_key: None,
         })
-        .await;
-    assert!(
-        orphaned.is_err(),
-        "the send must fail while its SSP request is lost, got {orphaned:?}"
+        .await?
+        .payment;
+    assert_eq!(
+        orphaned.status,
+        PaymentStatus::Pending,
+        "a send whose leaves are committed is in flight, not failed: {orphaned:?}"
     );
     assert_eq!(
-        completed_lightning_sends(&sender.sdk).await?,
-        0,
+        completed_send_ids(&sender.sdk).await?,
+        Vec::<String>::new(),
         "nothing may be recorded as paid while the SSP was never asked"
     );
     let receiver_before = balance_of(&receiver.sdk).await?;
@@ -196,9 +201,9 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
     .await?;
 
     assert_eq!(
-        completed_lightning_sends(&sender.sdk).await?,
-        1,
-        "the resumed send must be recorded as a completed payment"
+        completed_send_ids(&sender.sdk).await?,
+        vec![orphaned.id],
+        "the payment returned as pending must be the one the resume completes"
     );
 
     sender.sdk.disconnect().await?;
@@ -284,10 +289,12 @@ async fn test_repeated_send_requests_resolve_to_one() -> Result<()> {
             }),
             idempotency_key: None,
         })
-        .await;
-    assert!(
-        lost.is_err(),
-        "the send must fail while its responses are lost, got {lost:?}"
+        .await?
+        .payment;
+    assert_eq!(
+        lost.status,
+        PaymentStatus::Pending,
+        "a send whose responses are lost is in flight, not failed: {lost:?}"
     );
     ssp.stop_failing();
 
