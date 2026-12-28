@@ -46,7 +46,7 @@
 use anyhow::{Result, anyhow};
 use breez_sdk_itest::*;
 use breez_sdk_spark::*;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Test stable balance auto-conversion feature. Sends two payments each just
 /// over half the threshold: each is individually below the per-receive minimum
@@ -77,8 +77,7 @@ async fn test_stable_balance_auto_conversion() -> Result<()> {
     let pool_min_sats = u64::try_from(pool_min_sats)?;
 
     if pool_min_sats < 3 {
-        warn!("Skipping: pool minimum {pool_min_sats} too small to split");
-        return Ok(());
+        return skip_mainnet_test(format!("pool minimum {pool_min_sats} too small to split"));
     }
 
     // Two payments, each below the per-receive minimum (= the threshold when
@@ -99,11 +98,10 @@ async fn test_stable_balance_auto_conversion() -> Result<()> {
         .balance_sats;
     let needed = half_payment.saturating_mul(2).saturating_add(pool_min_sats); // headroom for fees
     if alice_balance < needed {
-        warn!(
-            "Skipping test_stable_balance_auto_conversion: Alice balance {alice_balance} \
+        return skip_mainnet_test(format!(
+            "Alice balance {alice_balance} \
                      sats < needed ~{needed} sats"
-        );
-        return Ok(());
+        ));
     }
 
     // ==========================================
@@ -444,11 +442,10 @@ async fn test_stable_balance_per_receive_conversion() -> Result<()> {
         .await?
         .balance_sats;
     if alice_balance < needed {
-        warn!(
-            "Skipping test_stable_balance_per_receive_conversion: Alice balance {alice_balance} \
+        return skip_mainnet_test(format!(
+            "Alice balance {alice_balance} \
              sats < needed ~{needed} sats"
-        );
-        return Ok(());
+        ));
     }
 
     let bob_spark_address = bob
@@ -557,11 +554,10 @@ async fn test_stable_balance_send_lightning_address() -> Result<()> {
         {
             Ok(info) => info.lightning_address,
             Err(e) => {
-                warn!(
-                    "Skipping: failed to register Alice's lightning address \
+                return skip_mainnet_test(format!(
+                    "failed to register Alice's lightning address \
                      (likely claimed by another pubkey): {e:#}"
-                );
-                return Ok(());
+                ));
             }
         },
     };
@@ -581,7 +577,7 @@ async fn test_stable_balance_send_lightning_address() -> Result<()> {
     )
     .await?
     {
-        return Ok(());
+        return skip_mainnet_test(format!("could not top up Bob with {token_id}"));
     }
 
     // Step 3: Bob → Alice's lightning address, denominated in sats, with **no
@@ -768,8 +764,9 @@ async fn test_stable_balance_zz_deactivation() -> Result<()> {
     info!("Bob before deactivation: {bob_tokens_before} tokens, {bob_sats_before} sats");
 
     if bob_tokens_before == 0 {
-        warn!("Skipping: Bob has no USDB to convert back; deactivation has nothing to do");
-        return Ok(());
+        return skip_mainnet_test(
+            "Bob has no USDB to convert back; deactivation has nothing to do",
+        );
     }
 
     info!("Deactivating Bob's stable balance...");

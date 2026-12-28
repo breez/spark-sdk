@@ -19,11 +19,12 @@
 //! balances roughly conservative across runs:
 //!
 //! - `test_cross_chain_03_orchestra_receive_fees_excluded_evm`: **USDT → BTC
-//!   (sats)**. Alice targets a small USD amount (in USDB base units). The SDK
-//!   converts it to sats via the live BTC/USD rate before sizing the USDT
-//!   deposit. Counters test 01 so the sats Alice spent to build the USDT
-//!   stash come back here. Also exercises the receive branch where the USDB
-//!   rounding margin is NOT applied (BTC destination).
+//!   (sats)**. Alice targets 80% of the EVM wallet's USDT, and at least a
+//!   small USD amount (in USDB base units). The SDK converts it to sats via
+//!   the live BTC/USD rate before sizing the USDT deposit. Counters test 01
+//!   so the sats Alice spent to build the USDT stash come back here. Also
+//!   exercises the receive branch where the USDB rounding margin is NOT
+//!   applied (BTC destination).
 //! - `test_cross_chain_04_orchestra_receive_fees_excluded_usdb_evm`: **USDC →
 //!   USDB**, fees-excluded. Alice targets a small USD amount. The SDK sizes
 //!   the USDC deposit with the USDB rounding margin so delivered lands at or
@@ -46,10 +47,10 @@
 //!   address below the provider's floor fails. Nothing is funded.
 //!
 //! Receive tests need Arbitrum ETH at the deterministic EVM address to pay gas
-//! for the ERC-20 transfer. The tests read the balance and skip loudly (never
-//! hard-fail) if it's below the threshold. Roadmap: when a second cross-chain
-//! receive provider ships, one of these should switch to that provider so both
-//! providers get exercised in a single run.
+//! for the ERC-20 transfer. The tests read the balance and skip if it's below
+//! the threshold, or fail when `MAINNET_TEST_REQUIRED` is `true`. Roadmap:
+//! when a second cross-chain receive provider ships, one of these should switch
+//! to that provider so both providers get exercised in a single run.
 //!
 //! ## Test ordering
 //!
@@ -79,8 +80,9 @@
 //!   fees-excluded receive test consumes each pass.
 //! - `MAINNET_TEST_CROSS_CHAIN_RECEIVE_USDB_TARGET`: fees-excluded receive
 //!   target in USDB base units (6dp). Applies to tests 03 and 04.
-//!   Defaults to `1_000_000` ($1). For test 03 (BTC destination) the SDK
-//!   converts USD to sats at prepare time via the live BTC/USD rate.
+//!   Defaults to `1_000_000` ($1). For test 03 (BTC destination) it is a
+//!   floor, and the SDK converts USD to sats at prepare time via the live
+//!   BTC/USD rate.
 //! - `MAINNET_TEST_CROSS_CHAIN_RECEIVE_USDC_MAX`: cap for the fees-included
 //!   USDC sweep, in USDC base units. Unset by default (sweep the full
 //!   balance).
@@ -324,8 +326,7 @@ async fn test_cross_chain_02_orchestra_send_fees_excluded_evm() -> Result<()> {
     )
     .await?
     {
-        warn!("Could not top up Alice with {token_id}; skipping");
-        return Ok(());
+        return skip_mainnet_test(format!("Could not top up Alice with {token_id}"));
     }
 
     let (recipient, _signer) = mainnet_evm_recipient(&mnemonic)?;
@@ -697,7 +698,7 @@ async fn test_cross_chain_07_bridge_native_coin_quotes() -> Result<()> {
 
 /// Shared flow: discover the route, baseline the recipient's on-chain balance,
 /// prepare+send fees-excluded, wait for the SDK to report `Completed`, then
-/// verify the on-chain receipt. Skips (warn + `Ok`) when no matching route
+/// verify the on-chain receipt. Skips ([`skip_mainnet_test`]) when no matching route
 /// exists or Alice is underfunded.
 ///
 /// - `amount` is in the route's **source** units (USDB base units for a token
@@ -740,16 +741,14 @@ async fn run_cross_chain_evm_send(
     let Some(route) = routes.into_iter().find(|r| {
         r.provider == provider && is_target_chain(r) && r.asset.eq_ignore_ascii_case(asset)
     }) else {
-        warn!("No {provider:?} {asset} route on Arbitrum One; skipping");
-        return Ok(());
+        return skip_mainnet_test(format!("No {provider:?} {asset} route on Arbitrum One"));
     };
     let contract = route
         .contract_address
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{provider:?} {asset} route has no contract address"))?;
     let Some(rpc_url) = evm_rpc_url(&route.chain) else {
-        warn!("No JSON-RPC endpoint for chain {}; skipping", route.chain);
-        return Ok(());
+        return skip_mainnet_test(format!("No JSON-RPC endpoint for chain {}", route.chain));
     };
     info!(
         "Selected route: {asset} on {} ({contract}) [{provider:?}], recipient {recipient}",
@@ -848,8 +847,7 @@ async fn run_cross_chain_evm_send(
     )
     .await?
     {
-        warn!("Alice underfunded for the cross-chain send; skipping");
-        return Ok(());
+        return skip_mainnet_test("Alice underfunded for the cross-chain send");
     }
 
     // 6. Send.
@@ -976,6 +974,10 @@ enum ReceiveTestPlan {
     /// translates internally to destination-native units (sats for BTC
     /// destinations via the live BTC/USD rate). EVM wallet needs at least
     /// `min_source` in the source token + gas ETH.
+    ///
+    /// For a BTC destination `target` is a floor: it rises to 80% of the
+    /// source balance, so what the send test delivers returns to Alice and
+    /// does not pile up on the EVM side. The rest covers fees.
     FeesExcluded { target: u128, min_source: u128 },
     /// Sweep the EVM wallet's source-token balance (optionally capped by
     /// `cap`). Amount passed to the SDK is the source balance numerically:
@@ -990,7 +992,7 @@ enum ReceiveTestPlan {
 /// the EVM wallet, wait for both the tx to confirm and Alice's Spark-side
 /// balance (BTC sats or USDB, per `destination`) to increase.
 ///
-/// Skips (warn + `Ok`) when no matching route, the EVM wallet lacks ETH for
+/// Skips ([`skip_mainnet_test`]) when no matching route, the EVM wallet lacks ETH for
 /// gas, or its source-token balance is below the plan's minimum.
 async fn run_cross_chain_evm_receive(
     alice: &mut SdkInstance,
@@ -1020,16 +1022,16 @@ async fn run_cross_chain_evm_receive(
             && is_target_chain(r)
             && r.asset.eq_ignore_ascii_case(source_asset)
     }) else {
-        warn!("No Orchestra {source_asset} receive route on Arbitrum One; skipping");
-        return Ok(());
+        return skip_mainnet_test(format!(
+            "No Orchestra {source_asset} receive route on Arbitrum One"
+        ));
     };
     let source_contract = route
         .contract_address
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{source_asset} receive route has no contract address"))?;
     let Some(rpc_url) = evm_rpc_url(&route.chain) else {
-        warn!("No JSON-RPC endpoint for chain {}; skipping", route.chain);
-        return Ok(());
+        return skip_mainnet_test(format!("No JSON-RPC endpoint for chain {}", route.chain));
     };
     info!(
         "Selected receive route: {source_asset} on {} ({source_contract})",
@@ -1038,23 +1040,21 @@ async fn run_cross_chain_evm_receive(
 
     // Confirm the route lands the requested destination.
     if !route.accepts_asset(&destination) {
-        warn!(
+        return skip_mainnet_test(format!(
             "Route {source_asset}→Arbitrum does not offer {dest_label} destination \
-             (accepted_assets={:?}); skipping",
+             (accepted_assets={:?})",
             route.accepted_assets
-        );
-        return Ok(());
+        ));
     }
     assert_publishes_limits(&route, &destination)?;
 
     // 2. Gas-for-broadcast check.
     let eth_balance = evm_native_balance(&rpc_url, &recipient).await?;
     if eth_balance < MIN_ARBITRUM_ETH_WEI {
-        warn!(
+        return skip_mainnet_test(format!(
             "Recipient {recipient} has {eth_balance} wei on Arbitrum \
-             (< {MIN_ARBITRUM_ETH_WEI} needed to pay gas); skipping"
-        );
-        return Ok(());
+             (< {MIN_ARBITRUM_ETH_WEI} needed to pay gas)"
+        ));
     }
     info!("Recipient ETH balance: {eth_balance} wei");
 
@@ -1064,28 +1064,30 @@ async fn run_cross_chain_evm_receive(
     let (fee_mode, amount, parity_min_out): (CrossChainFeeMode, u128, Option<u128>) = match &plan {
         ReceiveTestPlan::FeesExcluded { target, min_source } => {
             if source_balance < *min_source {
-                warn!(
+                return skip_mainnet_test(format!(
                     "Recipient {source_asset} balance {source_balance} below fees-excluded \
-                     minimum {min_source}; skipping"
-                );
-                return Ok(());
+                     minimum {min_source}"
+                ));
             }
+            let target = match &destination {
+                SparkAsset::Token { .. } => *target,
+                SparkAsset::Bitcoin => (*target).max(source_balance * 4 / 5),
+            };
             // Parity assertion needs target and delivered in matching units.
             // USDB destinations do. BTC destinations land sats and would need
             // a BTC/USD conversion (skipped for the signal it adds).
             let parity = match &destination {
-                SparkAsset::Token { .. } => Some(*target),
+                SparkAsset::Token { .. } => Some(target),
                 SparkAsset::Bitcoin => None,
             };
-            (CrossChainFeeMode::FeesExcluded, *target, parity)
+            (CrossChainFeeMode::FeesExcluded, target, parity)
         }
         ReceiveTestPlan::FeesIncludedSweep { min_source, cap } => {
             if source_balance < *min_source {
-                warn!(
+                return skip_mainnet_test(format!(
                     "Recipient {source_asset} balance {source_balance} below sweep minimum \
-                     {min_source}; skipping"
-                );
-                return Ok(());
+                     {min_source}"
+                ));
             }
             let sweep = cap.map(|c| c.min(source_balance)).unwrap_or(source_balance);
             info!("Sweep amount: {sweep} (from balance {source_balance}, cap {cap:?})");
@@ -1185,12 +1187,11 @@ async fn run_cross_chain_evm_receive(
     //    deposit. Only meaningful for fees-excluded (sweep case has
     //    `deposit_amount == source_balance` by construction).
     if source_balance < info.deposit_amount {
-        warn!(
+        return skip_mainnet_test(format!(
             "Recipient {source_asset} balance {source_balance} < SDK-computed deposit {} \
-             (fees + overpay pushed it over the balance); skipping",
+             (fees + overpay pushed it over the balance)",
             info.deposit_amount
-        );
-        return Ok(());
+        ));
     }
 
     // 7. Broadcast the ERC-20 transfer.

@@ -3,9 +3,9 @@ name: Breez mainnet conversion tests
 # Runs the token-conversion / stable-balance / cross-chain integration tests
 # against MAINNET, using real Flashnet pool liquidity (and, for cross-chain, real
 # Orchestra routes to external EVM chains). Gated on the MAINNET_TEST_MNEMONIC
-# / BREEZ_API_KEY secrets; the tests skip if those are unset. Runs nightly, and
-# can be triggered manually (workflow_dispatch) or by another workflow
-# (workflow_call), e.g. on release.
+# / BREEZ_API_KEY secrets. A test that lacks secrets, funds or a route skips,
+# but fails in the nightly run. Can also be triggered manually (workflow_dispatch)
+# or by another workflow (workflow_call), e.g. on release.
 
 on:
   schedule:
@@ -59,6 +59,7 @@ jobs:
       MAINNET_TEST_MNEMONIC: ${{ secrets.MAINNET_TEST_MNEMONIC }}
       BREEZ_API_KEY: ${{ secrets.BREEZ_API_KEY }}
       MAINNET_TEST_TOKEN_ID: ${{ inputs.token_id }}
+      MAINNET_TEST_REQUIRED: ${{ github.event_name == 'schedule' }}
     steps:
       - uses: actions/checkout@v4
 

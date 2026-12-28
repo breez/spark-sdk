@@ -44,6 +44,17 @@ pub fn mainnet_test_creds() -> Option<(String, String)> {
     Some((mnemonic, api_key))
 }
 
+/// Ends a mainnet test that can't run, for lack of credentials, funds or a route.
+///
+/// Logs `reason` and returns `Ok`, or fails the test when `MAINNET_TEST_REQUIRED`
+/// is `true`. The nightly run sets it, since cargo hides a passing test's log.
+pub fn skip_mainnet_test(reason: impl std::fmt::Display) -> Result<()> {
+    let required = std::env::var("MAINNET_TEST_REQUIRED").is_ok_and(|v| v.trim() == "true");
+    anyhow::ensure!(!required, "Mainnet test could not run: {reason}");
+    warn!("Skipping mainnet test: {reason}");
+    Ok(())
+}
+
 /// Token identifier used by the mainnet conversion tests. Defaults to USDB
 /// ([`crate::fixtures::USDB_MAINNET_TOKEN_ID`]); override with `MAINNET_TEST_TOKEN_ID`.
 pub fn mainnet_test_token_id() -> String {
@@ -427,7 +438,7 @@ pub async fn mainnet_test_setup(
     require_alice_funded: bool,
 ) -> Result<Option<(SdkInstance, SdkInstance, String, MainnetTestSnapshot)>> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
-        warn!("Skipping mainnet test: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it");
+        skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset")?;
         return Ok(None);
     };
     let (alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, stable_balance_on_bob).await?;
@@ -436,7 +447,7 @@ pub async fn mainnet_test_setup(
     let snapshot = snapshot_test_pair(&alice, &bob, &token_id).await?;
 
     if require_alice_funded && snapshot.alice_sats == 0 {
-        warn!("Skipping mainnet test: test account (Alice) has 0 sats");
+        skip_mainnet_test("test account (Alice) has 0 sats")?;
         return Ok(None);
     }
 
@@ -455,9 +466,7 @@ pub async fn mainnet_test_setup(
 /// ([`crate::mainnet_evm_recipient`]) from the same seed.
 pub async fn mainnet_cross_chain_setup() -> Result<Option<(SdkInstance, String, String)>> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
-        warn!(
-            "Skipping mainnet cross-chain test: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it"
-        );
+        skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset")?;
         return Ok(None);
     };
 
@@ -485,7 +494,7 @@ pub async fn mainnet_cross_chain_setup() -> Result<Option<(SdkInstance, String, 
         .await?
         .balance_sats;
     if alice_sats == 0 {
-        warn!("Skipping mainnet cross-chain test: test account (Alice) has 0 sats");
+        skip_mainnet_test("test account (Alice) has 0 sats")?;
         return Ok(None);
     }
 

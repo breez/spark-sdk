@@ -16,7 +16,6 @@ use std::fmt::Write as _;
 use anyhow::{Result, anyhow};
 use breez_sdk_itest::*;
 use breez_sdk_spark::*;
-use tracing::warn;
 
 const ARBITRUM_STABLECOINS: [(&str, &str); 2] = [
     ("USDC", "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"),
@@ -26,8 +25,7 @@ const ARBITRUM_STABLECOINS: [(&str, &str); 2] = [
 #[test_log::test(tokio::test)]
 async fn test_mainnet_funding_addresses() -> Result<()> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
-        warn!("Skipping: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it");
-        return Ok(());
+        return skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset");
     };
 
     let alice_dir = tempfile::Builder::new()

@@ -30,7 +30,7 @@
 use anyhow::Result;
 use breez_sdk_itest::*;
 use breez_sdk_spark::*;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Test token conversions in both directions:
 /// - Part A: Bitcoin → Token (Alice pays Bob's Spark address with token conversion)
@@ -115,11 +115,10 @@ async fn test_token_conversion_success() -> Result<()> {
         .await?
         .balance_sats;
     if u128::from(alice_balance) < part_a_cost {
-        warn!(
-            "Skipping test_token_conversion_success: Alice balance {alice_balance} sats \
+        return skip_mainnet_test(format!(
+            "Alice balance {alice_balance} sats \
                      < Part A cost ~{part_a_cost} sats"
-        );
-        return Ok(());
+        ));
     }
 
     let send_btc_to_token = alice
@@ -503,8 +502,7 @@ async fn test_token_conversion_failure() -> Result<()> {
         .await?
         .balance_sats;
     if alice_balance == 0 {
-        warn!("Skipping Part B: Alice has 0 sats, insufficient-funds path is trivial");
-        return Ok(());
+        return skip_mainnet_test("Alice has 0 sats, insufficient-funds path is trivial");
     }
     info!("Alice balance: {alice_balance} sats");
 
@@ -689,11 +687,10 @@ async fn test_token_conversion_spark_invoice_success() -> Result<()> {
         .await?
         .balance_sats;
     if u128::from(alice_balance) < cost {
-        warn!(
-            "Skipping test_token_conversion_spark_invoice_success: Alice balance {alice_balance} \
+        return skip_mainnet_test(format!(
+            "Alice balance {alice_balance} \
              sats < cost ~{cost} sats"
-        );
-        return Ok(());
+        ));
     }
 
     let send_result = alice
