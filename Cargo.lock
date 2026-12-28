@@ -1619,6 +1619,7 @@ dependencies = [
  "serde_json",
  "silentpayments",
  "spark-itest",
+ "spark-sqlite",
  "spark-wallet",
  "sspd",
  "tempfile",
