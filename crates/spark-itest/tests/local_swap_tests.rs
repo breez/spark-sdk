@@ -9,7 +9,8 @@ use spark::session_store::InMemorySessionStore;
 use spark::signer::{Signer, SparkSigner, SparkSignerAdapter};
 use spark::ssp::ServiceProvider;
 use spark::tree::{
-    InMemoryTreeStore, SynchronousTreeService, TreeNode, TreeNodeId, TreeService, TreeStore,
+    InMemoryTreeStore, LeavesReservation, ReservationPurpose, SynchronousTreeService, TreeNode,
+    TreeNodeId, TreeService, TreeStore,
 };
 use spark::utils::leaf_key_tweak::with_node_id_keys;
 use spark_itest::fixtures::sspd::internal_api;
@@ -39,13 +40,13 @@ impl SwapFixture {
     }
 }
 
-async fn client_swap_leaves(
+/// One run of a wallet over `tree_store`, with its own first refresh ahead of it.
+async fn client_services(
     config: &SparkWalletConfig,
     signer: Arc<dyn Signer>,
     ssp_config: &ServiceProviderConfig,
-    leaf_ids: &[TreeNodeId],
-    target_amounts: Option<Vec<u64>>,
-) -> Result<Vec<TreeNode>> {
+    tree_store: Arc<dyn TreeStore>,
+) -> Result<(Arc<Swap>, SynchronousTreeService)> {
     let network = config.network;
     let spark_signer: Arc<dyn SparkSigner> = Arc::new(SparkSignerAdapter::new(signer.clone()));
     let identity_public_key = spark::signer::derive_identity_public_key(signer.as_ref()).await?;
@@ -93,7 +94,6 @@ async fn client_swap_leaves(
         operator_pool.clone(),
         true,
     ));
-    let tree_store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
     let tree_service = SynchronousTreeService::new(
         identity_public_key,
         network,
@@ -104,6 +104,24 @@ async fn client_swap_leaves(
         Some(swap_service.clone()),
         None,
     );
+
+    Ok((swap_service, tree_service))
+}
+
+async fn client_swap_leaves(
+    config: &SparkWalletConfig,
+    signer: Arc<dyn Signer>,
+    ssp_config: &ServiceProviderConfig,
+    leaf_ids: &[TreeNodeId],
+    target_amounts: Option<Vec<u64>>,
+) -> Result<Vec<TreeNode>> {
+    let (swap_service, tree_service) = client_services(
+        config,
+        signer,
+        ssp_config,
+        Arc::new(InMemoryTreeStore::default()),
+    )
+    .await?;
 
     tree_service.refresh_leaves().await?;
     let leaves = tree_service.list_leaves().await?;
@@ -574,4 +592,146 @@ fn refronted_leaf(swaps: &[internal_api::Swap]) -> Option<String> {
         reclaimed.extend(swap.inbound.iter().map(|leaf| leaf.leaf_id.as_str()));
     }
     None
+}
+
+/// Starts a run over `store` and reserves `leaf` for a swap in it.
+async fn run_with_reserved_swap(
+    fixture: &SwapFixture,
+    store: &Arc<dyn TreeStore>,
+    leaf: &TreeNodeId,
+) -> Result<(Arc<Swap>, LeavesReservation)> {
+    let (swap_service, tree_service) = client_services(
+        &fixture.alice_config,
+        fixture.alice_signer.clone(),
+        &fixture.ssp_config,
+        store.clone(),
+    )
+    .await?;
+    tree_service.refresh_leaves().await?;
+    let reservation = tree_service
+        .reserve_leaves_by_ids(std::slice::from_ref(leaf), ReservationPurpose::Swap)
+        .await?;
+    Ok((swap_service, reservation))
+}
+
+/// Starts another run over `store`, which holds the leftover reservation of a swap
+/// of `swapped`, and refreshes until that swap is complete.
+async fn assert_restart_completes_swap(
+    fixture: &SwapFixture,
+    store: &Arc<dyn TreeStore>,
+    swapped: &TreeNodeId,
+    deposit_sats: u64,
+) -> Result<()> {
+    let (_, tree_service) = client_services(
+        &fixture.alice_config,
+        fixture.alice_signer.clone(),
+        &fixture.ssp_config,
+        store.clone(),
+    )
+    .await?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        tree_service.refresh_leaves().await?;
+        let pending = store.swap_reservation_ids().await?;
+        if pending.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the restarted run never completed the swap of leaf {swapped}: still reserved \
+             {pending:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+
+    let leaves = tree_service.list_leaves().await?;
+    assert!(
+        !leaves.leaf_ids().contains(swapped),
+        "the swapped leaf {swapped} is still in the store"
+    );
+    assert!(
+        leaves.reserved_for_swap.is_empty(),
+        "leaves are still reserved for a swap"
+    );
+    assert_eq!(
+        leaves.available_balance(),
+        deposit_sats,
+        "the swap's output replaces the deposit ({} sats missing from an operator, {} leaves \
+         not available)",
+        leaves.missing_operators_balance(),
+        leaves.not_available.len()
+    );
+    Ok(())
+}
+
+/// The first run claims the swap's output and stops before it finalizes the
+/// reservation.
+#[tokio::test]
+#[test_log::test]
+async fn test_leftover_swap_completed_after_its_claim() -> Result<()> {
+    const DEPOSIT_SATS: u64 = 3072;
+
+    let fixture = setup_swap_fixture().await?;
+    let deposited = deposit_with_amount(
+        &fixture.alice_wallet,
+        &fixture.fixtures.bitcoind,
+        DEPOSIT_SATS,
+    )
+    .await?;
+    let leaf_to_swap = &deposited[0].id;
+
+    let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
+    let (swap_service, reservation) =
+        run_with_reserved_swap(&fixture, &store, leaf_to_swap).await?;
+    let claimed = swap_service
+        .swap_leaves_with_id(
+            Swap::transfer_id_for_reservation(&reservation.id),
+            &with_node_id_keys(reservation.leaves),
+            None,
+        )
+        .await?;
+    drop(swap_service);
+    assert_eq!(
+        claimed.iter().map(|leaf| leaf.value).sum::<u64>(),
+        DEPOSIT_SATS,
+        "the first run claims the swap's output"
+    );
+    assert_eq!(store.swap_reservation_ids().await?, [reservation.id]);
+
+    assert_restart_completes_swap(&fixture, &store, leaf_to_swap, DEPOSIT_SATS).await
+}
+
+/// The first run stops once the daemon took the swap, with its output unclaimed.
+#[tokio::test]
+#[test_log::test]
+async fn test_leftover_swap_completed_before_its_claim() -> Result<()> {
+    const DEPOSIT_SATS: u64 = 3072;
+
+    let fixture = setup_swap_fixture().await?;
+    let deposited = deposit_with_amount(
+        &fixture.alice_wallet,
+        &fixture.fixtures.bitcoind,
+        DEPOSIT_SATS,
+    )
+    .await?;
+    let leaf_to_swap = &deposited[0].id;
+
+    let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
+    let (swap_service, reservation) =
+        run_with_reserved_swap(&fixture, &store, leaf_to_swap).await?;
+    let transfer_id = Swap::transfer_id_for_reservation(&reservation.id);
+    let leaves = with_node_id_keys(reservation.leaves);
+    let request = swap_service.prepare_swap_with_id(transfer_id.clone(), &leaves, None)?;
+    let prepared = SparkSignerAdapter::new(fixture.alice_signer.clone())
+        .prepare_transfer(request)
+        .await?;
+    let incoming_transfer_id = swap_service
+        .start_swap(transfer_id, &leaves, None, prepared)
+        .await?;
+    drop(swap_service);
+    info!("The daemon took the swap; its output is in transfer {incoming_transfer_id}");
+    assert_eq!(store.swap_reservation_ids().await?, [reservation.id]);
+
+    assert_restart_completes_swap(&fixture, &store, leaf_to_swap, DEPOSIT_SATS).await
 }
