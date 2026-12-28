@@ -68,8 +68,11 @@ the intent catch code that does something else.
    wording and the best fix. Drop findings on files under `docs/planning/`: they hold
    the change's spec and plan, which the passes may read as context. Drop a problem
    the change did not introduce or make worse: it is not this review's, however real.
-   Read the code behind every Blocking and Should-fix finding and drop what does not
-   hold. Do not run a separate verifier per finding.
+   Before keeping a finding, follow its failure case through the base's code
+   (`git show <base>:<path>`), and drop it when the case fails the same way there. This
+   holds for a finding on new lines too: a new path to the same failure does not make
+   it new. Read the code behind every Blocking and Should-fix finding and drop what
+   does not hold. Do not run a separate verifier per finding.
    When the change is a PR, only now read `existing-comments.json`, and do not give it to
    the passes. CI writes it. Locally, write it with main's copy of the script, never the
    PR's: `git show origin/main:.github/scripts/review_threads.py > <scratch>/rt.py`, then
