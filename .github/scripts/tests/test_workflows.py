@@ -680,28 +680,75 @@ class SyncGate(unittest.TestCase):
     """The auto-merge gate of sync-cli.yml compares a PR's failures with main's last runs."""
 
     def setUp(self):
-        self.run = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")["run"]
+        self.step = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")
+
+    def call(self, commands, gh_out):
+        functions = [re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", self.step["run"], re.M | re.S).group()
+                     for name in ("main_jobs", "wait_for_verdict")]
+        code, out = run_step("sleep() { :; }\n" + "".join(functions) + commands,
+                             {"REPO": "o/r", "BASE_SHA": "base", "PR_NUMBER": "7",
+                              "IGNORED_CHECKS": self.step["env"]["IGNORED_CHECKS"]}, gh_out=gh_out)
+        self.assertEqual(code, 0)
+        return {name: json.loads(value) for name, value in out.items()}
 
     def main_jobs(self, gh_out):
-        function = re.search(r"^main_jobs\(\) \{\n.*?^\}\n", self.run, re.M | re.S).group()
-        calls = []
-        code, out = run_step(function + 'jobs=$(main_jobs)\necho "jobs=$jobs" >> "$GITHUB_OUTPUT"\n',
-                             {"REPO": "o/r"}, gh_out=gh_out, calls=calls)
-        self.assertEqual(code, 0)
-        return json.loads(out["jobs"]), [c for c in calls if "--paginate" in c]
+        jobs = self.call('jobs=$(main_jobs)\necho "jobs=$jobs" >> "$GITHUB_OUTPUT"\n', gh_out)["jobs"]
+        return [(j["name"], j["conclusion"]) for j in jobs]
+
+    @staticmethod
+    def runs(*runs):
+        return {"workflow_runs": [{"id": i, "event": event, "conclusion": conclusion, "head_sha": f"sha{i}"}
+                                  for i, event, conclusion in runs]}
+
+    @staticmethod
+    def jobs(**conclusions):
+        return {"jobs": [{"name": n, "conclusion": c, "status": "completed"} for n, c in conclusions.items()]}
 
     def test_it_reads_the_jobs_of_each_workflow_a_pr_runs(self):
-        job = lambda name, conclusion: json.dumps({"name": name, "conclusion": conclusion})
-        jobs, _ = self.main_jobs({
-            "ci.yaml/runs": "1", "cli-ci.yml/runs": "2", "lint.yml/runs": "3",
-            "runs/1/jobs": job("Test", "failure") + "\n" + job("Clippy", "success"),
-            "runs/2/jobs": job("swift", "success"), "runs/3/jobs": job("Lint", "failure")})
-        self.assertEqual([(j["name"], j["conclusion"]) for j in jobs], [
-            ("Test", "failure"), ("Clippy", "success"), ("swift", "success"), ("Lint", "failure")])
+        self.assertEqual(self.main_jobs({
+            "ci.yaml/runs": self.runs((1, "schedule", "failure")),
+            "cli-ci.yml/runs": self.runs((2, "schedule", "success")),
+            "lint.yml/runs": self.runs((3, "push", "failure")),
+            "compare/base...sha": {"status": "ahead"},
+            "runs/1/jobs": self.jobs(Test="failure", Clippy="success"),
+            "runs/2/jobs": self.jobs(swift="success"), "runs/3/jobs": self.jobs(Lint="failure")}),
+            [("Test", "failure"), ("Clippy", "success"), ("swift", "success"), ("Lint", "failure")])
+
+    def test_it_takes_the_newest_finished_run_that_no_pull_request_started(self):
+        skipped = [(9, "pull_request", "failure"), (8, "schedule", "cancelled"), (7, "schedule", None)]
+        for conclusion in ("success", "failure"):
+            self.assertEqual(self.main_jobs({
+                "ci.yaml/runs": self.runs(*skipped, (2, "schedule", conclusion), (1, "schedule", "failure")),
+                "compare/base...sha": {"status": "ahead"},
+                **{f"runs/{i}/jobs": self.jobs(**{f"run{i}": "failure"}) for i in (1, 2, 7, 8, 9)}}),
+                [("run2", "failure")])
+
+    def test_a_run_counts_only_when_it_includes_the_base_of_the_pr(self):
+        self.assertEqual(self.step["env"]["BASE_SHA"], "${{ github.sha }}")
+        for status, want in (("ahead", [("Test", "failure")]), ("identical", [("Test", "failure")]),
+                             ("behind", []), ("diverged", [])):
+            self.assertEqual(self.main_jobs({
+                "ci.yaml/runs": self.runs((1, "schedule", "failure")),
+                "compare/base...sha1": {"status": status},
+                "runs/1/jobs": self.jobs(Test="failure")}), want, status)
 
     def test_a_workflow_with_no_finished_run_on_main_adds_nothing(self):
-        jobs, listed = self.main_jobs({})
-        self.assertEqual((jobs, listed), ([], []))
+        self.assertEqual(self.main_jobs({f"{w}/runs": self.runs() for w in ("ci.yaml", "cli-ci.yml", "lint.yml")}), [])
+
+    def test_only_a_failure_main_does_not_share_is_new(self):
+        check = lambda name, bucket: {"name": name, "bucket": bucket, "link": ""}
+        out = self.call('DEADLINE=60\nwait_for_verdict\n'
+                        'printf "failing=%s\\nnew=%s\\n" "$FAILING" "$NEW" >> "$GITHUB_OUTPUT"\n', {
+            "pr checks": [check("shared", "fail"), check("slow", "fail"), check("broken", "fail"),
+                          check("stopped", "cancel"), check("absent", "fail"), check("fine", "pass"),
+                          check("Integration test (exit)", "fail")],
+            "ci.yaml/runs": self.runs((1, "schedule", "failure")),
+            "compare/base...sha1": {"status": "ahead"},
+            "runs/1/jobs": self.jobs(shared="failure", slow="timed_out", broken="success", stopped="cancelled",
+                                     fine="failure")})
+        names = {key: [c["name"] for c in checks] for key, checks in out.items()}
+        self.assertEqual(names, {"failing": ["shared", "slow", "broken", "stopped", "absent"],
+                                 "new": ["broken", "stopped", "absent"]})
 
 
 MUTANTS = "mutants.yml"

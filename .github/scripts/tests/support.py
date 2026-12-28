@@ -28,12 +28,17 @@ def step(workflow, job, name):
 
 # Calls go to a file, so that a script the step runs, which calls gh itself, records too.
 FAKE_GH = """#!{python} -I
-import json, sys
+import json, subprocess, sys
 args = sys.argv[1:]
 out = {out!r}
 if isinstance(out, dict):
     joined = " ".join(args)
     out = next((v for k, v in out.items() if k in joined), "")
+if not isinstance(out, str):
+    out = json.dumps(out)
+    if "--jq" in args:
+        out = subprocess.run(["jq", "-rc", args[args.index("--jq") + 1]], input=out,
+                             stdout=subprocess.PIPE, check=True, text=True).stdout
 with open({calls!r}, "a") as f:
     f.write(json.dumps(args) + "\\n")
 sys.stdout.write(out)
@@ -42,6 +47,8 @@ sys.stdout.write(out)
 
 def run_step(script, env, cwd=None, gh_out="", calls=None):
     """Run a step's script as GitHub does, with `env` only and a fake `gh`.
+    `gh_out` is what it prints, or a dict from a part of its arguments to that. A value
+    there that is not a string is the API's JSON, which `--jq` filters with the real jq.
     Returns the exit code and what the script wrote to GITHUB_OUTPUT."""
     with tempfile.TemporaryDirectory() as d:
         bin_dir, output, log = os.path.join(d, "bin"), os.path.join(d, "output"), os.path.join(d, "calls")

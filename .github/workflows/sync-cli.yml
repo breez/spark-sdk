@@ -578,43 +578,52 @@ jobs:
       # merge: they run against live faucets and Docker and are flaky.
       #
       # A check that also failed in main's last finished run of its workflow is
-      # pre-existing and does not block the merge. CI runs on main every few
-      # hours, not on every commit, so a check that broke on main since then
-      # reads as caused by the PR. Any other failure gets a Claude fix pass
-      # that may edit only the language CLIs. CI reruns on each pushed fix, up
-      # to MAX_FIX_ATTEMPTS, and the PR merges once CI passes. A fix pass
-      # starts on the first new failure, since a full CI round can take hours
-      # when runners are queued. A PR-caused failure in a check that already fails
-      # on main reads as pre-existing.
+      # pre-existing and does not block the merge, if that run includes the PR's
+      # base commit: an older one may show a failure main has fixed since. CI
+      # runs on main every few hours, so often no run does, and a failure from
+      # main then reads as caused by the PR.
+      #
+      # Any other failure gets a Claude fix pass that may edit only the language
+      # CLIs. CI reruns on each pushed fix, up to MAX_FIX_ATTEMPTS, and the PR
+      # merges once CI passes. A fix pass starts on the first new failure, since
+      # a full CI round can take hours when runners are queued. A PR-caused
+      # failure in a check that already fails on main reads as pre-existing.
       - name: Auto-merge when CI passes
         if: steps.apply.outputs.has_changes == 'true' && steps.apply.outputs.all_clean == 'true'
         env:
           GH_TOKEN: ${{ secrets.SYNC_CLI_PR_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           PR_NUMBER: ${{ steps.create-pr.outputs.pr_number }}
+          BASE_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
           LANGS_DIR: crates/breez-sdk/bindings/examples/cli/langs/
           MAX_FIX_ATTEMPTS: 3
           IGNORED_CHECKS: '^(Integration test|Deployed regtest tests|Breez integration tests|Rust CLI binding tests|WASM binding tests)'
           FIX_PROMPT: |
             The CI checks whose failed-step logs are in ci-logs/ fail on this
-            PR but not in the last CI runs on main, so the language CLI changes
-            under crates/breez-sdk/bindings/examples/cli/langs/ likely caused them.
+            PR, and no CI run on main since its base commit is known to share the
+            failures, so the language CLI changes under
+            crates/breez-sdk/bindings/examples/cli/langs/ likely caused them.
             Fix the cause with the smallest change, editing only files under
             that directory, and follow the CLI Modification Policy in
             CLAUDE.md. Do not commit. If the failure is unrelated to those
             files, change nothing.
         run: |
           # Prints the jobs of main's last finished CI, CLI and Lint runs as
-          # [{name, conclusion}]. A fork's branch can be called main too, so runs
-          # on pull requests are left out.
+          # [{name, conclusion}], leaving out a run on a commit older than the
+          # PR's base. A fork's branch can be called main too, so runs on pull
+          # requests are left out.
           main_jobs() {
-            local workflow run jobs=""
+            local workflow run sha status jobs=""
             for workflow in ci.yaml cli-ci.yml lint.yml; do
               run=$(gh api "repos/$REPO/actions/workflows/$workflow/runs?branch=main&status=completed&per_page=50" \
                 --jq '[.workflow_runs[] | select(.event != "pull_request")
-                  | select(.conclusion == "success" or .conclusion == "failure")][0].id // empty') || return 1
+                  | select(.conclusion == "success" or .conclusion == "failure")][0]
+                  | select(.) | "\(.id) \(.head_sha)"') || return 1
               [ -n "$run" ] || continue
+              read -r run sha <<< "$run"
+              status=$(gh api "repos/$REPO/compare/$BASE_SHA...$sha" --jq .status) || return 1
+              [ "$status" = ahead ] || [ "$status" = identical ] || continue
               jobs+=$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
                 --jq '.jobs[] | {name, conclusion}') || return 1
             done
