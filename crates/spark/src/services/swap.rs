@@ -54,7 +54,10 @@ fn incoming_transfer_id(transfers: &[SspTransfer], transfer_id: &TransferId) -> 
         SspUserRequest::LeavesSwapRequest(request) => {
             request.inbound_transfer.as_ref()?.spark_id.clone()
         }
-        _ => None,
+        SspUserRequest::ClaimStaticDeposit(_)
+        | SspUserRequest::CoopExitRequest(_)
+        | SspUserRequest::LightningReceiveRequest(_)
+        | SspUserRequest::LightningSendRequest(_) => None,
     }
 }
 
@@ -123,7 +126,10 @@ impl Swap {
     }
 
     /// Like [`Self::prepare_swap`], with the outgoing transfer's id given.
-    #[expect(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "only read here, but taken as `start_swap` and `submit_swap` take it"
+    )]
     pub fn prepare_swap_with_id(
         &self,
         transfer_id: TransferId,
@@ -196,7 +202,10 @@ impl Swap {
 
     /// Hands the leaves over and requests the swap from the service provider.
     /// Returns the id of the incoming transfer that carries the swap's output.
-    #[expect(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one sequence of signing and hand-over steps that share their values"
+    )]
     pub async fn start_swap(
         &self,
         transfer_id: TransferId,

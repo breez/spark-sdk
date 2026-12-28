@@ -301,6 +301,10 @@ impl InMemoryTreeStore {
                     let _ = response_tx.send(Ok(Self::process_leaves_missing_exit_chains(&state)));
                 }
                 StoreCommand::SwapReservationIds { response_tx } => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a caller that stopped waiting needs no answer"
+                    )]
                     let _ = response_tx.send(Ok(Self::process_swap_reservation_ids(&state)));
                 }
                 StoreCommand::SetLeaves {
