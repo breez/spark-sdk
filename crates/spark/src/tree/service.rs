@@ -53,9 +53,9 @@ pub struct SynchronousTreeService {
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
     swap_service: Option<Arc<Swap>>,
-    /// Whether the swaps an earlier run left reserved need no further look.
-    /// Held locked for the whole check, so an overlapping refresh skips it.
-    leftover_swaps_checked: tokio::sync::Mutex<bool>,
+    /// The swap reservations found at the first refresh that are not resolved yet.
+    /// `None` until that first read succeeded.
+    leftover_swaps: tokio::sync::Mutex<Option<Vec<(LeavesReservationId, TransferId)>>>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
     /// exited with, replacing the data a unilateral exit is built from.
@@ -113,13 +113,14 @@ fn well_formed(leaf: &TreeNode, source: &str) -> bool {
     }
 }
 
-/// What to do about a swap reservation an earlier run left behind.
+/// What to do about a swap reservation found at the first refresh.
 #[derive(Debug, PartialEq, Eq)]
 enum LeftoverSwapAction {
     /// The service provider took the leaves: claim the swap's output.
     Complete,
     /// The transfer can still complete: check again at the next refresh.
     LookAgain,
+    /// Nothing to complete: the reservation is left to its timeout.
     Leave,
 }
 
@@ -673,7 +674,7 @@ impl SynchronousTreeService {
             timelock_manager,
             spark_signer,
             swap_service,
-            leftover_swaps_checked: tokio::sync::Mutex::new(false),
+            leftover_swaps: tokio::sync::Mutex::new(None),
             leaves_added: broadcast::channel(LEAVES_ADDED_CAPACITY).0,
             exit_state_changed,
             #[cfg(test)]
@@ -681,51 +682,55 @@ impl SynchronousTreeService {
         }
     }
 
-    /// Completes the swaps an earlier run left reserved after the service
-    /// provider took their leaves. A failure is logged and retried at the next
-    /// refresh.
+    /// Completes the swaps behind the swap reservations found at the first refresh,
+    /// once the service provider took their leaves. A failure is logged and retried
+    /// at the next refresh. A later reservation belongs to a live swap and is never
+    /// looked at.
     async fn check_leftover_swaps(&self) {
         let Some(swap) = &self.swap_service else {
             return;
         };
-        let Ok(mut checked) = self.leftover_swaps_checked.try_lock() else {
+        // Held for the whole pass, so an overlapping refresh skips the check.
+        let Ok(mut leftover_swaps) = self.leftover_swaps.try_lock() else {
             return;
         };
-        if *checked {
-            return;
-        }
-        match self.leftover_swaps_pass(swap).await {
-            Ok(over) => *checked = over,
-            Err(e) => warn!("Could not check the swaps left by an earlier run: {e:?}"),
-        }
-    }
-
-    /// Returns whether no leftover swap needs another look.
-    async fn leftover_swaps_pass(&self, swap: &Swap) -> Result<bool, TreeServiceError> {
-        let swaps = swap_transfer_ids(self.state.swap_reservation_ids().await?);
-        if swaps.is_empty() {
-            return Ok(true);
-        }
-        let transfer_ids: Vec<TransferId> = swaps.iter().map(|(_, id)| id.clone()).collect();
-        let statuses = swap.swap_transfer_statuses(&transfer_ids).await?;
-
-        let mut over = true;
-        for (reservation_id, transfer_id) in swaps {
-            match leftover_swap_action(statuses.get(&transfer_id).copied()) {
-                LeftoverSwapAction::Leave => {}
-                LeftoverSwapAction::LookAgain => over = false,
-                LeftoverSwapAction::Complete => {
-                    if let Err(e) = self
-                        .complete_leftover_swap(swap, &reservation_id, &transfer_id)
-                        .await
-                    {
-                        warn!("Could not complete leftover swap {reservation_id}: {e:?}");
-                        over = false;
-                    }
-                }
+        if leftover_swaps.is_none() {
+            match self.state.swap_reservation_ids().await {
+                Ok(ids) => *leftover_swaps = Some(swap_transfer_ids(ids)),
+                Err(e) => warn!("Could not read the swap reservations: {e:?}"),
             }
         }
-        Ok(over)
+        let Some(swaps) = leftover_swaps.as_mut().filter(|swaps| !swaps.is_empty()) else {
+            return;
+        };
+
+        let transfer_ids: Vec<TransferId> = swaps.iter().map(|(_, id)| id.clone()).collect();
+        let statuses = match swap.swap_transfer_statuses(&transfer_ids).await {
+            Ok(statuses) => statuses,
+            Err(e) => {
+                warn!("Could not look up the transfers of the leftover swaps: {e:?}");
+                return;
+            }
+        };
+
+        let mut unresolved = Vec::new();
+        for (reservation_id, transfer_id) in swaps.iter() {
+            let resolved = match leftover_swap_action(statuses.get(transfer_id).copied()) {
+                LeftoverSwapAction::Leave => true,
+                LeftoverSwapAction::LookAgain => false,
+                LeftoverSwapAction::Complete => self
+                    .complete_leftover_swap(swap, reservation_id, transfer_id)
+                    .await
+                    .inspect_err(|e| {
+                        warn!("Could not complete leftover swap {reservation_id}: {e:?}");
+                    })
+                    .is_ok(),
+            };
+            if !resolved {
+                unresolved.push((reservation_id.clone(), transfer_id.clone()));
+            }
+        }
+        *swaps = unresolved;
     }
 
     async fn complete_leftover_swap(
@@ -2996,8 +3001,7 @@ mod tests {
 
         service.check_leftover_swaps().await;
 
-        // The endpoints are unroutable, so a request would have left it open.
-        assert!(*service.leftover_swaps_checked.lock().await);
+        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
     }
 
     #[async_test_all]
@@ -3006,7 +3010,11 @@ mod tests {
 
         service.check_leftover_swaps().await;
 
-        assert!(!*service.leftover_swaps_checked.lock().await);
+        let transfer_id = TransferId::from_str(&id).unwrap();
+        assert_eq!(
+            *service.leftover_swaps.lock().await,
+            Some(vec![(id.clone(), transfer_id)])
+        );
         assert_eq!(
             service.state.swap_reservation_ids().await.unwrap(),
             vec![id]
@@ -3016,12 +3024,42 @@ mod tests {
     #[async_test_all]
     async fn leftover_swap_check_is_not_run_twice() {
         let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
-        let checked = service.leftover_swaps_checked.lock().await;
+        let leftover_swaps = service.leftover_swaps.lock().await;
 
         tokio::time::timeout(Duration::from_secs(1), service.check_leftover_swaps())
             .await
             .unwrap();
 
-        assert!(!*checked);
+        assert_eq!(*leftover_swaps, None);
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_check_ignores_a_later_reservation() {
+        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
+        service.check_leftover_swaps().await;
+
+        let leaf = leaf_with_refund_sequence("later", 2_000);
+        service
+            .state
+            .add_leaves(std::slice::from_ref(&leaf))
+            .await
+            .unwrap();
+        service
+            .reserve_leaves_by_ids(&[leaf.id], ReservationPurpose::Swap)
+            .await
+            .unwrap();
+        service.check_leftover_swaps().await;
+
+        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_check_runs_in_refresh_leaves() {
+        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
+
+        // The refresh itself fails: the operators are unroutable.
+        assert!(service.refresh_leaves().await.is_err());
+
+        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
     }
 }
