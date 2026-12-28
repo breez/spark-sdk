@@ -1234,6 +1234,7 @@ impl TransferService {
     async fn query_transfers_inner(
         &self,
         transfer_ids: &[TransferId],
+        types: Vec<i32>,
         paging: PagingFilter,
     ) -> Result<PagingResult<Transfer>, ServiceError> {
         trace!(
@@ -1261,12 +1262,7 @@ impl TransferService {
                 network: self.network.to_proto_network() as i32,
                 limit: paging.limit_i64(),
                 offset: paging.offset_i64(),
-                types: vec![
-                    operator_rpc::spark::TransferType::Transfer.into(),
-                    operator_rpc::spark::TransferType::PreimageSwap.into(),
-                    operator_rpc::spark::TransferType::CooperativeExit.into(),
-                    operator_rpc::spark::TransferType::UtxoSwap.into(),
-                ],
+                types,
                 ..Default::default()
             })
             .await?;
@@ -1283,11 +1279,20 @@ impl TransferService {
         transfer_ids: &[TransferId],
         paging: Option<PagingFilter>,
     ) -> Result<PagingResult<Transfer>, ServiceError> {
+        let types: Vec<i32> = vec![
+            operator_rpc::spark::TransferType::Transfer.into(),
+            operator_rpc::spark::TransferType::PreimageSwap.into(),
+            operator_rpc::spark::TransferType::CooperativeExit.into(),
+            operator_rpc::spark::TransferType::UtxoSwap.into(),
+        ];
         let transfers = match paging {
-            Some(paging) => self.query_transfers_inner(transfer_ids, paging).await?,
+            Some(paging) => {
+                self.query_transfers_inner(transfer_ids, types, paging)
+                    .await?
+            }
             None => {
                 pager(
-                    |f| self.query_transfers_inner(transfer_ids, f),
+                    |f| self.query_transfers_inner(transfer_ids, types.clone(), f),
                     PagingFilter::default(),
                 )
                 .await?
@@ -1406,31 +1411,29 @@ impl TransferService {
         transfer_id: &TransferId,
     ) -> Result<Option<Transfer>, ServiceError> {
         trace!("Querying transfer with id: {}", transfer_id);
-        let response = self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .query_all_transfers(TransferFilter {
-                participant: Some(Participant::SenderOrReceiverIdentityPublicKey(
-                    self.spark_signer
-                        .get_identity_public_key()
-                        .await?
-                        .serialize()
-                        .to_vec(),
-                )),
-                transfer_ids: vec![transfer_id.to_string()],
-                network: self.network.to_proto_network() as i32,
-                ..Default::default()
-            })
-            .await?;
+        Ok(self
+            .query_transfers_by_id(std::slice::from_ref(transfer_id))
+            .await?
+            .into_iter()
+            .next())
+    }
 
-        match response.transfers.first() {
-            Some(transfer) => {
-                let transfer = transfer.clone().try_into()?;
-                Ok(Some(transfer))
-            }
-            None => Ok(None),
+    /// Queries the given transfers, whatever their type. One the operators do not
+    /// know is absent from the result.
+    pub async fn query_transfers_by_id(
+        &self,
+        transfer_ids: &[TransferId],
+    ) -> Result<Vec<Transfer>, ServiceError> {
+        // A filter without ids matches every transfer of this identity.
+        if transfer_ids.is_empty() {
+            return Ok(Vec::new());
         }
+        let transfers = pager(
+            |f| self.query_transfers_inner(transfer_ids, Vec::new(), f),
+            PagingFilter::default(),
+        )
+        .await?;
+        Ok(transfers.items)
     }
 }
 

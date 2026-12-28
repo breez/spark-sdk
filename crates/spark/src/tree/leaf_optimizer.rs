@@ -539,11 +539,11 @@ impl LeafOptimizer {
                 .tree_service
                 .leaves_to_send(swap_reservation.leaves.clone())
                 .await?;
-            Ok::<_, TreeServiceError>(
-                self.swap_service
-                    .swap_leaves(&leaves, Some(swap.leaves_to_receive))
-                    .await?,
-            )
+            let transfer_id = Swap::transfer_id_for_reservation(&swap_reservation.id);
+            self.swap_service
+                .swap_leaves_with_id(transfer_id, &leaves, Some(swap.leaves_to_receive))
+                .await
+                .map_err(TreeServiceError::from)
         }
         .await;
         match swapped {
