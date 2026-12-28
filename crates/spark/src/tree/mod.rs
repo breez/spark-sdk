@@ -785,6 +785,9 @@ pub trait TreeStore: Send + Sync {
     /// Returns ids only, but costs one lookup per stored leaf.
     async fn leaves_missing_exit_chains(&self) -> Result<Vec<TreeNodeId>, TreeServiceError>;
 
+    /// Ids of the reservations made for a swap ([`ReservationPurpose::Swap`]).
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError>;
+
     /// Reconstructs the exit chains for many leaves at once, each as a
     /// [`LeafPedigree`] (the leaf plus its ancestors, nearest first), by walking
     /// `parent_node_id` up from each leaf. A leaf absent from the store is skipped,

@@ -601,6 +601,24 @@ async fn test_leaves_missing_exit_chains() {
 }
 
 #[wasm_bindgen_test]
+async fn test_swap_completion_reservation_ids() {
+    let store = create_test_tree_store("wtree_test_swap_completion_reservation_ids").await;
+    breez_sdk_spark::tree_store_tests::test_swap_completion_reservation_ids(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_swap_completion_finalized_twice() {
+    let store = create_test_tree_store("wtree_test_swap_completion_finalized_twice").await;
+    breez_sdk_spark::tree_store_tests::test_swap_completion_finalized_twice(&store).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_swap_completion_finalized_after_cancel() {
+    let store = create_test_tree_store("wtree_test_swap_completion_finalized_after_cancel").await;
+    breez_sdk_spark::tree_store_tests::test_swap_completion_finalized_after_cancel(&store).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_stored_chain_survives_refresh() {
     let store = create_test_tree_store("wtree_test_stored_chain_survives_refresh").await;
     breez_sdk_spark::tree_store_tests::test_stored_chain_survives_refresh(&store).await;

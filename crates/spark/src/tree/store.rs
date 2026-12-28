@@ -141,6 +141,9 @@ enum StoreCommand {
     LeavesMissingExitChains {
         response_tx: oneshot::Sender<Result<Vec<TreeNodeId>, TreeServiceError>>,
     },
+    SwapReservationIds {
+        response_tx: oneshot::Sender<Result<Vec<LeavesReservationId>, TreeServiceError>>,
+    },
     SetLeaves {
         leaves: Vec<TreeNode>,
         missing_operators_leaves: Vec<TreeNode>,
@@ -296,6 +299,9 @@ impl InMemoryTreeStore {
                 }
                 StoreCommand::LeavesMissingExitChains { response_tx } => {
                     let _ = response_tx.send(Ok(Self::process_leaves_missing_exit_chains(&state)));
+                }
+                StoreCommand::SwapReservationIds { response_tx } => {
+                    let _ = response_tx.send(Ok(Self::process_swap_reservation_ids(&state)));
                 }
                 StoreCommand::SetLeaves {
                     leaves,
@@ -523,6 +529,15 @@ impl InMemoryTreeStore {
                 .find(|s| &s.node.id == id)
                 .map(|s| s.node.clone())
         })
+    }
+
+    fn process_swap_reservation_ids(state: &LeavesState) -> Vec<LeavesReservationId> {
+        state
+            .leaves_reservations
+            .iter()
+            .filter(|(_, entry)| entry.purpose == ReservationPurpose::Swap)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Leaf ids whose stored chain cannot back an exit, by the same rule the SQL
@@ -1154,6 +1169,11 @@ impl TreeStore for InMemoryTreeStore {
             .await
     }
 
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        self.send_command(|tx| StoreCommand::SwapReservationIds { response_tx: tx })
+            .await
+    }
+
     async fn set_leaves(
         &self,
         leaves: &[TreeNode],
@@ -1361,6 +1381,21 @@ mod tests {
     #[async_test_all]
     async fn test_leaves_missing_exit_chains() {
         shared_tests::test_leaves_missing_exit_chains(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_swap_completion_reservation_ids() {
+        shared_tests::test_swap_completion_reservation_ids(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_swap_completion_finalized_twice() {
+        shared_tests::test_swap_completion_finalized_twice(&InMemoryTreeStore::new()).await;
+    }
+
+    #[async_test_all]
+    async fn test_swap_completion_finalized_after_cancel() {
+        shared_tests::test_swap_completion_finalized_after_cancel(&InMemoryTreeStore::new()).await;
     }
 
     #[async_test_all]

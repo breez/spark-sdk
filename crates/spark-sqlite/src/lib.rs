@@ -752,6 +752,17 @@ impl TreeStore for SqliteTreeStore {
 
     // ---- pool + reservations ----
 
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM brz_tree_reservations WHERE purpose = 'Swap'")
+            .map_err(|e| generic("prepare swap_reservation_ids", e))?;
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| generic("query swap_reservation_ids", e))?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(|e| generic("read swap_reservation_ids", e))
+    }
+
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {
         if leaves.is_empty() {
             return Ok(());
@@ -1311,6 +1322,9 @@ mod tests {
         test_store_ancestors_does_not_revive_spent_leaf,
         test_store_ancestors_for_absent_leaf,
         test_leaves_missing_exit_chains,
+        test_swap_completion_reservation_ids,
+        test_swap_completion_finalized_twice,
+        test_swap_completion_finalized_after_cancel,
         test_stored_chain_survives_refresh,
         test_reparented_leaf_needs_its_chain_again,
         // add / get leaves

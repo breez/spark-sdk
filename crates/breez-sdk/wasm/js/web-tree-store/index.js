@@ -442,6 +442,28 @@ class WebTreeStore {
     }
   }
 
+  /**
+   * Ids of the reservations made for a swap.
+   * @returns {Promise<Array<string>>}
+   */
+  async swapReservationIds() {
+    try {
+      return await this._txRun(
+        [STORE_RESERVATIONS],
+        "readonly",
+        [{ name: "reservations", store: STORE_RESERVATIONS }],
+        (res) =>
+          res.reservations.filter((r) => r.purpose === "Swap").map((r) => r.id)
+      );
+    } catch (error) {
+      if (error instanceof TreeStoreError) throw error;
+      throw new TreeStoreError(
+        `Failed to get swap reservation ids: ${error.message}`,
+        error
+      );
+    }
+  }
+
   async getLeaves() {
     try {
       return await this._txRun(

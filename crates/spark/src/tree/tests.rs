@@ -3420,3 +3420,101 @@ pub async fn test_set_leaves_replaces_fully(store: &dyn TreeStore) {
     assert!(!available.iter().any(|l| l.id.to_string() == "node1"));
     assert!(!available.iter().any(|l| l.id.to_string() == "node2"));
 }
+
+pub async fn test_swap_completion_reservation_ids(store: &dyn TreeStore) {
+    store
+        .add_leaves(&[
+            create_test_tree_node("node1", 100),
+            create_test_tree_node("node2", 200),
+        ])
+        .await
+        .unwrap();
+    assert!(store.swap_reservation_ids().await.unwrap().is_empty());
+
+    let payment = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_amount_and_fee(100, None)),
+        true,
+        ReservationPurpose::Payment,
+    )
+    .await
+    .unwrap();
+    let swap = reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_amount_and_fee(200, None)),
+        true,
+        ReservationPurpose::Swap,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.swap_reservation_ids().await.unwrap(),
+        vec![swap.id.clone()]
+    );
+
+    store.finalize_reservation(&swap.id, None).await.unwrap();
+    assert!(store.swap_reservation_ids().await.unwrap().is_empty());
+    store
+        .cancel_reservation(&payment.id, &payment.leaves)
+        .await
+        .unwrap();
+}
+
+/// Holds 300 for a swap, next to an available 50.
+async fn reserve_completed_swap(store: &dyn TreeStore) -> LeavesReservation {
+    store
+        .add_leaves(&[
+            create_test_tree_node("old", 300),
+            create_test_tree_node("other", 50),
+        ])
+        .await
+        .unwrap();
+    reserve_leaves(
+        store,
+        Some(&TargetAmounts::new_amount_and_fee(300, None)),
+        true,
+        ReservationPurpose::Swap,
+    )
+    .await
+    .unwrap()
+}
+
+async fn assert_swap_completed(store: &dyn TreeStore) {
+    let leaves = store.get_leaves().await.unwrap();
+    assert!(leaves.reserved_for_swap.is_empty());
+    let mut available: Vec<String> = leaves.available.iter().map(|l| l.id.to_string()).collect();
+    available.sort();
+    assert_eq!(available, ["new1", "new2", "other"]);
+    assert_eq!(leaves.balance(), 350);
+}
+
+pub async fn test_swap_completion_finalized_twice(store: &dyn TreeStore) {
+    let swap = reserve_completed_swap(store).await;
+    let new_leaves = [
+        create_test_tree_node("new1", 100),
+        create_test_tree_node("new2", 200),
+    ];
+
+    for _ in 0..2 {
+        store
+            .finalize_reservation(&swap.id, Some(&new_leaves))
+            .await
+            .unwrap();
+        assert_swap_completed(store).await;
+    }
+}
+
+pub async fn test_swap_completion_finalized_after_cancel(store: &dyn TreeStore) {
+    let swap = reserve_completed_swap(store).await;
+    let new_leaves = [
+        create_test_tree_node("new1", 100),
+        create_test_tree_node("new2", 200),
+    ];
+
+    store.cancel_reservation(&swap.id, &[]).await.unwrap();
+    store
+        .finalize_reservation(&swap.id, Some(&new_leaves))
+        .await
+        .unwrap();
+    assert_swap_completed(store).await;
+}
