@@ -113,7 +113,10 @@ async fn try_start<I: Image>(
         .map_err(|_| format!("no database answered on host port {host_port}"))??;
     let seen = Command::new("docker")
         .args(["container", "inspect", &name])
-        .output()?;
+        .output()
+        .map_err(|e| {
+            format!("cannot run `docker`, which removes the container after the tests: {e}")
+        })?;
     if !seen.status.success() {
         return Err(format!(
             "the docker command does not see the container it has to remove after the tests. \
