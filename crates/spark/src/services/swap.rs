@@ -45,6 +45,123 @@ pub struct Swap {
     transfer_service: Arc<TransferService>,
 }
 
+// PROBE for issue 1548. Not for merging.
+static PROBE_LAST_SWAP_TRANSFER_ID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn probe_die_at(stage: &str) -> bool {
+    std::env::var("PROBE_DIE_AT").is_ok_and(|v| v == stage)
+}
+
+async fn probe_die_if(stage: &str) {
+    if probe_die_at(stage) {
+        println!("PROBE swap stops for good at stage {stage}");
+        std::future::pending::<()>().await;
+    }
+}
+
+impl Swap {
+    /// PROBE: the id of the last swap transfer this process made.
+    pub fn probe_last_swap_transfer_id() -> Option<String> {
+        PROBE_LAST_SWAP_TRANSFER_ID
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    async fn probe_operator_lookup(&self, label: &str, what: &str, transfer_id: &str) {
+        let Ok(identity) = self.spark_signer.get_identity_public_key().await else {
+            println!("PROBE {label} operators {what} {transfer_id}: no identity key");
+            return;
+        };
+        let result = self
+            .operator_pool
+            .get_coordinator()
+            .client
+            .query_all_transfers(TransferFilter {
+                participant: Some(Participant::SenderOrReceiverIdentityPublicKey(
+                    identity.serialize().to_vec(),
+                )),
+                transfer_ids: vec![transfer_id.to_string()],
+                network: self.network.to_proto_network() as i32,
+                ..Default::default()
+            })
+            .await;
+        match result {
+            Ok(response) if response.transfers.is_empty() => {
+                println!("PROBE {label} operators {what} {transfer_id}: NOT FOUND");
+            }
+            Ok(response) => {
+                for t in response.transfers {
+                    let raw_status = t.status;
+                    let raw_type = t.r#type;
+                    let expiry = t.expiry_time.as_ref().map(|e| e.seconds);
+                    let created = t.created_time.as_ref().map(|e| e.seconds);
+                    let updated = t.updated_time.as_ref().map(|e| e.seconds);
+                    let leaves = t.leaves.len();
+                    let converted = Transfer::try_from(t)
+                        .map(|c| format!("status={:?} type={:?}", c.status, c.transfer_type))
+                        .unwrap_or_else(|e| format!("unconvertible: {e:?}"));
+                    println!(
+                        "PROBE {label} operators {what} {transfer_id}: {converted} raw_status={raw_status} raw_type={raw_type} leaves={leaves} created={created:?} updated={updated:?} expiry={expiry:?}"
+                    );
+                }
+            }
+            Err(e) => println!("PROBE {label} operators {what} {transfer_id}: ERROR {e:?}"),
+        }
+    }
+
+    /// PROBE: prints what the operators and the provider say about a swap's primary
+    /// transfer, and about its counter transfer when the provider names one.
+    pub async fn probe_lookup(&self, label: &str, transfer_id: &str) {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        println!("PROBE {label} lookup at unix={now} for primary {transfer_id}");
+        self.probe_operator_lookup(label, "primary", transfer_id)
+            .await;
+        match self
+            .ssp_client
+            .get_transfers(vec![transfer_id.to_string()])
+            .await
+        {
+            Ok(transfers) if transfers.is_empty() => {
+                println!("PROBE {label} provider lookup {transfer_id}: NOT FOUND");
+            }
+            Ok(transfers) => {
+                for t in transfers {
+                    let mut inbound = None;
+                    let summary = match &t.user_request {
+                        Some(crate::ssp::SspUserRequest::LeavesSwapRequest(r)) => {
+                            inbound = r.inbound_transfer.as_ref().and_then(|i| i.spark_id.clone());
+                            format!(
+                                "LeavesSwapRequest id={} status={:?} inbound={:?} outbound={:?} expires={:?}",
+                                r.id,
+                                r.swap_status,
+                                inbound,
+                                r.outbound_transfer
+                                    .as_ref()
+                                    .and_then(|o| o.spark_id.clone()),
+                                r.swap_expired_at
+                            )
+                        }
+                        Some(other) => format!("other user request: {other:?}"),
+                        None => "no user request".to_string(),
+                    };
+                    println!(
+                        "PROBE {label} provider lookup {transfer_id}: spark_id={:?} {summary}",
+                        t.spark_id
+                    );
+                    if let Some(inbound) = inbound {
+                        self.probe_operator_lookup(label, "counter", &inbound).await;
+                    }
+                }
+            }
+            Err(e) => println!("PROBE {label} provider lookup {transfer_id}: ERROR {e:?}"),
+        }
+    }
+}
+
 impl Swap {
     pub fn new(
         network: Network,
@@ -110,7 +227,15 @@ impl Swap {
             return Err(ServiceError::InsufficientFunds);
         }
 
-        let transfer_id = TransferId::generate();
+        // PROBE: a version 4 id, as a web store reservation id would be.
+        let transfer_id = if std::env::var("PROBE_V4_ID").is_ok_and(|v| v == "1") {
+            let id = TransferId::from_str(&uuid::Uuid::new_v4().to_string())
+                .map_err(|e| ServiceError::Generic(format!("probe id: {e:?}")))?;
+            println!("PROBE swap uses a version 4 transfer id {id}");
+            id
+        } else {
+            TransferId::generate()
+        };
         let receiver_public_key = self.ssp_client.identity_public_key();
 
         Ok(self.transfer_service.build_transfer_approval_request(
@@ -171,6 +296,14 @@ impl Swap {
             transfer_id, leaf_ids_for_log
         );
 
+        // PROBE
+        let probe_id = transfer_id.to_string();
+        if let Ok(mut last) = PROBE_LAST_SWAP_TRANSFER_ID.lock() {
+            *last = Some(probe_id.clone());
+        }
+        self.probe_lookup("before_initiate", &probe_id).await;
+        probe_die_if("before_initiate").await;
+
         let rpc_result = self
             .operator_pool
             .get_coordinator()
@@ -207,6 +340,10 @@ impl Swap {
         let _transfer = response.transfer.ok_or(ServiceError::Generic(
             "response missing transfer".to_string(),
         ))?;
+
+        // PROBE
+        self.probe_lookup("after_initiate", &probe_id).await;
+        probe_die_if("after_initiate").await;
 
         // Build user_leaves for SSP request by aggregating FROST signatures with the signing
         // results from the RPC response. This produces the adaptor signatures needed by the SSP.
@@ -348,6 +485,13 @@ impl Swap {
             .ok_or(ServiceError::Generic(
                 "inbound transfer spark_id missing".to_string(),
             ))?;
+
+        // PROBE
+        println!(
+            "PROBE after_ssp the provider's answer names counter transfer {inbound_transfer_id}"
+        );
+        self.probe_lookup("after_ssp", &probe_id).await;
+        probe_die_if("after_ssp").await;
         let identity_public_key = self
             .spark_signer
             .get_identity_public_key()
@@ -388,6 +532,15 @@ impl Swap {
                 vec![]
             }
         };
+
+        // PROBE
+        println!("PROBE after_claim claimed {} leaves", claimed_nodes.len());
+        self.probe_lookup("after_claim", &probe_id).await;
+        probe_die_if("after_claim").await;
+        if std::env::var("PROBE_SETTLE_SECS").is_ok() {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            self.probe_lookup("after_claim_5s", &probe_id).await;
+        }
 
         Ok(claimed_nodes)
     }
