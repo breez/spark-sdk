@@ -274,6 +274,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     token_identifier: Option<&String>,
     conversion_amount: ConversionAmount,
     held_sats: u128,
+    approved_amount_in: Option<u128>,
 ) -> Result<(TokenConversionResponse, ConversionPurpose), SdkError> {
     let purpose = ConversionPurpose::OngoingPayment {
         payment_request: invoice_details.invoice.bolt11.clone(),
@@ -327,6 +328,7 @@ pub(in crate::sdk::payments) async fn convert_token(
             &purpose,
             token_identifier,
             conversion_amount,
+            approved_amount_in,
             None,
         )
         .await?;

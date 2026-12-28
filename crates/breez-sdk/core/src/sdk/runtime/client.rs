@@ -665,6 +665,7 @@ mod tests {
             _: &ConversionPurpose,
             _: Option<&String>,
             _: ConversionAmount,
+            _: Option<u128>,
             _: Option<TransferId>,
         ) -> Result<TokenConversionResponse, ConversionError> {
             unreachable!("the refunder does not convert")

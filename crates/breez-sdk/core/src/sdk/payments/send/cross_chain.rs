@@ -114,6 +114,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     payment_method: &SendPaymentMethod,
     token_identifier: Option<&String>,
     conversion_amount: ConversionAmount,
+    approved_amount_in: Option<u128>,
 ) -> Result<(TokenConversionResponse, ConversionPurpose), SdkError> {
     let (recipient_address, source_transfer_fee_sats) = match payment_method {
         SendPaymentMethod::CrossChainAddress {
@@ -142,6 +143,7 @@ pub(in crate::sdk::payments) async fn convert_token(
             &purpose,
             token_identifier,
             conversion_amount,
+            approved_amount_in,
             None,
         )
         .await?;
