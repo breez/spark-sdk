@@ -261,7 +261,6 @@ impl MutationRoot {
             .map_err(|e| Error::new(format!("swap failed: {e}")))?;
 
         let transfer = &result.counter_transfer;
-        let transfer_id = transfer.id.clone();
         let leaves: Vec<Leaf> = transfer
             .leaves
             .iter()
@@ -270,37 +269,15 @@ impl MutationRoot {
                 spark_node_id: Uuid::parse_str(&leaf.leaf.id.to_string()).unwrap_or_default(),
             })
             .collect();
-
-        let now = Utc::now();
-        let request = LeavesSwapRequestType {
-            id: ID::from(result.swap_id.clone()),
-            created_at: now,
-            updated_at: now,
+        let request = super::swap::swap_request_to_type(
+            &result.swap_id,
+            result.total_amount,
+            result.target_amount,
+            result.fee,
             network,
-            request_status: Some(SparkUserRequestStatus::InProgress),
-            status: SparkLeavesSwapRequestStatus::OutboundTransferSent,
-            total_amount: currency_amount_sats(result.total_amount),
-            target_amount: currency_amount_sats(result.target_amount),
-            fee: currency_amount_sats(result.fee),
-            inbound_transfer: Some(Transfer {
-                total_amount: currency_amount_sats(result.target_amount),
-                spark_id: Some(Uuid::parse_str(&transfer_id.to_string()).unwrap_or_default()),
-                leaves: SparkTransferToLeavesConnection {
-                    count: leaves.len() as i32,
-                    page_info: PageInfo {
-                        has_next_page: Some(false),
-                        has_previous_page: Some(false),
-                        start_cursor: None,
-                        end_cursor: None,
-                    },
-                    entities: leaves,
-                },
-                user_request: None,
-            }),
-            outbound_transfer: None,
-            expires_at: None,
-            swap_leaves: None,
-        };
+            super::swap::swap_transfer(&transfer.id, result.target_amount, leaves),
+            None,
+        );
 
         Ok(RequestSwapOutput { request })
     }

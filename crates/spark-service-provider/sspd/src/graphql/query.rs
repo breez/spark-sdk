@@ -16,6 +16,7 @@ use super::types::*;
 use crate::coop_exit::{check_leaf_count, coop_exit_fees};
 use crate::lightning::repository::LightningStore;
 use crate::static_deposit::StaticDepositService;
+use crate::swap::SwapService;
 
 pub struct QueryRoot;
 
@@ -166,6 +167,7 @@ impl QueryRoot {
         let store = ctx.data::<Arc<dyn LightningStore>>()?;
         let static_deposit = ctx.data::<Arc<StaticDepositService>>()?;
         let coop_exits = ctx.data::<Arc<crate::coop_exit::CoopExitService>>()?;
+        let swaps = ctx.data::<Arc<SwapService>>()?;
         let network = *ctx.data::<BitcoinNetwork>()?;
 
         // The SDK treats a transfer left out of the result as having no SSP
@@ -230,6 +232,18 @@ impl QueryRoot {
                 .map_err(|e| Error::new(e.to_string()))?;
             for record in &requests {
                 let transfer = super::coop_exit::coop_exit_transfer_to_type(record, network);
+                found.insert(record.user_transfer_id.clone(), transfer);
+            }
+        }
+
+        let left = without_request(&ids, &found);
+        if !left.is_empty() {
+            let records = swaps
+                .swaps_for_transfers(&left, &caller)
+                .await
+                .map_err(|e| Error::new(e.to_string()))?;
+            for record in &records {
+                let transfer = super::swap::swap_transfer_to_type(record, network);
                 found.insert(record.user_transfer_id.clone(), transfer);
             }
         }

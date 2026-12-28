@@ -39,6 +39,12 @@ pub trait SwapStore: Send + Sync {
         user_transfer_id: &str,
     ) -> Result<Option<SwapRecord>, String>;
 
+    /// An id that is no UUID matches nothing.
+    async fn get_by_user_transfer_ids(
+        &self,
+        user_transfer_ids: &[String],
+    ) -> Result<Vec<SwapRecord>, String>;
+
     async fn delete_swap(&self, swap_id: &str) -> Result<(), String>;
 
     async fn get_unclaimed_swaps(&self) -> Result<Vec<SwapRecord>, String>;
@@ -147,6 +153,21 @@ impl SwapService {
             claim_wakeup,
             largest_denomination,
         }
+    }
+
+    /// The stored swaps of `caller` among the transfers the users sent.
+    pub async fn swaps_for_transfers(
+        &self,
+        user_transfer_ids: &[TransferId],
+        caller: &PublicKey,
+    ) -> Result<Vec<SwapRecord>, SwapError> {
+        let ids: Vec<String> = user_transfer_ids.iter().map(ToString::to_string).collect();
+        let records = self
+            .swap_repo
+            .get_by_user_transfer_ids(&ids)
+            .await
+            .map_err(SwapError::Persistence)?;
+        Ok(swaps_of(records, caller))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -405,5 +426,46 @@ impl SwapService {
         leaves::leaf_key_tweaks(self.key_resolver.as_ref(), leaves)
             .await
             .map_err(|e| SwapError::InvalidInput(format!("key resolver error: {e}")))
+    }
+}
+
+fn swaps_of(records: Vec<SwapRecord>, caller: &PublicKey) -> Vec<SwapRecord> {
+    let caller = caller.serialize();
+    records
+        .into_iter()
+        .filter(|record| record.user_identity_public_key == caller)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use bitcoin::secp256k1::{Secp256k1, SecretKey};
+
+    use super::*;
+
+    #[test]
+    fn a_swap_is_not_answered_to_another_caller() {
+        let key = |byte: u8| {
+            SecretKey::from_slice(&[byte; 32])
+                .unwrap()
+                .public_key(&Secp256k1::new())
+        };
+        let swap_of = |id: &str, user: PublicKey| SwapRecord {
+            id: id.to_string(),
+            user_identity_public_key: user.serialize().to_vec(),
+            user_transfer_id: TransferId::generate(),
+            counter_transfer_id: TransferId::generate(),
+            total_amount_sats: 3000,
+            target_amount_sats: 3000,
+            fee_sats: 0,
+        };
+        let records = vec![swap_of("mine", key(1)), swap_of("theirs", key(2))];
+
+        let kept: Vec<String> = swaps_of(records, &key(1))
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+
+        assert_eq!(kept, ["mine"]);
     }
 }
