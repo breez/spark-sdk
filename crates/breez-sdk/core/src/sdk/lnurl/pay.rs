@@ -218,7 +218,7 @@ pub(super) async fn send(
     // can fail, like a fee that changed since, or the app may prepare again
     // under a new key and pay twice.
     if let Some(idempotency_key) = &request.idempotency_key
-        && let Ok(payment) = sdk.storage.get_payment_by_id(idempotency_key.clone()).await
+        && let Some(payment) = sdk.lightning_sender.replayed_payment(idempotency_key).await
     {
         return finalize_lnurl_pay(
             sdk,
@@ -1086,6 +1086,11 @@ mod tests {
                 panic!("expected lightning details");
             };
             assert!(lnurl_pay_info.is_some());
+            let records = ObjectCacheRepository::new(sdk.storage.clone())
+                .fetch_pending_lightning_sends()
+                .await
+                .unwrap();
+            assert_eq!(records.len(), 1, "a resume that fails keeps the record");
             sdk.disconnect().await.unwrap();
         }
 

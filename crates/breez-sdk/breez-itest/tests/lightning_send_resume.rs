@@ -7,6 +7,7 @@ use breez_sdk_spark::*;
 use rand::RngCore;
 use rstest::*;
 use tracing::info;
+use uuid::Uuid;
 
 const SEND_SATS: u64 = 1_000;
 
@@ -32,7 +33,17 @@ async fn build_sender(
     backend: BackendChoice,
     ssp_base_url: &str,
 ) -> Result<SdkInstance> {
-    let mut config = default_config(Network::Regtest);
+    let config = default_config(Network::Regtest);
+    build_sender_from(config, storage_dir, seed, backend, ssp_base_url).await
+}
+
+async fn build_sender_from(
+    mut config: Config,
+    storage_dir: &str,
+    seed: [u8; 32],
+    backend: BackendChoice,
+    ssp_base_url: &str,
+) -> Result<SdkInstance> {
     config.api_key = None;
     config.prefer_spark_over_lightning = false;
     config.sync_interval_secs = 1;
@@ -328,6 +339,123 @@ async fn test_repeated_send_requests_resolve_to_one() -> Result<()> {
     let settled = balance_of(&receiver.sdk).await?;
     assert_eq!(
         settled,
+        receiver_before + SEND_SATS,
+        "the invoice was paid more than once"
+    );
+
+    sender.sdk.disconnect().await?;
+    receiver.sdk.disconnect().await?;
+    Ok(())
+}
+
+/// With background tasks off, no sync runs unless the host asks for one. A send
+/// left pending by a failed SSP request is then finished by the host repeating
+/// it under its idempotency key. The sender is never synced after the repeat,
+/// so the receiver being paid proves the repeat itself asked the SSP.
+#[rstest]
+#[test_log::test(tokio::test)]
+async fn test_repeat_under_the_same_key_finishes_a_pending_send() -> Result<()> {
+    let receiver_dir = tempfile::Builder::new()
+        .prefix("breez-sdk-same-key-receiver")
+        .tempdir()?;
+    let sender_dir = tempfile::Builder::new()
+        .prefix("breez-sdk-same-key-sender")
+        .tempdir()?;
+    let sender_path = sender_dir.path().to_string_lossy().to_string();
+
+    let mut receiver_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut receiver_seed);
+    let mut sender_seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut sender_seed);
+
+    let receiver = build_sdk_with_dir(
+        receiver_dir.path().to_string_lossy().to_string(),
+        receiver_seed,
+        Some(receiver_dir),
+    )
+    .await?;
+    let backend = resolve_backend_choice().await?;
+    let ssp = SspFaultProxy::start(&regtest_ssp_base_url(), LIGHTNING_SEND_OPERATION).await?;
+
+    let mut sender =
+        build_sender(&sender_path, sender_seed, backend.clone(), &ssp.base_url()).await?;
+    ensure_funded(&mut sender, 10_000).await?;
+
+    let invoice = receiver
+        .sdk
+        .receive_payment(ReceivePaymentRequest {
+            payment_method: ReceivePaymentMethod::Bolt11Invoice {
+                description: Bolt11InvoiceDescription::Memo {
+                    memo: "repeat a pending send".to_string(),
+                },
+                amount_sats: Some(SEND_SATS),
+                expiry_secs: None,
+                payment_hash: None,
+                receiver_identity_public_key: None,
+                preimage: None,
+            },
+        })
+        .await?
+        .payment_request;
+
+    let prepare = sender
+        .sdk
+        .prepare_send_payment(PrepareSendPaymentRequest {
+            payment_request: PaymentRequest::Input {
+                input: invoice.clone(),
+            },
+            amount: None,
+            token_identifier: None,
+            conversion_options: None,
+            fee_policy: None,
+        })
+        .await?;
+    sender.sdk.disconnect().await?;
+
+    let sender = build_sender_from(
+        default_server_config(Network::Regtest),
+        &sender_path,
+        sender_seed,
+        backend,
+        &ssp.base_url(),
+    )
+    .await?;
+    let receiver_before = balance_of(&receiver.sdk).await?;
+    let idempotency_key = Uuid::now_v7().to_string();
+    let request = || SendPaymentRequest {
+        prepare_response: prepare.clone(),
+        options: Some(SendPaymentOptions::Bolt11Invoice {
+            prefer_spark: false,
+            completion_timeout_secs: Some(10),
+        }),
+        idempotency_key: Some(idempotency_key.clone()),
+    };
+
+    ssp.start_failing();
+    let pending = sender.sdk.send_payment(request()).await?.payment;
+    assert_eq!(
+        (pending.id.as_str(), pending.status),
+        (idempotency_key.as_str(), PaymentStatus::Pending),
+        "a send whose leaves are committed is in flight under its key: {pending:?}"
+    );
+    ssp.stop_failing();
+
+    let repeated = sender.sdk.send_payment(request()).await?.payment;
+    assert_eq!(repeated.id, idempotency_key);
+
+    wait_for(
+        || async {
+            let balance = balance_of(&receiver.sdk).await?;
+            if balance >= receiver_before + SEND_SATS {
+                return Ok(balance);
+            }
+            bail!("receiver still at {balance}");
+        },
+        120,
+    )
+    .await?;
+    assert_eq!(
+        balance_of(&receiver.sdk).await?,
         receiver_before + SEND_SATS,
         "the invoice was paid more than once"
     );
