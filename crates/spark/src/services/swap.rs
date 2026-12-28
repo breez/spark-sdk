@@ -19,8 +19,8 @@ use crate::{
         },
     },
     services::{
-        LeafKeyTweak, ServiceError, SigningResult, Transfer, TransferId, TransferService,
-        TransferStatus,
+        ClaimTransferConfig, LeafKeyTweak, ServiceError, SigningResult, Transfer, TransferId,
+        TransferService, TransferStatus,
     },
     signer::{
         AggregateFrostRequest, FrostAdaptor, PrepareTransferRequest, PreparedTransfer, SparkSigner,
@@ -435,18 +435,9 @@ impl Swap {
             ))
     }
 
-    /// Claims the output of a swap the service provider took, by the id of its
-    /// incoming transfer.
-    pub async fn claim_swap_output(
-        &self,
-        incoming_transfer_id: &str,
-    ) -> Result<Vec<TreeNode>, ServiceError> {
-        let transfer = self.find_swap_output(incoming_transfer_id).await?;
-        self.transfer_service.claim_transfer(&transfer, None).await
-    }
-
     /// Completes a started swap by the id of its outgoing transfer: asks the
-    /// service provider for the incoming transfer and claims it.
+    /// service provider for the swap's incoming transfer and claims it, in one
+    /// attempt. Trying again is up to the caller.
     pub async fn complete_swap(
         &self,
         transfer_id: &TransferId,
@@ -461,7 +452,14 @@ impl Swap {
                     "service provider names no incoming transfer for swap {transfer_id}"
                 ))
             })?;
-        self.claim_swap_output(&incoming_transfer_id).await
+        let transfer = self.find_swap_output(&incoming_transfer_id).await?;
+        let one_attempt = ClaimTransferConfig {
+            max_retries: 1,
+            ..Default::default()
+        };
+        self.transfer_service
+            .claim_transfer(&transfer, Some(one_attempt))
+            .await
     }
 
     /// The status of each given transfer. One is absent when the operators do not
