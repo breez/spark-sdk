@@ -1,6 +1,5 @@
 use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -154,7 +153,7 @@ fn swap_transfer_ids(
     reservation_ids
         .into_iter()
         .filter_map(|id| {
-            let transfer_id = TransferId::from_str(&id).ok()?;
+            let transfer_id = Swap::reservation_transfer_id(&id)?;
             Some((id, transfer_id))
         })
         .collect()
@@ -1622,6 +1621,8 @@ fn leaf_copies_disagree(a: &TreeNode, b: &TreeNode) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     use bitcoin::{Transaction, absolute::LockTime, transaction::Version};
     use frost_secp256k1_tr::Identifier;
     use macros::{async_test_all, test_all};

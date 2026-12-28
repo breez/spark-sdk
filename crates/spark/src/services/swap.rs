@@ -89,10 +89,15 @@ impl Swap {
         }
     }
 
+    /// The transfer id a reservation id stands for. `None` for one that is no UUID.
+    pub fn reservation_transfer_id(reservation_id: &str) -> Option<TransferId> {
+        TransferId::from_str(reservation_id).ok()
+    }
+
     /// The id a swap's outgoing transfer takes from the reservation that holds its
     /// leaves. A reservation id that is no UUID gives a generated one.
     pub fn transfer_id_for_reservation(reservation_id: &str) -> TransferId {
-        TransferId::from_str(reservation_id).unwrap_or_else(|_| TransferId::generate())
+        Self::reservation_transfer_id(reservation_id).unwrap_or_else(TransferId::generate)
     }
 
     /// Swaps the specified leaves for new leaves with the target amounts. Returns claimed leaves that should be inserted into the tree.
