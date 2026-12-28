@@ -464,7 +464,8 @@ impl Swap {
         self.claim_swap_output(&incoming_transfer_id).await
     }
 
-    /// The status of each given transfer. One the operators do not know is absent.
+    /// The status of each given transfer. One is absent when the operators do not
+    /// know it or its record could not be read.
     pub async fn swap_transfer_statuses(
         &self,
         transfer_ids: &[TransferId],

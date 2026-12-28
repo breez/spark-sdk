@@ -1411,15 +1411,35 @@ impl TransferService {
         transfer_id: &TransferId,
     ) -> Result<Option<Transfer>, ServiceError> {
         trace!("Querying transfer with id: {}", transfer_id);
-        Ok(self
-            .query_transfers_by_id(std::slice::from_ref(transfer_id))
-            .await?
-            .into_iter()
-            .next())
+        let response = self
+            .operator_pool
+            .get_coordinator()
+            .client
+            .query_all_transfers(TransferFilter {
+                participant: Some(Participant::SenderOrReceiverIdentityPublicKey(
+                    self.spark_signer
+                        .get_identity_public_key()
+                        .await?
+                        .serialize()
+                        .to_vec(),
+                )),
+                transfer_ids: vec![transfer_id.to_string()],
+                network: self.network.to_proto_network() as i32,
+                ..Default::default()
+            })
+            .await?;
+
+        match response.transfers.first() {
+            Some(transfer) => {
+                let transfer = transfer.clone().try_into()?;
+                Ok(Some(transfer))
+            }
+            None => Ok(None),
+        }
     }
 
-    /// Queries the given transfers, whatever their type. One the operators do not
-    /// know is absent from the result.
+    /// Queries the given transfers, whatever their type. One is absent from the
+    /// result when the operators do not know it or its record could not be read.
     pub async fn query_transfers_by_id(
         &self,
         transfer_ids: &[TransferId],
@@ -1638,6 +1658,22 @@ mod tests {
         drop(cancelled);
 
         assert_eq!(claim_locks.len(), 0, "a cancelled claim stranded its lock");
+    }
+
+    #[async_test_all]
+    async fn no_transfer_ids_are_answered_without_a_request() {
+        let signer: Arc<dyn SparkSigner> = Arc::new(RecordingSparkSigner::new());
+        let service = TransferService::new(
+            Arc::clone(&signer),
+            Network::Regtest,
+            2,
+            unroutable_operator_pool(&signer).await,
+            None,
+            true,
+        );
+
+        // The operators are unroutable, so a request would be an error.
+        assert!(service.query_transfers_by_id(&[]).await.unwrap().is_empty());
     }
 
     /// With the fee ladder on, a claim signs an anchorless cpfp refund and a
