@@ -42,6 +42,12 @@ const BITCOIN_DATA: &str = "/home/bitcoin/.bitcoin";
 /// The node's wallet, which mines to itself and funds the tests.
 const WALLET: &str = "default";
 
+/// Ten years. A restored node's tip is as old as the snapshot, and bitcoind
+/// reports that it is still in its initial block download while its tip is
+/// older than its `-maxtipage`, a day by default. The daemon serves no deposit
+/// request from a node that reports so.
+const SNAPSHOT_MAX_TIP_AGE_SECS: u64 = 315_360_000;
+
 pub struct BitcoindFixture {
     pub container: crate::fixtures::Container<GenericImage>,
     /// A fresh node's data directory, on the host so a capture can copy the chain
@@ -98,6 +104,7 @@ fn node_args(restored: bool) -> Vec<String> {
     if restored {
         args.push(format!("-wallet={WALLET}"));
         args.push(format!("-datadir={}", state_snapshot::chain_datadir()));
+        args.push(format!("-maxtipage={SNAPSHOT_MAX_TIP_AGE_SECS}"));
     }
     args
 }
