@@ -2782,6 +2782,9 @@ pub enum BuildTransferPackageOptions {
         /// If set, publishing the package waits up to this many seconds for the
         /// payment to complete before returning it while still pending. If unset,
         /// publishing returns immediately after initiating the payment.
+        /// A payment whose request to the Spark service provider failed is
+        /// returned as pending without waiting. A later sync, or publishing the
+        /// package again, makes the request again.
         completion_timeout_secs: Option<u32>,
     },
 }
@@ -2860,6 +2863,9 @@ pub enum SendPaymentOptions {
 
         /// If set, the function will return the payment if it is still pending after this
         /// number of seconds. If unset, the function will return immediately after initiating the payment.
+        /// A payment whose request to the Spark service provider failed is returned as pending
+        /// without waiting. A later sync, or the same send repeated with its idempotency key,
+        /// makes the request again.
         completion_timeout_secs: Option<u32>,
     },
     SparkAddress {
