@@ -740,21 +740,32 @@ impl SynchronousTreeService {
         transfer_id: &TransferId,
     ) -> Result<(), TreeServiceError> {
         let leaves = swap.complete_swap(transfer_id).await?;
-        if !self
-            .state
-            .swap_reservation_ids()
-            .await?
-            .contains(reservation_id)
-        {
+        self.store_leftover_swap_output(reservation_id, &leaves)
+            .await
+    }
+
+    /// Stores the leaves claimed for a leftover swap in place of the reserved ones.
+    /// Without leaves, or once the reservation is gone, nothing is stored.
+    async fn store_leftover_swap_output(
+        &self,
+        reservation_id: &LeavesReservationId,
+        leaves: &[TreeNode],
+    ) -> Result<(), TreeServiceError> {
+        if leaves.is_empty() {
+            info!("Leftover swap {reservation_id} has no leaves to store, keeping its reservation");
             return Ok(());
         }
-        // Finalizing with leaves records a swap completion, which can make the
-        // store skip the refresh that follows. With no output to store, that
-        // refresh is what brings the output in.
-        let new_leaves = (!leaves.is_empty()).then_some(leaves.as_slice());
-        self.finalize_reservation(reservation_id.clone(), new_leaves)
+        let reservation_ids = self.state.swap_reservation_ids().await?;
+        if !reservation_ids.contains(reservation_id) {
+            info!("Leftover swap {reservation_id} is no longer reserved, storing nothing");
+            return Ok(());
+        }
+        self.finalize_reservation(reservation_id.clone(), Some(leaves))
             .await?;
-        info!("Completed leftover swap {reservation_id}");
+        info!(
+            "Completed leftover swap {reservation_id} with {} new leaves",
+            leaves.len()
+        );
         Ok(())
     }
 
@@ -1626,7 +1637,7 @@ mod tests {
         tree::{
             InMemoryTreeStore, SigningKeyshare, TreeNode, TreeNodeId, TreeNodeStatus,
             select_helper::{find_exact_multiple_match, find_exact_single_match},
-            tests::create_test_node_with_parent,
+            tests::{create_test_node_with_parent, create_test_tree_node},
         },
     };
 
@@ -3061,5 +3072,88 @@ mod tests {
         assert!(service.refresh_leaves().await.is_err());
 
         assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
+    }
+
+    /// A service over a store holding `old` (300) reserved for a swap next to an
+    /// available `other` (50), and the reservation's id.
+    async fn service_with_reserved_swap() -> (SynchronousTreeService, LeavesReservationId) {
+        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
+        let old = create_test_tree_node("old", 300);
+        service
+            .state
+            .add_leaves(&[old.clone(), create_test_tree_node("other", 50)])
+            .await
+            .unwrap();
+        let reservation = service
+            .reserve_leaves_by_ids(&[old.id], ReservationPurpose::Swap)
+            .await
+            .unwrap();
+        (service, reservation.id)
+    }
+
+    fn swap_output() -> [TreeNode; 2] {
+        [
+            create_test_tree_node("new1", 100),
+            create_test_tree_node("new2", 200),
+        ]
+    }
+
+    fn sorted_ids(leaves: &[TreeNode]) -> Vec<String> {
+        let mut ids: Vec<String> = leaves.iter().map(|leaf| leaf.id.to_string()).collect();
+        ids.sort();
+        ids
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_output_replaces_the_reserved_leaves() {
+        let (service, id) = service_with_reserved_swap().await;
+
+        service
+            .store_leftover_swap_output(&id, &swap_output())
+            .await
+            .unwrap();
+
+        assert!(
+            service
+                .state
+                .swap_reservation_ids()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let leaves = service.list_leaves().await.unwrap();
+        assert_eq!(sorted_ids(&leaves.available), ["new1", "new2", "other"]);
+        assert_eq!(leaves.available_balance(), 350);
+        assert_eq!(leaves.leaf_ids().len(), 3);
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_output_is_not_stored_when_the_reservation_is_gone() {
+        let (service, id) = service_with_reserved_swap().await;
+        service.state.finalize_reservation(&id, None).await.unwrap();
+
+        service
+            .store_leftover_swap_output(&id, &swap_output())
+            .await
+            .unwrap();
+
+        let leaves = service.list_leaves().await.unwrap();
+        assert_eq!(sorted_ids(&leaves.available), ["other"]);
+        assert_eq!(leaves.leaf_ids().len(), 1);
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_without_output_keeps_the_reservation() {
+        let (service, id) = service_with_reserved_swap().await;
+
+        service.store_leftover_swap_output(&id, &[]).await.unwrap();
+
+        assert_eq!(
+            service.state.swap_reservation_ids().await.unwrap(),
+            vec![id]
+        );
+        let leaves = service.list_leaves().await.unwrap();
+        assert_eq!(sorted_ids(&leaves.reserved_for_swap), ["old"]);
+        assert_eq!(sorted_ids(&leaves.available), ["other"]);
     }
 }
