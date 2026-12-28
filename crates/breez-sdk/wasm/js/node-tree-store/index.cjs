@@ -141,7 +141,6 @@ class NodeTreeStore {
     this.migrationManager = null;
     this.logger = logger;
     this.runMigration = runMigration;
-    this.leftoverSwapIds = null;
   }
 
   /**
@@ -160,9 +159,6 @@ class NodeTreeStore {
           this.logger
         );
         this.migrationManager.migrate();
-      }
-      if (!this.leftoverSwapIds) {
-        this.leftoverSwapIds = new Set(this._swapReservationIds());
       }
       return this;
     } catch (error) {
@@ -468,9 +464,12 @@ class NodeTreeStore {
         // stale swap cannot pin setLeaves forever.
         this._cleanupStaleReservations();
 
-        const hasActiveSwap = this._swapReservationIds().some(
-          (id) => !this.leftoverSwapIds.has(id)
-        );
+        const hasActiveSwap =
+          this.db
+            .prepare(
+              "SELECT EXISTS(SELECT 1 FROM brz_tree_reservations WHERE purpose = 'Swap') AS has_active_swap"
+            )
+            .get().has_active_swap !== 0;
         const statusRow = this.db
           .prepare("SELECT last_completed_at FROM brz_tree_swap_status WHERE id = 1")
           .get();
@@ -483,11 +482,6 @@ class NodeTreeStore {
           return;
         }
 
-        // A Swap reservation from before this store opened is a leftover: no swap
-        // this store runs holds it, so the guard does not count it. It is released
-        // only here, in the transaction that applies the operators' report, which
-        // keeps or drops its leaves.
-        this._releaseLeftoverSwaps();
         this._cleanupSpentMarkers(refreshMs);
         const spentIds = this._spentIdsSince(refreshMs);
 
@@ -971,22 +965,6 @@ class NodeTreeStore {
     this.db
       .prepare("DELETE FROM brz_tree_reservations WHERE created_at < ?")
       .run(cutoff);
-  }
-
-  _swapReservationIds() {
-    return this.db
-      .prepare("SELECT id FROM brz_tree_reservations WHERE purpose = 'Swap'")
-      .all()
-      .map((r) => r.id);
-  }
-
-  _releaseLeftoverSwaps() {
-    for (const id of this.leftoverSwapIds) {
-      this.db
-        .prepare("UPDATE brz_tree_leaves SET reservation_id = NULL WHERE reservation_id = ?")
-        .run(id);
-      this.db.prepare("DELETE FROM brz_tree_reservations WHERE id = ?").run(id);
-    }
   }
 
   _cleanupSpentMarkers(refreshMs) {

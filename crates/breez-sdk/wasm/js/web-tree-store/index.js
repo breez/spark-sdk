@@ -82,7 +82,6 @@ class WebTreeStore {
     this.dbName = dbName;
     this.db = null;
     this.logger = logger;
-    this.leftoverSwapIds = null;
   }
 
   async initialize() {
@@ -217,16 +216,6 @@ class WebTreeStore {
         // that connection closes (see onversionchange above).
       };
     });
-
-    if (!this.leftoverSwapIds) {
-      this.leftoverSwapIds = await this._txRun(
-        [STORE_RESERVATIONS],
-        "readonly",
-        [{ name: "reservations", store: STORE_RESERVATIONS }],
-        (res) =>
-          new Set(res.reservations.filter((r) => r.purpose === "Swap").map((r) => r.id))
-      );
-    }
 
     return this;
   }
@@ -750,33 +739,13 @@ class WebTreeStore {
             (r) => !staleIds.has(r.id)
           );
 
-          const isLeftoverSwap = (r) =>
-            r.purpose === "Swap" && this.leftoverSwapIds.has(r.id);
-
           // Swap guard: skip the refresh body if a swap is in flight or one
           // completed during the refresh (its change would otherwise be lost).
-          const hasActiveSwap = remainingReservations.some(
-            (r) => r.purpose === "Swap" && !isLeftoverSwap(r)
-          );
+          const hasActiveSwap = remainingReservations.some((r) => r.purpose === "Swap");
           const swapCompletedDuringRefresh =
             !!res.swap && res.swap.last_completed_at >= refreshMs;
           if (hasActiveSwap || swapCompletedDuringRefresh) {
             return; // stale-reservation cleanup above still commits
-          }
-
-          // A Swap reservation from before this store opened is a leftover: no swap
-          // this store runs holds it, so the guard does not count it. It is released
-          // only here, in the transaction that applies the operators' report, which
-          // keeps or drops its leaves.
-          const leftoverIds = new Set(
-            remainingReservations.filter(isLeftoverSwap).map((r) => r.id)
-          );
-          for (const id of leftoverIds) reservationsStore.delete(id);
-          for (const row of leafMap.values()) {
-            if (leftoverIds.has(row.reservation_id)) {
-              row.reservation_id = null;
-              leavesStore.put(row);
-            }
           }
 
           // Prune old spent markers, then collect the ones still fresh enough to
@@ -790,10 +759,11 @@ class WebTreeStore {
           );
 
           // Delete non-reserved leaves added before the refresh started (this
-          // includes the leaves released above). A leaf reported again in this
-          // same refresh is re-inserted below, so its ancestor rows must
-          // survive: only ids that do NOT reappear (truly gone, e.g. spent) get
-          // their ancestor rows dropped alongside them.
+          // includes leaves released just above by the stale-reservation
+          // cleanup). A leaf reported again in this same refresh is re-inserted
+          // below, so its ancestor rows must survive: only ids that do NOT
+          // reappear (truly gone, e.g. spent) get their ancestor rows dropped
+          // alongside them.
           // Taken before the deletion below: a refresh carries leaves alone, so
           // the chain-complete flag a reported leaf keeps has to come from the
           // row it already had, or every refresh would report every leaf as

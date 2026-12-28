@@ -101,9 +101,9 @@ use spark::{
     },
     tree::{
         AutoOptimizationEvent, AutoOptimizationEventHandler, ExitChainResolver, InMemoryTreeStore,
-        LeafOptimizer, LeafPedigree, LeafSelection, Leaves, OptimizationError, OptimizationOutcome,
+        LeafOptimizer, LeafPedigree, LeafSelection, OptimizationError, OptimizationOutcome,
         ReservationPurpose, SelectLeavesOptions, SynchronousTreeService, TargetAmounts, TreeNode,
-        TreeNodeId, TreeNodeStatus, TreeService, TreeServiceError, TreeStore, chain_reaches_root,
+        TreeNodeId, TreeNodeStatus, TreeService, TreeStore, chain_reaches_root,
         select_leaves_by_target_amounts, with_reserved_leaves,
     },
     utils::{
@@ -145,9 +145,8 @@ pub enum SendPackagePreparation {
 const MAX_BACKOFF_RETRIES: u32 = 5;
 const BACKOFF_BASE_DELAY_MS: u64 = 100;
 const BACKOFF_MAX_DELAY_MS: u64 = 3000;
-/// Age up to which a counter swap transfer is left to its swap while the tree store holds a
-/// reservation. Generous to absorb clock skew between the server (`created_time`) and the
-/// local clock.
+/// Grace period before claiming orphaned counter-swap transfers.
+/// Generous to absorb clock skew between the server (`created_time`) and the local clock.
 const COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS: u64 = 300;
 
 use super::{SparkWalletConfig, SparkWalletError, TokenOutputsOptimizationOptions};
@@ -1593,8 +1592,8 @@ impl SparkWallet {
         self.tree_service.refresh_leaves().await?;
         self.token_output_service.refresh_tokens_outputs().await?;
         // Claiming here any transfers that may have been missed in the event stream handling.
-        // A recent counter swap transfer is left to the swap that waits for it, but only while
-        // the tree store holds a reservation.
+        // Note: recent counter swap transfers are skipped as they are claimed synchronously
+        // by the Swap::swap_leaves() method. Older ones are claimed as fallback.
         self.claim_pending_transfers().await?;
         Ok(())
     }
@@ -2631,6 +2630,8 @@ impl SparkWallet {
         &self,
         target_amounts: Option<&TargetAmounts>,
     ) -> Result<spark::tree::LeavesReservation, SparkWalletError> {
+        use spark::tree::TreeServiceError;
+
         let mut reservation: Option<spark::tree::LeavesReservation> = None;
 
         for i in 0..SELECT_LEAVES_MAX_RETRIES {
@@ -2701,6 +2702,8 @@ impl SparkWallet {
         &self,
         target_amounts: Option<&TargetAmounts>,
     ) -> Result<spark::tree::LeavesReservation, SparkWalletError> {
+        use spark::tree::{ReservationPurpose, TreeServiceError};
+
         match self
             .tree_service
             .select_leaves(
@@ -2742,61 +2745,6 @@ impl SparkWallet {
     }
 }
 
-/// The pending transfers this claim pass takes.
-///
-/// A swap claims its own counter swap transfer, straight into its reservation, so the pass must not
-/// take it first. Every swap holds a reservation in the tree store from before its leaves are
-/// handed over until its result is stored: with nothing reserved, no swap of this store waits.
-async fn transfers_to_claim_now(
-    pending: &[Transfer],
-    now_secs: u64,
-    is_anything_reserved: impl AsyncFnOnce() -> bool,
-) -> Vec<Transfer> {
-    let is_young_counter_swap = |t: &Transfer| {
-        matches!(
-            t.transfer_type,
-            TransferType::CounterSwap | TransferType::CounterSwapV3
-        ) && t.created_time.map_or(0, |ct| now_secs.saturating_sub(ct))
-            <= COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS
-    };
-    if !pending.iter().any(is_young_counter_swap) {
-        return pending.to_vec();
-    }
-    if is_anything_reserved().await {
-        for transfer in pending.iter().filter(|t| is_young_counter_swap(t)) {
-            debug!(
-                "The tree store holds a reservation, leaving counter swap transfer {} to its swap",
-                transfer.id
-            );
-        }
-        return pending
-            .iter()
-            .filter(|t| !is_young_counter_swap(t))
-            .cloned()
-            .collect();
-    }
-    for transfer in pending.iter().filter(|t| is_young_counter_swap(t)) {
-        debug!(
-            "Nothing is reserved, so no swap is waiting for counter swap transfer {}",
-            transfer.id
-        );
-    }
-    pending.to_vec()
-}
-
-/// Whether the tree store holds a reservation. A store that cannot be read counts as holding one.
-fn has_reservation(leaves: Result<Leaves, TreeServiceError>) -> bool {
-    match leaves {
-        Ok(leaves) => {
-            !leaves.reserved_for_payment.is_empty() || !leaves.reserved_for_swap.is_empty()
-        }
-        Err(e) => {
-            warn!("Could not read reservations, leaving recent counter swap transfers: {e:?}");
-            true
-        }
-    }
-}
-
 async fn claim_pending_transfers(
     our_pubkey: PublicKey,
     transfer_service: &Arc<TransferService>,
@@ -2821,19 +2769,30 @@ async fn claim_pending_transfers(
         max_concurrent_claims
     );
 
+    // Skip recent counter-swap transfers — they are claimed synchronously
+    // by swap_leaves(). Only claim them after a grace period as a fallback
+    // for orphaned transfers from failed swaps.
     let now_secs = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
 
-    // The store is read after the list was fetched, so a swap that starts later has no
-    // transfer in the list.
-    let transfers_to_claim = transfers_to_claim_now(&transfers.items, now_secs, async || {
-        has_reservation(tree_service.list_leaves().await)
-    })
-    .await;
-
     // Concurrent claiming with best-effort error handling
+    let transfers_to_claim: Vec<_> = transfers
+        .items
+        .iter()
+        .filter(|t| {
+            if t.transfer_type == TransferType::CounterSwap
+                || t.transfer_type == TransferType::CounterSwapV3
+            {
+                let age_secs = t.created_time.map_or(0, |ct| now_secs.saturating_sub(ct));
+                return age_secs > COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS;
+            }
+            true
+        })
+        .cloned()
+        .collect();
+
     let claims = stream::iter(transfers_to_claim.clone())
         .enumerate()
         .map(|(i, transfer)| {

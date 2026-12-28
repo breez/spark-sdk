@@ -29,26 +29,6 @@ async fn create_test_tree_store() -> WasmTreeStore {
     WasmTreeStore::new(tree_store_js)
 }
 
-/// A file-backed store in a cleared directory: a second store cannot open
-/// another store's `:memory:` database.
-async fn create_test_tree_store_in_dir(name: &str) -> WasmTreeStore {
-    let data_dir = format!("/tmp/breez-sdk-node-tree-store-{name}");
-    js_sys::eval(&format!(
-        "require('fs').rmSync('{data_dir}', {{ recursive: true, force: true }})"
-    ))
-    .expect("Failed to clear the test data directory");
-    reopen_test_tree_store(name).await
-}
-
-/// Opens another store on the same file without clearing it, as a later run does.
-async fn reopen_test_tree_store(name: &str) -> WasmTreeStore {
-    let data_dir = format!("/tmp/breez-sdk-node-tree-store-{name}");
-    let tree_store_js = create_default_tree_store(&data_dir, None)
-        .await
-        .expect("Failed to open default tree store");
-    WasmTreeStore::new(tree_store_js)
-}
-
 /// The WASM bridge hands both stores the wallet's data *directory*, so this
 /// factory has to resolve the file itself. Passing the directory straight to
 /// `SQLite` fails with "unable to open database file".
@@ -649,59 +629,4 @@ async fn test_set_leaves_across_chunk_boundary() {
 async fn test_model_traces() {
     let store = create_test_tree_store().await;
     breez_sdk_spark::tree_store_tests::test_model_traces(&store).await;
-}
-
-#[wasm_bindgen_test]
-async fn test_leftover_swap_is_released_by_the_first_refresh() {
-    let dir = "leftover-swap-released";
-    let first = create_test_tree_store_in_dir(dir).await;
-    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_swap_is_released_by_the_first_refresh(
-        &first,
-        async || reopen_test_tree_store(dir).await,
-    )
-    .await;
-}
-
-#[wasm_bindgen_test]
-async fn test_leftover_swap_waits_for_a_refresh_that_runs() {
-    let dir = "leftover-swap-waits";
-    let first = create_test_tree_store_in_dir(dir).await;
-    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_swap_waits_for_a_refresh_that_runs(
-        &first,
-        async || reopen_test_tree_store(dir).await,
-    )
-    .await;
-}
-
-#[wasm_bindgen_test]
-async fn test_leftover_swap_leaf_added_again_is_spendable() {
-    let dir = "leftover-swap-readded";
-    let first = create_test_tree_store_in_dir(dir).await;
-    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_swap_leaf_added_again_is_spendable(
-        &first,
-        async || reopen_test_tree_store(dir).await,
-    )
-    .await;
-}
-
-#[wasm_bindgen_test]
-async fn test_swap_started_after_open_is_not_a_leftover() {
-    let dir = "swap-after-open-holds";
-    let first = create_test_tree_store_in_dir(dir).await;
-    let second = reopen_test_tree_store(dir).await;
-    breez_sdk_spark::tree_store_tests::leftover_swap::test_swap_started_after_open_is_not_a_leftover(
-        &first, &second,
-    )
-    .await;
-}
-
-#[wasm_bindgen_test]
-async fn test_leftover_payment_reservation_stays_reserved() {
-    let dir = "leftover-payment-stays";
-    let first = create_test_tree_store_in_dir(dir).await;
-    breez_sdk_spark::tree_store_tests::leftover_swap::test_leftover_payment_reservation_stays_reserved(
-        &first,
-        async || reopen_test_tree_store(dir).await,
-    )
-    .await;
 }

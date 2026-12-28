@@ -64,9 +64,6 @@ impl Swap {
 
     /// Swaps the specified leaves for new leaves with the target amounts. Returns claimed leaves that should be inserted into the tree.
     /// If no target amounts are provided, the leaves will be swapped for an optimized set of leaves.
-    /// The caller holds a tree store reservation over `leaves` until the swap's result is stored,
-    /// because the wallet's claim pass leaves the swap's counter swap transfer alone only while
-    /// one exists.
     pub async fn swap_leaves(
         &self,
         leaves: &[LeafKeyTweak],
@@ -123,7 +120,6 @@ impl Swap {
         ))
     }
 
-    /// The caller keeps the reservation that [`Self::swap_leaves`] requires.
     #[expect(clippy::too_many_lines)]
     pub async fn submit_swap(
         &self,

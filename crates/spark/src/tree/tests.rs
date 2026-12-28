@@ -23,9 +23,6 @@ use crate::utils::store_clock::StoreInstant;
 /// [`test_model_traces`].
 pub mod model;
 
-/// What a store one process owns does with a swap left by an earlier open.
-pub mod leftover_swap;
-
 /// Every trace of the reference model, replayed on `store`.
 pub async fn test_model_traces(store: &dyn TreeStore) {
     model::replay_model_traces(store).await;
