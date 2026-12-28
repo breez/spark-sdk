@@ -27,23 +27,25 @@ impl MysqlServer {
         let port = self
             .0
             .port(3306, request, async |port| {
-                Ok(Conn::from_url(url(port)).await?.disconnect().await?)
+                Ok(Conn::from_url(url(port, "")).await?.disconnect().await?)
             })
             .await;
         let name = self.0.database_name();
-        let mut conn = Conn::from_url(url(port))
+        let mut conn = Conn::from_url(url(port, ""))
             .await
             .expect("connect to the MySQL server");
         conn.query_drop(format!("CREATE DATABASE {name}"))
             .await
             .expect("create a MySQL database");
         conn.disconnect().await.expect("disconnect from MySQL");
-        format!("{}/{name}", url(port))
+        url(port, &name)
     }
 }
 
-fn url(port: u16) -> String {
-    format!("mysql://root@127.0.0.1:{port}")
+/// With `prefer_socket` on, the client opens the socket path that the container reports
+/// on the host, where it can lead to another MySQL server.
+fn url(port: u16, database: &str) -> String {
+    format!("mysql://root@127.0.0.1:{port}/{database}?prefer_socket=false")
 }
 
 /// A 33-byte wallet identity that no other test has.
