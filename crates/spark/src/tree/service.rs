@@ -683,8 +683,8 @@ impl SynchronousTreeService {
 
     /// Completes the swaps behind the swap reservations found at the first refresh,
     /// once the service provider took their leaves. A failure is logged and retried
-    /// at the next refresh. A later reservation belongs to a live swap and is never
-    /// looked at.
+    /// at the next refresh, for as long as the reservation is stored. A later
+    /// reservation belongs to a live swap and is never looked at.
     async fn check_leftover_swaps(&self) {
         let Some(swap) = &self.swap_service else {
             return;
@@ -693,15 +693,26 @@ impl SynchronousTreeService {
         let Ok(mut leftover_swaps) = self.leftover_swaps.try_lock() else {
             return;
         };
-        if leftover_swaps.is_none() {
-            match self.state.swap_reservation_ids().await {
-                Ok(ids) => *leftover_swaps = Some(swap_transfer_ids(ids)),
-                Err(e) => warn!("Could not read the swap reservations: {e:?}"),
-            }
-        }
-        let Some(swaps) = leftover_swaps.as_mut().filter(|swaps| !swaps.is_empty()) else {
+        if leftover_swaps.as_ref().is_some_and(Vec::is_empty) {
             return;
+        }
+        let reservation_ids = match self.state.swap_reservation_ids().await {
+            Ok(ids) => ids,
+            Err(e) => {
+                warn!("Could not read the swap reservations: {e:?}");
+                return;
+            }
         };
+        let swaps = match leftover_swaps.as_mut() {
+            Some(swaps) => {
+                swaps.retain(|(id, _)| reservation_ids.contains(id));
+                swaps
+            }
+            None => leftover_swaps.insert(swap_transfer_ids(reservation_ids)),
+        };
+        if swaps.is_empty() {
+            return;
+        }
 
         let transfer_ids: Vec<TransferId> = swaps.iter().map(|(_, id)| id.clone()).collect();
         let statuses = match swap.swap_transfer_statuses(&transfer_ids).await {
@@ -3031,6 +3042,19 @@ mod tests {
             service.state.swap_reservation_ids().await.unwrap(),
             vec![id]
         );
+    }
+
+    #[async_test_all]
+    async fn leftover_swap_check_drops_a_pair_whose_reservation_is_gone() {
+        let (service, id) = service_with_reservation(ReservationPurpose::Swap).await;
+        service.check_leftover_swaps().await;
+        let listed = service.leftover_swaps.lock().await.clone();
+        assert_eq!(listed.map(|swaps| swaps.len()), Some(1));
+
+        service.state.finalize_reservation(&id, None).await.unwrap();
+        service.check_leftover_swaps().await;
+
+        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
     }
 
     #[async_test_all]
