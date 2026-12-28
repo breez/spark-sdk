@@ -1139,6 +1139,37 @@ fn claimable_transfers(count: usize) -> Vec<Transfer> {
         .collect()
 }
 
+/// From the preimage swap on the operators hold the leaves of a send, so the
+/// send keeps its transfer when the request for the SSP to pay failed.
+#[macros::async_test_all]
+async fn a_lightning_send_whose_ssp_request_failed_keeps_its_transfer() {
+    use bitcoin::hashes::{Hash as _, sha256};
+
+    let wallet = wallet_holding(&[]).await;
+    let transfer = Transfer {
+        status: TransferStatus::SenderKeyTweakPending,
+        transfer_type: TransferType::PreimageSwap,
+        ..claimable_transfers(1).remove(0)
+    };
+    let transfer_id = transfer.id.clone();
+
+    let result = wallet
+        .finalize_pay_lightning(PayLightningResult {
+            transfer,
+            lightning_send_payment: None,
+            payment_hash: sha256::Hash::hash(b"preimage"),
+        })
+        .unwrap();
+
+    assert!(matches!(result.route, LightningSendRoute::SspRequestFailed));
+    assert_eq!(result.transfer.id, transfer_id);
+    let preimage_request = result.transfer.htlc_preimage_request.unwrap();
+    assert_eq!(
+        preimage_request.status,
+        PreimageRequestStatus::WaitingForPreimage
+    );
+}
+
 /// What a lookup that finds no extra details returns for `transfers`.
 fn looked_up(transfers: Vec<Transfer>) -> PagingResult<WalletTransfer> {
     PagingResult::complete(transfers).map(|transfer| {

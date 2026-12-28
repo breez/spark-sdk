@@ -327,7 +327,9 @@ impl TryFrom<crate::ssp::LightningReceiveRequest> for LightningReceivePayment {
 
 pub struct PayLightningResult {
     pub transfer: Transfer,
-    pub lightning_send_payment: LightningSendPayment,
+    /// Unset when the request for the SSP to pay failed. The operators hold the
+    /// leaves for it by then, and `resume_lightning_send` asks again.
+    pub lightning_send_payment: Option<LightningSendPayment>,
     pub payment_hash: sha256::Hash,
 }
 
@@ -674,14 +676,22 @@ impl LightningService {
             }
         };
 
-        self.request_lightning_send_result(
+        // The operators hold the leaves for this send from here on. An error would
+        // tell the caller that nothing was sent, and a second send would pay twice
+        // or find the wallet short.
+        let lightning_send_payment = self
+            .request_lightning_send(&transfer, transfer_id, invoice, amount_to_send)
+            .await
+            .inspect_err(|e| {
+                warn!("The request for the SSP to pay transfer {transfer_id} failed: {e:?}");
+            })
+            .ok();
+
+        Ok(PayLightningResult {
             transfer,
-            transfer_id,
-            invoice,
-            amount_to_send,
+            lightning_send_payment,
             payment_hash,
-        )
-        .await
+        })
     }
 
     /// Asks the SSP to pay a send whose preimage swap is already committed with
@@ -713,15 +723,15 @@ impl LightningService {
             .map_err(|err| ServiceError::InvoiceDecodingError(err.to_string()))?;
         let payment_hash = *decoded_invoice.payment_hash();
 
-        self.request_lightning_send_result(
+        let lightning_send_payment = self
+            .request_lightning_send(&transfer, transfer_id, invoice, amount_to_send)
+            .await?;
+
+        Ok(Some(PayLightningResult {
             transfer,
-            transfer_id,
-            invoice,
-            amount_to_send,
+            lightning_send_payment: Some(lightning_send_payment),
             payment_hash,
-        )
-        .await
-        .map(Some)
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -748,14 +758,13 @@ impl LightningService {
         .await
     }
 
-    async fn request_lightning_send_result(
+    async fn request_lightning_send(
         &self,
-        transfer: Transfer,
+        transfer: &Transfer,
         transfer_id: &TransferId,
         invoice: &str,
         amount_to_send: Option<u64>,
-        payment_hash: sha256::Hash,
-    ) -> Result<PayLightningResult, ServiceError> {
+    ) -> Result<LightningSendPayment, ServiceError> {
         let mut lightning_send_payment: LightningSendPayment = self
             .ssp_client
             .request_lightning_send(RequestLightningSendInput {
@@ -775,11 +784,7 @@ impl LightningService {
             lightning_send_payment.transfer_id = Some(transfer.id.clone());
         }
 
-        Ok(PayLightningResult {
-            transfer,
-            lightning_send_payment,
-            payment_hash,
-        })
+        Ok(lightning_send_payment)
     }
 
     pub fn prepare_lightning_send(

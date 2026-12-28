@@ -121,7 +121,9 @@ use crate::{
     MasterIdentityPublicKeyUpdate, PreimageRequest, QuerySparkInvoiceResult, TokenBalance,
     WalletEvent, WalletLeaves, WalletSettings, WithdrawInnerParams,
     event::EventManager,
-    model::{PayLightningInvoiceResult, WalletInfo, WalletLeaf, WalletTransfer},
+    model::{
+        LightningSendRoute, PayLightningInvoiceResult, WalletInfo, WalletLeaf, WalletTransfer,
+    },
     unilateral_exit::{
         CpfpChangeInput, EXITING_STATUSES, ExitLeafSelection, ExitStateExport, ExitStateImport,
         RefundOutput, UnilateralExitBuild,
@@ -715,7 +717,7 @@ impl SparkWallet {
                 transfer: self
                     .transfer(total_amount_sat, &receiver_spark_address, transfer_id)
                     .await?,
-                lightning_payment: None,
+                route: LightningSendRoute::Spark,
             });
         }
 
@@ -738,7 +740,7 @@ impl SparkWallet {
     }
 
     /// Asks the SSP to pay a send whose preimage swap is already committed with
-    /// the operators, for a send whose SSP request was never made.
+    /// the operators, for a send whose SSP request was never made or failed.
     ///
     /// Returns `None` when there is nothing left to pay. Safe to call more than
     /// once for the same transfer: the SSP keys the request on the transfer id.
@@ -765,8 +767,8 @@ impl SparkWallet {
         let payment_hash = lightning_payment.payment_hash;
         let lightning_send_payment = lightning_payment.lightning_send_payment;
         let preimage = lightning_send_payment
-            .payment_preimage
-            .as_deref()
+            .as_ref()
+            .and_then(|payment| payment.payment_preimage.as_deref())
             .map(Preimage::from_hex)
             .transpose()
             .map_err(SparkWalletError::ServiceError)?;
@@ -801,7 +803,10 @@ impl SparkWallet {
 
         Ok(PayLightningInvoiceResult {
             transfer: wallet_transfer,
-            lightning_payment: Some(lightning_send_payment),
+            route: lightning_send_payment.map_or(
+                LightningSendRoute::SspRequestFailed,
+                LightningSendRoute::Ssp,
+            ),
         })
     }
 

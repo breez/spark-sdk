@@ -529,6 +529,43 @@ impl Payment {
     }
 }
 
+impl Payment {
+    /// A Lightning send whose leaves the operators hold, after the request for the
+    /// SSP to pay it failed. The transfer carries neither the invoice nor the
+    /// amount the receiver gets, so both come from the caller.
+    pub fn from_committed_lightning_send(
+        transfer: WalletTransfer,
+        invoice: &str,
+        amount_sat: u128,
+    ) -> Result<Self, SdkError> {
+        let htlc_details = transfer
+            .htlc_preimage_request
+            .clone()
+            .ok_or_else(|| {
+                SdkError::Generic("Missing HTLC details for Lightning send payment".to_string())
+            })?
+            .try_into()?;
+        let invoice_details = input::parse_invoice(invoice).ok_or(SdkError::Generic(
+            "Invalid invoice in Lightning send payment".to_string(),
+        ))?;
+        let mut payment = Payment::try_from(transfer)?;
+        // The transfer moves the amount and the fee together.
+        payment.fees = payment.amount.saturating_sub(amount_sat);
+        payment.amount = amount_sat;
+        payment.details = Some(PaymentDetails::Lightning {
+            description: invoice_details.description,
+            invoice: invoice.to_string(),
+            destination_pubkey: invoice_details.payee_pubkey,
+            htlc_details,
+            lnurl_pay_info: None,
+            lnurl_withdraw_info: None,
+            lnurl_receive_metadata: None,
+            conversion_info: None,
+        });
+        Ok(payment)
+    }
+}
+
 impl From<Network> for SparkNetwork {
     fn from(network: Network) -> Self {
         match network {
@@ -934,6 +971,64 @@ mod tests {
 
         assert_eq!(details.status, SparkHtlcStatus::PreimageShared);
         assert_eq!(details.preimage, Some(preimage));
+    }
+
+    /// A Lightning send to the SSP that the operators hold leaves for, with the
+    /// transfer in `status`.
+    fn committed_lightning_send(status: TransferStatus) -> WalletTransfer {
+        use bitcoin::hashes::{Hash, sha256};
+
+        let (ours, ssp) = (pk(1), pk(2));
+        let mut raw = transfer(ours, ssp, TransferType::PreimageSwap);
+        raw.status = status;
+        let preimage_request = PreimageRequest {
+            payment_hash: sha256::Hash::hash(b"preimage"),
+            status: PreimageRequestStatus::WaitingForPreimage,
+            created_time: SystemTime::now(),
+            expiry_time: SystemTime::now(),
+            preimage: None,
+        };
+        WalletTransfer::from_transfer(raw, None, Some(preimage_request), ours, ssp)
+    }
+
+    const BOLT11: &str = "lnbc110n1p38q3gtpp5ypz09jrd8p993snjwnm68cph4ftwp22le34xd4r8ftspwshxhmnsdqqxqyjw5qcqpxsp5htlg8ydpywvsa7h3u4hdn77ehs4z4e844em0apjyvmqfkzqhhd2q9qgsqqqyssqszpxzxt9uuqzymr7zxcdccj5g69s8q7zzjs7sgxn9ejhnvdh6gqjcy22mss2yexunagm5r2gqczh8k24cwrqml3njskm548aruhpwssq9nvrvz";
+
+    #[test_all]
+    fn a_lightning_send_whose_ssp_request_failed_is_pending_with_its_invoice() {
+        let wallet_transfer = committed_lightning_send(TransferStatus::SenderKeyTweakPending);
+        let id = wallet_transfer.id.to_string();
+
+        let payment =
+            Payment::from_committed_lightning_send(wallet_transfer, BOLT11, 1_000).unwrap();
+
+        assert_eq!(payment.id, id);
+        assert_eq!(payment.payment_type, PaymentType::Send);
+        assert_eq!(payment.method, PaymentMethod::Lightning);
+        assert_eq!(payment.status, PaymentStatus::Pending);
+        // The transfer moved 1,010 sats: the amount and the fee.
+        assert_eq!(payment.amount, 1_000);
+        assert_eq!(payment.fees, 10);
+        let Some(PaymentDetails::Lightning {
+            invoice,
+            htlc_details,
+            ..
+        }) = payment.details
+        else {
+            panic!("expected lightning details");
+        };
+        assert_eq!(invoice, BOLT11);
+        assert_eq!(htlc_details.status, SparkHtlcStatus::WaitingForPreimage);
+        assert!(htlc_details.preimage.is_none());
+    }
+
+    #[test_all]
+    fn a_lightning_send_whose_leaves_came_back_is_failed() {
+        let wallet_transfer = committed_lightning_send(TransferStatus::Returned);
+
+        let payment =
+            Payment::from_committed_lightning_send(wallet_transfer, BOLT11, 1_000).unwrap();
+
+        assert_eq!(payment.status, PaymentStatus::Failed);
     }
 
     fn coop_exit(withdrawal_address: &str, raw_coop_exit_transaction: &str) -> CoopExitRequest {

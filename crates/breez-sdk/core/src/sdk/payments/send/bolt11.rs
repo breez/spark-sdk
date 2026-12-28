@@ -191,14 +191,12 @@ pub(super) async fn send_signed(
         signed.to_prepared_transfer()?,
     ))
     .await?;
-    sdk.lightning_sender
-        .forget_pending_send(&transfer_id.to_string())
-        .await;
 
     let payment = sdk
         .lightning_sender
         .payment_from_pay_result(
             result,
+            bolt11,
             u128::from(amount_to_send),
             completion_timeout_secs.unwrap_or(0).into(),
         )

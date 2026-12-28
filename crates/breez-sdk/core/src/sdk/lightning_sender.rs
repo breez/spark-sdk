@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use platform_utils::time::Duration;
 use platform_utils::tokio;
-use spark_wallet::{LightningSendAmounts, PayLightningInvoiceResult, SparkWallet, TransferId};
+use spark_wallet::{
+    LightningSendAmounts, LightningSendRoute, PayLightningInvoiceResult, SparkWallet, TransferId,
+};
 use tokio::select;
 use tokio::sync::{oneshot, watch};
 use tracing::{error, info, warn};
@@ -160,13 +162,18 @@ impl LightningSender {
             Some(transfer_id.clone()),
         ))
         .await?;
-        self.forget_pending_send(&transfer_id.to_string()).await;
-        self.payment_from_pay_result(payment_response, displayed_amount, completion_timeout_secs)
-            .await
+        self.payment_from_pay_result(
+            payment_response,
+            invoice,
+            displayed_amount,
+            completion_timeout_secs,
+        )
+        .await
     }
 
-    /// Finishes any send that committed leaves with the operators but was
-    /// interrupted before the SSP was asked to pay.
+    /// Finishes any send that committed leaves with the operators while the SSP
+    /// has no request to pay it: the send was interrupted first, or the request
+    /// failed.
     ///
     /// Each attempt is idempotent: the SSP keys the send request on the transfer
     /// id, so a resume that raced a successful send returns the same request
@@ -204,9 +211,13 @@ impl LightningSender {
             {
                 Ok(Some(payment_response)) => {
                     info!("Resumed lightning send {}", entry.transfer_id);
-                    self.forget_pending_send(&entry.transfer_id).await;
                     if let Err(e) = self
-                        .payment_from_pay_result(payment_response, entry.displayed_amount, 0)
+                        .payment_from_pay_result(
+                            payment_response,
+                            &entry.invoice,
+                            entry.displayed_amount,
+                            0,
+                        )
                         .await
                     {
                         error!("Failed to persist resumed lightning send: {e:?}");
@@ -249,14 +260,22 @@ impl LightningSender {
         .await;
     }
 
+    /// Builds and stores the payment of a send, and forgets the send's record
+    /// unless the request for the SSP to pay failed: that record is what makes
+    /// the next sync ask again.
     pub(crate) async fn payment_from_pay_result(
         &self,
         payment_response: PayLightningInvoiceResult,
+        invoice: &str,
         displayed_amount: u128,
         completion_timeout_secs: u64,
     ) -> Result<Payment, SdkError> {
-        let payment = match payment_response.lightning_payment {
-            Some(lightning_payment) => {
+        if !matches!(payment_response.route, LightningSendRoute::SspRequestFailed) {
+            self.forget_pending_send(&payment_response.transfer.id.to_string())
+                .await;
+        }
+        let payment = match payment_response.route {
+            LightningSendRoute::Ssp(lightning_payment) => {
                 let ssp_id = lightning_payment.id.clone();
                 let htlc_details = payment_response
                     .transfer
@@ -297,12 +316,20 @@ impl LightningSender {
                     .unwrap_or(payment)
                 }
             }
+            // Nothing to poll until the SSP has the request, so
+            // `completion_timeout_secs` is ignored and the send is returned
+            // in flight.
+            LightningSendRoute::SspRequestFailed => Payment::from_committed_lightning_send(
+                payment_response.transfer,
+                invoice,
+                displayed_amount,
+            )?,
             // Spark-routed Lightning sends complete synchronously inside
             // `pay_lightning_invoice` — there is no SSP-side state to poll,
             // so `completion_timeout_secs` is ignored for this branch and
             // the payment is returned with whatever status the transfer
             // already has.
-            None => payment_response.transfer.try_into()?,
+            LightningSendRoute::Spark => payment_response.transfer.try_into()?,
         };
         store_sent_payment(&self.storage, &payment).await;
         Ok(payment)
