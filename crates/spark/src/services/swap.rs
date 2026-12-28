@@ -46,10 +46,13 @@ fn is_retryable_ssp_error(error: &ServiceProviderError) -> bool {
 /// The incoming transfer of the swap that `transfer_id` paid for, as named in the
 /// service provider's answer.
 fn incoming_transfer_id(transfers: &[SspTransfer], transfer_id: &TransferId) -> Option<String> {
-    let transfer_id = transfer_id.to_string();
-    let transfer = transfers
-        .iter()
-        .find(|t| t.spark_id.as_ref() == Some(&transfer_id))?;
+    let transfer = transfers.iter().find(|t| {
+        t.spark_id
+            .as_deref()
+            .and_then(|id| TransferId::from_str(id).ok())
+            .as_ref()
+            == Some(transfer_id)
+    })?;
     match transfer.user_request.as_ref()? {
         SspUserRequest::LeavesSwapRequest(request) => {
             request.inbound_transfer.as_ref()?.spark_id.clone()
@@ -572,6 +575,15 @@ mod tests {
         let transfer = ssp_transfer(&our_id, Some(swap_request(Some("incoming"))));
         assert_eq!(
             incoming_transfer_id(&[transfer], &our_id),
+            Some("incoming".to_string())
+        );
+
+        let upper_case = SspTransfer {
+            spark_id: Some(our_id.to_string().to_uppercase()),
+            ..ssp_transfer(&our_id, Some(swap_request(Some("incoming"))))
+        };
+        assert_eq!(
+            incoming_transfer_id(&[upper_case], &our_id),
             Some("incoming".to_string())
         );
     }
