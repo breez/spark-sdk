@@ -1,6 +1,7 @@
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::AsyncRunner;
@@ -14,6 +15,10 @@ use crate::BoxError;
 /// host listens on. Now and then a container gets no port, or the port leads to
 /// another program.
 const ATTEMPTS: u32 = 3;
+
+/// The database clients wait forever for a program that accepts the connection and
+/// never answers.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A database server in a container, which starts once and serves the whole process.
 pub struct Server {
@@ -103,7 +108,9 @@ async fn try_start<I: Image>(
     let remover = remove_at_exit(&name)?;
     let container = request.with_container_name(&name).start().await?;
     let host_port = container.get_host_port_ipv4(port.tcp()).await?;
-    connect(host_port).await?;
+    tokio::time::timeout(CONNECT_TIMEOUT, connect(host_port))
+        .await
+        .map_err(|_| format!("no database answered on host port {host_port}"))??;
     let seen = Command::new("docker")
         .args(["container", "inspect", &name])
         .output()?;
