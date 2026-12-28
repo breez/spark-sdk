@@ -168,8 +168,8 @@ async fn test_send_orphaned_before_the_ssp_resumes_on_sync() -> Result<()> {
         .await?
         .payment;
     assert_eq!(
-        orphaned.status,
-        PaymentStatus::Pending,
+        (orphaned.status, orphaned.amount),
+        (PaymentStatus::Pending, u128::from(SEND_SATS)),
         "a send whose leaves are committed is in flight, not failed: {orphaned:?}"
     );
     assert_eq!(
@@ -292,8 +292,8 @@ async fn test_repeated_send_requests_resolve_to_one() -> Result<()> {
         .await?
         .payment;
     assert_eq!(
-        lost.status,
-        PaymentStatus::Pending,
+        (lost.status, lost.amount),
+        (PaymentStatus::Pending, u128::from(SEND_SATS)),
         "a send whose responses are lost is in flight, not failed: {lost:?}"
     );
     ssp.stop_failing();
