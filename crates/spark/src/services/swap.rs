@@ -43,8 +43,8 @@ fn is_retryable_ssp_error(error: &ServiceProviderError) -> bool {
     matches!(error, ServiceProviderError::Network { .. })
 }
 
-/// The incoming transfer of the swap that `transfer_id` paid for, as named in the
-/// service provider's answer.
+/// The id of the swap's incoming transfer, as the service provider's answer names it
+/// for the swap whose outgoing transfer is `transfer_id`.
 fn incoming_transfer_id(transfers: &[SspTransfer], transfer_id: &TransferId) -> Option<String> {
     let transfer = transfers.iter().find(|t| {
         t.spark_id
@@ -198,8 +198,8 @@ impl Swap {
             Err(e) => {
                 // The swap was already initiated, so the operators hold the original
                 // leaves. Return empty so the caller finalizes the reservation (marks
-                // old leaves as spent). The counter-swap output will be picked up by
-                // claim_pending_transfers or refresh_leaves.
+                // old leaves as spent). The swap's incoming transfer will be picked up
+                // by claim_pending_transfers or refresh_leaves.
                 warn!("Failed to claim counter-swap transfer, returning empty: {e:?}");
                 vec![]
             }
@@ -209,7 +209,7 @@ impl Swap {
     }
 
     /// Hands the leaves over and requests the swap from the service provider.
-    /// Returns the id of the incoming transfer that carries the swap's output.
+    /// Returns the id of the swap's incoming transfer.
     #[expect(
         clippy::too_many_lines,
         reason = "one sequence of signing and hand-over steps that share their values"

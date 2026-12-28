@@ -3461,7 +3461,7 @@ pub async fn test_swap_completion_reservation_ids(store: &dyn TreeStore) {
 }
 
 /// Holds 300 for a swap, next to an available 50.
-async fn reserve_completed_swap(store: &dyn TreeStore) -> LeavesReservation {
+async fn reserve_swap_of_300(store: &dyn TreeStore) -> LeavesReservation {
     store
         .add_leaves(&[
             create_test_tree_node("old", 300),
@@ -3489,7 +3489,7 @@ async fn assert_swap_completed(store: &dyn TreeStore) {
 }
 
 pub async fn test_swap_completion_finalized_twice(store: &dyn TreeStore) {
-    let swap = reserve_completed_swap(store).await;
+    let swap = reserve_swap_of_300(store).await;
     let new_leaves = [
         create_test_tree_node("new1", 100),
         create_test_tree_node("new2", 200),
@@ -3505,7 +3505,7 @@ pub async fn test_swap_completion_finalized_twice(store: &dyn TreeStore) {
 }
 
 pub async fn test_swap_completion_finalized_after_cancel(store: &dyn TreeStore) {
-    let swap = reserve_completed_swap(store).await;
+    let swap = reserve_swap_of_300(store).await;
     let new_leaves = [
         create_test_tree_node("new1", 100),
         create_test_tree_node("new2", 200),

@@ -115,7 +115,7 @@ fn well_formed(leaf: &TreeNode, source: &str) -> bool {
 /// What to do about a swap reservation found at the first refresh.
 #[derive(Debug, PartialEq, Eq)]
 enum LeftoverSwapAction {
-    /// The service provider took the leaves: claim the swap's output.
+    /// The service provider took the leaves: claim the swap's incoming transfer.
     Complete,
     /// The transfer can still complete: check again at the next refresh.
     LookAgain,
@@ -123,7 +123,7 @@ enum LeftoverSwapAction {
     Leave,
 }
 
-/// `status` is `None` for a transfer the operators do not know.
+/// `status` is `None` for a transfer the lookup did not return.
 fn leftover_swap_action(status: Option<TransferStatus>) -> LeftoverSwapAction {
     match status {
         Some(TransferStatus::Completed) => LeftoverSwapAction::Complete,
