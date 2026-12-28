@@ -8,7 +8,7 @@
 # A language whose sync job fails is excluded from the PR. When every language
 # syncs cleanly, the PR squash-merges automatically once the gating CI checks
 # pass (integration test checks are excluded from the gate: they are flaky).
-# Failures that also occur on the base commit are ignored. Others get up to
+# Failures that main's last CI runs share are ignored. Others get up to
 # three Claude fix commits, and the PR merges once CI passes.
 #
 # To add a new language: create a TOML in sync-prompts/langs/ and add a
@@ -545,7 +545,7 @@ jobs:
             fi
             BODY+=$'\n'"> Consider re-running the sync for these languages."
           else
-            BODY+=$'\n\n'"All languages synced cleanly. This PR merges automatically once the gating CI checks pass (integration test checks and failures already on the base commit excluded). New failures get automated fix commits first."
+            BODY+=$'\n\n'"All languages synced cleanly. This PR merges automatically once the gating CI checks pass (integration test checks and failures that main's last CI runs share excluded). New failures get automated fix commits first."
           fi
 
           # The bot branch is throwaway (rebuilt from main each run), so
@@ -577,12 +577,14 @@ jobs:
       # wait-and-merge lives here. Integration test checks never gate the
       # merge: they run against live faucets and Docker and are flaky.
       #
-      # A check that also fails on the base commit is pre-existing and does
-      # not block the merge. Any other failure gets a Claude fix pass that may
-      # edit only the language CLIs. CI reruns on each pushed fix, up to
-      # MAX_FIX_ATTEMPTS, and the PR merges once CI passes. A fix pass starts
-      # on the first new failure, since a full CI round can take hours when
-      # runners are queued. A PR-caused failure in a check that already fails
+      # A check that also failed in main's last finished run of its workflow is
+      # pre-existing and does not block the merge. CI runs on main every few
+      # hours, not on every commit, so a check that broke on main since then
+      # reads as caused by the PR. Any other failure gets a Claude fix pass
+      # that may edit only the language CLIs. CI reruns on each pushed fix, up
+      # to MAX_FIX_ATTEMPTS, and the PR merges once CI passes. A fix pass
+      # starts on the first new failure, since a full CI round can take hours
+      # when runners are queued. A PR-caused failure in a check that already fails
       # on main reads as pre-existing.
       - name: Auto-merge when CI passes
         if: steps.apply.outputs.has_changes == 'true' && steps.apply.outputs.all_clean == 'true'
@@ -590,30 +592,39 @@ jobs:
           GH_TOKEN: ${{ secrets.SYNC_CLI_PR_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           PR_NUMBER: ${{ steps.create-pr.outputs.pr_number }}
-          BASE_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
           LANGS_DIR: crates/breez-sdk/bindings/examples/cli/langs/
           MAX_FIX_ATTEMPTS: 3
           IGNORED_CHECKS: '^(Integration test|Deployed regtest tests|Breez integration tests|Rust CLI binding tests|WASM binding tests)'
           FIX_PROMPT: |
             The CI checks whose failed-step logs are in ci-logs/ fail on this
-            PR but not on its base commit, so the language CLI changes under
-            crates/breez-sdk/bindings/examples/cli/langs/ likely caused them.
+            PR but not in the last CI runs on main, so the language CLI changes
+            under crates/breez-sdk/bindings/examples/cli/langs/ likely caused them.
             Fix the cause with the smallest change, editing only files under
             that directory, and follow the CLI Modification Policy in
             CLAUDE.md. Do not commit. If the failure is unrelated to those
             files, change nothing.
         run: |
-          # Prints the base commit's check runs as [{name, status, conclusion}].
-          base_runs() {
-            gh api --paginate "repos/$REPO/commits/$BASE_SHA/check-runs?per_page=100" \
-              --jq '.check_runs[] | {name, status, conclusion}' | jq -cs '.'
+          # Prints the jobs of main's last finished CI, CLI and Lint runs as
+          # [{name, conclusion}]. A fork's branch can be called main too, so runs
+          # on pull requests are left out.
+          main_jobs() {
+            local workflow run jobs=""
+            for workflow in ci.yaml cli-ci.yml lint.yml; do
+              run=$(gh api "repos/$REPO/actions/workflows/$workflow/runs?branch=main&status=completed&per_page=50" \
+                --jq '[.workflow_runs[] | select(.event != "pull_request")
+                  | select(.conclusion == "success" or .conclusion == "failure")][0].id // empty') || return 1
+              [ -n "$run" ] || continue
+              jobs+=$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
+                --jq '.jobs[] | {name, conclusion}') || return 1
+            done
+            jq -cs '.' <<< "$jobs"
           }
 
           # Polls until the PR has a verdict, setting FAILING and NEW (failures
-          # the base commit does not share). Returns as soon as NEW is non-empty
-          # so a fix pass need not wait for slow checks; otherwise once every
-          # gating check is done. Fails at DEADLINE.
+          # main does not share). Returns as soon as NEW is non-empty so a fix
+          # pass need not wait for slow checks; otherwise once every gating
+          # check is done. Fails at DEADLINE.
           wait_for_verdict() {
             sleep 60
             while [ "$SECONDS" -lt "$DEADLINE" ]; do
@@ -622,19 +633,13 @@ jobs:
               GATING=$(echo "$CHECKS" | jq -c --arg re "$IGNORED_CHECKS" '[.[] | select(.name | test($re) | not)]')
               FAILING=$(echo "$GATING" | jq -c '[.[] | select(.bucket == "fail" or .bucket == "cancel")]')
               NEW='[]'
-              UNDECIDED=0
               if [ "$FAILING" != "[]" ]; then
-                if ! RUNS=$(base_runs); then sleep 30; continue; fi
-                # A failure is undecided while the base still runs that check.
-                NEW=$(echo "$FAILING" | jq -c --argjson runs "$RUNS" '[.[] | .name as $n
-                  | select([$runs[] | select(.name == $n)] as $b
-                      | ($b | any(.conclusion == "failure" or .conclusion == "timed_out") | not)
-                        and ($b | all(.status == "completed")))]')
+                if ! JOBS=$(main_jobs); then sleep 30; continue; fi
+                NEW=$(echo "$FAILING" | jq -c --argjson jobs "$JOBS" '[.[] | .name as $n
+                  | select($jobs | any(.name == $n and (.conclusion == "failure" or .conclusion == "timed_out")) | not)]')
                 [ "$NEW" != "[]" ] && return 0
-                UNDECIDED=$(echo "$FAILING" | jq --argjson runs "$RUNS" '[.[] | .name as $n
-                  | select($runs | any(.name == $n and .status != "completed"))] | length')
               fi
-              if [ "$UNDECIDED" -eq 0 ] && echo "$GATING" | jq -e 'length > 0 and all(.bucket != "pending")' > /dev/null; then
+              if echo "$GATING" | jq -e 'length > 0 and all(.bucket != "pending")' > /dev/null; then
                 return 0
               fi
               sleep 30
@@ -658,7 +663,7 @@ jobs:
               exit 0
             fi
             if [ "$NEW" = "[]" ]; then
-              [ "$FAILING" != "[]" ] && echo "::notice::Only pre-existing failures (also failing on ${BASE_SHA}): $(echo "$FAILING" | jq -r 'map(.name) | join(", ")')"
+              [ "$FAILING" != "[]" ] && echo "::notice::Only pre-existing failures (also failing on main): $(echo "$FAILING" | jq -r 'map(.name) | join(", ")')"
               finish
             fi
 

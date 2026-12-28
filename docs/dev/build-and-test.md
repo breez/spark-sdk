@@ -80,6 +80,12 @@ them on Node 24. `better-sqlite3` stays on 12.x: with 13.x, Node 22.0 to 22.13
 crashes at the first open, Linux needs glibc 2.34, and npm drops the library on
 lockfile installs without a C++ toolchain (npm/cli#9837).
 
+## CI
+
+A PR runs the CI workflow (`ci.yaml`) unless it changes only files that cannot fail a job there, such as skills or these pages: the `paths-ignore` list in that workflow has them. Add a path only after checking that no job reads it, or that Lint makes the same check. The Lint workflow (`lint.yml`) runs on every PR and every push to main.
+
+On main, CI and the CLI workflow (`cli-ci.yml`) run every 6 hours, not on every push. Those runs save the caches PRs restore, and always include the Postgres and MySQL itests, which a PR runs only when it changes the stores or has the `itest-sql` label. To run them sooner, such as after a change to `Cargo.lock`: `gh workflow run ci.yaml --ref main`.
+
 ## Mutation testing
 
 `make mutants` plants small mistakes in the functions changed since `origin/main`,

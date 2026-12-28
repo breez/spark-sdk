@@ -1,0 +1,137 @@
+name: Lint
+
+# The checks that cover every file, docs and workflows included. They are not in
+# ci.yaml because that skips a pull request that changes none of its inputs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+        triggered_by:
+          description: Who triggered this run
+          required: false
+          default: manual
+
+run-name: ${{ inputs.triggered_by != '' && format('Lint triggered by {0}', inputs.triggered_by) || github.event.head_commit.message || github.ref_name }}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Where new code starts for the line rules. A PR's merge commit or a push has it as
+# its first parent. A dispatched run checks out a branch tip, whose new code is
+# everything since main.
+env:
+  NEW_CODE_BASE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || 'HEAD^1' }}
+  NEW_CODE_DEPTH: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+
+jobs:
+  # The checks that take under a minute each, in one job: as jobs of their own
+  # they held a runner each, from a pool every other job waits on. Each
+  # step runs even when one before it fails, so a run reports every failure.
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ env.NEW_CODE_DEPTH }}
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: make fmt-check
+
+      - name: Install PyYAML if the runner has none
+        run: python3 -c "import yaml" || (sudo apt-get update -q && sudo apt-get install -y -q python3-yaml)
+
+      - name: Workflow scripts
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s .github/scripts/tests -v
+
+      - name: Passkey core sync
+        if: ${{ !cancelled() }}
+        run: cargo xtask sync-passkey-core --check
+
+      # Read when the job runs rather than from the event, so a re-run after
+      # editing the PR's title or body sees the edit.
+      - name: Read the PR
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+
+      - name: Repository rules
+        if: ${{ !cancelled() }}
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          args=(--base "$NEW_CODE_BASE")
+          if [ "$IS_PR" = true ]; then
+            jq -r '.title + "\n\n" + (.body // "")' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr.txt"
+            args+=(--pr-text "$RUNNER_TEMP/pr.txt")
+          fi
+          cargo xtask check-rules "${args[@]}"
+
+      - name: Dependencies
+        if: ${{ !cancelled() }}
+        run: make deps-check
+
+      # The RN package pins an older Node than the other checks here, so its
+      # steps come first and the second setup-node replaces it.
+      - name: Setup Node for React Native
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: packages/react-native/.nvmrc
+
+      # Skips the postinstall hook, which downloads release artifacts keyed off
+      # a `checksums` field that only exists in the published package.json.
+      - name: RN Expo plugin
+        if: ${{ !cancelled() }}
+        working-directory: packages/react-native
+        run: |
+          yarn --mode=skip-build
+          yarn plugin:build
+
+      # A bare `@expo/config-plugins` require fails from Expo SDK 56 onward,
+      # where the package is nested under `expo/` instead of hoisted.
+      - name: Verify config-plugins is resolved through expo
+        if: ${{ !cancelled() }}
+        working-directory: packages/react-native
+        run: |
+          if grep -rnE "(require\(|from )['\"]@expo/config-plugins(/|['\"])" plugin/build; then
+            echo "::error::plugin/build must resolve config-plugins via 'expo/config-plugins'"
+            exit 1
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: RN post-ubrn sync
+        if: ${{ !cancelled() }}
+        working-directory: packages/react-native
+        run: node ./scripts/post-ubrn.js --check
+
+      - name: Docs lint
+        if: ${{ !cancelled() }}
+        run: make docs-lint
+
+      - name: Wasm JS lint
+        if: ${{ !cancelled() }}
+        run: make wasm-js-lint
+
+      - name: Wasm JS test
+        if: ${{ !cancelled() }}
+        run: make wasm-js-test
+
+      - name: Check git status
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/check-git-status

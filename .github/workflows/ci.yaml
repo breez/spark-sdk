@@ -1,9 +1,31 @@
 name: CI
 
+# Main runs on a schedule: a run on every push would hold the runners pull requests
+# wait for. The scheduled runs also save the caches pull requests restore.
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "23 */6 * * *"
   pull_request:
+    # Only paths no job here reads, or that Lint (lint.yml, which runs on every
+    # pull request) checks as well: anything not listed runs every job. The guide
+    # is not here because a unit test of the SDK reads one of its pages.
+    paths-ignore:
+      - "*.md"
+      - ".claude/**"
+      - "docs/README.md"
+      - "docs/dev/**"
+      - "docs/planning/**"
+      - ".github/scripts/**"
+      - ".github/workflows/breez-itest-mainnet.yaml"
+      - ".github/workflows/build-bindings-*.yml"
+      - ".github/workflows/claude*.yml"
+      - ".github/workflows/cli-ci.yml"
+      - ".github/workflows/docs.yml"
+      - ".github/workflows/lint.yml"
+      - ".github/workflows/mutants.yml"
+      - ".github/workflows/publish*.yml"
+      - ".github/workflows/rustdoc-pages.yml"
+      - ".github/workflows/sync-cli*.yml"
   workflow_dispatch:
     inputs:
         triggered_by:
@@ -11,15 +33,16 @@ on:
           required: false
           default: manual
 
-run-name: ${{ inputs.triggered_by != '' && format('CI triggered by {0}', inputs.triggered_by) || github.event.head_commit.message || github.ref_name }}
+run-name: ${{ inputs.triggered_by != '' && format('CI triggered by {0}', inputs.triggered_by) || github.ref_name }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-# Where new code starts for the line rules and the lints that hold new code only.
-# A PR's merge commit or a push has it as its first parent. A dispatched run checks
-# out a branch tip, whose new code is everything since main.
+# Where new code starts for the lints that hold new code only. A PR's merge commit
+# has it as its first parent. A dispatched run checks out a branch tip, whose new
+# code is everything since main. A scheduled run judges only the newest commit on
+# main: the pull requests before it had their own runs.
 env:
   NEW_CODE_BASE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || 'HEAD^1' }}
   NEW_CODE_DEPTH: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
@@ -45,115 +68,6 @@ jobs:
 
       - name: Run Clippy
         run: cargo xtask clippy --base "$NEW_CODE_BASE"
-
-  # The checks that take under a minute each, in one job: as jobs of their own
-  # they held a runner each, from a pool every job of the run waits on. Each
-  # step runs even when one before it fails, so a run reports every failure.
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: ${{ env.NEW_CODE_DEPTH }}
-
-      - name: Setup build environment
-        uses: ./.github/actions/setup-build
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Format
-        if: ${{ !cancelled() }}
-        run: make fmt-check
-
-      - name: Install PyYAML if the runner has none
-        run: python3 -c "import yaml" || (sudo apt-get update -q && sudo apt-get install -y -q python3-yaml)
-
-      - name: Workflow scripts
-        if: ${{ !cancelled() }}
-        run: python3 -m unittest discover -s .github/scripts/tests -v
-
-      - name: Passkey core sync
-        if: ${{ !cancelled() }}
-        run: cargo xtask sync-passkey-core --check
-
-      # Read when the job runs rather than from the event, so a re-run after
-      # editing the PR's title or body sees the edit.
-      - name: Read the PR
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
-
-      - name: Repository rules
-        if: ${{ !cancelled() }}
-        env:
-          IS_PR: ${{ github.event_name == 'pull_request' }}
-        run: |
-          args=(--base "$NEW_CODE_BASE")
-          if [ "$IS_PR" = true ]; then
-            jq -r '.title + "\n\n" + (.body // "")' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr.txt"
-            args+=(--pr-text "$RUNNER_TEMP/pr.txt")
-          fi
-          cargo xtask check-rules "${args[@]}"
-
-      - name: Dependencies
-        if: ${{ !cancelled() }}
-        run: make deps-check
-
-      # The RN package pins an older Node than the other checks here, so its
-      # steps come first and the second setup-node replaces it.
-      - name: Setup Node for React Native
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: packages/react-native/.nvmrc
-
-      # Skips the postinstall hook, which downloads release artifacts keyed off
-      # a `checksums` field that only exists in the published package.json.
-      - name: RN Expo plugin
-        if: ${{ !cancelled() }}
-        working-directory: packages/react-native
-        run: |
-          yarn --mode=skip-build
-          yarn plugin:build
-
-      # A bare `@expo/config-plugins` require fails from Expo SDK 56 onward,
-      # where the package is nested under `expo/` instead of hoisted.
-      - name: Verify config-plugins is resolved through expo
-        if: ${{ !cancelled() }}
-        working-directory: packages/react-native
-        run: |
-          if grep -rnE "(require\(|from )['\"]@expo/config-plugins(/|['\"])" plugin/build; then
-            echo "::error::plugin/build must resolve config-plugins via 'expo/config-plugins'"
-            exit 1
-          fi
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: RN post-ubrn sync
-        if: ${{ !cancelled() }}
-        working-directory: packages/react-native
-        run: node ./scripts/post-ubrn.js --check
-
-      - name: Docs lint
-        if: ${{ !cancelled() }}
-        run: make docs-lint
-
-      - name: Wasm JS lint
-        if: ${{ !cancelled() }}
-        run: make wasm-js-lint
-
-      - name: Wasm JS test
-        if: ${{ !cancelled() }}
-        run: make wasm-js-test
-
-      - name: Check git status
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/check-git-status
 
   ios-cocoapods-compile:
     name: iOS CocoaPods compile
@@ -361,7 +275,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: storage-changes
     # The SQL backends replace only the wallet's stores, so a pull request runs
-    # them when it changes those (see storage-changes). Every push to main does.
+    # them when it changes those (see storage-changes). Every run on main does.
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork)
       && needs.storage-changes.outputs.run-sql == 'true'

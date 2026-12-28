@@ -528,7 +528,7 @@ class LoopSteps(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls, [["api", "-X", "POST", f"repos/o/r/actions/workflows/{wf}/dispatches",
                                   "-f", f"ref={branch}", "-f", "inputs[triggered_by]=claude-loop on PR 7"]
-                                 for wf in ("ci.yaml", "cli-ci.yml")])
+                                 for wf in ("ci.yaml", "cli-ci.yml", "lint.yml")])
 
     def test_summary_posts_what_the_script_writes(self):
         page = {"data": {"repository": {"pullRequest": {"reviewThreads": {
@@ -595,8 +595,9 @@ class CliRunsOnItsOwn(unittest.TestCase):
         prefixes = [p[:-2] for p in self.on["pull_request"]["paths"] if p.endswith("/**")]
         self.assertEqual(sorted(d for d in dirs if not any(d.startswith(p) for p in prefixes)), [])
 
-    def test_every_push_to_main_runs_it(self):
-        self.assertEqual(self.on["push"], {"branches": ["main"]})
+    def test_main_runs_it_on_the_schedule_of_ci(self):
+        self.assertNotIn("push", self.on)
+        self.assertEqual(self.on["schedule"], (self.ci.get("on") or self.ci[True])["schedule"])
 
     def test_it_runs_by_hand(self):
         self.assertIn("workflow_dispatch", self.on)
@@ -614,13 +615,93 @@ class CliRunsOnItsOwn(unittest.TestCase):
         for lang in (e["lang"] for e in self.cli["jobs"]["check"]["strategy"]["matrix"]["include"]):
             self.assertIsNone(re.match(ignored, lang))
 
-    def test_the_sync_gate_does_not_take_a_sync_job_for_a_cli_check(self):
-        # The gate compares a PR's checks with the base commit's by name, and the sync
-        # jobs run on that commit.
+
+def matches(pattern, path):
+    """Whether a `paths` filter pattern matches: `*` stops at a slash and `**` does not."""
+    parts = re.split(r"(\*\*|\*)", pattern)
+    regex = "".join({"**": ".*", "*": "[^/]*"}.get(p) or re.escape(p) for p in parts)
+    return re.fullmatch(regex, path) is not None
+
+
+class CiSkipsOnlyWhatItDoesNotRead(unittest.TestCase):
+    def setUp(self):
         import yaml
-        with open(os.path.join(ROOT, ".github/workflows/sync-cli.yml")) as f:
-            sync = yaml.safe_load(f)["jobs"]["sync"]["name"]
-        self.assertNotEqual(sync, self.cli["jobs"]["check"]["name"])
+        self.wf = {}
+        for name in ("ci.yaml", "docs-ci.yml", "lint.yml"):
+            with open(os.path.join(ROOT, ".github/workflows", name)) as f:
+                self.wf[name] = yaml.safe_load(f)
+        self.ignored = self.on("ci.yaml")["pull_request"]["paths-ignore"]
+
+    def on(self, name):
+        return self.wf[name].get("on") or self.wf[name][True]
+
+    def skips(self, *files):
+        return all(any(matches(p, f) for p in self.ignored) for f in files)
+
+    def test_a_change_to_no_input_of_its_jobs_skips_it(self):
+        for files in ([".claude/skills/breez-review/SKILL.md", ".claude/skills/breez-review/references/report.md"],
+                      [".github/workflows/build-bindings-linux.yml"],
+                      [".github/workflows/claude-code-review.yml", ".github/workflows/claude-fix.yml"],
+                      ["CLAUDE.md", "docs/dev/storage.md", ".github/scripts/review_threads.py"]):
+            self.assertTrue(self.skips(*files), files)
+
+    def test_any_other_change_runs_it(self):
+        for files in (["Cargo.lock"], ["crates/spark/src/lib.rs"], ["crates/breez-sdk/cli/README.md"],
+                      ["docs/breez-sdk/snippets/rust/src/lib.rs"], [".github/workflows/ci.yaml"],
+                      ["some/new/path"], ["CLAUDE.md", "crates/spark/src/lib.rs"]):
+            self.assertFalse(self.skips(*files), files)
+
+    def test_it_never_skips_a_workflow_or_action_its_jobs_use(self):
+        used = re.findall(r"uses: \./(\S+)", "".join(
+            read(os.path.join(ROOT, ".github/workflows", f)) for f in ("ci.yaml", "docs-ci.yml")))
+        self.assertIn(".github/workflows/docs-ci.yml", used)
+        for path in used:
+            self.assertFalse(self.skips(path if path.endswith(".yml") else path + "/action.yaml"), path)
+
+    def test_it_never_skips_a_guide_page_the_sdk_tests_read(self):
+        pages = re.findall(r'"(?:\.\./)+(docs/[^"]+)"', read(os.path.join(ROOT, "crates/breez-sdk/core/src/error.rs")))
+        self.assertTrue(pages)
+        for page in pages:
+            self.assertFalse(self.skips(page), page)
+
+    def test_every_pattern_names_a_tracked_file(self):
+        tracked = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
+                                 capture_output=True, check=True, text=True).stdout.splitlines()
+        for pattern in self.ignored:
+            self.assertTrue(any(matches(pattern, f) for f in tracked), pattern)
+
+    def test_lint_runs_on_every_pull_request_and_push_to_main(self):
+        self.assertIsNone(self.on("lint.yml")["pull_request"])
+        self.assertEqual(self.on("lint.yml")["push"], {"branches": ["main"]})
+        self.assertNotIn("lint", self.wf["ci.yaml"]["jobs"])
+
+
+class SyncGate(unittest.TestCase):
+    """The auto-merge gate of sync-cli.yml compares a PR's failures with main's last runs."""
+
+    def setUp(self):
+        self.run = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")["run"]
+
+    def main_jobs(self, gh_out):
+        function = re.search(r"^main_jobs\(\) \{\n.*?^\}\n", self.run, re.M | re.S).group()
+        calls = []
+        code, out = run_step(function + 'jobs=$(main_jobs)\necho "jobs=$jobs" >> "$GITHUB_OUTPUT"\n',
+                             {"REPO": "o/r"}, gh_out=gh_out, calls=calls)
+        self.assertEqual(code, 0)
+        return json.loads(out["jobs"]), [c for c in calls if "--paginate" in c]
+
+    def test_it_reads_the_jobs_of_each_workflow_a_pr_runs(self):
+        job = lambda name, conclusion: json.dumps({"name": name, "conclusion": conclusion})
+        jobs, _ = self.main_jobs({
+            "ci.yaml/runs": "1", "cli-ci.yml/runs": "2", "lint.yml/runs": "3",
+            "runs/1/jobs": job("Test", "failure") + "\n" + job("Clippy", "success"),
+            "runs/2/jobs": job("swift", "success"), "runs/3/jobs": job("Lint", "failure")})
+        self.assertEqual([(j["name"], j["conclusion"]) for j in jobs], [
+            ("Test", "failure"), ("Clippy", "success"), ("swift", "success"), ("Lint", "failure")])
+
+    def test_a_workflow_with_no_finished_run_on_main_adds_nothing(self):
+        jobs, listed = self.main_jobs({})
+        self.assertEqual((jobs, listed), ([], []))
 
 
 MUTANTS = "mutants.yml"
