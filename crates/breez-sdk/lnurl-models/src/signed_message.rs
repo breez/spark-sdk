@@ -11,7 +11,7 @@
 //! timestamps are digits, and the one free-form field (the description) enters
 //! hashed, or as an empty field when a request has none.
 //!
-//! The `golden_vectors` test below is the byte-level spec a third-party client
+//! The `golden_vectors` test is the byte-level spec a third-party client
 //! implements against: it is machine-checked, so unlike prose it cannot drift
 //! from what the server verifies.
 //!

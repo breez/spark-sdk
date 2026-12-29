@@ -312,6 +312,11 @@ class Evidence(unittest.TestCase):
         t["done"]["test_file"] = "nowhere/tests.rs"
         self.assertIn("done", run(t)["failed"])
 
+    def test_test_file_may_open_the_folder_of_an_existing_module(self):
+        t = copy.deepcopy(CLEAN)
+        t["done"]["test_file"] = "src/parse/tests.rs"
+        self.assertEqual(run(t)["verdict"], "ready")
+
 
 class Shape(unittest.TestCase):
     def test_clean_has_no_errors(self):
