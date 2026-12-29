@@ -848,3 +848,53 @@ async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
     assert_swap_replaced(&store.get_leaves().await?, &leaf_to_swap, DEPOSIT_SATS);
     Ok(())
 }
+
+/// A restart looks a leftover swap up by the id of its reservation, so the leaf
+/// optimizer has to swap under that id.
+#[tokio::test]
+#[test_log::test]
+async fn test_leaf_optimizer_swaps_under_its_reservation_id() -> Result<()> {
+    // Its optimal leaves are one of each denomination up to 1024, which the stocked
+    // pool holds, so one swap is planned.
+    const DEPOSIT_SATS: u64 = 2047;
+
+    let fixture = setup_swap_fixture().await?;
+    deposit_with_amount(
+        &fixture.alice_wallet,
+        &fixture.fixtures.bitcoind,
+        DEPOSIT_SATS,
+    )
+    .await?;
+    let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
+    let wallet = restarted_wallet(&fixture, store.clone()).await?;
+    wallet.sync().await?;
+
+    // The reservation is stored only while the swap runs.
+    let mut reservation_ids = std::collections::HashSet::new();
+    let optimization = wallet.optimize_leaves(Some(1));
+    tokio::pin!(optimization);
+    loop {
+        tokio::select! {
+            outcome = &mut optimization => {
+                outcome?;
+                break;
+            }
+            () = tokio::time::sleep(Duration::from_millis(5)) => {
+                reservation_ids.extend(store.swap_reservation_ids().await?);
+            }
+        }
+    }
+
+    assert_eq!(reservation_ids.len(), 1, "one round makes one swap");
+    let transfer_ids: Vec<String> = fixture
+        .swaps()
+        .await?
+        .into_iter()
+        .map(|swap| swap.user_transfer_id)
+        .collect();
+    assert!(
+        reservation_ids.iter().all(|id| transfer_ids.contains(id)),
+        "the daemon has no swap under the reservation's id {reservation_ids:?}: {transfer_ids:?}"
+    );
+    Ok(())
+}
