@@ -1,0 +1,115 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use bitcoin::{Block, BlockHash, OutPoint, Transaction};
+
+use super::*;
+use crate::chain::{BroadcastError, OutputSpend, SyncState};
+
+#[derive(Default)]
+struct Bitcoind {
+    rate: AtomicU64,
+    failing: AtomicBool,
+    estimates: AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl ChainClient for Bitcoind {
+    async fn broadcast_tx(&self, _tx: Transaction) -> Result<(), BroadcastError> {
+        unimplemented!()
+    }
+
+    async fn broadcast_package(&self, _txs: &[Transaction]) -> Result<(), BroadcastError> {
+        unimplemented!()
+    }
+
+    async fn estimate_fee_rate(&self, _conf_target: u32) -> Result<FeeRate, ChainError> {
+        self.estimates.fetch_add(1, Ordering::SeqCst);
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(ChainError::General("bitcoind unavailable".into()));
+        }
+        Ok(FeeRate::from_sat_per_kwu(self.rate.load(Ordering::SeqCst)))
+    }
+
+    async fn sync_state(&self) -> Result<SyncState, ChainError> {
+        unimplemented!()
+    }
+
+    async fn get_best_block_hash(&self) -> Result<BlockHash, ChainError> {
+        unimplemented!()
+    }
+
+    async fn get_block_hash(&self, _height: u64) -> Result<Option<BlockHash>, ChainError> {
+        unimplemented!()
+    }
+
+    async fn get_block(&self, _hash: &BlockHash) -> Result<Block, ChainError> {
+        unimplemented!()
+    }
+
+    async fn get_spends(&self, _outpoints: &[OutPoint]) -> Result<Vec<OutputSpend>, ChainError> {
+        unimplemented!()
+    }
+
+    async fn wait_for_block_height(
+        &self,
+        _height: u64,
+        _timeout: Duration,
+    ) -> Result<(), ChainError> {
+        unimplemented!()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_reads_the_last_estimate_without_a_call_to_bitcoind() {
+    let bitcoind = Arc::new(Bitcoind::default());
+    bitcoind.rate.store(1_000, Ordering::SeqCst);
+    let rates = Arc::new(CachedFeeRates::new(Arc::clone(&bitcoind) as Arc<_>));
+    assert!(rates.fee_rate().await.is_err(), "no estimate yet");
+
+    rates.refresh().await.unwrap();
+    for _ in 0..10 {
+        assert_eq!(
+            rates.fee_rate().await.unwrap(),
+            FeeRate::from_sat_per_kwu(1_000)
+        );
+    }
+    assert_eq!(bitcoind.estimates.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timer_keeps_the_rate_fresh_and_a_stale_rate_is_not_given_out() {
+    let bitcoind = Arc::new(Bitcoind::default());
+    bitcoind.rate.store(1_000, Ordering::SeqCst);
+    let rates = Arc::new(CachedFeeRates::new(Arc::clone(&bitcoind) as Arc<_>));
+    rates.refresh().await.unwrap();
+    let token = CancellationToken::new();
+    let running = tokio::spawn(Arc::clone(&rates).run(token.clone()));
+
+    bitcoind.rate.store(2_000, Ordering::SeqCst);
+    tokio::time::sleep(REFRESH_INTERVAL.saturating_add(Duration::from_secs(1))).await;
+    assert_eq!(
+        rates.fee_rate().await.unwrap(),
+        FeeRate::from_sat_per_kwu(2_000)
+    );
+
+    bitcoind.failing.store(true, Ordering::SeqCst);
+    tokio::time::sleep(STALE_AFTER.saturating_sub(Duration::from_mins(2))).await;
+    assert_eq!(
+        rates.fee_rate().await.unwrap(),
+        FeeRate::from_sat_per_kwu(2_000)
+    );
+    tokio::time::sleep(Duration::from_mins(3)).await;
+    assert!(rates.fee_rate().await.is_err());
+
+    token.cancel();
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rate_below_the_floor_is_raised_to_it() {
+    let bitcoind = Arc::new(Bitcoind::default());
+    bitcoind.rate.store(1, Ordering::SeqCst);
+    let rates = CachedFeeRates::new(Arc::clone(&bitcoind) as Arc<_>);
+    rates.refresh().await.unwrap();
+    assert_eq!(rates.fee_rate().await.unwrap(), MIN_FEE_RATE);
+}
