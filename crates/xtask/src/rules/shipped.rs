@@ -34,8 +34,14 @@ pub fn shipped_lines(
     Ok(out)
 }
 
+/// Whether the path names test code: a `tests` folder, or a file named as
+/// `docs/dev/build-and-test.md` says.
 pub fn is_test_file(file: &str) -> bool {
-    file.contains("/tests/") || file.ends_with("/tests.rs") || file.ends_with("_tests.rs")
+    let name = file.rsplit('/').next().unwrap_or(file);
+    file.contains("/tests/")
+        || ["test.rs", "tests.rs", "test_helpers.rs"].contains(&name)
+        || name.ends_with("_tests.rs")
+        || name.ends_with("_fixtures.rs")
 }
 
 /// Whether `line` is a `cfg` that compiles only under test: `test`, or `all(..)` naming it.
@@ -54,6 +60,7 @@ fn is_test_cfg(line: &str) -> bool {
 /// The line numbers inside each test-only `mod` block. A test `cfg` on any other
 /// item covers that item only, so the lines after it are still checked.
 pub fn test_module_lines(lines: &[&str]) -> BTreeSet<usize> {
+    let module = Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s[^;]*\{").unwrap();
     let mut inside = BTreeSet::new();
     let mut i = 0;
     while i < lines.len() {
@@ -62,14 +69,7 @@ pub fn test_module_lines(lines: &[&str]) -> BTreeSet<usize> {
             while j < lines.len() && lines[j].trim_start().starts_with("#[") {
                 j += 1;
             }
-            let opens_module = lines.get(j).is_some_and(|l| {
-                let l = l.trim_start();
-                (l.starts_with("mod ")
-                    || l.starts_with("pub mod ")
-                    || l.starts_with("pub(crate) mod "))
-                    && l.contains('{')
-            });
-            if opens_module {
+            if lines.get(j).is_some_and(|l| module.is_match(l)) {
                 let mut depth = 0i64;
                 for (k, line) in lines.iter().enumerate().skip(j) {
                     inside.insert(k + 1);
