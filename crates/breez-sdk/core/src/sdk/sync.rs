@@ -327,7 +327,10 @@ impl BreezSdk {
         )
         .with_sync_interval_secs(self.config.sync_interval_secs);
         sync_service
-            .sync_payments(&self.transfer_reads, initial_sync_complete)
+            .sync_payments(
+                self.full_payment_sync_throttle.as_deref(),
+                initial_sync_complete,
+            )
             .await?;
 
         Ok(())
@@ -859,10 +862,9 @@ impl BreezSdk {
 impl BreezSdk {
     /// Synchronizes the wallet with the Spark network.
     ///
-    /// Waits up to 10 seconds for incoming transfers to be claimed, or longer while
-    /// the list of them has not been read once since `connect`. The SDK goes on
-    /// claiming the rest in the background, and `pending_claims` tells how many are
-    /// left. With `background_tasks_enabled` off, it waits for all of them.
+    /// Incoming transfers are claimed in the background, and this waits for them
+    /// for up to 10 seconds: `pending_claims` tells how many are left. With
+    /// `background_tasks_enabled` off, it claims all of them before it returns.
     ///
     /// Also collects the data a unilateral exit needs for any leaf still missing
     /// it, and waits for that before returning. This happens regardless of

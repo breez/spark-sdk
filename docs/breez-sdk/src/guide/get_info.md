@@ -27,7 +27,12 @@ The recommended pattern is:
 
 When the latest sync fails, the cached balance may be out of date and {{#name last_sync_error}} is set. {{#enum SyncError::Network}} means the network couldn't be reached, so you can ask the user to check their connection. {{#enum SyncError::Generic}} covers any other failure. Both carry a message meant for logs, not for display. While either is set, show the balance as unconfirmed. {{#name last_synced_at}} tells you how old it is, for example to show when it was last updated.
 
-An incoming transfer counts toward the balance once the SDK has claimed it in the background, and {{#name pending_claims}} tells how many are still waiting. While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments". Once it's zero, the balance holds all of them. A transfer that can't be claimed stays in the count and is tried again at each sync, so don't wait for zero without a time limit. Read both again on each {{#enum SdkEvent::Synced}} event. While many transfers are waiting, each sync refreshes only the newest payments, and the whole list every 5 minutes, so an older payment that was claimed can show as pending until then. Transfers that arrived before {{#name connect}} are counted once the SDK has looked for them.
+{{#name pending_claims}} is the number of incoming transfers the SDK has found but not claimed yet. The SDK claims them in the background, and each one counts toward the balance once it's claimed.
+
+- While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments", and read it and the balance again on each {{#enum SdkEvent::Synced}} event. At zero, the balance holds all of them.
+- Don't wait for zero without a time limit: a transfer that can't be claimed stays in the count and is tried again at each sync.
+- While many transfers are waiting, each sync refreshes only the newest payments, and the whole list every 5 minutes. Until then, an older payment that was claimed can show as pending.
+- Transfers that arrived before {{#name connect}} are counted once the SDK has looked for them.
 
 <div class="warning">
 <h4>Developer note</h4>

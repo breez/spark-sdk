@@ -3,7 +3,9 @@ use std::sync::Arc;
 use tokio::sync::{OnceCell, watch};
 use tracing::{debug, error, info};
 
-use crate::{Network, error::SdkError, persist::ObjectCacheRepository, sync::TransferReads};
+use crate::{
+    Network, error::SdkError, persist::ObjectCacheRepository, sync::FullPaymentSyncThrottle,
+};
 
 use super::{BreezSdk, BreezSdkParams, helpers::validate_breez_api_key};
 
@@ -19,7 +21,10 @@ impl BreezSdk {
         }
         let (initial_synced_sender, initial_synced_watcher) = watch::channel(false);
 
-        let transfer_reads = TransferReads::new(params.runtime.starts_background_services());
+        let full_payment_sync_throttle = params
+            .runtime
+            .starts_background_services()
+            .then(Arc::<FullPaymentSyncThrottle>::default);
 
         let sdk = Self {
             instance_id: params.instance_id,
@@ -39,7 +44,7 @@ impl BreezSdk {
             claim_guards: super::deposits::ClaimGuards::default(),
             initial_synced_watcher,
             last_sync_error: Arc::default(),
-            transfer_reads: Arc::new(transfer_reads),
+            full_payment_sync_throttle,
             input_parser: params.input_parser,
             spark_private_mode_initialized: Arc::new(OnceCell::new()),
             token_converter: params.token_converter,

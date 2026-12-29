@@ -28,61 +28,43 @@ const PAYMENT_SYNC_BATCH_SIZE: u64 = 50;
 /// list of ids again with each page of the answer.
 const RECONCILE_BATCH_SIZE: usize = 100;
 
-/// How often the transfers are read while many of them are left to claim.
-const BACKLOG_READ_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How often a sync reads the whole payment list while more than a page of
+/// transfers is left to claim.
+const FULL_SYNC_INTERVAL_DURING_BACKLOG: Duration = Duration::from_secs(5 * 60);
 
 /// The longest the SDK leaves a pending payment to the offset-based sync before
 /// it re-fetches the payment, unless that sync just read it.
 const MAX_RECONCILE_AGE_SECS: u64 = 60;
 
-/// Whether a sync reads the transfers, given how many are left to claim and the
-/// time since the last read, unset if there was none. A read goes over every
-/// unclaimed transfer again, so with more than a page of them left it is too
-/// slow to repeat in every sync.
-fn should_read_transfers(left_to_claim: u32, since_last_read: Option<Duration>) -> bool {
-    u64::from(left_to_claim) <= PAYMENT_SYNC_BATCH_SIZE
-        || since_last_read.is_none_or(|elapsed| elapsed >= BACKLOG_READ_INTERVAL)
+/// Limits how often a sync reads the whole payment list while transfers are
+/// claimed in the background. A full sync goes over every unclaimed transfer
+/// again, so with more than a page of them left it is too slow for every sync.
+#[derive(Default)]
+pub(crate) struct FullPaymentSyncThrottle {
+    /// When the last full sync ended. Unset until the first one since `connect`.
+    last_full_sync: Mutex<Option<Instant>>,
 }
 
-/// When a sync last read the transfers into the payment list, which decides
-/// whether the next one reads them again.
-pub(crate) struct TransferReads {
-    /// Whether transfers go on being claimed after a sync. Without that, a sync has
-    /// tried to claim all of them, and only its own read stores what it claimed.
-    claims_in_background: bool,
-    /// When the last read ended. Unset until the first one since `connect`.
-    last_read: Mutex<Option<Instant>>,
-}
-
-impl TransferReads {
-    pub fn new(claims_in_background: bool) -> Self {
-        Self {
-            claims_in_background,
-            last_read: Mutex::default(),
-        }
-    }
-
-    /// Runs `read_all` if it is due, and `read_newest` if not. A failed `read_all`
-    /// does not count, so the next sync tries it again.
-    async fn read(
-        &self,
-        left_to_claim: u32,
-        read_all: impl Future<Output = Result<(), SdkError>>,
-        read_newest: impl Future<Output = Result<(), SdkError>>,
-    ) -> Result<(), SdkError> {
-        let since_last_read = self
-            .last_read
+impl FullPaymentSyncThrottle {
+    async fn full_sync_is_due(&self, left_to_claim: u32) -> bool {
+        let since_last_full_sync = self
+            .last_full_sync
             .lock()
             .await
-            .map(|last_read| last_read.elapsed());
-        if self.claims_in_background && !should_read_transfers(left_to_claim, since_last_read) {
-            debug!("Reading only the newest transfers, {left_to_claim} are left to claim");
-            return read_newest.await;
-        }
-        read_all.await?;
-        *self.last_read.lock().await = Some(Instant::now());
-        Ok(())
+            .map(|last_full_sync| last_full_sync.elapsed());
+        full_sync_is_due_after(left_to_claim, since_last_full_sync)
     }
+
+    async fn record_full_sync(&self) {
+        *self.last_full_sync.lock().await = Some(Instant::now());
+    }
+}
+
+/// With at most a page of transfers left to claim, every sync is a full one. With
+/// more, the first sync since `connect` is, and then one every five minutes.
+fn full_sync_is_due_after(left_to_claim: u32, since_last_full_sync: Option<Duration>) -> bool {
+    u64::from(left_to_claim) <= PAYMENT_SYNC_BATCH_SIZE
+        || since_last_full_sync.is_none_or(|elapsed| elapsed >= FULL_SYNC_INTERVAL_DURING_BACKLOG)
 }
 
 pub(crate) struct SparkSyncService {
@@ -114,23 +96,34 @@ impl SparkSyncService {
         self
     }
 
-    /// Brings the stored payments up to date. While many transfers are left to claim,
-    /// all but the newest payments and the token payments can lag behind, see
-    /// [`should_read_transfers`].
+    /// Brings the stored payments up to date. With a `full_sync_throttle`, all but
+    /// the newest payments and the token payments can lag behind while many
+    /// transfers are left to claim.
     pub async fn sync_payments(
         &self,
-        transfer_reads: &TransferReads,
+        full_sync_throttle: Option<&FullPaymentSyncThrottle>,
         initial_sync_complete: bool,
     ) -> Result<(), SdkError> {
         let object_repository = ObjectCacheRepository::new(self.storage.clone());
-        let read_all = Box::pin(
-            self.sync_bitcoin_payments_to_storage(&object_repository, initial_sync_complete),
-        );
-        let read_newest =
-            Box::pin(self.sync_newest_bitcoin_payments_to_storage(initial_sync_complete));
-        transfer_reads
-            .read(self.spark_wallet.pending_claims(), read_all, read_newest)
-            .await?;
+        let left_to_claim = self.spark_wallet.pending_claims();
+        let full_sync_is_due = match full_sync_throttle {
+            // Client mode: transfers are claimed in the background.
+            Some(throttle) => throttle.full_sync_is_due(left_to_claim).await,
+            // Server mode: the wallet sync has just claimed every transfer itself.
+            None => true,
+        };
+        if full_sync_is_due {
+            self.sync_bitcoin_payments_to_storage(&object_repository, initial_sync_complete)
+                .await?;
+            // Not reached by a full sync that failed, so the next sync tries it again.
+            if let Some(throttle) = full_sync_throttle {
+                throttle.record_full_sync().await;
+            }
+        } else {
+            debug!("Syncing only the newest payments, {left_to_claim} transfers are left to claim");
+            self.sync_newest_bitcoin_payments_to_storage(initial_sync_complete)
+                .await?;
+        }
         self.sync_token_payments_to_storage(&object_repository, initial_sync_complete)
             .await
     }
@@ -678,73 +671,36 @@ mod tests {
     }
 
     #[test_all]
-    fn few_transfers_left_to_claim_are_read_by_every_sync() {
-        assert!(should_read_transfers(0, JUST_NOW));
-        assert!(should_read_transfers(50, JUST_NOW));
+    fn every_sync_is_a_full_one_with_few_transfers_left_to_claim() {
+        assert!(full_sync_is_due_after(0, JUST_NOW));
+        assert!(full_sync_is_due_after(50, JUST_NOW));
     }
 
     #[test_all]
-    fn many_transfers_left_to_claim_are_read_every_five_minutes() {
-        assert!(should_read_transfers(51, None));
-        assert!(!should_read_transfers(51, JUST_NOW));
-        assert!(!should_read_transfers(6_500, ALMOST_FIVE_MINUTES_AGO));
-        assert!(should_read_transfers(6_500, FIVE_MINUTES_AGO));
-    }
-
-    /// Whether a sync with `left_to_claim` transfers left reads all of them.
-    /// One that does not must read the newest.
-    async fn reads_all(transfer_reads: &TransferReads, left_to_claim: u32) -> bool {
-        let mut read_all = false;
-        let mut read_newest = false;
-        transfer_reads
-            .read(
-                left_to_claim,
-                async {
-                    read_all = true;
-                    Ok(())
-                },
-                async {
-                    read_newest = true;
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
-        assert_ne!(read_all, read_newest);
-        read_all
+    fn a_full_sync_is_due_every_five_minutes_with_many_transfers_left_to_claim() {
+        assert!(full_sync_is_due_after(51, None));
+        assert!(!full_sync_is_due_after(51, JUST_NOW));
+        assert!(!full_sync_is_due_after(6_500, ALMOST_FIVE_MINUTES_AGO));
+        assert!(full_sync_is_due_after(6_500, FIVE_MINUTES_AGO));
     }
 
     #[async_test_all]
-    async fn only_the_newest_are_read_again_while_many_transfers_are_left_to_claim() {
-        let transfer_reads = TransferReads::new(true);
+    async fn a_recorded_full_sync_holds_off_the_next_while_many_transfers_are_left_to_claim() {
+        let throttle = FullPaymentSyncThrottle::default();
 
-        assert!(reads_all(&transfer_reads, 6_600).await);
-        assert!(!reads_all(&transfer_reads, 6_500).await);
-        assert!(reads_all(&transfer_reads, 50).await);
+        assert!(throttle.full_sync_is_due(6_600).await);
+        throttle.record_full_sync().await;
+
+        assert!(!throttle.full_sync_is_due(6_500).await);
+        assert!(throttle.full_sync_is_due(50).await);
     }
 
     #[async_test_all]
-    async fn every_sync_reads_the_transfers_when_nothing_claims_in_the_background() {
-        let transfer_reads = TransferReads::new(false);
+    async fn a_full_sync_stays_due_until_one_is_recorded() {
+        let throttle = FullPaymentSyncThrottle::default();
 
-        assert!(reads_all(&transfer_reads, 6_600).await);
-        assert!(reads_all(&transfer_reads, 6_500).await);
-    }
-
-    #[async_test_all]
-    async fn a_failed_read_is_tried_again_by_the_next_sync() {
-        let transfer_reads = TransferReads::new(true);
-
-        let failed = transfer_reads
-            .read(
-                6_600,
-                async { Err(SdkError::Generic("operators unreachable".to_string())) },
-                async { Ok(()) },
-            )
-            .await;
-
-        assert!(failed.is_err());
-        assert!(reads_all(&transfer_reads, 6_600).await);
+        assert!(throttle.full_sync_is_due(6_600).await);
+        assert!(throttle.full_sync_is_due(6_600).await);
     }
 
     #[test_all]
