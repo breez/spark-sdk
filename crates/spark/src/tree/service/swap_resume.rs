@@ -1,5 +1,7 @@
 //! Completes the swaps an earlier run left reserved.
 
+use std::collections::HashMap;
+
 use tracing::{info, warn};
 
 use super::SynchronousTreeService;
@@ -98,8 +100,19 @@ impl SynchronousTreeService {
             }
         };
 
+        *swaps = self.settle_leftover_swaps(swap, swaps, &statuses).await;
+    }
+
+    /// Completes the swaps whose transfer completed, by the `statuses` looked up for
+    /// them. Returns the ones to look at again at the next call.
+    async fn settle_leftover_swaps(
+        &self,
+        swap: &Swap,
+        swaps: &[(LeavesReservationId, TransferId)],
+        statuses: &HashMap<TransferId, TransferStatus>,
+    ) -> Vec<(LeavesReservationId, TransferId)> {
         let mut unresolved = Vec::new();
-        for (reservation_id, transfer_id) in swaps.iter() {
+        for (reservation_id, transfer_id) in swaps {
             let resolved = match leftover_swap_action(statuses.get(transfer_id).copied()) {
                 LeftoverSwapAction::Leave => true,
                 LeftoverSwapAction::LookAgain => false,
@@ -115,7 +128,7 @@ impl SynchronousTreeService {
                 unresolved.push((reservation_id.clone(), transfer_id.clone()));
             }
         }
-        *swaps = unresolved;
+        unresolved
     }
 
     async fn complete_leftover_swap(
@@ -258,6 +271,30 @@ mod tests {
             service.state.swap_reservation_ids().await.unwrap(),
             vec![id]
         );
+    }
+
+    #[async_test_all]
+    async fn only_a_swap_that_can_still_complete_is_looked_at_again() {
+        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
+        let pair = |id: &str| (id.to_string(), TransferId::generate());
+        let unknown = pair("unknown");
+        let pending = pair("pending");
+        // Its claim fails: the service provider is unroutable.
+        let completed = pair("completed");
+        let statuses = HashMap::from([
+            (pending.1.clone(), TransferStatus::SenderKeyTweakPending),
+            (completed.1.clone(), TransferStatus::Completed),
+        ]);
+
+        let again = service
+            .settle_leftover_swaps(
+                service.swap_service.as_ref().unwrap(),
+                &[unknown, pending.clone(), completed.clone()],
+                &statuses,
+            )
+            .await;
+
+        assert_eq!(again, [pending, completed]);
     }
 
     #[async_test_all]
