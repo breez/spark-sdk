@@ -1177,6 +1177,12 @@ pub trait TreeService: Send + Sync {
     /// ```
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError>;
 
+    /// Completes the swaps an earlier run left reserved, once the service provider
+    /// took their leaves. It looks only at the swap reservations stored when it first
+    /// ran, so the first call has to come before this run reserves leaves for a swap.
+    /// A failure is logged, and the next call looks at the swap again.
+    async fn resume_swaps(&self);
+
     /// Inserts new leaves into the tree, each with the ancestors the caller
     /// already knows.
     ///

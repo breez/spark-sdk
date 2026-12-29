@@ -1593,6 +1593,7 @@ impl SparkWallet {
         if let Some(id) = Swap::probe_last_swap_transfer_id() {
             self.swap_service.probe_lookup("at_sync", &id).await;
         }
+        self.tree_service.resume_swaps().await;
         self.tree_service.refresh_leaves().await?;
         self.token_output_service.refresh_tokens_outputs().await?;
         // Claiming here any transfers that may have been missed in the event stream handling.
@@ -3089,6 +3090,7 @@ impl BackgroundProcessor {
                 .await;
         });
 
+        self.tree_service.resume_swaps().await;
         if let Err(e) = self.tree_service.refresh_leaves().await {
             error!("Error refreshing leaves on startup: {:?}", e);
         }

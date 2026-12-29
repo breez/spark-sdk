@@ -24,7 +24,7 @@ use crate::{
             },
         },
     },
-    services::{RenewalCandidate, Swap, TimelockManager, TransferId, TransferStatus},
+    services::{RenewalCandidate, Swap, TimelockManager, TransferId},
     signer::{LeafSigningKey, SparkSigner},
     tree::{
         LeavesReservation, LeavesReservationId, TargetAmounts, TreeNodeId, TreeService, TreeStore,
@@ -41,6 +41,8 @@ use super::{
     LeafKeyTweak, TreeNode, error::TreeServiceError, exit_chain_resolver::LEAVES_PER_FETCH,
 };
 
+mod swap_resume;
+
 pub struct SynchronousTreeService {
     identity_pubkey: PublicKey,
     network: Network,
@@ -52,8 +54,8 @@ pub struct SynchronousTreeService {
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
     swap_service: Option<Arc<Swap>>,
-    /// The swap reservations found at the first refresh that are not resolved yet.
-    /// `None` until that first read succeeded.
+    /// The swap reservations found by the first `resume_swaps` that are not resolved
+    /// yet. `None` until that first read succeeded.
     leftover_swaps: tokio::sync::Mutex<Option<Vec<(LeavesReservationId, TransferId)>>>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
@@ -110,53 +112,6 @@ fn well_formed(leaf: &TreeNode, source: &str) -> bool {
             false
         }
     }
-}
-
-/// What to do about a swap reservation found at the first refresh.
-#[derive(Debug, PartialEq, Eq)]
-enum LeftoverSwapAction {
-    /// The service provider took the leaves: claim the swap's incoming transfer.
-    Complete,
-    /// The transfer can still complete: check again at the next refresh.
-    LookAgain,
-    /// Nothing to complete: the reservation is left to its timeout.
-    Leave,
-}
-
-/// `status` is `None` for a transfer the lookup did not return.
-fn leftover_swap_action(status: Option<TransferStatus>) -> LeftoverSwapAction {
-    match status {
-        Some(TransferStatus::Completed) => LeftoverSwapAction::Complete,
-        Some(
-            TransferStatus::SenderInitiated
-            | TransferStatus::SenderInitiatedCoordinator
-            | TransferStatus::SenderKeyTweakPending
-            | TransferStatus::ApplyingSenderKeyTweak
-            | TransferStatus::SenderKeyTweaked
-            | TransferStatus::ReceiverKeyTweaked
-            | TransferStatus::ReceiverKeyTweakLocked
-            | TransferStatus::ReceiverKeyTweakApplied
-            | TransferStatus::ReceiverRefundSigned,
-        ) => LeftoverSwapAction::LookAgain,
-        None
-        | Some(TransferStatus::Expired | TransferStatus::Returned | TransferStatus::Unknown) => {
-            LeftoverSwapAction::Leave
-        }
-    }
-}
-
-/// Pairs each reservation with the transfer named by its id, dropping an id
-/// that is no transfer id.
-fn swap_transfer_ids(
-    reservation_ids: Vec<LeavesReservationId>,
-) -> Vec<(LeavesReservationId, TransferId)> {
-    reservation_ids
-        .into_iter()
-        .filter_map(|id| {
-            let transfer_id = Swap::reservation_transfer_id(&id)?;
-            Some((id, transfer_id))
-        })
-        .collect()
 }
 
 /// Notifications buffered per listener before it starts missing them. Each one
@@ -424,10 +379,12 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
+    async fn resume_swaps(&self) {
+        self.resume_leftover_swaps().await;
+    }
+
     #[expect(clippy::too_many_lines)]
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError> {
-        self.check_leftover_swaps().await;
-
         // Capture the start time before any network calls from the store's clock.
         // This uses the DB server time for database-backed stores to avoid clock skew.
         // Leaves added after this time will be preserved even if not in the refresh data.
@@ -679,104 +636,6 @@ impl SynchronousTreeService {
             #[cfg(test)]
             renew_stub: None,
         }
-    }
-
-    /// Completes the swaps behind the swap reservations found at the first refresh,
-    /// once the service provider took their leaves. A failure is logged and retried
-    /// at the next refresh, for as long as the reservation is stored. A later
-    /// reservation belongs to a live swap and is never looked at.
-    async fn check_leftover_swaps(&self) {
-        let Some(swap) = &self.swap_service else {
-            return;
-        };
-        // Held for the whole pass, so an overlapping refresh skips the check.
-        let Ok(mut leftover_swaps) = self.leftover_swaps.try_lock() else {
-            return;
-        };
-        if leftover_swaps.as_ref().is_some_and(Vec::is_empty) {
-            return;
-        }
-        let reservation_ids = match self.state.swap_reservation_ids().await {
-            Ok(ids) => ids,
-            Err(e) => {
-                warn!("Could not read the swap reservations: {e:?}");
-                return;
-            }
-        };
-        let swaps = match leftover_swaps.as_mut() {
-            Some(swaps) => {
-                swaps.retain(|(id, _)| reservation_ids.contains(id));
-                swaps
-            }
-            None => leftover_swaps.insert(swap_transfer_ids(reservation_ids)),
-        };
-        if swaps.is_empty() {
-            return;
-        }
-
-        let transfer_ids: Vec<TransferId> = swaps.iter().map(|(_, id)| id.clone()).collect();
-        let statuses = match swap.swap_transfer_statuses(&transfer_ids).await {
-            Ok(statuses) => statuses,
-            Err(e) => {
-                warn!("Could not look up the transfers of the leftover swaps: {e:?}");
-                return;
-            }
-        };
-
-        let mut unresolved = Vec::new();
-        for (reservation_id, transfer_id) in swaps.iter() {
-            let resolved = match leftover_swap_action(statuses.get(transfer_id).copied()) {
-                LeftoverSwapAction::Leave => true,
-                LeftoverSwapAction::LookAgain => false,
-                LeftoverSwapAction::Complete => self
-                    .complete_leftover_swap(swap, reservation_id, transfer_id)
-                    .await
-                    .inspect_err(|e| {
-                        warn!("Could not complete leftover swap {reservation_id}: {e:?}");
-                    })
-                    .is_ok(),
-            };
-            if !resolved {
-                unresolved.push((reservation_id.clone(), transfer_id.clone()));
-            }
-        }
-        *swaps = unresolved;
-    }
-
-    async fn complete_leftover_swap(
-        &self,
-        swap: &Swap,
-        reservation_id: &LeavesReservationId,
-        transfer_id: &TransferId,
-    ) -> Result<(), TreeServiceError> {
-        let leaves = swap.complete_swap(transfer_id).await?;
-        self.store_leftover_swap_output(reservation_id, &leaves)
-            .await
-    }
-
-    /// Stores the leaves claimed for a leftover swap in place of the reserved ones.
-    /// Without leaves, or once the reservation is gone, nothing is stored.
-    async fn store_leftover_swap_output(
-        &self,
-        reservation_id: &LeavesReservationId,
-        leaves: &[TreeNode],
-    ) -> Result<(), TreeServiceError> {
-        if leaves.is_empty() {
-            info!("Leftover swap {reservation_id} has no leaves to store, keeping its reservation");
-            return Ok(());
-        }
-        let reservation_ids = self.state.swap_reservation_ids().await?;
-        if !reservation_ids.contains(reservation_id) {
-            info!("Leftover swap {reservation_id} is no longer reserved, storing nothing");
-            return Ok(());
-        }
-        self.finalize_reservation(reservation_id.clone(), Some(leaves))
-            .await?;
-        info!(
-            "Completed leftover swap {reservation_id} with {} new leaves",
-            leaves.len()
-        );
-        Ok(())
     }
 
     /// Publishes an exit state change. Raised by the write that changed it, once
@@ -1649,7 +1508,7 @@ mod tests {
         tree::{
             InMemoryTreeStore, SigningKeyshare, TreeNode, TreeNodeId, TreeNodeStatus,
             select_helper::{find_exact_multiple_match, find_exact_single_match},
-            tests::{create_test_node_with_parent, create_test_tree_node},
+            tests::create_test_node_with_parent,
         },
     };
 
@@ -1871,7 +1730,7 @@ mod tests {
     /// state changes to `exit_state_changed`. Its operator and SSP endpoints are
     /// unroutable, so a test that accidentally leaves local storage fails
     /// instead of reaching a real deployment.
-    async fn service_over(
+    pub(super) async fn service_over(
         store: Arc<dyn TreeStore>,
         exit_state_changed: Option<tokio::sync::watch::Sender<()>>,
     ) -> SynchronousTreeService {
@@ -1983,7 +1842,7 @@ mod tests {
     }
 
     /// A leaf carrying a refund tx with `sequence`.
-    fn leaf_with_refund_sequence(id: &str, sequence: u32) -> TreeNode {
+    pub(super) fn leaf_with_refund_sequence(id: &str, sequence: u32) -> TreeNode {
         let mut leaf = create_test_node_with_parent(id, Some("root"), TreeNodeStatus::Available);
         set_refund_sequence(&mut leaf, sequence);
         leaf
@@ -2951,234 +2810,5 @@ mod tests {
                 if message.contains("not held under the key derived from its node id")),
             "{result:?}"
         );
-    }
-
-    #[test_all]
-    fn leftover_swap_action_by_status() {
-        use TransferStatus::{
-            ApplyingSenderKeyTweak, Completed, Expired, ReceiverKeyTweakApplied,
-            ReceiverKeyTweakLocked, ReceiverKeyTweaked, ReceiverRefundSigned, Returned,
-            SenderInitiated, SenderInitiatedCoordinator, SenderKeyTweakPending, SenderKeyTweaked,
-            Unknown,
-        };
-        assert_eq!(
-            leftover_swap_action(Some(Completed)),
-            LeftoverSwapAction::Complete
-        );
-        for status in [
-            SenderInitiated,
-            SenderInitiatedCoordinator,
-            SenderKeyTweakPending,
-            ApplyingSenderKeyTweak,
-            SenderKeyTweaked,
-            ReceiverKeyTweaked,
-            ReceiverKeyTweakLocked,
-            ReceiverKeyTweakApplied,
-            ReceiverRefundSigned,
-        ] {
-            assert_eq!(
-                leftover_swap_action(Some(status)),
-                LeftoverSwapAction::LookAgain
-            );
-        }
-        for status in [Expired, Returned, Unknown] {
-            assert_eq!(
-                leftover_swap_action(Some(status)),
-                LeftoverSwapAction::Leave
-            );
-        }
-        assert_eq!(leftover_swap_action(None), LeftoverSwapAction::Leave);
-    }
-
-    #[test_all]
-    fn leftover_swap_ids_that_are_no_transfer_ids_are_left() {
-        let id = "95c1f9b4-51f1-4426-8cc4-177b210273cc".to_string();
-        assert_eq!(
-            swap_transfer_ids(vec!["fake-reservation-id".to_string(), id.clone()]),
-            vec![(id.clone(), TransferId::from_str(&id).unwrap())]
-        );
-    }
-
-    /// A service over a store holding one leaf reserved for `purpose`, and the
-    /// reservation's id.
-    async fn service_with_reservation(
-        purpose: ReservationPurpose,
-    ) -> (SynchronousTreeService, LeavesReservationId) {
-        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
-        let leaf = leaf_with_refund_sequence("leaf", 2_000);
-        service
-            .state
-            .add_leaves(std::slice::from_ref(&leaf))
-            .await
-            .unwrap();
-        let reservation = service
-            .reserve_leaves_by_ids(&[leaf.id], purpose)
-            .await
-            .unwrap();
-        (service, reservation.id)
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_check_without_reservations_is_over() {
-        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
-
-        service.check_leftover_swaps().await;
-
-        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_check_stays_open_when_the_lookup_fails() {
-        let (service, id) = service_with_reservation(ReservationPurpose::Swap).await;
-
-        service.check_leftover_swaps().await;
-
-        let transfer_id = TransferId::from_str(&id).unwrap();
-        assert_eq!(
-            *service.leftover_swaps.lock().await,
-            Some(vec![(id.clone(), transfer_id)])
-        );
-        assert_eq!(
-            service.state.swap_reservation_ids().await.unwrap(),
-            vec![id]
-        );
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_check_drops_a_pair_whose_reservation_is_gone() {
-        let (service, id) = service_with_reservation(ReservationPurpose::Swap).await;
-        service.check_leftover_swaps().await;
-        let listed = service.leftover_swaps.lock().await.clone();
-        assert_eq!(listed.map(|swaps| swaps.len()), Some(1));
-
-        service.state.finalize_reservation(&id, None).await.unwrap();
-        service.check_leftover_swaps().await;
-
-        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_check_is_not_run_twice() {
-        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
-        let leftover_swaps = service.leftover_swaps.lock().await;
-
-        tokio::time::timeout(Duration::from_secs(1), service.check_leftover_swaps())
-            .await
-            .unwrap();
-
-        assert_eq!(*leftover_swaps, None);
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_check_ignores_a_later_reservation() {
-        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
-        service.check_leftover_swaps().await;
-
-        let leaf = leaf_with_refund_sequence("later", 2_000);
-        service
-            .state
-            .add_leaves(std::slice::from_ref(&leaf))
-            .await
-            .unwrap();
-        service
-            .reserve_leaves_by_ids(&[leaf.id], ReservationPurpose::Swap)
-            .await
-            .unwrap();
-        service.check_leftover_swaps().await;
-
-        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_check_runs_in_refresh_leaves() {
-        let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
-
-        // The refresh itself fails: the operators are unroutable.
-        assert!(service.refresh_leaves().await.is_err());
-
-        assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
-    }
-
-    /// A service over a store holding `old` (300) reserved for a swap next to an
-    /// available `other` (50), and the reservation's id.
-    async fn service_with_reserved_swap() -> (SynchronousTreeService, LeavesReservationId) {
-        let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
-        let old = create_test_tree_node("old", 300);
-        service
-            .state
-            .add_leaves(&[old.clone(), create_test_tree_node("other", 50)])
-            .await
-            .unwrap();
-        let reservation = service
-            .reserve_leaves_by_ids(&[old.id], ReservationPurpose::Swap)
-            .await
-            .unwrap();
-        (service, reservation.id)
-    }
-
-    fn swap_output() -> [TreeNode; 2] {
-        [
-            create_test_tree_node("new1", 100),
-            create_test_tree_node("new2", 200),
-        ]
-    }
-
-    fn sorted_ids(leaves: &[TreeNode]) -> Vec<String> {
-        let mut ids: Vec<String> = leaves.iter().map(|leaf| leaf.id.to_string()).collect();
-        ids.sort();
-        ids
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_output_replaces_the_reserved_leaves() {
-        let (service, id) = service_with_reserved_swap().await;
-
-        service
-            .store_leftover_swap_output(&id, &swap_output())
-            .await
-            .unwrap();
-
-        assert!(
-            service
-                .state
-                .swap_reservation_ids()
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        let leaves = service.list_leaves().await.unwrap();
-        assert_eq!(sorted_ids(&leaves.available), ["new1", "new2", "other"]);
-        assert_eq!(leaves.available_balance(), 350);
-        assert_eq!(leaves.leaf_ids().len(), 3);
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_output_is_not_stored_when_the_reservation_is_gone() {
-        let (service, id) = service_with_reserved_swap().await;
-        service.state.finalize_reservation(&id, None).await.unwrap();
-
-        service
-            .store_leftover_swap_output(&id, &swap_output())
-            .await
-            .unwrap();
-
-        let leaves = service.list_leaves().await.unwrap();
-        assert_eq!(sorted_ids(&leaves.available), ["other"]);
-        assert_eq!(leaves.leaf_ids().len(), 1);
-    }
-
-    #[async_test_all]
-    async fn leftover_swap_without_output_keeps_the_reservation() {
-        let (service, id) = service_with_reserved_swap().await;
-
-        service.store_leftover_swap_output(&id, &[]).await.unwrap();
-
-        assert_eq!(
-            service.state.swap_reservation_ids().await.unwrap(),
-            vec![id]
-        );
-        let leaves = service.list_leaves().await.unwrap();
-        assert_eq!(sorted_ids(&leaves.reserved_for_swap), ["old"]);
-        assert_eq!(sorted_ids(&leaves.available), ["other"]);
     }
 }
