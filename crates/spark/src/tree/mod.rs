@@ -132,113 +132,13 @@ pub struct VerifiedLeafKeys {
 }
 
 #[cfg(test)]
-mod verified_leaf_keys_tests {
-    use super::*;
-    use crate::tree::tests::create_test_tree_node;
-
-    #[test]
-    fn a_leaf_part_way_through_an_exit_counts_as_verified() {
-        // It reached the store, so it passed the ownership check. Leaving it out
-        // re-verifies it on every refresh for as long as the exit runs.
-        let exiting = create_test_tree_node("exiting", 1_000);
-        let leaves = Leaves {
-            available: vec![],
-            not_available: vec![exiting.clone()],
-            available_missing_from_operators: vec![],
-            reserved_for_payment: vec![],
-            reserved_for_swap: vec![],
-        };
-        let keys = verified_leaf_keys_from_leaves(&leaves);
-        assert_eq!(
-            keys.get(&exiting.id).map(|k| k.verifying_public_key),
-            Some(exiting.verifying_public_key)
-        );
-    }
-}
+mod verified_leaf_keys_tests;
 
 #[cfg(test)]
-mod malformed_tx_tests {
-    use crate::tree::tests::create_test_tree_node;
-
-    #[test]
-    fn a_leaf_whose_txs_all_have_inputs_and_outputs_is_well_formed() {
-        let mut leaf = create_test_tree_node("leaf", 1_000);
-        leaf.refund_tx = Some(leaf.node_tx.clone());
-        assert_eq!(leaf.malformed_tx(), None);
-    }
-
-    #[test]
-    fn names_the_tx_missing_inputs_or_outputs() {
-        let mut leaf = create_test_tree_node("leaf", 1_000);
-        leaf.node_tx.output.clear();
-        assert_eq!(
-            leaf.malformed_tx().as_deref(),
-            Some("node tx has no outputs")
-        );
-
-        let mut leaf = create_test_tree_node("leaf", 1_000);
-        let mut direct_refund_tx = leaf.node_tx.clone();
-        direct_refund_tx.input.clear();
-        leaf.direct_refund_tx = Some(direct_refund_tx);
-        assert_eq!(
-            leaf.malformed_tx().as_deref(),
-            Some("direct refund tx has no inputs")
-        );
-    }
-}
+mod malformed_tx_tests;
 
 #[cfg(test)]
-mod returned_leaf_tests {
-    use bitcoin::Sequence;
-
-    use super::TreeNodeStatus;
-    use crate::tree::tests::create_test_tree_node;
-
-    fn leaf_with_refund_timelock(status: TreeNodeStatus, timelock: u32) -> super::TreeNode {
-        let mut leaf = create_test_tree_node("leaf", 1_000);
-        let mut refund_tx = leaf.node_tx.clone();
-        refund_tx.input[0].sequence = Sequence::from_consensus(timelock | (1 << 30));
-        leaf.refund_tx = Some(refund_tx);
-        leaf.status = status;
-        leaf
-    }
-
-    #[test]
-    fn returned_is_parsed_rather_than_unknown() {
-        assert_eq!(TreeNodeStatus::from("RETURNED"), TreeNodeStatus::Returned);
-    }
-
-    /// Above the operators' threshold a returned leaf takes the refund decrement;
-    /// at or below it, the arms that reset the refund.
-    #[test]
-    fn only_a_returned_leaf_above_the_threshold_renews_by_decrement() {
-        let returned = |timelock| leaf_with_refund_timelock(TreeNodeStatus::Returned, timelock);
-        assert!(returned(2_000).renews_by_refund_decrement());
-        assert!(returned(301).renews_by_refund_decrement());
-        assert!(!returned(300).renews_by_refund_decrement());
-        assert!(!returned(150).renews_by_refund_decrement());
-        assert!(
-            !leaf_with_refund_timelock(TreeNodeStatus::Available, 2_000)
-                .renews_by_refund_decrement()
-        );
-    }
-
-    #[test]
-    fn a_returned_leaf_needs_renewal_whatever_its_timelock() {
-        for timelock in [2_000, 300, 100] {
-            assert!(
-                leaf_with_refund_timelock(TreeNodeStatus::Returned, timelock)
-                    .needs_renewal()
-                    .unwrap()
-            );
-        }
-        assert!(
-            !leaf_with_refund_timelock(TreeNodeStatus::Available, 300)
-                .needs_renewal()
-                .unwrap()
-        );
-    }
-}
+mod returned_leaf_tests;
 
 /// Projects the verified-leaf categories of `leaves` into the keys keyed by id.
 /// Every stored leaf passed the ownership check on its way in, whatever its

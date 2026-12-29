@@ -1,0 +1,358 @@
+use super::*;
+fn make_leaves(values: &[u64]) -> HashMap<u64, u32> {
+    let mut counts = HashMap::new();
+    for value in values {
+        let count: &mut u32 = counts.entry(*value).or_default();
+        *count = count.saturating_add(1);
+    }
+    counts
+}
+
+fn config(target: u32, max_power: u32) -> PoolConfig {
+    PoolConfig {
+        leaves_per_denomination: target,
+        max_denomination_power: max_power,
+    }
+}
+
+fn no_requests() -> HashMap<u64, u32> {
+    HashMap::new()
+}
+
+fn no_pending() -> HashMap<u64, u32> {
+    HashMap::new()
+}
+
+#[test]
+fn test_empty_pool_creates_trees_within_budget() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1024, 1);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        3072,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees.iter().map(TreeSpec::total_value).sum::<u64>(), 3072);
+}
+
+#[test]
+fn test_budget_too_small_for_any_tree() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1024, 0);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        500,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert!(trees.is_empty());
+}
+
+#[test]
+fn test_full_pool_returns_empty() {
+    let leaves = make_leaves(&vec![1u64; 1024]);
+    let cfg = config(1024, 0);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        100_000,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert!(trees.is_empty());
+}
+
+#[test]
+fn test_zero_budget_returns_empty() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1024, 0);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        0,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert!(trees.is_empty());
+}
+
+#[test]
+fn test_large_denomination_gets_16_leaves() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(16, 13);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        100_000_000,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    let tree_8192 = trees.iter().find(|t| t.denomination == 8192);
+    assert!(tree_8192.is_some());
+    assert_eq!(tree_8192.unwrap().leaf_count, 16);
+}
+
+#[test]
+fn test_small_denomination_gets_1024_leaves() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1024, 12);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        10_000_000,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    let tree_4096 = trees.iter().find(|t| t.denomination == 4096);
+    assert!(tree_4096.is_some());
+    assert_eq!(tree_4096.unwrap().leaf_count, 1024);
+}
+
+#[test]
+fn test_partial_pool_only_fills_deficit() {
+    let leaves = make_leaves(&vec![1u64; 1024]);
+    let cfg = config(1024, 1);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        100_000,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert_eq!(trees.len(), 1);
+    assert_eq!(trees[0].denomination, 2);
+}
+
+#[test]
+fn a_tree_is_charged_its_output_fee() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1, 0);
+    let tree = PoolConfig::tree_value(1);
+    let exact = compute_trees_needed(
+        &leaves,
+        &cfg,
+        tree,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert_eq!(exact.len(), 1);
+    let short = compute_trees_needed(
+        &leaves,
+        &cfg,
+        tree,
+        1,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert!(short.is_empty());
+}
+
+#[test]
+fn test_budget_constrains_which_trees_are_created() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1024, 2);
+
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        3072,
+        0,
+        &no_pending(),
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    let total: u64 = trees.iter().map(TreeSpec::total_value).sum();
+    assert!(total <= 3072);
+    assert!(!trees.is_empty());
+}
+
+#[test]
+fn test_pending_creations_fully_cover_deficit() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1024, 1);
+
+    let pending: HashMap<u64, u32> = [(1u64, 1024u32), (2u64, 1024u32)].into_iter().collect();
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        100_000,
+        0,
+        &pending,
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert!(
+        trees.is_empty(),
+        "pending creations should cover the deficit"
+    );
+}
+
+#[test]
+fn test_pending_creations_partially_reduce_deficit() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(1024, 1);
+
+    let pending: HashMap<u64, u32> = [(1u64, 1024u32)].into_iter().collect();
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        100_000,
+        0,
+        &pending,
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert_eq!(trees.len(), 1);
+    assert_eq!(trees[0].denomination, 2);
+}
+
+#[test]
+fn a_request_is_planned_in_full() {
+    let leaves = make_leaves(&[8192u64; 16]);
+    let cfg = config(16, 13);
+    let requested = HashMap::from([(8192u64, 40u32)]);
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        u64::MAX,
+        0,
+        &no_pending(),
+        &requested,
+        usize::MAX,
+    )
+    .trees;
+    let for_request = trees.iter().filter(|t| t.denomination == 8192).count();
+    assert_eq!(for_request, 3);
+}
+
+#[test]
+fn supply_in_flight_does_not_count_against_a_request() {
+    let leaves = make_leaves(&[8192u64; 16]);
+    let cfg = config(16, 13);
+    let pending = HashMap::from([(8192u64, 16u32)]);
+    let requested = HashMap::from([(8192u64, 16u32)]);
+    let trees =
+        compute_trees_needed(&leaves, &cfg, u64::MAX, 0, &pending, &requested, usize::MAX).trees;
+    assert_eq!(trees.iter().filter(|t| t.denomination == 8192).count(), 1);
+}
+
+#[test]
+fn test_pending_plus_existing_leaves_subtract() {
+    let leaves = make_leaves(&vec![1u64; 512]);
+    let cfg = config(1024, 1);
+
+    let pending: HashMap<u64, u32> = [(1u64, 512u32)].into_iter().collect();
+    let trees = compute_trees_needed(
+        &leaves,
+        &cfg,
+        100_000,
+        0,
+        &pending,
+        &no_requests(),
+        usize::MAX,
+    )
+    .trees;
+    assert_eq!(trees.len(), 1);
+    assert_eq!(trees[0].denomination, 2);
+}
+
+#[test]
+fn trees_filling_the_target_leave_the_request() {
+    let leaves = make_leaves(&[]);
+    let cfg = config(16, 13);
+    let requested = HashMap::from([(8192u64, 16u32)]);
+    let one_tree = PoolConfig::tree_value(8192);
+
+    let plan = compute_trees_needed(
+        &leaves,
+        &cfg,
+        one_tree,
+        0,
+        &no_pending(),
+        &requested,
+        usize::MAX,
+    );
+    assert_eq!(plan.trees.len(), 1);
+    assert_eq!(plan.unplanned, requested);
+
+    let plan = compute_trees_needed(
+        &leaves,
+        &cfg,
+        2 * one_tree,
+        0,
+        &no_pending(),
+        &requested,
+        usize::MAX,
+    );
+    assert_eq!(plan.trees.len(), 2);
+    assert!(plan.unplanned.is_empty());
+}
+
+#[test]
+fn a_request_the_budget_cuts_short_keeps_the_rest() {
+    let leaves = make_leaves(&[8192u64; 16]);
+    let cfg = config(16, 13);
+    let requested = HashMap::from([(8192u64, 40u32), (1024u64, 5u32)]);
+    let two_trees = 2 * PoolConfig::tree_value(8192);
+
+    let plan = compute_trees_needed(
+        &leaves,
+        &cfg,
+        two_trees,
+        0,
+        &no_pending(),
+        &requested,
+        usize::MAX,
+    );
+    assert_eq!(plan.trees.len(), 2);
+    assert_eq!(plan.unplanned, HashMap::from([(8192, 8), (1024, 5)]));
+}
+
+#[test]
+fn a_cycle_plans_at_most_max_trees() {
+    let cfg = config(1, 2);
+    let leaves = make_leaves(&[]);
+    let trees =
+        compute_trees_needed(&leaves, &cfg, u64::MAX, 0, &no_pending(), &no_requests(), 2).trees;
+    assert_eq!(trees.len(), 2);
+}
