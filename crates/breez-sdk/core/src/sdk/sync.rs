@@ -869,7 +869,8 @@ impl BreezSdk {
     /// `background_tasks_enabled` off, it claims all of them before it returns.
     ///
     /// Also collects the data a unilateral exit needs for any leaf still missing
-    /// it, and waits for that before returning. This happens regardless of
+    /// it, and waits for that before returning. With zero `pending_claims`, that
+    /// covers every transfer the sync found. This happens regardless of
     /// [`exit_chain_auto_fetch_enabled`](crate::Config::exit_chain_auto_fetch_enabled),
     /// which governs only the automatic collection: syncing is how to run one at
     /// a moment of your choosing with that turned off.
@@ -884,6 +885,10 @@ impl BreezSdk {
         let last_sync_error = self.last_sync_error.lock().await.clone();
         let cache = ObjectCacheRepository::new(self.storage.clone());
         let last_synced_at = cache.get_last_synced_at().await?;
+        let account_info = cache.fetch_account_info().await?.unwrap_or_default();
+        // Before the collection, so that zero means the collection covers every
+        // transfer found: it can miss one that is claimed while it runs.
+        let pending_claims = account_info.claims_missing(self.spark_wallet.pending_claims());
         // Whatever `exit_chain_auto_fetch_enabled` says: that flag governs the
         // automatic collection, and an explicit sync is the way to ask for one
         // with it turned off. Awaited rather than left to the background, so a
@@ -891,11 +896,10 @@ impl BreezSdk {
         // the time this returns. After the sync, so the leaves it brought in are
         // collected for too.
         self.runtime.collect_exit_chains(self).await?;
-        let account_info = cache.fetch_account_info().await?.unwrap_or_default();
         Ok(SyncWalletResponse {
             last_sync_error,
             last_synced_at,
-            pending_claims: account_info.claims_missing(self.spark_wallet.pending_claims()),
+            pending_claims,
         })
     }
 }
