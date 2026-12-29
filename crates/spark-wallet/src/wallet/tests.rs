@@ -1296,6 +1296,30 @@ impl ClaimAll for EndlessClaimer {
 }
 
 #[macros::async_test_all]
+async fn a_sync_stops_waiting_while_a_long_run_goes_on() {
+    let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
+    let (_cancel, cancellation_token) = watch::channel(());
+    let progress = ClaimProgress::default();
+    let background = BackgroundTransferClaimer::start(
+        Arc::new(EndlessClaimer(progress.clone())),
+        progress,
+        cancellation_token,
+    );
+    assert!(
+        wallet
+            .background_transfer_claimer
+            .set(Arc::new(background))
+            .is_ok()
+    );
+
+    let claim = wallet.claim_incoming(Duration::from_millis(20));
+    tokio::time::timeout(Duration::from_secs(5), claim)
+        .await
+        .expect("the sync waited for the whole run")
+        .unwrap();
+}
+
+#[macros::async_test_all]
 async fn a_reconnect_is_reported_while_a_long_run_goes_on() {
     let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
     let (_cancel, cancellation_token) = watch::channel(());

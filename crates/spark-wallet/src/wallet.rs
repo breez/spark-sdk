@@ -1616,10 +1616,14 @@ impl SparkWallet {
         // Claiming here any transfers that may have been missed in the event stream handling.
         // Note: recent counter swap transfers are skipped as they are claimed synchronously
         // by the Swap::swap_leaves() method. Older ones are claimed as fallback.
+        self.claim_incoming(MAX_CLAIM_WAIT).await
+    }
+
+    async fn claim_incoming(&self, max_wait: Duration) -> Result<(), SparkWalletError> {
         match self.background_transfer_claimer.get() {
             // Background processing started (the SDK's client mode): its task
-            // claims, and the sync stops waiting for it after `MAX_CLAIM_WAIT`.
-            Some(background) => background.request_claim_and_wait(MAX_CLAIM_WAIT).await,
+            // claims, and the sync stops waiting for it after `max_wait`.
+            Some(background) => background.request_claim_and_wait(max_wait).await,
             // Not started (the SDK's server mode): the sync claims everything itself.
             None => self.incoming_transfer_claimer.claim_all().await.map(drop),
         }
