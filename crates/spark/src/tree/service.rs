@@ -1277,7 +1277,11 @@ impl SynchronousTreeService {
                     "leaves cannot be swapped without a service provider to swap with".to_string(),
                 )
             })?
-            .swap_leaves(&self.leaves_to_send(leaves.to_vec()).await?, target_amounts)
+            .swap_leaves(
+                &self.leaves_to_send(leaves.to_vec()).await?,
+                target_amounts,
+                None,
+            )
             .await
             .map_err(Into::into)
     }

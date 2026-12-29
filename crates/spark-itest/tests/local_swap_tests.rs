@@ -136,7 +136,7 @@ async fn client_swap_leaves(
     }
 
     Ok(swap_service
-        .swap_leaves(&with_node_id_keys(nodes), target_amounts)
+        .swap_leaves(&with_node_id_keys(nodes), target_amounts, None)
         .await?)
 }
 
@@ -687,9 +687,13 @@ async fn stop_swap_before_its_claim(
     let leaf_to_swap = deposited[0].id.clone();
 
     let (swap_service, reservation) = run_with_reserved_swap(fixture, store, &leaf_to_swap).await?;
-    let transfer_id = Swap::transfer_id_for_reservation(&reservation.id);
     let leaves = with_node_id_keys(reservation.leaves);
-    let request = swap_service.prepare_swap_with_id(transfer_id.clone(), &leaves, None)?;
+    let request = swap_service.prepare_swap(
+        &leaves,
+        None,
+        Swap::reservation_transfer_id(&reservation.id),
+    )?;
+    let transfer_id = request.transfer_id.clone();
     let prepared = SparkSignerAdapter::new(fixture.alice_signer.clone())
         .prepare_transfer(request)
         .await?;
@@ -732,10 +736,10 @@ async fn test_leftover_swap_completed_after_its_claim() -> Result<()> {
     let (swap_service, reservation) =
         run_with_reserved_swap(&fixture, &store, leaf_to_swap).await?;
     let claimed = swap_service
-        .swap_leaves_with_id(
-            Swap::transfer_id_for_reservation(&reservation.id),
+        .swap_leaves(
             &with_node_id_keys(reservation.leaves),
             None,
+            Swap::reservation_transfer_id(&reservation.id),
         )
         .await?;
     drop(swap_service);

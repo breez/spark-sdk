@@ -74,9 +74,11 @@ impl SparkWallet {
             }
             LeafSelection::SwapNeeded(leaves) => {
                 let swap_targets = vec![amount_sat];
-                let prepare_transfer = self
-                    .swap_service
-                    .prepare_swap(&with_node_id_keys(leaves), Some(swap_targets.clone()))?;
+                let prepare_transfer = self.swap_service.prepare_swap(
+                    &with_node_id_keys(leaves),
+                    Some(swap_targets.clone()),
+                    None,
+                )?;
                 Ok(SendPackagePreparation::SwapRequired {
                     prepare_transfer,
                     target_amounts: swap_targets,
@@ -228,9 +230,11 @@ impl SparkWallet {
             }
             LeafSelection::SwapNeeded(leaves) => {
                 let swap_targets = vec![total_amount_sat];
-                let prepare_transfer = self
-                    .swap_service
-                    .prepare_swap(&with_node_id_keys(leaves), Some(swap_targets.clone()))?;
+                let prepare_transfer = self.swap_service.prepare_swap(
+                    &with_node_id_keys(leaves),
+                    Some(swap_targets.clone()),
+                    None,
+                )?;
                 Ok(SendPackagePreparation::SwapRequired {
                     prepare_transfer,
                     target_amounts: swap_targets,
@@ -300,9 +304,11 @@ impl SparkWallet {
             }
             LeafSelection::SwapNeeded(leaves) => {
                 let swap_targets = vec![amount_sats, fee_sats];
-                let prepare_transfer = self
-                    .swap_service
-                    .prepare_swap(&with_node_id_keys(leaves), Some(swap_targets.clone()))?;
+                let prepare_transfer = self.swap_service.prepare_swap(
+                    &with_node_id_keys(leaves),
+                    Some(swap_targets.clone()),
+                    None,
+                )?;
                 Ok(SendPackagePreparation::SwapRequired {
                     prepare_transfer,
                     target_amounts: swap_targets,

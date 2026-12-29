@@ -94,55 +94,37 @@ impl Swap {
         TransferId::from_str(reservation_id).ok()
     }
 
-    /// The id a swap's outgoing transfer takes from the reservation that holds its
-    /// leaves. A reservation id that is no UUID gives a generated one.
-    pub fn transfer_id_for_reservation(reservation_id: &str) -> TransferId {
-        Self::reservation_transfer_id(reservation_id).unwrap_or_else(TransferId::generate)
-    }
-
     /// Swaps the specified leaves for new leaves with the target amounts. Returns claimed leaves that should be inserted into the tree.
     /// If no target amounts are provided, the leaves will be swapped for an optimized set of leaves.
+    ///
+    /// `transfer_id` is the outgoing transfer's id, generated when `None`. Only a swap
+    /// under its reservation's id ([`Self::reservation_transfer_id`]) can be completed
+    /// after a restart.
     pub async fn swap_leaves(
         &self,
         leaves: &[LeafKeyTweak],
         maybe_target_amounts: Option<Vec<u64>>,
-    ) -> Result<Vec<TreeNode>, ServiceError> {
-        self.swap_leaves_with_id(TransferId::generate(), leaves, maybe_target_amounts)
-            .await
-    }
-
-    /// Like [`Self::swap_leaves`], with the outgoing transfer's id given.
-    pub async fn swap_leaves_with_id(
-        &self,
-        transfer_id: TransferId,
-        leaves: &[LeafKeyTweak],
-        maybe_target_amounts: Option<Vec<u64>>,
+        transfer_id: Option<TransferId>,
     ) -> Result<Vec<TreeNode>, ServiceError> {
         let prepare_transfer =
-            self.prepare_swap_with_id(transfer_id.clone(), leaves, maybe_target_amounts.clone())?;
+            self.prepare_swap(leaves, maybe_target_amounts.clone(), transfer_id)?;
+        let transfer_id = prepare_transfer.transfer_id.clone();
         let prepared = self.spark_signer.prepare_transfer(prepare_transfer).await?;
         self.submit_swap(transfer_id, leaves, maybe_target_amounts, prepared)
             .await
     }
 
-    pub fn prepare_swap(
-        &self,
-        leaves: &[LeafKeyTweak],
-        maybe_target_amounts: Option<Vec<u64>>,
-    ) -> Result<PrepareTransferRequest, ServiceError> {
-        self.prepare_swap_with_id(TransferId::generate(), leaves, maybe_target_amounts)
-    }
-
-    /// Like [`Self::prepare_swap`], with the outgoing transfer's id given.
+    /// Builds the outgoing transfer of a swap for signing, with a generated id when
+    /// `transfer_id` is `None`.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "only read here, but taken as `start_swap` and `submit_swap` take it"
     )]
-    pub fn prepare_swap_with_id(
+    pub fn prepare_swap(
         &self,
-        transfer_id: TransferId,
         leaves: &[LeafKeyTweak],
         maybe_target_amounts: Option<Vec<u64>>,
+        transfer_id: Option<TransferId>,
     ) -> Result<PrepareTransferRequest, ServiceError> {
         debug!(
             "Starting swap for {} leaves, with target amounts: {:?}",
@@ -172,6 +154,7 @@ impl Swap {
             return Err(ServiceError::InsufficientFunds);
         }
 
+        let transfer_id = transfer_id.unwrap_or_else(TransferId::generate);
         let receiver_public_key = self.ssp_client.identity_public_key();
 
         Ok(self.transfer_service.build_transfer_approval_request(
@@ -563,15 +546,14 @@ mod tests {
             "01a2bd4b-017d-7282-ab1f-324d31c2c8f7",
             "95c1f9b4-51f1-4426-8cc4-177b210273cc",
         ] {
-            assert_eq!(Swap::transfer_id_for_reservation(id).to_string(), id);
+            let transfer_id = Swap::reservation_transfer_id(id).unwrap();
+            assert_eq!(transfer_id.to_string(), id);
         }
     }
 
     #[test_all]
-    fn a_reservation_id_that_is_no_uuid_gets_a_fresh_transfer_id() {
-        let first = Swap::transfer_id_for_reservation("fake-reservation-id");
-        let second = Swap::transfer_id_for_reservation("fake-reservation-id");
-        assert_ne!(first, second);
+    fn a_reservation_id_that_is_no_uuid_names_no_transfer() {
+        assert_eq!(Swap::reservation_transfer_id("fake-reservation-id"), None);
     }
 
     #[test_all]

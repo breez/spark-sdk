@@ -2582,10 +2582,10 @@ impl SparkWallet {
             .await?;
         let claimed = match self
             .swap_service
-            .swap_leaves_with_id(
-                Swap::transfer_id_for_reservation(&reservation.id),
+            .swap_leaves(
                 &with_node_id_keys(reservation.leaves.clone()),
                 target_amounts,
+                Swap::reservation_transfer_id(&reservation.id),
             )
             .await
         {
