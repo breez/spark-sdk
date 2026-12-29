@@ -2769,6 +2769,19 @@ async fn claim_pending_transfers(
         return Ok(vec![]);
     }
 
+    // PROBE for issue 1548. Not for merging.
+    for t in &transfers.items {
+        if t.transfer_type == TransferType::CounterSwap
+            || t.transfer_type == TransferType::CounterSwapV3
+        {
+            println!(
+                "PROBE claim_pass lists pending swap output {} status={:?} created={:?}",
+                t.id, t.status, t.created_time
+            );
+            Swap::probe_provider_by_output(ssp_client, "claim_pass", &t.id.to_string()).await;
+        }
+    }
+
     debug!(
         "Retrieved {} pending transfers, claiming with max concurrency {}",
         transfers.len(),
@@ -3212,6 +3225,9 @@ impl BackgroundProcessor {
         if transfer.transfer_type == spark::services::TransferType::CounterSwap
             || transfer.transfer_type == spark::services::TransferType::CounterSwapV3
         {
+            // PROBE for issue 1548. Not for merging.
+            Swap::probe_provider_by_output(&self.ssp_client, "at_event", &transfer.id.to_string())
+                .await;
             debug!(
                 "Received counter swap transfer, not claiming: {:?}",
                 transfer

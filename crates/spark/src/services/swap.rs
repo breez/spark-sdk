@@ -137,6 +137,56 @@ impl Swap {
         }
     }
 
+    /// PROBE: what the provider says when it is asked by a swap output's id.
+    pub async fn probe_provider_by_output(
+        ssp_client: &crate::ssp::ServiceProvider,
+        label: &str,
+        output_id: &str,
+    ) {
+        let now_ms = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let last = Self::probe_last_swap_transfer_id();
+        match ssp_client.get_transfers(vec![output_id.to_string()]).await {
+            Ok(transfers) if transfers.is_empty() => {
+                println!(
+                    "PROBE {label} unix_ms={now_ms} provider by output {output_id}: NOT FOUND"
+                );
+            }
+            Ok(transfers) => {
+                for t in transfers {
+                    let summary = match &t.user_request {
+                        Some(crate::ssp::SspUserRequest::LeavesSwapRequest(r)) => {
+                            let outbound = r
+                                .outbound_transfer
+                                .as_ref()
+                                .and_then(|o| o.spark_id.clone());
+                            let inbound =
+                                r.inbound_transfer.as_ref().and_then(|i| i.spark_id.clone());
+                            let is_last = outbound.is_some() && outbound == last;
+                            format!(
+                                "LeavesSwapRequest id={} status={:?} inbound={inbound:?} outbound={outbound:?} outbound_is_last_swap={is_last}",
+                                r.id, r.swap_status
+                            )
+                        }
+                        Some(other) => format!("other user request: {other:?}"),
+                        None => "no user request".to_string(),
+                    };
+                    println!(
+                        "PROBE {label} unix_ms={now_ms} provider by output {output_id}: spark_id={:?} {summary}",
+                        t.spark_id
+                    );
+                }
+            }
+            Err(e) => {
+                println!(
+                    "PROBE {label} unix_ms={now_ms} provider by output {output_id}: ERROR {e:?}"
+                );
+            }
+        }
+    }
+
     /// PROBE: prints what the operators and the provider say about a swap's primary
     /// transfer, and about its counter transfer when the provider names one.
     pub async fn probe_lookup(&self, label: &str, transfer_id: &str) {
@@ -324,6 +374,8 @@ impl Swap {
 
         // PROBE
         println!("PROBE after_claim claimed {} leaves", claimed_nodes.len());
+        Self::probe_provider_by_output(&self.ssp_client, "after_claim", &incoming_transfer_id)
+            .await;
         if let Some(probe_id) = Self::probe_last_swap_transfer_id() {
             self.probe_lookup("after_claim", &probe_id).await;
         }
@@ -582,6 +634,7 @@ impl Swap {
         println!(
             "PROBE after_ssp the provider's answer names counter transfer {inbound_transfer_id}"
         );
+        Self::probe_provider_by_output(&self.ssp_client, "after_ssp", &inbound_transfer_id).await;
         self.probe_lookup("after_ssp", &probe_id).await;
         probe_die_if("after_ssp").await;
         Ok(inbound_transfer_id)
@@ -604,6 +657,13 @@ impl Swap {
                     "service provider names no incoming transfer for swap {transfer_id}"
                 ))
             })?;
+        // PROBE
+        Self::probe_provider_by_output(
+            &self.ssp_client,
+            "resume_before_claim",
+            &incoming_transfer_id,
+        )
+        .await;
         let transfer = self.find_swap_output(&incoming_transfer_id).await?;
         let one_attempt = ClaimTransferConfig {
             max_retries: 1,
