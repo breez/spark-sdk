@@ -28,4 +28,4 @@ Set {{#name exit_chain_auto_fetch_enabled}} to `false` to disable the automatic 
 
 {{#tabs recover_funds:sync-exit-data}}
 
-Funds received between two syncs cannot be exited without the operators until the next one. Pick a schedule with a gap you can accept, and keep the default if the automatic collection is not a measurable cost.
+Funds received between two syncs cannot be exited without the operators until the next one. Transfers still counted in {{#name pending_claims}} are not covered either, so sync again soon while it is above zero. Pick a schedule with a gap you can accept, and keep the default if the automatic collection is not a measurable cost.
