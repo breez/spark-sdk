@@ -16,32 +16,42 @@ pub(super) struct ClaimProgress(watch::Sender<Progress>);
 
 #[derive(Default)]
 struct Progress {
-    /// The number of transfers found but not claimed. Unset until the first page
-    /// of their list has been read.
-    left: Option<u32>,
+    /// The number of transfers found but not claimed.
+    left: u32,
+    /// Whether the latest run has read the first page of its list. Until then
+    /// `left` is what the run before it left.
+    first_page_read: bool,
     /// Why the list could not be read, until it is read to the end again.
     list_error: Option<SparkWalletError>,
 }
 
 impl ClaimProgress {
+    /// Called when a run starts to read its list.
+    pub(super) fn list_started(&self) {
+        self.0
+            .send_modify(|progress| progress.first_page_read = false);
+    }
+
     /// Sets the number left once the whole list has been read.
     pub(super) fn set_left(&self, count: usize) {
         self.0.send_replace(Progress {
-            left: Some(saturated(count)),
+            left: saturated(count),
+            first_page_read: true,
             list_error: None,
         });
     }
 
-    /// Sets the number left unless it is already higher.
+    /// Sets the number left after a page has been read, unless it is already higher.
     pub(super) fn raise_left_to(&self, count: usize) {
         self.0.send_modify(|progress| {
-            progress.left = progress.left.max(Some(saturated(count)));
+            progress.left = progress.left.max(saturated(count));
+            progress.first_page_read = true;
         });
     }
 
     pub(super) fn one_claimed(&self) {
         self.0.send_modify(|progress| {
-            progress.left = progress.left.map(|left| left.saturating_sub(1));
+            progress.left = progress.left.saturating_sub(1);
         });
     }
 
@@ -50,20 +60,19 @@ impl ClaimProgress {
             .send_modify(|progress| progress.list_error = Some(error));
     }
 
-    /// Zero while unset.
     pub(super) fn left(&self) -> u32 {
-        self.0.borrow().left.unwrap_or_default()
+        self.0.borrow().left
     }
 
     pub(super) fn list_error(&self) -> Option<SparkWalletError> {
         self.0.borrow().list_error.clone()
     }
 
-    async fn wait_for_first_page(&self) {
+    pub(super) async fn wait_for_first_page(&self) {
         drop(
             self.0
                 .subscribe()
-                .wait_for(|progress| progress.left.is_some())
+                .wait_for(|progress| progress.first_page_read)
                 .await,
         );
     }
@@ -119,7 +128,7 @@ impl BackgroundTransferClaimer {
 
     /// Asks the task for a run and waits for its result, at most `max_wait`. A caller
     /// that arrives when the run in progress is already older than `max_wait` does
-    /// not wait. Neither returns before the first page of the list has been read:
+    /// not wait. Neither returns before that run has read the first page of its list:
     /// until then, zero left only means that nobody has looked. A caller that stops
     /// waiting gets the error of the last list read if it failed, because nothing
     /// is being claimed then.
@@ -204,8 +213,7 @@ mod tests {
     const SHORT_WAIT: Duration = Duration::from_millis(20);
 
     /// A claimer whose run finds `listed` transfers and then blocks until it is
-    /// released. Unset `listed` leaves the progress alone, as when no page of the
-    /// list has been read.
+    /// released. With `listed` unset it reads no page of its list.
     struct FakeClaimer {
         listed: Option<usize>,
         progress: ClaimProgress,
@@ -269,6 +277,7 @@ mod tests {
                 .saturating_add(1);
             let _running = Running(&self.running);
             self.most_running.fetch_max(running, Ordering::SeqCst);
+            self.progress.list_started();
             if let Some(listed) = self.listed {
                 self.progress.set_left(listed);
             }
@@ -385,14 +394,31 @@ mod tests {
     }
 
     #[macros::async_test_all]
+    async fn a_page_read_by_an_earlier_run_does_not_end_the_wait() {
+        let claimer = FakeClaimer::new(None);
+        let (background, _cancel) = start(&claimer);
+        claimer.progress.set_left(0);
+
+        let mut waiting = pin!(background.request_claim_and_wait(SHORT_WAIT));
+        let well_after_max_wait =
+            tokio::time::timeout(Duration::from_millis(100), waiting.as_mut()).await;
+        assert!(well_after_max_wait.is_err());
+
+        claimer.progress.raise_left_to(5);
+        in_time(waiting).await.unwrap();
+        assert_eq!(claimer.progress.left(), 5);
+    }
+
+    #[macros::async_test_all]
     async fn a_list_that_could_not_be_read_is_reported_until_it_is_read() {
         let claimer = FakeClaimer::new(None);
         let (background, _cancel) = start(&claimer);
         // A first page was read, and a later one failed after the wait ended.
+        let mut waiting = pin!(background.request_claim_and_wait(SHORT_WAIT));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        claimer.wait_started(1).await;
         claimer.progress.raise_left_to(100);
-        in_time(background.request_claim_and_wait(SHORT_WAIT))
-            .await
-            .unwrap();
+        in_time(waiting).await.unwrap();
         claimer.progress.list_failed(SparkWalletError::Generic(
             "operators unreachable".to_string(),
         ));

@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use bitcoin::{OutPoint, ScriptBuf, secp256k1::SecretKey};
 use frost_secp256k1_tr::Identifier;
+use futures::FutureExt;
 use spark::{
     Network,
     operator::{OperatorConfig, OperatorPoolConfig},
@@ -1229,6 +1230,22 @@ async fn the_number_left_by_an_earlier_run_does_not_drop_while_the_list_is_read(
     let (_, counts) = list_pages_counted_by(&progress, pages).await;
 
     assert_eq!(counts, [5, 5, 2]);
+}
+
+#[macros::async_test_all]
+async fn a_new_list_counts_as_unread_until_its_first_page_is_read() {
+    let progress = ClaimProgress::default();
+    let first_page_read = || progress.wait_for_first_page().now_or_never().is_some();
+    progress.set_left(0);
+    assert!(first_page_read());
+
+    let query_page = |_| {
+        assert!(!first_page_read());
+        future::ready(Ok(PagingResult::complete(claimable_transfers(1))))
+    };
+    list_claimable(query_page, &progress).await.unwrap();
+
+    assert!(first_page_read());
 }
 
 #[macros::async_test_all]

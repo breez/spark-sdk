@@ -2888,6 +2888,7 @@ where
         !is_counter_swap || age_secs > COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS
     };
 
+    progress.list_started();
     let listed = AtomicUsize::new(0);
     let transfers = pager(
         |filter| {
