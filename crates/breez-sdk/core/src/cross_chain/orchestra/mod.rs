@@ -2772,8 +2772,8 @@ pub(crate) struct OnrampSendPrepared {
 
 impl OrchestraQuoter {
     /// Quotes a send to `recipient_address` funded over `delivery_method`. A
-    /// payer funding over Lightning is refunded to `refund_address` if the
-    /// order fails before the swap.
+    /// payer funding over Lightning or on-chain is refunded to
+    /// `refund_address` if the order fails before the swap.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn quote_send(
         &self,

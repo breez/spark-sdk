@@ -21,6 +21,7 @@ public static class BridgingCommandNames
     public static readonly string[] All =
     {
         "bridging create",
+        "bridging quote",
         "bridging from-cash-app",
         "bridging to-cash-app",
         "bridging status",
@@ -44,6 +45,12 @@ public static class BridgingCommands
                 Name = "create",
                 Description = "Create a bridge that pays a recipient from another chain or over Lightning",
                 Run = HandleCreate
+            },
+            ["quote"] = new()
+            {
+                Name = "quote",
+                Description = "Price a bridge without creating it: what the payer would pay and what the recipient would receive",
+                Run = HandleQuote
             },
             ["from-cash-app"] = new()
             {
@@ -205,6 +212,45 @@ public static class BridgingCommands
         Console.WriteLine(response.paymentRequest);
         Serialization.PrintValue(response);
         PrintBridgeTracking(response);
+    }
+
+    // --- quote ---
+
+    private static async Task HandleQuote(BreezSdk sdk, Func<string, string?> readline, string[] args)
+    {
+        var positional = GetPositionalArgs(args);
+        var amountStr = GetFlag(args, "--amount");
+        var refundAddress = GetFlag(args, "--refund-address");
+        var feesIncluded = HasFlag(args, "--fees-included");
+        var maxSlippageStr = GetFlag(args, "--max-slippage-bps");
+
+        if (positional.Length < 1)
+        {
+            Console.WriteLine("Usage: bridging quote <recipient> [--amount <amount>] [--refund-address <addr>] [--fees-included] [--max-slippage-bps <bps>]");
+            return;
+        }
+
+        var recipient = positional[0];
+        var client = sdk.GetBridgingClient();
+
+        var routesResponse = await client.GetRoutes(new GetBridgeRoutesRequest(
+            recipient: recipient
+        ));
+        var route = ChooseBridgeRoute(readline, routesResponse.routes);
+        if (route == null) return;
+
+        FeePolicy? feePolicy = feesIncluded ? FeePolicy.FeesIncluded : null;
+
+        var response = await client.QuoteBridge(new CreateBridgeRequest(
+            recipient: recipient,
+            route: route,
+            amount: ParseOptionalBigInt(amountStr),
+            refundAddress: refundAddress,
+            feePolicy: feePolicy,
+            maxSlippageBps: ParseOptionalUint(maxSlippageStr)
+        ));
+
+        Serialization.PrintValue(response);
     }
 
     // --- from-cash-app ---

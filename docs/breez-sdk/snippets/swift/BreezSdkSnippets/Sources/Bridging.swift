@@ -57,6 +57,26 @@ func createBridge(client: BridgingClient) async throws {
     // ANCHOR_END: create-bridge
 }
 
+func quoteBridge(client: BridgingClient, route: BridgeRoutePair) async throws {
+    // ANCHOR: quote-bridge
+    // Price the bridge with the request you would create it with. It returns
+    // nothing the payer could pay.
+    let response = try await client.quoteBridge(
+        request: CreateBridgeRequest(
+            recipient: "<recipient>",
+            route: route,
+            amount: BInt(10_000_000),
+            refundAddress: nil,
+            feePolicy: nil,
+            maxSlippageBps: nil
+        ))
+
+    print("Payer pays: \(response.depositAmount)")
+    print(
+        "Recipient receives: \(response.expectedReceivedAmount) \(response.destinationAsset)")
+    // ANCHOR_END: quote-bridge
+}
+
 func getBridgeStatus(client: BridgingClient, bridgeId: String, statusToken: String?) async throws {
     // ANCHOR: get-bridge-status
     let response = try await client.getBridgeStatus(

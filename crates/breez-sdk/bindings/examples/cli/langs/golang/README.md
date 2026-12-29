@@ -94,7 +94,7 @@ Once inside the REPL, type `help` to see all commands. The CLI supports:
 
 **Tokens**: `get-tokens-metadata`, `fetch-conversion-limits`, `issuer <subcommand>`
 
-**Bridging**: `bridging create`, `bridging from-cash-app`, `bridging to-cash-app`, `bridging status`
+**Bridging**: `bridging create`, `bridging quote`, `bridging from-cash-app`, `bridging to-cash-app`, `bridging status`
 
 **Contacts**: `contacts add`, `contacts update`, `contacts delete`, `contacts list`
 

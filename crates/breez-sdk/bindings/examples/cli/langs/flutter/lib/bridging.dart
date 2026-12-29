@@ -8,6 +8,7 @@ import 'u128.dart';
 /// Bridging subcommand names (used for tab completion).
 const bridgingCommandNames = [
   'bridging create',
+  'bridging quote',
   'bridging from-cash-app',
   'bridging to-cash-app',
   'bridging status',
@@ -28,6 +29,10 @@ Map<String, _BridgingEntry> _getRegistry() {
     'create': _BridgingEntry(
       'Create a bridge that pays a recipient from another chain or over Lightning',
       _handleCreate,
+    ),
+    'quote': _BridgingEntry(
+      'Price a bridge without creating it: what the payer would pay and what the recipient would receive',
+      _handleQuote,
     ),
     'from-cash-app': _BridgingEntry(
       'Bridge from Cash App to USDC/USDT or a native coin on an external chain, or to Bitcoin on-chain',
@@ -136,6 +141,49 @@ Future<void> _handleCreate(BreezSdk sdk, List<String> args) async {
   print(response.paymentRequest);
   printValue(response);
   _printBridgeTracking(response);
+}
+
+// --- bridging quote ---
+
+Future<void> _handleQuote(BreezSdk sdk, List<String> args) async {
+  final parser = ArgParser(usageLineLength: 80)
+    ..addOption('amount', help: 'Amount in the base units the chosen route names, as for create')
+    ..addOption('refund-address', help: "Payer's refund address, as for create")
+    ..addFlag('fees-included', defaultsTo: false, help: 'Deduct fees from the amount')
+    ..addOption('max-slippage-bps', help: 'Maximum slippage in basis points');
+  final results = _parseArgs(parser, args, 'bridging quote <recipient> [--amount <amount>] [options]');
+  if (results == null) return;
+
+  if (results.rest.isEmpty) {
+    print('Usage: bridging quote <recipient> [--amount <amount>] [options]');
+    return;
+  }
+  final recipient = results.rest.first;
+  final amountStr = results.option('amount');
+  final amount = amountStr != null ? parseU128(amountStr) : null;
+  final refundAddress = results.option('refund-address');
+  final feesIncluded = results.flag('fees-included');
+  final maxSlippageBpsStr = results.option('max-slippage-bps');
+  final maxSlippageBps = maxSlippageBpsStr != null ? int.parse(maxSlippageBpsStr) : null;
+
+  final client = sdk.getBridgingClient();
+  final routesResponse = await client.getRoutes(request: GetBridgeRoutesRequest(recipient: recipient));
+  final route = await _chooseBridgeRoute(routesResponse.routes);
+  if (route == null) return;
+
+  final feePolicy = feesIncluded ? FeePolicy.feesIncluded : null;
+
+  final response = await client.quoteBridge(
+    request: CreateBridgeRequest(
+      recipient: recipient,
+      route: route,
+      amount: amount,
+      refundAddress: refundAddress,
+      feePolicy: feePolicy,
+      maxSlippageBps: maxSlippageBps,
+    ),
+  );
+  printValue(response);
 }
 
 // --- bridging from-cash-app ---

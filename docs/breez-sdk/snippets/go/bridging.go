@@ -81,6 +81,32 @@ func CreateBridge(client *breez_sdk_spark.BridgingClient) error {
 	return nil
 }
 
+func QuoteBridge(
+	client *breez_sdk_spark.BridgingClient,
+	route breez_sdk_spark.BridgeRoutePair,
+) error {
+	// ANCHOR: quote-bridge
+	// Price the bridge with the request you would create it with. It returns
+	// nothing the payer could pay.
+	amount := new(big.Int).SetInt64(10_000_000)
+	response, err := client.QuoteBridge(breez_sdk_spark.CreateBridgeRequest{
+		Recipient:      "<recipient>",
+		Route:          route,
+		Amount:         &amount,
+		RefundAddress:  nil,
+		FeePolicy:      nil,
+		MaxSlippageBps: nil,
+	})
+	if err != nil {
+		return err
+	}
+
+	log.Printf("Payer pays: %v", response.DepositAmount)
+	log.Printf("Recipient receives: %v %s", response.ExpectedReceivedAmount, response.DestinationAsset)
+	// ANCHOR_END: quote-bridge
+	return nil
+}
+
 func GetBridgeStatus(
 	client *breez_sdk_spark.BridgingClient,
 	bridgeId string,

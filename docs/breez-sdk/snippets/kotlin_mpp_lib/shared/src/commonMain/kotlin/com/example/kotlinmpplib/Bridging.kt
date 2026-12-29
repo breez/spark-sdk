@@ -53,6 +53,29 @@ class Bridging {
         // ANCHOR_END: create-bridge
     }
 
+    suspend fun quoteBridge(client: BridgingClient, route: BridgeRoutePair) {
+        // ANCHOR: quote-bridge
+        // Price the bridge with the request you would create it with. It returns
+        // nothing the payer could pay.
+        val response = client.quoteBridge(
+            CreateBridgeRequest(
+                recipient = "<recipient>",
+                route = route,
+                amount = BigInteger.fromLong(10_000_000L),
+                refundAddress = null,
+                feePolicy = null,
+                maxSlippageBps = null,
+            )
+        )
+
+        // Log.v("Breez", "Payer pays: ${response.depositAmount}")
+        // Log.v(
+        //     "Breez",
+        //     "Recipient receives: ${response.expectedReceivedAmount} ${response.destinationAsset}"
+        // )
+        // ANCHOR_END: quote-bridge
+    }
+
     suspend fun getBridgeStatus(
         client: BridgingClient,
         bridgeId: String,

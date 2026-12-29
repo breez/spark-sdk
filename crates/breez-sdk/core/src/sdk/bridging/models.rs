@@ -100,20 +100,27 @@ pub struct CreateBridgeRequest {
     pub route: BridgeRoutePair,
     /// Amount in the base units of the route's `amount_side`, per its
     /// `decimals`: the recipient's stablecoin when they are paid in one,
-    /// otherwise what the payer pays (sats over Lightning, or their
+    /// otherwise what the payer pays (sats when they pay in Bitcoin, or their
     /// stablecoin). A stablecoin amount at parity is the USD value:
     /// `1_000_000` is 1 USDC at 6 decimals. Unset pays the amount the
     /// recipient's URI requests, which the route's `requested_amount` shows.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub amount: Option<u128>,
     /// The payer's address on the source chain, where the deposit is refunded
-    /// if the recipient can't be paid. Required to pay a Lightning address or
-    /// when the payer sends from an exchange, and advised for BSC and Tron:
-    /// unset, the provider refunds the sending address only when that is
-    /// safe. When the payer pays over Lightning, it is a Lightning
-    /// address, a Cash App `$cashtag` or an amountless BOLT11 invoice that
-    /// doesn't expire before the bridge, refunded if the payment fails before
-    /// the swap. Anything else is rejected.
+    /// if the recipient can't be paid. Required to pay a Lightning address.
+    /// What it must be depends on how the payer pays:
+    ///
+    /// - From another chain: an address on that chain. Required when the payer
+    ///   sends from an exchange, and advised for BSC and Tron: unset, the
+    ///   provider refunds the sending address only when that is safe.
+    /// - Bitcoin on-chain: a mainnet Bitcoin address. Required when the payer
+    ///   sends from an exchange: unset, the provider refunds the sending
+    ///   address only when that is safe.
+    /// - Over Lightning: a Lightning address, a Cash App `$cashtag` or an
+    ///   amountless BOLT11 invoice that doesn't expire before the bridge. It is
+    ///   refunded only if the payment fails before the swap.
+    ///
+    /// Anything else is rejected.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub refund_address: Option<String>,
     /// Whether fees are added on top of `amount` (`FeesExcluded`, the default)
@@ -135,11 +142,53 @@ pub struct CreateBridgeResponse {
     /// Pass it to
     /// [`BridgingClient::get_bridge_status`](super::BridgingClient::get_bridge_status).
     pub status_token: Option<String>,
-    /// What the payer pays: an EIP-681 URI on EVM chains, a BOLT11 invoice or a
-    /// Cash App link over Lightning, otherwise the bare deposit address.
+    /// What the payer pays, depending on how they pay:
+    ///
+    /// - From an EVM chain: an EIP-681 URI.
+    /// - From another chain: the bare deposit address.
+    /// - Bitcoin on-chain: a BIP21 URI.
+    /// - Over Lightning: a BOLT11 invoice, or a Cash App link.
     pub payment_request: String,
     /// The deposit and the expected delivery.
     pub info: CrossChainReceiveInfo,
+}
+
+/// The price of a bridge: what the payer would pay and what the recipient
+/// would receive. The fields are those of [`CrossChainReceiveInfo`].
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct QuoteBridgeResponse {
+    /// What the payer would pay, in the source asset's base units (sats in
+    /// Bitcoin).
+    pub deposit_amount: u128,
+    /// What the recipient would receive, net of fees, in
+    /// `destination_asset` base units.
+    pub expected_received_amount: u128,
+    /// The asset the recipient would receive, as the provider reports it.
+    pub destination_asset: String,
+    /// The Spark token identifier, when the recipient would receive one.
+    pub token_identifier: Option<String>,
+    /// The provider's total fee, in `service_fee_asset` base units.
+    pub service_fee_amount: u128,
+    /// Ticker for `service_fee_amount`. Unset when the fee is in sats.
+    pub service_fee_asset: Option<String>,
+    /// Decimals of `service_fee_asset`. Unset when the fee is in sats or the
+    /// provider didn't report them.
+    pub service_fee_asset_decimals: Option<u32>,
+}
+
+impl QuoteBridgeResponse {
+    pub(super) fn from_info(info: CrossChainReceiveInfo) -> Self {
+        Self {
+            deposit_amount: info.deposit_amount,
+            expected_received_amount: info.expected_received_amount,
+            destination_asset: info.destination_asset,
+            token_identifier: info.token_identifier,
+            service_fee_amount: info.service_fee_amount,
+            service_fee_asset: info.service_fee_asset,
+            service_fee_asset_decimals: info.service_fee_asset_decimals,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

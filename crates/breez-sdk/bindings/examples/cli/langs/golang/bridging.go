@@ -14,6 +14,7 @@ import (
 // BridgingCommandNames lists all bridging subcommand names (used for REPL completion).
 var BridgingCommandNames = []string{
 	"bridging create",
+	"bridging quote",
 	"bridging from-cash-app",
 	"bridging to-cash-app",
 	"bridging status",
@@ -23,6 +24,7 @@ var BridgingCommandNames = []string{
 func BuildBridgingCommandRegistry() map[string]Command {
 	return map[string]Command{
 		"create":        {Name: "create", Description: "Create a bridge that pays a recipient from another chain or over Lightning", Run: handleBridgingCreate},
+		"quote":         {Name: "quote", Description: "Price a bridge without creating it: what the payer would pay and what the recipient would receive", Run: handleBridgingQuote},
 		"from-cash-app": {Name: "from-cash-app", Description: "Bridge from Cash App to USDC/USDT or a native coin on an external chain, or to Bitcoin on-chain", Run: handleBridgingFromCashApp},
 		"to-cash-app":   {Name: "to-cash-app", Description: "Bridge USDC/USDT from an external chain to a Cash App user", Run: handleBridgingToCashApp},
 		"status":        {Name: "status", Description: "Read a bridge's status", Run: handleBridgingStatus},
@@ -34,7 +36,7 @@ func DispatchBridgingCommand(args []string, sdk *breez_sdk_spark.BreezSdk, rl *r
 	if len(args) == 0 || args[0] == "help" {
 		registry := BuildBridgingCommandRegistry()
 		fmt.Println("\nBridging commands:")
-		for _, name := range []string{"create", "from-cash-app", "to-cash-app", "status"} {
+		for _, name := range []string{"create", "quote", "from-cash-app", "to-cash-app", "status"} {
 			cmd := registry[name]
 			fmt.Printf("  bridging %-20s %s\n", name, cmd.Description)
 		}
@@ -59,7 +61,7 @@ func DispatchBridgingCommand(args []string, sdk *breez_sdk_spark.BreezSdk, rl *r
 func handleBridgingCreate(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []string) error {
 	fs := flag.NewFlagSet("bridging create", flag.ContinueOnError)
 	amountStr := fs.String("amount", "", "Amount in stablecoin base units. Omit to pay the amount the recipient's URI requests")
-	refundAddress := fs.String("refund-address", "", "The payer's address on the source chain, refunded if delivery fails")
+	refundAddress := fs.String("refund-address", "", "The payer's address on the source chain (a Bitcoin address when paying on-chain), refunded if delivery fails. Required to pay a Lightning address")
 	feesIncluded := fs.Bool("fees-included", false, "Deduct fees from the amount instead of adding them on top")
 	maxSlippageStr := fs.String("max-slippage-bps", "", "Maximum slippage in basis points")
 	if err := fs.Parse(args); err != nil {
@@ -126,6 +128,78 @@ func handleBridgingCreate(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, 
 	fmt.Println(response.PaymentRequest)
 	printValue(response)
 	printBridgeTracking(response)
+	return nil
+}
+
+// --- bridging quote ---
+
+func handleBridgingQuote(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []string) error {
+	fs := flag.NewFlagSet("bridging quote", flag.ContinueOnError)
+	amountStr := fs.String("amount", "", "Amount in the base units the chosen route names, as for create")
+	refundAddress := fs.String("refund-address", "", "The payer's refund address, as for create. Required to pay a Lightning address")
+	feesIncluded := fs.Bool("fees-included", false, "Deduct fees from the amount instead of adding them on top")
+	maxSlippageStr := fs.String("max-slippage-bps", "", "Maximum slippage in basis points")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	positional := fs.Args()
+	if len(positional) < 1 {
+		fmt.Println("Usage: bridging quote <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+		return nil
+	}
+	recipient := positional[0]
+
+	client, err := sdk.GetBridgingClient()
+	if err = liftError(err); err != nil {
+		return err
+	}
+
+	routesResp, err := client.GetRoutes(breez_sdk_spark.GetBridgeRoutesRequest{
+		Recipient: recipient,
+	})
+	if err = liftError(err); err != nil {
+		return err
+	}
+
+	route, err := chooseBridgeRoute(rl, routesResp.Routes)
+	if err != nil {
+		return err
+	}
+
+	req := breez_sdk_spark.CreateBridgeRequest{
+		Recipient: recipient,
+		Route:     route,
+	}
+	if *amountStr != "" {
+		amount, ok := new(big.Int).SetString(*amountStr, 10)
+		if !ok {
+			return fmt.Errorf("invalid amount: %s", *amountStr)
+		}
+		req.Amount = &amount
+	}
+	if *refundAddress != "" {
+		req.RefundAddress = refundAddress
+	}
+	if *feesIncluded {
+		fp := breez_sdk_spark.FeePolicyFeesIncluded
+		req.FeePolicy = &fp
+	}
+	if *maxSlippageStr != "" {
+		val, err := strconv.ParseUint(*maxSlippageStr, 10, 32)
+		if err != nil {
+			return fmt.Errorf("invalid max slippage: %s", *maxSlippageStr)
+		}
+		val32 := uint32(val)
+		req.MaxSlippageBps = &val32
+	}
+
+	response, err := client.QuoteBridge(req)
+	if err = liftError(err); err != nil {
+		return err
+	}
+
+	printValue(response)
 	return nil
 }
 

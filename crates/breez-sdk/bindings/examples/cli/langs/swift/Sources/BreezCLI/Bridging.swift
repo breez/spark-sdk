@@ -6,6 +6,7 @@ import BigNumber
 
 let bridgingCommandNames: [String] = [
     "bridging create",
+    "bridging quote",
     "bridging from-cash-app",
     "bridging to-cash-app",
     "bridging status",
@@ -26,6 +27,8 @@ func dispatchBridgingCommand(_ args: [String], sdk: BreezSdk) async {
         switch subName {
         case "create":
             try await handleBridgingCreate(sdk, subArgs)
+        case "quote":
+            try await handleBridgingQuote(sdk, subArgs)
         case "from-cash-app":
             try await handleBridgingFromCashApp(sdk, subArgs)
         case "to-cash-app":
@@ -45,6 +48,7 @@ func dispatchBridgingCommand(_ args: [String], sdk: BreezSdk) async {
 func printBridgingHelp() {
     print("\nBridging commands:")
     print("  \("create".padding(toLength: 30, withPad: " ", startingAt: 0))Create a bridge that pays a recipient from another chain or over Lightning")
+    print("  \("quote".padding(toLength: 30, withPad: " ", startingAt: 0))Price a bridge without creating it: what the payer would pay and what the recipient would receive")
     print("  \("from-cash-app".padding(toLength: 30, withPad: " ", startingAt: 0))Bridge from Cash App to USDC/USDT or a native coin on an external chain, or to Bitcoin on-chain")
     print("  \("to-cash-app".padding(toLength: 30, withPad: " ", startingAt: 0))Bridge USDC/USDT from an external chain to a Cash App user")
     print("  \("status".padding(toLength: 30, withPad: " ", startingAt: 0))Read a bridge's status")
@@ -88,6 +92,40 @@ func handleBridgingCreate(_ sdk: BreezSdk, _ args: [String]) async throws {
     print(response.paymentRequest)
     printValue(response)
     printBridgeTracking(response)
+}
+
+// --- bridging quote ---
+
+func handleBridgingQuote(_ sdk: BreezSdk, _ args: [String]) async throws {
+    let fp = FlagParser(args)
+    guard let recipient = fp.positional.first else {
+        print("Usage: bridging quote <recipient> [--amount <amount>] [--refund-address <address>] [--fees-included] [--max-slippage-bps <bps>]")
+        return
+    }
+
+    let amount: BInt? = fp.get("amount").flatMap { BInt($0) }
+    let refundAddress = fp.get("refund-address")
+    let feesIncluded = fp.has("fees-included")
+    let maxSlippageBps = fp.get("max-slippage-bps").flatMap { UInt32($0) }
+
+    let client = try sdk.getBridgingClient()
+    let routes = try await client.getRoutes(
+        request: GetBridgeRoutesRequest(recipient: recipient)
+    ).routes
+    let route = try chooseBridgeRoute(routes)
+    let feePolicy: FeePolicy? = feesIncluded ? .feesIncluded : nil
+
+    let response = try await client.quoteBridge(
+        request: CreateBridgeRequest(
+            recipient: recipient,
+            route: route,
+            amount: amount,
+            refundAddress: refundAddress,
+            feePolicy: feePolicy,
+            maxSlippageBps: maxSlippageBps
+        ))
+
+    printValue(response)
 }
 
 // --- bridging from-cash-app ---

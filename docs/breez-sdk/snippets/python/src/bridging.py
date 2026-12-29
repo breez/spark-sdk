@@ -3,6 +3,7 @@ import logging
 from typing import Optional
 from breez_sdk_spark import (
     BreezSdk,
+    BridgeRoutePair,
     BridgeStatus,
     BridgingClient,
     CreateBridgeRequest,
@@ -81,6 +82,32 @@ async def create_bridge(client: BridgingClient):
         logging.error(error)
         raise
     # ANCHOR_END: create-bridge
+
+
+async def quote_bridge(client: BridgingClient, route: BridgeRoutePair):
+    # ANCHOR: quote-bridge
+    try:
+        # Price the bridge with the request you would create it with. It returns
+        # nothing the payer could pay.
+        request = CreateBridgeRequest(
+            recipient="<recipient>",
+            route=route,
+            amount=10_000_000,
+            refund_address=None,
+            fee_policy=None,
+            max_slippage_bps=None,
+        )
+        response = await client.quote_bridge(request=request)
+
+        logging.debug(f"Payer pays: {response.deposit_amount}")
+        logging.debug(
+            f"Recipient receives: {response.expected_received_amount} "
+            f"{response.destination_asset}"
+        )
+    except Exception as error:
+        logging.error(error)
+        raise
+    # ANCHOR_END: quote-bridge
 
 
 async def get_bridge_status(

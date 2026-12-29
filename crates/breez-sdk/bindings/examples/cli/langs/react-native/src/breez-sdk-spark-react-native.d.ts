@@ -147,6 +147,7 @@ declare module '@breeztech/breez-sdk-spark-react-native' {
   export type BridgeRoutePair = any;
   export type BridgeRoutePairSide = any;
   export type CreateBridgeResponse = any;
+  export type QuoteBridgeResponse = any;
 
   export const BridgeAmountSide: any;
   export type BridgeAmountSide = any;
