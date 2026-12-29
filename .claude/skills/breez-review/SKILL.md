@@ -90,7 +90,8 @@ the intent catch code that does something else.
    - **Blocking:** can lose or strand funds, corrupt or strand state, or break an
      integrator's build or behaviour.
    - **Should-fix:** real, but the PR can merge without it. A missed mutant that
-     matters is Should-fix.
+     matters is Should-fix. So is a test module written inside the file it tests
+     (`docs/dev/build-and-test.md`).
    - **Nit:** wording, naming, comment or doc style, small cleanups. A broken
      `CLAUDE.md` comment or doc rule is a Nit, never Blocking.
 
