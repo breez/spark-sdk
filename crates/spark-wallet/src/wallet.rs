@@ -1,5 +1,5 @@
+mod background_transfer_claimer;
 mod external_signing;
-mod pending_claims;
 #[cfg(feature = "tokens")]
 mod tokens;
 #[cfg(not(feature = "tokens"))]
@@ -37,7 +37,7 @@ use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -53,11 +53,13 @@ use bitcoin::{
     transaction::Version,
 };
 
+use background_transfer_claimer::{
+    BackgroundTransferClaimer, ClaimAll, ClaimProgress, ClaimResult,
+};
 use futures::{
     future,
     stream::{self, StreamExt},
 };
-use pending_claims::{ClaimCount, ClaimPass, ClaimResult, PendingClaims};
 use platform_utils::time::{SystemTime, UNIX_EPOCH};
 use platform_utils::tokio;
 use spark::bitcoin::sighash_from_multi_input_tx;
@@ -153,9 +155,7 @@ const BACKOFF_MAX_DELAY_MS: u64 = 3000;
 /// Grace period before claiming orphaned counter-swap transfers.
 /// Generous to absorb clock skew between the server (`created_time`) and the local clock.
 const COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS: u64 = 300;
-/// The longest wait for pending transfers to be claimed before the rest is left
-/// to the background job. The first wait also lasts until a page of their list has
-/// been read.
+/// How long a sync or a stream reconnect waits for the background claimer.
 const MAX_CLAIM_WAIT: Duration = Duration::from_secs(10);
 
 use super::{SparkWalletConfig, SparkWalletError, TokenOutputsOptimizationOptions};
@@ -443,7 +443,10 @@ pub struct SparkWallet {
     operator_pool: Arc<OperatorPool>,
     htlc_service: Arc<HtlcService>,
     leaf_optimizer: Arc<LeafOptimizer>,
-    pending_claims: Arc<PendingClaims>,
+    incoming_transfer_claimer: Arc<IncomingTransferClaimer>,
+    /// Set by [`Self::start_background_processing`]. Without it a sync claims
+    /// every waiting transfer itself before it returns.
+    background_transfer_claimer: OnceLock<Arc<BackgroundTransferClaimer>>,
     /// Resolves exit chains on demand. When that happens is the caller's to
     /// decide: this holds no schedule of its own.
     exit_chain_resolver: Arc<ExitChainResolver>,
@@ -638,20 +641,19 @@ impl SparkWallet {
             Some(auto_optimization_event_handler),
         ));
 
-        let pending_claims = Arc::new(PendingClaims::new(
-            Arc::new(TransferClaims {
-                identity_public_key,
-                transfer_service: Arc::clone(&transfer_service),
-                tree_service: Arc::clone(&tree_service),
-                htlc_service: Arc::clone(&htlc_service),
-                ssp_client: Arc::clone(&service_provider),
-                max_concurrent_claims: config.max_concurrent_claims,
-                event_manager: Arc::clone(&event_manager),
-                leaf_optimizer: Arc::clone(&leaf_optimizer),
-                auto_optimize_enabled: config.leaf_auto_optimize_enabled,
-            }),
-            MAX_CLAIM_WAIT,
-        ));
+        let incoming_transfer_claimer = Arc::new(IncomingTransferClaimer {
+            identity_public_key,
+            transfer_service: Arc::clone(&transfer_service),
+            tree_service: Arc::clone(&tree_service),
+            htlc_service: Arc::clone(&htlc_service),
+            ssp_client: Arc::clone(&service_provider),
+            max_concurrent_claims: config.max_concurrent_claims,
+            event_manager: Arc::clone(&event_manager),
+            leaf_optimizer: Arc::clone(&leaf_optimizer),
+            auto_optimize_enabled: config.leaf_auto_optimize_enabled,
+            progress: ClaimProgress::default(),
+            running: tokio::sync::Mutex::new(()),
+        });
 
         // Use the external cancellation token if provided, otherwise create an
         // internal sender we hold for the wallet's lifetime.
@@ -683,7 +685,8 @@ impl SparkWallet {
             operator_pool,
             htlc_service,
             leaf_optimizer,
-            pending_claims,
+            incoming_transfer_claimer,
+            background_transfer_claimer: OnceLock::new(),
             exit_chain_resolver,
             exit_state_changed_rx,
             select_leaves_refresh: tokio::sync::OnceCell::new(),
@@ -1245,14 +1248,14 @@ impl SparkWallet {
     /// Claims all pending transfers and returns the claimed ones, however long that
     /// takes.
     pub async fn claim_pending_transfers(&self) -> Result<Vec<WalletTransfer>, SparkWalletError> {
-        self.pending_claims.claim().await
+        self.incoming_transfer_claimer.claim_all().await
     }
 
     /// The number of incoming transfers found but not claimed. Grows while their
     /// list is read and drops with each claim. A transfer that fails to claim stays
     /// counted. Zero until the list is first read.
     pub fn pending_claims(&self) -> u32 {
-        self.pending_claims.count()
+        self.incoming_transfer_claimer.progress.left()
     }
 
     pub async fn create_htlc(
@@ -1605,17 +1608,21 @@ impl SparkWallet {
 
     /// Refreshes the leaves and the token outputs, then claims pending transfers.
     ///
-    /// Waits for the claims for at most 10 seconds, or longer while the list of
-    /// pending transfers has not been read once. The rest are claimed in the
-    /// background, and [`Self::pending_claims`] tells how many are left. Before
-    /// [`Self::start_background_processing`] it waits for all of them.
+    /// After [`Self::start_background_processing`] it can return while transfers
+    /// are still being claimed: [`Self::pending_claims`] tells how many are left.
     pub async fn sync(&self) -> Result<(), SparkWalletError> {
         self.tree_service.refresh_leaves().await?;
         self.token_output_service.refresh_tokens_outputs().await?;
         // Claiming here any transfers that may have been missed in the event stream handling.
         // Note: recent counter swap transfers are skipped as they are claimed synchronously
         // by the Swap::swap_leaves() method. Older ones are claimed as fallback.
-        self.pending_claims.claim_within_limit().await
+        match self.background_transfer_claimer.get() {
+            // Background processing started (the SDK's client mode): its task
+            // claims, and the sync stops waiting for it after `MAX_CLAIM_WAIT`.
+            Some(background) => background.request_claim_and_wait(MAX_CLAIM_WAIT).await,
+            // Not started (the SDK's server mode): the sync claims everything itself.
+            None => self.incoming_transfer_claimer.claim_all().await.map(drop),
+        }
     }
 
     pub async fn withdraw(
@@ -2273,7 +2280,14 @@ impl SparkWallet {
                 let Some(cancellation_token) = self.cancellation_token.lock().await.take() else {
                     return;
                 };
-                self.pending_claims.start_job(cancellation_token.clone());
+                let background_transfer_claimer = Arc::new(BackgroundTransferClaimer::start(
+                    Arc::clone(&self.incoming_transfer_claimer),
+                    self.incoming_transfer_claimer.progress.clone(),
+                    cancellation_token.clone(),
+                ));
+                self.background_transfer_claimer
+                    .set(Arc::clone(&background_transfer_claimer))
+                    .ok();
                 let reconnect_interval =
                     Duration::from_secs(self.config.reconnect_interval_seconds);
                 let background_processor = Arc::new(BackgroundProcessor::new(
@@ -2290,7 +2304,7 @@ impl SparkWallet {
                     self.exit_state_changed_rx.clone(),
                     Arc::clone(&self.token_service),
                     self.config.token_outputs_optimization_options.clone(),
-                    Arc::clone(&self.pending_claims),
+                    background_transfer_claimer,
                 ));
                 background_processor.run_background_tasks(cancellation_token);
             })
@@ -2767,7 +2781,7 @@ impl SparkWallet {
 }
 
 /// Claims the transfers waiting for this wallet and reports them to listeners.
-struct TransferClaims {
+struct IncomingTransferClaimer {
     identity_public_key: PublicKey,
     transfer_service: Arc<TransferService>,
     tree_service: Arc<dyn TreeService>,
@@ -2777,18 +2791,26 @@ struct TransferClaims {
     event_manager: Arc<EventManager>,
     leaf_optimizer: Arc<LeafOptimizer>,
     auto_optimize_enabled: bool,
+    progress: ClaimProgress,
+    /// Held for a whole run. Two runs at once would claim the same transfers and
+    /// each lower the number left for them.
+    running: tokio::sync::Mutex<()>,
 }
 
 #[macros::async_trait]
-impl ClaimPass for TransferClaims {
-    async fn run(&self, count: &ClaimCount) -> ClaimResult {
+impl ClaimAll for IncomingTransferClaimer {
+    /// Lists the transfers waiting for this wallet and claims each of them. One
+    /// run at a time: a caller that arrives during a run waits for it to end, then
+    /// starts its own.
+    async fn claim_all(&self) -> ClaimResult {
+        let _running = self.running.lock().await;
         debug!("Claiming all pending transfers");
         let transfers = list_claimable(
             |page| {
                 self.transfer_service
                     .query_claimable_receiver_transfers(Some(page))
             },
-            count,
+            &self.progress,
         )
         .await?;
 
@@ -2811,7 +2833,7 @@ impl ClaimPass for TransferClaims {
                     .await
                     .map(drop)
             },
-            count,
+            &self.progress,
         );
         let claimed = claimed_transfers(transfers, claims, |transfers| {
             create_transfers(
@@ -2836,13 +2858,13 @@ impl ClaimPass for TransferClaims {
     }
 }
 
-/// Reads every page of transfers waiting for this wallet. `count` only goes up
-/// while they are read, and is set to their number at the end. Leaves out recent
-/// counter swap transfers: `swap_leaves()` claims them itself, so only one left
-/// behind by a failed swap is claimed here, after a grace period.
+/// Reads every page of transfers waiting for this wallet. The number left in
+/// `progress` only goes up while they are read, and is set at the end. Leaves out
+/// recent counter swap transfers: `swap_leaves()` claims them itself, so only one
+/// left behind by a failed swap is claimed here, after a grace period.
 async fn list_claimable<F>(
     query_page: impl Fn(PagingFilter) -> F,
-    count: &ClaimCount,
+    progress: &ClaimProgress,
 ) -> Result<Vec<Transfer>, ServiceError>
 where
     F: Future<Output = Result<PagingResult<Transfer>, ServiceError>>,
@@ -2870,28 +2892,28 @@ where
                 let page = page.await?;
                 let claimable = page.items.iter().filter(|t| is_claimable(t)).count();
                 let listed_before = listed.fetch_add(claimable, Ordering::Relaxed);
-                count.raise_to(listed_before.saturating_add(claimable));
+                progress.raise_left_to(listed_before.saturating_add(claimable));
                 Ok::<_, ServiceError>(page)
             }
         },
         PagingFilter::default(),
     )
     .await
-    .inspect_err(|e| count.list_failed(e.clone().into()))?;
+    .inspect_err(|e| progress.list_failed(e.clone().into()))?;
 
     // Filtered here and not in each page: `pager` takes an empty page as the end.
     let claimable: Vec<_> = transfers.items.into_iter().filter(is_claimable).collect();
-    count.set(claimable.len());
+    progress.set_left(claimable.len());
     Ok(claimable)
 }
 
-/// Claims `transfers` and returns the ids of the claimed ones, lowering `count`
-/// with each. A failed claim does not stop the others.
+/// Claims `transfers` and returns the ids of the claimed ones, lowering the number
+/// left in `progress` with each. A failed claim does not stop the others.
 async fn claim_each<F>(
     transfers: Vec<Transfer>,
     max_concurrent_claims: u32,
     claim: impl Fn(Transfer) -> F,
-    count: &ClaimCount,
+    progress: &ClaimProgress,
 ) -> HashSet<TransferId>
 where
     F: Future<Output = Result<(), SparkWalletError>>,
@@ -2906,7 +2928,7 @@ where
                 match claim.await {
                     Ok(()) => {
                         debug!("Successfully claimed transfer: {id}");
-                        count.one_claimed();
+                        progress.one_claimed();
                         Some(id)
                     }
                     Err(e) => {
@@ -3098,7 +3120,7 @@ struct BackgroundProcessor {
     exit_state_changed_rx: watch::Receiver<()>,
     token_service: Arc<TokenService>,
     token_outputs_optimization_options: TokenOutputsOptimizationOptions,
-    pending_claims: Arc<PendingClaims>,
+    background_transfer_claimer: Arc<BackgroundTransferClaimer>,
 }
 
 impl BackgroundProcessor {
@@ -3117,7 +3139,7 @@ impl BackgroundProcessor {
         exit_state_changed_rx: watch::Receiver<()>,
         token_service: Arc<TokenService>,
         token_outputs_optimization_options: TokenOutputsOptimizationOptions,
-        pending_claims: Arc<PendingClaims>,
+        background_transfer_claimer: Arc<BackgroundTransferClaimer>,
     ) -> Self {
         Self {
             operator_pool,
@@ -3133,7 +3155,7 @@ impl BackgroundProcessor {
             exit_state_changed_rx,
             token_service,
             token_outputs_optimization_options,
-            pending_claims,
+            background_transfer_claimer,
         }
     }
 
@@ -3235,7 +3257,9 @@ impl BackgroundProcessor {
                         }
                         SparkEvent::SenderTransfer(_) => Ok(()),
                         SparkEvent::Deposit(deposit) => self.process_deposit_event(*deposit).await,
-                        SparkEvent::Connected => self.process_connected_event().await,
+                        SparkEvent::Connected => {
+                            self.process_connected_event(MAX_CLAIM_WAIT).await
+                        }
                         SparkEvent::Disconnected => {
                             self.process_disconnected_event();
                             Ok(())
@@ -3371,11 +3395,18 @@ impl BackgroundProcessor {
         Ok(())
     }
 
-    async fn process_connected_event(&self) -> Result<(), SparkWalletError> {
+    async fn process_connected_event(
+        &self,
+        max_claim_wait: Duration,
+    ) -> Result<(), SparkWalletError> {
         self.event_manager
             .notify_listeners(WalletEvent::StreamConnected);
 
-        if let Err(e) = self.pending_claims.claim_within_limit().await {
+        if let Err(e) = self
+            .background_transfer_claimer
+            .request_claim_and_wait(max_claim_wait)
+            .await
+        {
             debug!(
                 "Error claiming pending transfers on stream reconnection: {:?}",
                 e
