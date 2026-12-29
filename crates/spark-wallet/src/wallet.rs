@@ -1589,6 +1589,7 @@ impl SparkWallet {
     }
 
     pub async fn sync(&self) -> Result<(), SparkWalletError> {
+        self.tree_service.resume_swaps().await;
         self.tree_service.refresh_leaves().await?;
         self.token_output_service.refresh_tokens_outputs().await?;
         // Claiming here any transfers that may have been missed in the event stream handling.
@@ -3085,6 +3086,7 @@ impl BackgroundProcessor {
                 .await;
         });
 
+        self.tree_service.resume_swaps().await;
         if let Err(e) = self.tree_service.refresh_leaves().await {
             error!("Error refreshing leaves on startup: {:?}", e);
         }
