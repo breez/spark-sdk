@@ -61,23 +61,24 @@ impl SynchronousTreeService {
     /// Completes the swaps behind the swap reservations found by the first call,
     /// once the service provider took their leaves. A failure is logged and retried
     /// at the next call, for as long as the reservation is stored. A later
-    /// reservation belongs to a live swap and is never looked at.
-    pub(super) async fn resume_leftover_swaps(&self) {
+    /// reservation belongs to a live swap and is never looked at. Returns whether a
+    /// swap's output was stored.
+    pub(super) async fn resume_leftover_swaps(&self) -> bool {
         let Some(swap) = &self.swap_service else {
-            return;
+            return false;
         };
         // Held for the whole pass, so an overlapping call returns.
         let Ok(mut leftover_swaps) = self.leftover_swaps.try_lock() else {
-            return;
+            return false;
         };
         if leftover_swaps.as_ref().is_some_and(Vec::is_empty) {
-            return;
+            return false;
         }
         let reservation_ids = match self.state.swap_reservation_ids().await {
             Ok(ids) => ids,
             Err(e) => {
                 warn!("Could not read the swap reservations: {e:?}");
-                return;
+                return false;
             }
         };
         let swaps = match leftover_swaps.as_mut() {
@@ -88,7 +89,7 @@ impl SynchronousTreeService {
             None => leftover_swaps.insert(swap_transfer_ids(reservation_ids)),
         };
         if swaps.is_empty() {
-            return;
+            return false;
         }
 
         let transfer_ids: Vec<TransferId> = swaps.iter().map(|(_, id)| id.clone()).collect();
@@ -96,39 +97,49 @@ impl SynchronousTreeService {
             Ok(statuses) => statuses,
             Err(e) => {
                 warn!("Could not look up the transfers of the leftover swaps: {e:?}");
-                return;
+                return false;
             }
         };
 
-        *swaps = self.settle_leftover_swaps(swap, swaps, &statuses).await;
+        let (unresolved, output_stored) = self.settle_leftover_swaps(swap, swaps, &statuses).await;
+        *swaps = unresolved;
+        output_stored
     }
 
     /// Completes the swaps whose transfer completed, by the `statuses` looked up for
-    /// them. Returns the ones to look at again at the next call.
+    /// them. Returns the ones to look at again at the next call, and whether a swap's
+    /// output was stored.
     async fn settle_leftover_swaps(
         &self,
         swap: &Swap,
         swaps: &[(LeavesReservationId, TransferId)],
         statuses: &HashMap<TransferId, TransferStatus>,
-    ) -> Vec<(LeavesReservationId, TransferId)> {
+    ) -> (Vec<(LeavesReservationId, TransferId)>, bool) {
         let mut unresolved = Vec::new();
+        let mut output_stored = false;
         for (reservation_id, transfer_id) in swaps {
             let resolved = match leftover_swap_action(statuses.get(transfer_id).copied()) {
                 LeftoverSwapAction::Leave => true,
                 LeftoverSwapAction::LookAgain => false,
-                LeftoverSwapAction::Complete => self
+                LeftoverSwapAction::Complete => match self
                     .complete_leftover_swap(swap, reservation_id, transfer_id)
                     .await
-                    .inspect_err(|e| {
+                {
+                    Ok(stored) => {
+                        output_stored |= stored;
+                        true
+                    }
+                    Err(e) => {
                         warn!("Could not complete leftover swap {reservation_id}: {e:?}");
-                    })
-                    .is_ok(),
+                        false
+                    }
+                },
             };
             if !resolved {
                 unresolved.push((reservation_id.clone(), transfer_id.clone()));
             }
         }
-        unresolved
+        (unresolved, output_stored)
     }
 
     async fn complete_leftover_swap(
@@ -136,27 +147,28 @@ impl SynchronousTreeService {
         swap: &Swap,
         reservation_id: &LeavesReservationId,
         transfer_id: &TransferId,
-    ) -> Result<(), TreeServiceError> {
+    ) -> Result<bool, TreeServiceError> {
         let leaves = swap.complete_swap(transfer_id).await?;
         self.store_leftover_swap_output(reservation_id, &leaves)
             .await
     }
 
     /// Stores the leaves claimed for a leftover swap in place of the reserved ones.
-    /// Without leaves, or once the reservation is gone, nothing is stored.
+    /// Without leaves, or once the reservation is gone, nothing is stored. Returns
+    /// whether the leaves were stored.
     async fn store_leftover_swap_output(
         &self,
         reservation_id: &LeavesReservationId,
         leaves: &[TreeNode],
-    ) -> Result<(), TreeServiceError> {
+    ) -> Result<bool, TreeServiceError> {
         if leaves.is_empty() {
             info!("Leftover swap {reservation_id} has no leaves to store, keeping its reservation");
-            return Ok(());
+            return Ok(false);
         }
         let reservation_ids = self.state.swap_reservation_ids().await?;
         if !reservation_ids.contains(reservation_id) {
             info!("Leftover swap {reservation_id} is no longer reserved, storing nothing");
-            return Ok(());
+            return Ok(false);
         }
         self.finalize_reservation(reservation_id.clone(), Some(leaves))
             .await?;
@@ -164,7 +176,7 @@ impl SynchronousTreeService {
             "Completed leftover swap {reservation_id} with {} new leaves",
             leaves.len()
         );
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -286,7 +298,7 @@ mod tests {
             (completed.1.clone(), TransferStatus::Completed),
         ]);
 
-        let again = service
+        let (again, output_stored) = service
             .settle_leftover_swaps(
                 service.swap_service.as_ref().unwrap(),
                 &[unknown, pending.clone(), completed.clone()],
@@ -295,6 +307,7 @@ mod tests {
             .await;
 
         assert_eq!(again, [pending, completed]);
+        assert!(!output_stored);
     }
 
     #[async_test_all]
@@ -386,11 +399,12 @@ mod tests {
     async fn leftover_swap_output_replaces_the_reserved_leaves() {
         let (service, id) = service_with_reserved_swap().await;
 
-        service
+        let stored = service
             .store_leftover_swap_output(&id, &swap_output())
             .await
             .unwrap();
 
+        assert!(stored);
         assert!(
             service
                 .state
@@ -410,11 +424,12 @@ mod tests {
         let (service, id) = service_with_reserved_swap().await;
         service.state.finalize_reservation(&id, None).await.unwrap();
 
-        service
+        let stored = service
             .store_leftover_swap_output(&id, &swap_output())
             .await
             .unwrap();
 
+        assert!(!stored);
         let leaves = service.list_leaves().await.unwrap();
         assert_eq!(sorted_ids(&leaves.available), ["other"]);
         assert_eq!(leaves.leaf_ids().len(), 1);
@@ -424,8 +439,9 @@ mod tests {
     async fn leftover_swap_without_output_keeps_the_reservation() {
         let (service, id) = service_with_reserved_swap().await;
 
-        service.store_leftover_swap_output(&id, &[]).await.unwrap();
+        let stored = service.store_leftover_swap_output(&id, &[]).await.unwrap();
 
+        assert!(!stored);
         assert_eq!(
             service.state.swap_reservation_ids().await.unwrap(),
             vec![id]

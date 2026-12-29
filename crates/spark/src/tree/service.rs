@@ -379,8 +379,8 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
-    async fn resume_swaps(&self) {
-        self.resume_leftover_swaps().await;
+    async fn resume_swaps(&self) -> bool {
+        self.resume_leftover_swaps().await
     }
 
     #[expect(clippy::too_many_lines)]

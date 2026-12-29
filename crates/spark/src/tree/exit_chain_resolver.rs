@@ -456,7 +456,7 @@ mod tests {
             unimplemented!("not exercised by ExitChainResolver")
         }
 
-        async fn resume_swaps(&self) {
+        async fn resume_swaps(&self) -> bool {
             unimplemented!("not exercised by ExitChainResolver")
         }
 

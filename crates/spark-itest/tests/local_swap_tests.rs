@@ -632,10 +632,11 @@ async fn assert_restart_completes_swap(
 
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
-        tree_service.resume_swaps().await;
+        let output_stored = tree_service.resume_swaps().await;
         tree_service.refresh_leaves().await?;
         let pending = store.swap_reservation_ids().await?;
         if pending.is_empty() {
+            assert!(output_stored, "the completed swap was not reported");
             break;
         }
         assert!(
