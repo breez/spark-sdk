@@ -835,15 +835,21 @@ func handleLnurlAuth(_ sdk: BreezSdk, _ args: [String]) async throws {
 func handleClaimHtlcPayment(_ sdk: BreezSdk, _ args: [String]) async throws {
     let fp = FlagParser(args)
     guard let preimage = fp.positional.first else {
-        print("Usage: claim-htlc-payment <preimage> [--transfer-id <id>]")
+        print("Usage: claim-htlc-payment <preimage> [--transfer-id <id>] [--min-amount-sats <sats>]")
         return
     }
 
     let transferId = fp.get("transfer-id")
+    let minAmountSats = fp.get("min-amount-sats").flatMap { UInt64($0) }
+    if minAmountSats == nil, args.contains(where: { $0.hasPrefix("--min-amount-sats") }) {
+        print("Invalid minimum amount")
+        return
+    }
 
     let result = try await sdk.claimHtlcPayment(request: ClaimHtlcPaymentRequest(
         preimage: preimage,
-        transferId: transferId
+        transferId: transferId,
+        minAmountSats: minAmountSats
     ))
     printValue(result.payment)
 }

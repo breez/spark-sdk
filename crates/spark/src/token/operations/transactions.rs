@@ -1,15 +1,16 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use bitcoin::secp256k1::PublicKey;
 use platform_utils::time::{SystemTime, UNIX_EPOCH};
 use prost::Message as _;
+use tonic_types::StatusExt;
 use tracing::{error, info, warn};
 
 use crate::{
     address::SparkAddress,
     operator::rpc::{
         OperatorRpcError,
-        spark_token::{BroadcastTransactionRequest, CommitStatus},
+        spark_token::{BroadcastTransactionRequest, BroadcastTransactionResponse, CommitStatus},
     },
     services::{
         ReceiverTokenOutput, ServiceError, TokenInputs, TokenOutputToSpend, TokenTransaction,
@@ -25,7 +26,13 @@ use crate::{
 };
 
 const MAX_TRANSFER_TOKEN_TOO_MANY_OUTPUTS_RETRY_ATTEMPTS: usize = 3;
-const MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS: usize = 3;
+
+/// The pause before each resend of a broadcast that the operators were too busy for.
+const BROADCAST_RESEND_DELAYS: [Duration; 2] =
+    [Duration::from_millis(100), Duration::from_millis(500)];
+
+/// The reason operators give for `Aborted` when they were briefly busy.
+const LOCK_CONFLICT: &str = "LOCK_CONFLICT";
 
 /// Sums the requested amount per token id into one reservation target each,
 /// ordered by token id so the targets are deterministic.
@@ -67,10 +74,21 @@ fn most_common_token(inputs: &[TokenOutputWithPrevOut]) -> Option<String> {
         .map(|(token_id, _)| token_id.to_string())
 }
 
-/// Checks if an error indicates a transaction was preempted because token outputs
-/// were already spent.
-fn is_transaction_preempted_error(error: &OperatorRpcError) -> bool {
+/// Whether the coordinator answered Aborted, which does not prove that the transaction
+/// did not commit.
+fn is_aborted_error(error: &OperatorRpcError) -> bool {
     matches!(error, OperatorRpcError::Connection(status) if status.code() == tonic::Code::Aborted)
+}
+
+/// Whether the operators were too busy for a request, so that the same one can still go
+/// through. The coordinator puts a prefix on a reason that comes from another operator, as in
+/// `FAILED_WITH_EXTERNAL_COORDINATOR:LOCK_CONFLICT`.
+fn is_lock_conflict(error: &OperatorRpcError) -> bool {
+    matches!(error, OperatorRpcError::Connection(status)
+        if status.code() == tonic::Code::Aborted
+            && status
+                .get_details_error_info()
+                .is_some_and(|info| info.reason.rsplit(':').next() == Some(LOCK_CONFLICT)))
 }
 
 /// Build the list of `TransferTokenOutput` entries that consolidation should send
@@ -358,7 +376,6 @@ impl TokenService {
         let identity_public_key = self.spark_signer.get_identity_public_key().await?;
 
         let mut attempt = 0;
-        let mut preempted_attempt = 0;
         let (token_transaction, reservation) = loop {
             if attempt >= MAX_TRANSFER_TOKEN_TOO_MANY_OUTPUTS_RETRY_ATTEMPTS {
                 return Err(ServiceError::NeededTooManyOutputs);
@@ -380,12 +397,27 @@ impl TokenService {
 
             let result = with_reserved_token_outputs(
                 self.token_output_service.as_ref(),
-                self.transfer_tokens_inner(
-                    identity_public_key,
-                    inputs,
-                    receiver_outputs.clone(),
-                    execute_before_unix_micros,
-                ),
+                async {
+                    let result = self
+                        .transfer_tokens_inner(
+                            identity_public_key,
+                            inputs,
+                            receiver_outputs.clone(),
+                            execute_before_unix_micros,
+                        )
+                        .await;
+                    // Refreshed while the inputs are still reserved, so that no other send
+                    // picks one that a competing transaction spent.
+                    if let Err(ServiceError::ServiceConnectionError(e)) = &result
+                        && is_aborted_error(e)
+                    {
+                        warn!("Token transfer aborted, refreshing token outputs");
+                        if let Err(refresh_error) = self.refresh_tokens_outputs().await {
+                            warn!("Failed to refresh token outputs: {refresh_error:?}");
+                        }
+                    }
+                    result
+                },
                 &reservation,
             )
             .await;
@@ -404,17 +436,8 @@ impl TokenService {
                     }
                     attempt = attempt.saturating_add(1);
                 }
-                Err(ServiceError::ServiceConnectionError(ref e))
-                    if is_transaction_preempted_error(e)
-                        && preempted_attempt < MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS - 1 =>
-                {
-                    preempted_attempt = preempted_attempt.saturating_add(1);
-                    warn!(
-                        "Token transfer preempted (attempt {preempted_attempt}/{}), refreshing token outputs and retrying",
-                        MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS
-                    );
-                    self.refresh_tokens_outputs().await?;
-                }
+                // Aborted is not retried with a new transaction: it does not prove that the
+                // signed one did not commit, so a second one could pay the recipients twice.
                 Err(e) => return Err(e),
             }
         };
@@ -585,6 +608,26 @@ impl TokenService {
         })
     }
 
+    /// Broadcasts a signed transfer, and sends the same request again while the operators
+    /// abort it over contention. It cannot pay twice: the operators recognize a transaction
+    /// they already have, and its inputs can only be spent once.
+    async fn broadcast_with_resend(
+        &self,
+        request: BroadcastTransactionRequest,
+    ) -> Result<BroadcastTransactionResponse, OperatorRpcError> {
+        let client = &self.operator_pool.get_coordinator().client;
+        for delay in BROADCAST_RESEND_DELAYS {
+            match client.broadcast_transaction(request.clone()).await {
+                Err(e) if is_lock_conflict(&e) => {
+                    warn!("Token broadcast aborted, sending it again in {delay:?}: {e}");
+                    platform_utils::tokio::time::sleep(delay).await;
+                }
+                result => return result,
+            }
+        }
+        client.broadcast_transaction(request).await
+    }
+
     #[expect(clippy::too_many_lines)]
     async fn broadcast_token_transfer(
         &self,
@@ -646,12 +689,7 @@ impl TokenService {
                 ))
             })?;
 
-        let broadcast_response = self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .broadcast_transaction(broadcast_req)
-            .await?;
+        let broadcast_response = self.broadcast_with_resend(broadcast_req).await?;
 
         // Broadcast succeeded, so the reserved inputs are spent. Errors must not propagate past
         // here: with_reserved_token_outputs cancels the reservation on Err, wrongly returning the
@@ -1371,6 +1409,247 @@ mod tests {
         let per_output = u128::MAX / 10;
         for out in &outputs {
             assert_eq!(out.amount, per_output);
+        }
+    }
+
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    mod aborted_broadcast {
+        use std::{
+            collections::HashMap,
+            sync::{Arc, Mutex},
+        };
+
+        use bitcoin::secp256k1::PublicKey;
+        use bytes::Bytes;
+        use macros::async_test_not_wasm;
+        use tonic::{Code, Status};
+        use tonic_types::{ErrorDetails, StatusExt};
+
+        use super::{TEST_TOKEN_ID, transfer_output};
+        use crate::{
+            Network,
+            operator::testing::failing::failing_operator_pool,
+            services::ServiceError,
+            signer::{SparkSigner, testing::RecordingSparkSigner},
+            token::{
+                GetTokenOutputsFilter, ReservationPurpose, ReservationTarget, SelectionStrategy,
+                TokenMetadata, TokenOutput, TokenOutputService, TokenOutputWithPrevOut,
+                TokenOutputs, TokenOutputsPerStatus, TokenOutputsReservation,
+                TokenOutputsReservationId,
+                error::TokenOutputServiceError,
+                operations::transactions::is_aborted_error,
+                token_service::{DEFAULT_MAX_TOKEN_TX_INPUTS, TokenService, TokensConfig},
+            },
+        };
+
+        /// Hands out the same outputs on every reservation, so a retry always
+        /// finds enough to build another transaction from.
+        struct FixedTokenOutputs {
+            outputs: TokenOutputs,
+            refresh_fails: bool,
+            calls: Mutex<Vec<&'static str>>,
+        }
+
+        impl FixedTokenOutputs {
+            fn record(&self, call: &'static str) {
+                self.calls.lock().unwrap().push(call);
+            }
+        }
+
+        #[macros::async_trait]
+        #[allow(clippy::unimplemented, reason = "methods these tests never call")]
+        impl TokenOutputService for FixedTokenOutputs {
+            async fn list_tokens_outputs(
+                &self,
+            ) -> Result<Vec<TokenOutputsPerStatus>, TokenOutputServiceError> {
+                unimplemented!()
+            }
+
+            async fn get_token_balances(
+                &self,
+            ) -> Result<Vec<(TokenMetadata, u128)>, TokenOutputServiceError> {
+                unimplemented!()
+            }
+
+            async fn refresh_tokens_outputs(&self) -> Result<(), TokenOutputServiceError> {
+                self.record("refresh");
+                if self.refresh_fails {
+                    return Err(TokenOutputServiceError::Generic("refresh failed".into()));
+                }
+                Ok(())
+            }
+
+            async fn get_token_metadata(
+                &self,
+                _filter: GetTokenOutputsFilter<'_>,
+            ) -> Result<TokenMetadata, TokenOutputServiceError> {
+                unimplemented!()
+            }
+
+            async fn update_token_outputs(
+                &self,
+                _outputs_to_remove: &[(String, u32)],
+                _outputs_to_add: &TokenOutputs,
+            ) -> Result<(), TokenOutputServiceError> {
+                unimplemented!()
+            }
+
+            async fn reserve_token_outputs(
+                &self,
+                _targets: &[(String, ReservationTarget)],
+                _purpose: ReservationPurpose,
+                _preferred_outputs: Option<Vec<TokenOutputWithPrevOut>>,
+                _selection_strategy: Option<SelectionStrategy>,
+            ) -> Result<TokenOutputsReservation, TokenOutputServiceError> {
+                self.record("reserve");
+                Ok(TokenOutputsReservation::new(
+                    "reservation".to_string(),
+                    self.outputs.clone(),
+                ))
+            }
+
+            async fn select_token_outputs(
+                &self,
+                _targets: &[(String, ReservationTarget)],
+                _preferred_outputs: Option<Vec<TokenOutputWithPrevOut>>,
+                _selection_strategy: Option<SelectionStrategy>,
+            ) -> Result<TokenOutputs, TokenOutputServiceError> {
+                unimplemented!()
+            }
+
+            async fn reserve_token_outputs_by_outpoints(
+                &self,
+                _outpoints: &[(String, u32)],
+                _purpose: ReservationPurpose,
+            ) -> Result<TokenOutputsReservation, TokenOutputServiceError> {
+                unimplemented!()
+            }
+
+            async fn cancel_reservation(
+                &self,
+                _id: &TokenOutputsReservationId,
+            ) -> Result<(), TokenOutputServiceError> {
+                self.record("cancel");
+                Ok(())
+            }
+
+            async fn finalize_reservation(
+                &self,
+                _id: &TokenOutputsReservationId,
+            ) -> Result<(), TokenOutputServiceError> {
+                self.record("finalize");
+                Ok(())
+            }
+        }
+
+        fn own_output(owner_public_key: PublicKey, amount: u128) -> TokenOutputWithPrevOut {
+            TokenOutputWithPrevOut {
+                output: TokenOutput {
+                    owner_public_key,
+                    revocation_commitment: "commitment".to_string(),
+                    withdraw_bond_sats: 10_000,
+                    withdraw_relative_block_locktime: 1_000,
+                    token_public_key: None,
+                    token_identifier: TEST_TOKEN_ID.to_string(),
+                    token_amount: amount,
+                },
+                prev_tx_hash: hex::encode([0x11; 32]),
+                prev_tx_vout: 0,
+            }
+        }
+
+        /// Sends once through an operator that answers Aborted for `reason`, and checks
+        /// that the caller gets that error. Returns the body of each broadcast and the
+        /// calls made to the token outputs.
+        async fn send_with_aborted_broadcast(
+            reason: &str,
+            refresh_fails: bool,
+        ) -> (Vec<Bytes>, Vec<&'static str>) {
+            let spark_signer: Arc<dyn SparkSigner> = Arc::new(RecordingSparkSigner::new());
+            let identity_public_key = spark_signer.get_identity_public_key().await.unwrap();
+            let status = Status::with_error_details(
+                Code::Aborted,
+                "operator test failure",
+                ErrorDetails::with_error_info(reason, "spark", HashMap::new()),
+            );
+            let (operator_pool, operator_calls) =
+                failing_operator_pool(&spark_signer, status).await;
+            let token_outputs = Arc::new(FixedTokenOutputs {
+                outputs: TokenOutputs {
+                    metadata: Vec::new(),
+                    outputs: vec![own_output(identity_public_key, 300)],
+                },
+                refresh_fails,
+                calls: Mutex::default(),
+            });
+            let token_service = TokenService::new(
+                Arc::clone(&token_outputs) as Arc<dyn TokenOutputService>,
+                spark_signer,
+                operator_pool,
+                Network::Mainnet,
+                TokensConfig {
+                    expected_withdraw_bond_sats: 10_000,
+                    expected_withdraw_relative_block_locktime: 1_000,
+                    transaction_validity_duration_seconds: 180,
+                    max_tx_inputs: DEFAULT_MAX_TOKEN_TX_INPUTS,
+                },
+                None,
+            );
+
+            let error = token_service
+                .transfer_tokens(vec![transfer_output(TEST_TOKEN_ID, 100)], None, None, None)
+                .await
+                .unwrap_err();
+
+            assert!(
+                matches!(&error, ServiceError::ServiceConnectionError(e) if is_aborted_error(e)),
+                "{error:?}"
+            );
+            let broadcasts = operator_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(path, _)| path.ends_with("/broadcast_transaction"))
+                .map(|(_, body)| body.clone())
+                .collect();
+            let calls = token_outputs.calls.lock().unwrap().clone();
+            (broadcasts, calls)
+        }
+
+        /// Aborted does not prove that the first transaction did not commit, so
+        /// signing another one for the same recipients could pay them twice. The
+        /// inputs stay reserved until the refresh has dropped the spent ones.
+        #[async_test_not_wasm]
+        async fn test_aborted_broadcast_signs_no_second_transaction() {
+            for reason in [
+                "TRANSACTION_PREEMPTED",
+                "FAILED_WITH_EXTERNAL_COORDINATOR:TRANSACTION_PREEMPTED",
+            ] {
+                let (broadcasts, calls) = send_with_aborted_broadcast(reason, false).await;
+                assert_eq!(broadcasts.len(), 1, "{reason}");
+                assert_eq!(calls, ["reserve", "refresh", "cancel"]);
+            }
+        }
+
+        #[async_test_not_wasm]
+        async fn test_aborted_broadcast_outlives_a_failed_refresh() {
+            let (broadcasts, calls) =
+                send_with_aborted_broadcast("TRANSACTION_PREEMPTED", true).await;
+            assert_eq!(broadcasts.len(), 1);
+            assert_eq!(calls, ["reserve", "refresh", "cancel"]);
+        }
+
+        #[async_test_not_wasm]
+        async fn test_contended_broadcast_is_resent_unchanged() {
+            for reason in [
+                "LOCK_CONFLICT",
+                "FAILED_WITH_EXTERNAL_COORDINATOR:LOCK_CONFLICT",
+            ] {
+                let (broadcasts, calls) = send_with_aborted_broadcast(reason, false).await;
+                assert_eq!(broadcasts.len(), 3, "{reason}");
+                assert!(broadcasts.iter().all(|body| body == &broadcasts[0]));
+                assert_eq!(calls, ["reserve", "refresh", "cancel"]);
+            }
         }
     }
 }

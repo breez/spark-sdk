@@ -8,7 +8,7 @@ use anyhow::Result;
 use breez_sdk_spark::*;
 use rand::RngCore;
 use tempfile::TempDir;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
+use testcontainers::{ContainerAsync, ImageExt, core::ContainerPort, runners::AsyncRunner};
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
 use tokio::sync::{OnceCell, mpsc};
@@ -49,6 +49,10 @@ async fn get_postgres_tree_store_base_url() -> Option<&'static str> {
         .get_or_init(|| async {
             info!("Starting shared PostgreSQL container for tree store testing...");
             let container = Postgres::default()
+                .with_mapped_port(
+                    spark_itest::fixtures::host_port().expect("a free host port"),
+                    ContainerPort::Tcp(5432),
+                )
                 .start()
                 .await
                 .expect("Failed to start PostgreSQL container for tree store");
@@ -78,6 +82,10 @@ async fn get_mysql_tree_store_base_url() -> Option<&'static str> {
         .get_or_init(|| async {
             info!("Starting shared MySQL container for tree store testing...");
             let container = Mysql::default()
+                .with_mapped_port(
+                    spark_itest::fixtures::host_port().expect("a free host port"),
+                    ContainerPort::Tcp(3306),
+                )
                 .start()
                 .await
                 .expect("Failed to start MySQL container for tree store");
@@ -1148,15 +1156,70 @@ async fn receive_and_fund_inner(
         txid
     );
 
+    let miner = sdk_instance.faucet.miner.clone();
     if must_be_claimer {
-        wait_for_claimed_event(&mut sdk_instance.events, 180).await?;
+        match miner {
+            Some(miner) => claim_on_local_chain(sdk_instance, &miner).await?,
+            None => wait_for_claimed_event(&mut sdk_instance.events, 180).await?,
+        }
         wait_for_balance(&sdk_instance.sdk, Some(initial_balance + 1), None, 20).await?;
     } else {
+        if let Some(miner) = miner {
+            miner.mine_block().await?;
+            sdk_instance.sdk.sync_wallet(SyncWalletRequest {}).await?;
+        }
         wait_for_balance(&sdk_instance.sdk, Some(initial_balance + 1), None, 200).await?;
     }
     sdk_instance.sdk.sync_wallet(SyncWalletRequest {}).await?;
 
     Ok((deposit_address, txid))
+}
+
+/// Confirms the deposit and syncs until the SDK has claimed it. The SDK claims
+/// during a sync, so it has queued the event of a claim by the time the sync
+/// returns. The operators can still be processing the block, so the SDK can find
+/// the deposit unclaimable yet.
+async fn claim_on_local_chain(
+    sdk_instance: &mut SdkInstance,
+    miner: &crate::faucet::LocalMiner,
+) -> Result<()> {
+    miner.mine_block().await?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
+    let mut last_unclaimed_reason = None;
+    loop {
+        sdk_instance.sdk.sync_wallet(SyncWalletRequest {}).await?;
+        while let Ok(event) = sdk_instance.events.try_recv() {
+            match event {
+                SdkEvent::ClaimedDeposits { .. } => return Ok(()),
+                SdkEvent::UnclaimedDeposits { unclaimed_deposits } => {
+                    if let Some(terminal) = unclaimed_deposits.iter().find(|deposit| {
+                        matches!(
+                            deposit.claim_error,
+                            Some(DepositClaimError::MaxDepositClaimFeeExceeded { .. })
+                        )
+                    }) {
+                        anyhow::bail!(
+                            "Deposit {}:{} cannot be claimed: {:?}",
+                            terminal.txid,
+                            terminal.vout,
+                            terminal.claim_error
+                        );
+                    }
+                    last_unclaimed_reason = unclaimed_deposits
+                        .first()
+                        .map(|deposit| format!("{:?}", deposit.claim_error));
+                }
+                other => info!("Ignored SDK event: {other:?}"),
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!(
+                "the deposit was not claimed within 180 seconds. Last claim error: {}",
+                last_unclaimed_reason.as_deref().unwrap_or("none reported")
+            );
+        }
+        tokio::time::sleep(super::POLL_INTERVAL).await;
+    }
 }
 
 /// Build and initialize a BreezSDK instance backed by PostgreSQL storage

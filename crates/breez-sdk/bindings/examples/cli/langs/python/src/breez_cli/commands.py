@@ -792,11 +792,17 @@ def _build_claim_htlc_payment_parser():
     p.add_argument("preimage", help="The preimage of the HTLC (hex string)")
     p.add_argument("--transfer-id", default=None,
                    help="The ID of the payment to claim. The claim fails unless the claimable HTLC is this payment")
+    p.add_argument("--min-amount-sats", type=int, default=None,
+                   help="The least the HTLC has to lock, in sats. The claim fails if it locks less")
     return p
 
 async def _handle_claim_htlc_payment(sdk, _token_issuer, _session, args):
     result = await sdk.claim_htlc_payment(
-        request=ClaimHtlcPaymentRequest(preimage=args.preimage, transfer_id=args.transfer_id)
+        request=ClaimHtlcPaymentRequest(
+            preimage=args.preimage,
+            transfer_id=args.transfer_id,
+            min_amount_sats=args.min_amount_sats,
+        )
     )
     print_value(result.payment)
 

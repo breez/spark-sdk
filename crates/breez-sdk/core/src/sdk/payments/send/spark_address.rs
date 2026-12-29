@@ -190,6 +190,7 @@ pub(in crate::sdk::payments) async fn convert_token(
     conversion_options: &ConversionOptions,
     address: &str,
     conversion_amount: ConversionAmount,
+    approved_amount_in: Option<u128>,
     token_identifier: Option<&String>,
 ) -> Result<(TokenConversionResponse, ConversionPurpose), SdkError> {
     let spark_address = address
@@ -208,6 +209,7 @@ pub(in crate::sdk::payments) async fn convert_token(
             &purpose,
             token_identifier,
             conversion_amount,
+            approved_amount_in,
             None,
         )
         .await;

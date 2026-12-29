@@ -290,6 +290,7 @@ impl StableBalance {
                 &ConversionPurpose::AutoConversion,
                 Some(&active_token_identifier),
                 ConversionAmount::AmountIn(amount_sats),
+                None,
                 Some(transfer_id),
             )
             .await;
@@ -383,6 +384,7 @@ impl StableBalance {
                 &ConversionPurpose::AutoConversion,
                 Some(&active_token_identifier),
                 ConversionAmount::AmountIn(u128::from(balance_sats)),
+                None,
                 None,
             )
             .await;
@@ -489,6 +491,7 @@ impl StableBalance {
                 &ConversionPurpose::AutoConversion,
                 Some(&token_identifier.to_string()),
                 ConversionAmount::AmountIn(token_balance),
+                None,
                 None,
             )
             .await;

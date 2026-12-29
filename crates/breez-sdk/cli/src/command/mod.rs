@@ -418,6 +418,10 @@ pub enum Command {
         /// The ID of the payment to claim. The claim fails unless the claimable HTLC is this payment
         #[arg(long)]
         transfer_id: Option<String>,
+
+        /// The least the HTLC has to lock, in sats. The claim fails if it locks less
+        #[arg(long)]
+        min_amount_sats: Option<u64>,
     },
 
     /// Fetch the HTLC payments locked to a payment hash from the operators
@@ -1340,11 +1344,13 @@ pub(crate) async fn execute_command(
         Command::ClaimHtlcPayment {
             preimage,
             transfer_id,
+            min_amount_sats,
         } => {
             let res = sdk
                 .claim_htlc_payment(ClaimHtlcPaymentRequest {
                     preimage,
                     transfer_id,
+                    min_amount_sats,
                 })
                 .await?;
             print_value(&res.payment)?;

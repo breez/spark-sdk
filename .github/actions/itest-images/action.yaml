@@ -4,8 +4,9 @@ description: >
   built from. With build set, whatever the cache did not hold is built and cached
   for the jobs that follow. The operator images are built in every job instead:
   they hold code that is not public, and a pull request from a fork can restore
-  this repository's caches. Needs a Rust toolchain: the tags come from the itest
-  harness, so the images cached are the ones the fixtures then run.
+  this repository's caches. Needs a Rust toolchain: xtask works out the tags with
+  the code the harness uses, so the images cached are the ones the fixtures then
+  run.
 inputs:
   images:
     description: 'The images to load, separated by spaces; every image when empty'
@@ -29,7 +30,7 @@ runs:
       shell: bash
       run: |
         mkdir -p /tmp/itest-images
-        cargo run --quiet -p spark-itest --bin itest-image-tags -- ${{ inputs.images }} > /tmp/itest-images/tags
+        cargo --quiet xtask itest-image-tags ${{ inputs.images }} > /tmp/itest-images/tags
         tr '-' '_' < /tmp/itest-images/tags >> "$GITHUB_OUTPUT"
 
     - name: Restore the lightning node image

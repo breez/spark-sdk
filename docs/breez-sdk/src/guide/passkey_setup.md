@@ -6,32 +6,40 @@ Passkey Login uses a Relying Party (RP) to tie passkeys to your apps. Each platf
 
 Two ways to set up the RP:
 
-- **Shared with the Breez ecosystem (Breez-hosted).** A passkey registered in one Breez-registered app works in every other Breez-registered app on the same device, with no re-registration. [Contact us](mailto:contact@breez.technology?subject=Passkey%20configuration) to register your app, then pass `PasskeyProvider.BREEZ_RP_ID` as your `rpId`.
+- **Shared with the Breez ecosystem (Breez-hosted, Android and iOS only).** A passkey registered in one Breez-registered app works in every other Breez-registered app on the same device, with no re-registration. [Contact us](mailto:contact@breez.technology?subject=Passkey%20configuration) to register your app, then pass `PasskeyProvider.BREEZ_RP_ID` as your `rpId`.
 - **Scoped to your ecosystem (self-hosted).** A passkey registered against your RP works across the apps and web origins you list in your configuration files. You host the well-known files yourself on an HTTPS domain you control. Pass that domain as your `rpId` (for example, `"<your-rp-domain>"`).
 
 Same code paths in either case; only the `rpId` value and who hosts the JSON differs.
 
+<div class="warning">
+<h4>Web apps need to host their own RP</h4>
+
+We don't add web origins to the Breez shared RP, because browsers limit how many sites can share one RP (5 in practice). Use your own domain as the `rpId`. A passkey created under your own RP can't be used in other Breez-registered apps. To open the same wallet there, the user needs its recovery phrase (see [Backup](uxguide_login.md#backup)).
+</div>
+
 ## Web: Related Origins
+
+A web app served from your RP domain or one of its subdomains doesn't need this file. Host it only if you use the same RP from other domains, and list those domains in it.
 
 **Path**: `/.well-known/webauthn`
 
 ```json
 {
-  "related_origins": [
-    "https://keys.breez.technology",
-    "https://your-app.example.com"
+  "origins": [
+    "https://your-app.example",
+    "https://your-other-app.example"
   ]
 }
 ```
 
-**Requirements**: Chrome 116+, Safari 18+, Edge 116+. HTTPS required (localhost exempt during development).
+**Requirements**: Chrome 128+, Edge 128+, Safari 18+, Firefox 152+. HTTPS required (localhost exempt during development).
 
 <div class="warning">
 <h4>Related Origins: developer notes</h4>
 
-**Firefox does not implement Related Origins.** Its users register fresh on each origin. For multi-domain support, host a separate RP ID per domain.
+**Older browsers don't support Related Origins.** Passkey calls from a domain other than the RP's fail there. To support them, use a separate RP ID per domain.
 
-**Chrome and Edge cap the number of distinct origins** in `related_origins` (around 5 per RP). For larger app families, partition into multiple RP IDs.
+**Browsers cap the number of distinct sites** in `origins` (5 in practice). Subdomains of one domain count once. For larger app families, partition into multiple RP IDs.
 
 **Browsers cache `.well-known/webauthn` aggressively.** Adding or removing an origin takes effect only after the cache TTL expires.
 </div>

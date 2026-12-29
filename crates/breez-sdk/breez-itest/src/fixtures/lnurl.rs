@@ -115,6 +115,10 @@ impl LnurlFixture {
         build_docker_image(&config.docker_config).await?;
 
         let pg_container = Postgres::default()
+            .with_mapped_port(
+                spark_itest::fixtures::host_port()?,
+                ContainerPort::Tcp(5432),
+            )
             .start()
             .await
             .map_err(|e| anyhow::anyhow!("Failed to start PostgreSQL container: {e}"))?;
@@ -133,7 +137,6 @@ impl LnurlFixture {
             &config.docker_config.image_name,
             &config.docker_config.image_tag,
         )
-        .with_exposed_port(ContainerPort::Tcp(HTTP_PORT))
         // Not the startup log line: the server prints it before it migrates
         // the database and binds, and logs nothing after, so waiting on it
         // hands out a URL that nothing is listening on yet.
@@ -142,6 +145,10 @@ impl LnurlFixture {
                 .with_port(ContainerPort::Tcp(HTTP_PORT))
                 .with_expected_status_code(200_u16),
         ))
+        .with_mapped_port(
+            spark_itest::fixtures::host_port()?,
+            ContainerPort::Tcp(HTTP_PORT),
+        )
         .with_log_consumer(crate::log::TracingConsumer::new("lnurl"))
         .with_env_var("BREEZ_LNURL_NETWORK", &config.network)
         .with_env_var("BREEZ_LNURL_AUTO_MIGRATE", config.auto_migrate.to_string())

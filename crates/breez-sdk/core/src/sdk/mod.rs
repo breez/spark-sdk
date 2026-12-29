@@ -15,6 +15,8 @@ mod recover_funds;
 mod runtime;
 mod sync;
 mod sync_coordinator;
+#[cfg(all(test, feature = "sqlite", not(target_family = "wasm")))]
+pub(crate) mod test_sdk;
 mod token_allowances;
 mod unilateral_exit;
 mod unilateral_exit_backup;
@@ -26,7 +28,7 @@ pub use bridging::{
     GetBridgeRoutesResponse, GetBridgeStatusRequest, GetBridgeStatusResponse,
     default_bridging_config, new_bridging_client,
 };
-pub(crate) use helpers::partner_id;
+pub(crate) use helpers::{fill_lnurl_success_action, partner_id};
 pub(crate) use lightning_sender::{LightningSender, PendingLightningSend};
 pub(crate) use runtime::{RuntimeEvent, SdkRuntime, runtime_from_config};
 pub(crate) use sync_coordinator::SyncCoordinator;

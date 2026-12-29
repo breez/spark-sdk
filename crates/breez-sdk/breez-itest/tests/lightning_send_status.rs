@@ -8,7 +8,9 @@ use tracing::info;
 #[rstest]
 #[test_log::test(tokio::test)]
 async fn test_fetch_lightning_send_status_from_a_restored_wallet(
-    #[future] env: Result<Environment>,
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
 ) -> Result<()> {
     let env = env.await?;
     let mut seed = [0u8; 32];
@@ -64,7 +66,9 @@ async fn test_fetch_lightning_send_status_from_a_restored_wallet(
 #[rstest]
 #[test_log::test(tokio::test)]
 async fn test_fetch_lightning_send_status_does_not_see_a_spark_route_payment(
-    #[future] env: Result<Environment>,
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
 ) -> Result<()> {
     let env = env.await?;
     let mut alice = env.create_wallet().await?;

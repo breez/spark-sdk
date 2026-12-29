@@ -169,19 +169,32 @@ wasm-typecheck:
 flutter-check:
 	cargo xtask flutter-check
 
-# SHARD=<name> runs one part of the suites, as CI does (see breez-itest/local-suites.txt).
+# SHARD=<name> runs one part of the suites, as CI does (see breez-itest/local-suites.txt
+# and spark-itest/suites.txt).
 ITEST_SHARD_ARG = $(if $(SHARD),--shard $(SHARD))
 
 itest:
 	cargo xtask itest $(ITEST_SHARD_ARG)
 
+# Only spark-itest's suites read the backend switch, so these run its shard alone.
 spark-itest-pg:
-	USE_POSTGRES_BACKEND=true cargo xtask itest $(ITEST_SHARD_ARG)
+	USE_POSTGRES_BACKEND=true cargo xtask itest --shard spark
 
 spark-itest-mysql:
-	USE_MYSQL_BACKEND=true cargo xtask itest $(ITEST_SHARD_ARG)
+	USE_MYSQL_BACKEND=true cargo xtask itest --shard spark
 
-# Build the images a local cluster runs, skipping those already present.
+# The spark-itest suites that reach the deployed regtest, which needs no cluster.
+deployed-itest:
+	cargo xtask deployed-itest
+
+deployed-itest-pg:
+	USE_POSTGRES_BACKEND=true cargo xtask deployed-itest
+
+deployed-itest-mysql:
+	USE_MYSQL_BACKEND=true cargo xtask deployed-itest
+
+# Build the images a local cluster runs, skipping those already present. `make itest`
+# also builds the two that hold the state snapshot.
 itest-images:
 	cargo xtask itest-images
 

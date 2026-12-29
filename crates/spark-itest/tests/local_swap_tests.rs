@@ -35,7 +35,7 @@ struct SwapFixture {
 
 impl SwapFixture {
     async fn swaps(&self) -> Result<Vec<internal_api::Swap>> {
-        self.fixtures.sspd().await?.swaps().await
+        self.fixtures.sspd().swaps().await
     }
 }
 
@@ -123,8 +123,8 @@ async fn client_swap_leaves(
 }
 
 async fn setup_swap_fixture() -> Result<SwapFixture> {
-    let fixtures = TestFixtures::new().await?;
-    let sspd = fixtures.sspd().await?;
+    let fixtures = TestFixtures::builder().with_sspd().build().await?;
+    let sspd = fixtures.sspd();
     sspd.wait_for_pool(&fixtures.bitcoind, 1, Duration::from_secs(600))
         .await
         .context("waiting for the daemon to stock its pool")?;
@@ -254,7 +254,7 @@ async fn test_swap_ssp_claims_user_leaves() -> Result<()> {
         .iter()
         .map(|l| l.leaf_id.parse().map_err(anyhow::Error::msg))
         .collect::<Result<Vec<_>, _>>()?;
-    let store = fixture.fixtures.sspd().await?.leaf_store().await?;
+    let store = fixture.fixtures.sspd().leaf_store().await?;
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         if !store.available_among(&claimed_id).await?.is_empty() {
@@ -415,7 +415,6 @@ async fn test_swap_never_hands_one_leaf_to_two_users() -> Result<()> {
     let stocked = *fixture
         .fixtures
         .sspd()
-        .await?
         .pool_leaf_counts()
         .await?
         .get(&top_denomination)

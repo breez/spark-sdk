@@ -11,14 +11,15 @@ bitcoin = { workspace = true, features = ["serde"] }
 frost-secp256k1-tr.workspace = true
 futures.workspace = true
 hex.workspace = true
+libc.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 platform-utils.workspace = true
 rstest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2.workspace = true
 spark.workspace = true
+spark-itest-images.workspace = true
 spark-mysql.workspace = true
 spark-postgres.workspace = true
 spark-wallet = { workspace = true, features = ["test-utils"] }

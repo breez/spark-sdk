@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
+use testcontainers::{ContainerAsync, ImageExt, core::ContainerPort, runners::AsyncRunner};
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
 use tokio::sync::OnceCell;
@@ -49,6 +49,10 @@ async fn get_postgres_base_url() -> Option<&'static str> {
         .get_or_init(|| async {
             info!("Starting shared PostgreSQL container for spark-itest...");
             let container = Postgres::default()
+                .with_mapped_port(
+                    crate::fixtures::host_port().expect("a free host port"),
+                    ContainerPort::Tcp(5432),
+                )
                 .start()
                 .await
                 .expect("Failed to start PostgreSQL container for spark-itest");
@@ -76,6 +80,10 @@ async fn get_mysql_base_url() -> Option<&'static str> {
         .get_or_init(|| async {
             info!("Starting shared MySQL container for spark-itest...");
             let container = Mysql::default()
+                .with_mapped_port(
+                    crate::fixtures::host_port().expect("a free host port"),
+                    ContainerPort::Tcp(3306),
+                )
                 .start()
                 .await
                 .expect("Failed to start MySQL container for spark-itest");

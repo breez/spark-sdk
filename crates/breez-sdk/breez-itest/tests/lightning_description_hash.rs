@@ -8,7 +8,9 @@ use tracing::info;
 #[rstest]
 #[test_log::test(tokio::test)]
 async fn test_01_description_hash_invoice_is_paid(
-    #[future] env: Result<Environment>,
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
 ) -> Result<()> {
     let env = env.await?;
     info!("=== Starting test_01_description_hash_invoice_is_paid ===");

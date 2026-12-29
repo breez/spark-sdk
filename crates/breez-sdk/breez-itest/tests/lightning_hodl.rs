@@ -11,7 +11,11 @@ use uuid::Uuid;
 /// Test 1: Create a Lightning HODL invoice, pay it, and claim with preimage
 #[rstest]
 #[test_log::test(tokio::test)]
-async fn test_01_lightning_hodl_success(#[future] env: Result<Environment>) -> Result<()> {
+async fn test_01_lightning_hodl_success(
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
+) -> Result<()> {
     let env = env.await?;
     info!("=== Starting test_01_lightning_hodl_success ===");
 
@@ -156,6 +160,7 @@ async fn test_01_lightning_hodl_success(#[future] env: Result<Environment>) -> R
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage: preimage.clone(),
             transfer_id: Some(alice_pending_payment.id.clone()),
+            min_amount_sats: None,
         })
         .await?;
 
@@ -215,7 +220,9 @@ async fn test_01_lightning_hodl_success(#[future] env: Result<Environment>) -> R
 #[rstest]
 #[test_log::test(tokio::test)]
 async fn test_02_lightning_send_stored_while_in_flight(
-    #[future] env: Result<Environment>,
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
 ) -> Result<()> {
     let env = env.await?;
     info!("=== Starting test_02_lightning_send_stored_while_in_flight ===");

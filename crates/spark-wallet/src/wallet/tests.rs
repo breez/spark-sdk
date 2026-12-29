@@ -1068,6 +1068,7 @@ fn claimable_transfer(transfer_type: TransferType, created_time: Option<u64>) ->
         updated_time: None,
         transfer_type,
         spark_invoice: None,
+        receivers: Vec::new(),
     }
 }
 

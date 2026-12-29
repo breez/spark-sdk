@@ -1,0 +1,19 @@
+# The spark-itest suites, one per line with where it runs: `spark`, the shard of
+# `make itest` that runs spark-itest's local suites, or `deployed` for a suite
+# that reaches the deployed regtest and needs no local cluster. `make
+# deployed-itest` runs those. capture_state_snapshot is left out: xtask runs it
+# to check and capture the state snapshot.
+local_coop_exit_tests              spark
+local_ldk_server_tests             spark
+local_lightning_adversarial_tests  spark
+local_returned_leaf_tests          spark
+local_session_refresh_tests        spark
+local_sspd_daemon_tests            spark
+local_swap_tests                   spark
+local_timelock_tests               spark
+local_tree_tests                   spark
+local_wallet_tests                 spark
+deployed_deposit_tests             deployed
+deployed_session_tests             deployed
+deployed_token_tests               deployed
+deployed_wallet_settings_tests     deployed

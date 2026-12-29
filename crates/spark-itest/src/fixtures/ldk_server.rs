@@ -21,7 +21,7 @@ pub const GRPC_PORT: u16 = 3536;
 const LIGHTNING_PORT: u16 = 9735;
 
 pub struct LdkServerFixture {
-    pub container: ContainerAsync<GenericImage>,
+    pub container: crate::fixtures::Container<GenericImage>,
     pub container_name: String,
     /// Host address of the gRPC service: `127.0.0.1:<mapped port>`.
     pub base_url: String,
@@ -77,11 +77,13 @@ rpc_password = "{}"
         fs::write(&tls_key_path, &tls_key_pem)?;
 
         let container = crate::images::image(crate::images::LDK_SERVER)?
-            .with_exposed_port(ContainerPort::Tcp(GRPC_PORT))
-            .with_exposed_port(ContainerPort::Tcp(LIGHTNING_PORT))
             .with_wait_for(WaitFor::Log(LogWaitStrategy::stdout(
                 "gRPC service listening on",
             )))
+            // Only the gRPC port is published: peers reach the lightning port by
+            // container name on the cluster's network. testcontainers publishes
+            // every port the image declares unless a port is mapped.
+            .with_mapped_port(crate::fixtures::host_port()?, ContainerPort::Tcp(GRPC_PORT))
             .with_network(fixture_id.to_network())
             .with_container_name(&container_name)
             .with_log_consumer(TracingConsumer::new(format!("ldk-{name}")))
@@ -113,7 +115,7 @@ rpc_password = "{}"
 
         info!("ldk-server '{name}' ready at {base_url} (peer {container_name}:{LIGHTNING_PORT})");
         Ok(Self {
-            container,
+            container: crate::fixtures::Container::new(container),
             container_name,
             base_url,
             api_key,

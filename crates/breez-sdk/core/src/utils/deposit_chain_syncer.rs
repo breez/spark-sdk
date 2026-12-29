@@ -3,6 +3,7 @@ use std::{
     sync::Arc,
 };
 
+use futures::StreamExt;
 use spark_wallet::SparkWallet;
 use tracing::{error, info, warn};
 
@@ -17,6 +18,11 @@ use crate::{
 };
 
 const UTXO_PAGE_SIZE: u32 = 100;
+
+/// How many watched addresses a pass looks up at the same time. Kept low because
+/// public chain services limit the requests per IP address, and the fund
+/// recovery scan can send its own beside these.
+const CONCURRENT_ADDRESS_LOOKUPS: usize = 5;
 
 pub struct DepositChainSyncer {
     storage: Arc<dyn Storage>,
@@ -492,10 +498,21 @@ pub(crate) async fn sync_chain_watch(
         .await;
     }
 
+    // Collected before any deposit is recorded: the stream's open requests make
+    // no progress while the loop below awaits, and could time out meanwhile.
+    let reads: Vec<(String, Result<Vec<Utxo>, ChainServiceError>)> =
+        futures::stream::iter(plan.poll.into_iter().map(|address| async move {
+            let utxos = chain_service.get_address_utxos(address.clone()).await;
+            (address, utxos)
+        }))
+        .buffer_unordered(CONCURRENT_ADDRESS_LOOKUPS)
+        .collect()
+        .await;
+
     let mut observations = HashMap::new();
     let mut complete = true;
-    for address in plan.poll {
-        let utxos = match chain_service.get_address_utxos(address.clone()).await {
+    for (address, utxos) in reads {
+        let utxos = match utxos {
             Ok(utxos) => utxos,
             Err(e) => {
                 warn!("Failed to read the UTXOs of watched address {address}: {e}");
@@ -868,6 +885,8 @@ mod reconcile_tests {
 #[cfg(test)]
 #[cfg(feature = "sqlite")]
 mod chain_watch_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::chain::{ChainServiceError, RecommendedFees};
     use crate::persist::UpdateWatchedAddressPayload;
@@ -884,6 +903,9 @@ mod chain_watch_tests {
         failing_addresses: HashSet<String>,
         /// What `get_outspend` answers, when a test drives that path.
         outspend: Option<Result<Outspend, ChainServiceError>>,
+        /// Address lookups running now, and the most that ran at once.
+        running: AtomicUsize,
+        most_running: AtomicUsize,
     }
 
     impl WatchChainService {
@@ -913,6 +935,8 @@ mod chain_watch_tests {
                 fail_addresses,
                 failing_addresses: HashSet::new(),
                 outspend: None,
+                running: AtomicUsize::new(0),
+                most_running: AtomicUsize::new(0),
             }
         }
 
@@ -930,9 +954,14 @@ mod chain_watch_tests {
     #[macros::async_trait]
     impl BitcoinChainService for WatchChainService {
         async fn get_address_utxos(&self, address: String) -> Result<Vec<Utxo>, ChainServiceError> {
+            // Fails before the yield, so a failed lookup answers ahead of the others.
             if self.fail_addresses || self.failing_addresses.contains(&address) {
                 return Err(ChainServiceError::Generic("boom".to_string()));
             }
+            let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_running.fetch_max(running, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            self.running.fetch_sub(1, Ordering::SeqCst);
             Ok(self.by_address.get(&address).cloned().unwrap_or_default())
         }
 
@@ -1238,8 +1267,8 @@ mod chain_watch_tests {
     async fn one_unreadable_address_does_not_stop_the_others() {
         let tx = test_tx(50_000);
         let storage = test_storage();
-        // Addresses are polled newest first, so the failing one is read first and
-        // used to stop the pass before the readable one was reached.
+        // Lookups start newest first, so the failed one is the first answer the
+        // pass handles, with the readable address still to come.
         for (address, issued_at) in [("good", 1_000), ("bad", 2_000)] {
             storage
                 .update_watched_deposit_address(
@@ -1265,6 +1294,35 @@ mod chain_watch_tests {
             watch.unconfirmed.len(),
             1,
             "the readable address still had to be polled"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_more_than_the_cap_of_addresses_are_read_at_once() {
+        let storage = test_storage();
+        let txs: Vec<(String, Transaction)> = (0..25)
+            .map(|i| (format!("addr-{i}"), test_tx(50_000 + i)))
+            .collect();
+        for (address, _) in &txs {
+            watch(&storage, address).await;
+        }
+        let entries: Vec<(&str, &Transaction, bool)> = txs
+            .iter()
+            .map(|(address, tx)| (address.as_str(), tx, false))
+            .collect();
+        let chain = WatchChainService::new(&entries, false);
+        let fetcher = CachedUtxoFetcher::new(
+            Arc::new(WatchChainService::new(&entries, false)),
+            storage.clone(),
+        );
+
+        let watch = sync_chain_watch(&chain, &fetcher, &storage, &HashSet::new(), 1_000).await;
+
+        assert!(watch.complete);
+        assert_eq!(watch.unconfirmed.len(), 25);
+        assert_eq!(
+            chain.most_running.load(Ordering::SeqCst),
+            CONCURRENT_ADDRESS_LOOKUPS
         );
     }
 

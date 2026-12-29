@@ -56,8 +56,11 @@ impl DataSyncFixture {
 
         // Create container from the built image
         let container = GenericImage::new(&config.image_name, &config.image_tag)
-            .with_exposed_port(ContainerPort::Tcp(GRPC_PORT))
             .with_wait_for(WaitFor::message_on_stderr("Server listening at"))
+            .with_mapped_port(
+                spark_itest::fixtures::host_port()?,
+                ContainerPort::Tcp(GRPC_PORT),
+            )
             .with_log_consumer(crate::log::TracingConsumer::new("data-sync"))
             .start()
             .await?;

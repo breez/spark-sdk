@@ -154,6 +154,10 @@ struct ParsedBlock {
 static PARSED_BLOCKS: LazyLock<std::sync::Mutex<HashMap<String, Arc<ParsedBlock>>>> =
     LazyLock::new(Default::default);
 
+/// Held for each `scantxoutset`: bitcoind runs one at a time and refuses the rest.
+/// Process-wide, because the wallets of a test share one bitcoind.
+static SCANS: Mutex<()> = Mutex::const_new(());
+
 /// Block hashes and blocks fetched per request. Blocks are small here: the
 /// tests' chains contain few transactions.
 const HASHES_PER_REQUEST: usize = 500;
@@ -263,6 +267,7 @@ impl BitcoinChainService for LocalBitcoindChainService {
             .require_network(bitcoin::Network::Regtest)
             .map_err(to_chain_err)?;
         let descriptor = format!("addr({checked})");
+        let scan = SCANS.lock().await;
         let result: Value = self
             .bitcoind
             .rpc(
@@ -271,6 +276,7 @@ impl BitcoinChainService for LocalBitcoindChainService {
             )
             .await
             .map_err(to_chain_err)?;
+        drop(scan);
         let unspents = result
             .get("unspents")
             .and_then(|v| v.as_array())

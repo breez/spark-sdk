@@ -552,10 +552,10 @@ class LoopSteps(unittest.TestCase):
 
 class CliRunsOnItsOwn(unittest.TestCase):
     PATHS = [
-        "crates/breez-sdk/**", "packages/**", "crates/spark/**", "crates/spark-wallet/**",
-        "crates/spark-sqlite/**", "crates/spark-postgres/**", "crates/spark-mysql/**",
-        "crates/flashnet/**", "crates/macros/**", "crates/platform-utils/**", "crates/utils/**",
-        "crates/xtask/**", "Cargo.toml", "Cargo.lock",
+        "crates/breez-sdk/**", "packages/**", "crates/spark/**", "crates/spark-itest-images/**",
+        "crates/spark-wallet/**", "crates/spark-sqlite/**", "crates/spark-postgres/**",
+        "crates/spark-mysql/**", "crates/flashnet/**", "crates/macros/**",
+        "crates/platform-utils/**", "crates/utils/**", "crates/xtask/**", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".cargo/config.toml", "Makefile", ".github/workflows/cli-ci.yml",
         ".github/actions/setup-build/**", ".github/actions/gradle-retries/**",
         ".github/actions/lnurl-image-cache/**",

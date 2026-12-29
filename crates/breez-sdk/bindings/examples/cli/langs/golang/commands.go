@@ -1069,18 +1069,33 @@ func handleLnurlAuth(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args 
 func handleClaimHtlcPayment(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance, args []string) error {
 	fs := flag.NewFlagSet("claim-htlc-payment", flag.ContinueOnError)
 	transferId := fs.String("transfer-id", "", "The ID of the payment to claim")
+	var minAmountSats *uint64
+	fs.Func("min-amount-sats", "The least the HTLC has to lock, in sats", func(s string) error {
+		value, err := strconv.ParseUint(s, 10, 64)
+		minAmountSats = &value
+		return err
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	positional := fs.Args()
 	if len(positional) < 1 {
-		fmt.Println("Usage: claim-htlc-payment <preimage> [--transfer-id <id>]")
+		fmt.Println("Usage: claim-htlc-payment <preimage> [--transfer-id <id>] [--min-amount-sats <sats>]")
 		return nil
+	}
+	preimage := positional[0]
+	// Parsing stops at the preimage, so the flags after it need another pass.
+	if err := fs.Parse(positional[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument: %s", fs.Arg(0))
 	}
 
 	req := breez_sdk_spark.ClaimHtlcPaymentRequest{
-		Preimage: positional[0],
+		Preimage:      preimage,
+		MinAmountSats: minAmountSats,
 	}
 	if *transferId != "" {
 		req.TransferId = transferId

@@ -2237,7 +2237,10 @@ pub enum ReceivePaymentMethod {
         expiry_secs: Option<u32>,
         /// If set, creates a HODL invoice with this payment hash (hex-encoded).
         /// The payer's HTLC will be held until the preimage is provided via
-        /// `claim_htlc_payment` or the HTLC expires.
+        /// `claim_htlc_payment` or the HTLC expires. `amount_sats` is the least this
+        /// wallet claims for the payment hash, unless the claim sets another minimum or
+        /// runs with other storage. The highest amount counts when several invoices
+        /// share a payment hash.
         payment_hash: Option<String>,
         /// Spark identity public key that will receive the payment.
         /// If absent, the connected wallet's identity public key is used.
@@ -3396,6 +3399,12 @@ pub struct ClaimHtlcPaymentRequest {
     /// an earlier HTLC locked to it was returned.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub transfer_id: Option<String>,
+    /// The least this wallet has to get from the HTLC, in sats. The claim fails if it gets
+    /// less, and the preimage is not revealed. When unset, the amount of the HODL invoice is
+    /// used if this wallet created one for itself, with the storage it runs with now.
+    /// Without such an amount, an HTLC of any amount is claimed.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub min_amount_sats: Option<u64>,
 }
 
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -3416,7 +3425,8 @@ pub struct HtlcPayment {
     /// The payment ID, the same one the payment list uses
     pub id: String,
     pub payment_type: PaymentType,
-    /// The amount the HTLC locks. For a Lightning send this includes the fee.
+    /// For a receive, what this wallet gets. For a send, everything the HTLC locks, which on
+    /// Lightning includes the fees.
     pub amount_sats: u64,
     /// When the HTLC was created, as a unix timestamp in seconds
     pub timestamp: u64,

@@ -257,7 +257,7 @@ version_module!(
     /// Like `wallet`, with the cluster's sspd as the wallet's SSP once sspd's
     /// pool holds a leaf of every denomination.
     pub async fn wallet_with_ssp(fx: &TestFixtures, seed: &[u8; 32]) -> Result<SparkWallet> {
-        let sspd = fx.sspd().await?;
+        let sspd = fx.sspd();
         sspd.wait_for_pool(&fx.bitcoind, 1, std::time::Duration::from_secs(600))
             .await?;
         let mut config = config(fx)?;

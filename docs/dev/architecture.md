@@ -35,6 +35,7 @@ so a new crate needs a row.
 | `nip65-publisher` | tool | `crates/nip65-publisher` | Publishes the Breez NIP-65 relay list |
 | `spark-cli` | tool | `crates/internal` | A CLI for Spark wallets, including unilateral exits |
 | `spark-itest` | tool | `crates/spark-itest` | Integration tests of the protocol and the wallet |
+| `spark-itest-images` | tool | `crates/spark-itest-images` | The itest images' tags and the state snapshot, for xtask and `spark-itest` |
 | `ssp-cli` | tool | `crates/spark-service-provider/ssp-cli` | A command line for the gRPC services of `sspd` |
 | `sspd` | tool | `crates/spark-service-provider/sspd` | A Spark service provider for the itests and the local regtest |
 | `uniffi-bindgen` | tool | `crates/breez-sdk/uniffi-bindgen` | Generates the UniFFI language bindings |

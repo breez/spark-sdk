@@ -6,6 +6,7 @@ on:
       - "crates/breez-sdk/**"
       - "packages/**"
       - "crates/spark/**"
+      - "crates/spark-itest-images/**"
       - "crates/spark-wallet/**"
       - "crates/spark-sqlite/**"
       - "crates/spark-postgres/**"

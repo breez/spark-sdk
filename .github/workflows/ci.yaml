@@ -193,14 +193,13 @@ jobs:
           rust-cache-shared-key: itest
           rust-cache-save: 'false'
 
-      # The key comes from the fixtures themselves rather than a list of paths
-      # kept in step with them here. A cluster refuses a snapshot whose manifest
-      # disagrees with it, and this is that same manifest, so the cache cannot
-      # hold something the suites will then reject.
+      # The key is the manifest a cluster checks its snapshot against, which xtask
+      # works out with the cluster's own code rather than from a list of paths kept
+      # in step with it here.
       - name: Work out which snapshot this tree needs
         id: snapshot
         run: |
-          key=$(cargo run --quiet -p spark-itest --bin itest-bootstrap-snapshot-key)
+          key=$(cargo --quiet xtask itest-bootstrap-snapshot-key)
           echo "key=itest-bootstrap-snapshot-encrypted-${{ runner.os }}-$key" >> "$GITHUB_OUTPUT"
 
       # The operators' dumps hold the private operator's migrations, and a pull
@@ -224,6 +223,7 @@ jobs:
           build: 'true'
           registry-token: ${{ secrets.ITEST_REGISTRY_TOKEN }}
 
+      # Checks the capture too, so the cache holds only a snapshot that passed.
       - name: Build the snapshot
         if: steps.cache.outputs.cache-hit != 'true'
         run: make capture-itest-state
@@ -339,8 +339,22 @@ jobs:
         with:
           registry-token: ${{ secrets.ITEST_REGISTRY_TOKEN }}
 
+      # rtsync, in this shard, starts the lnurl server. Without the cached image
+      # it compiles the server inside the test.
+      - name: Restore lnurl server image
+        if: matrix.shard == 'breez-1'
+        id: lnurl-image
+        uses: ./.github/actions/lnurl-image-cache
+
       - name: Run Tests
         run: make ${{ matrix.backend.target }} SHARD=${{ matrix.shard }}
+
+      - name: Export lnurl server image for caching
+        if: matrix.shard == 'breez-1' && steps.lnurl-image.outputs.cache-hit != 'true'
+        run: |
+          docker image inspect breez-lnurl-built:latest > /dev/null 2>&1 \
+            && docker save breez-lnurl-built:latest -o /tmp/breez-lnurl-built.tar \
+            || echo "lnurl image was not built in this run"
 
   itest-sql:
     name: Integration test (${{ matrix.backend.name }}, ${{ matrix.shard }})
@@ -358,7 +372,9 @@ jobs:
         backend:
           - { name: postgres, target: spark-itest-pg }
           - { name: mysql,    target: spark-itest-mysql }
-        shard: [spark, exit, breez-1, breez-2]
+        # Only spark-itest's suites read the backend switch, so a run of
+        # another shard would repeat the in-memory one.
+        shard: [spark]
     env:
       FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
       FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
@@ -386,6 +402,61 @@ jobs:
       - name: Run Tests
         run: make ${{ matrix.backend.target }} SHARD=${{ matrix.shard }}
 
+  deployed-itest:
+    name: Deployed regtest tests (in-memory)
+    runs-on: ubuntu-latest
+    # The deployed regtest's faucet takes credentials a pull request from a fork
+    # gets no copy of.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
+    env:
+      FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
+      FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: itest
+          rust-cache-save: 'false'
+
+      # Reaches the deployed regtest, so it needs neither a cluster's images nor
+      # the state snapshot they start from.
+      - name: Run Tests
+        run: make deployed-itest
+
+  deployed-itest-sql:
+    name: Deployed regtest tests (${{ matrix.backend.name }})
+    runs-on: ubuntu-latest
+    needs: storage-changes
+    # Runs when itest-sql does, for the same reason.
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork)
+      && needs.storage-changes.outputs.run-sql == 'true'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - { name: postgres, target: deployed-itest-pg }
+          - { name: mysql,    target: deployed-itest-mysql }
+    env:
+      FAUCET_USERNAME: ${{ secrets.FAUCET_USERNAME }}
+      FAUCET_PASSWORD: ${{ secrets.FAUCET_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: itest
+          rust-cache-save: 'false'
+
+      - name: Run Tests
+        run: make ${{ matrix.backend.target }}
+
   compat-itest:
     name: Signer compatibility tests
     runs-on: ubuntu-latest
@@ -403,8 +474,8 @@ jobs:
         with:
           snapshot-key: ${{ secrets.ITEST_SNAPSHOT_KEY }}
 
-      # `make compat-itest` builds the daemon's image when it is missing, for
-      # rebuilding a stale snapshot, so it is loaded here rather than built.
+      # `make compat-itest` prepares every image a snapshot capture needs, the
+      # daemon's included, so the job loads them here rather than building them.
       - name: Load the itest images
         uses: ./.github/actions/itest-images
         with:

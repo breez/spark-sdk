@@ -12,3 +12,5 @@ When reporting a vulnerability, please include, if available:
 - Steps to reproduce or a proof of concept
 
 We will acknowledge your report and keep you informed as we investigate and address the issue.
+
+Breez SDK is an open source project and we don't offer bug bounties. If you report a valid vulnerability that wasn't already known to us, we will credit you in the release notes of the version that fixes it.
