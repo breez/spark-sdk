@@ -29,7 +29,7 @@ When the latest sync fails, the cached balance may be out of date and {{#name la
 
 {{#name pending_claims}} is the number of incoming transfers the SDK has found but not claimed yet. The SDK claims them in the background, and each one counts toward the balance once it's claimed.
 
-- While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments", and read it and the balance again on each {{#enum SdkEvent::Synced}} event. At zero, the balance holds all of them.
+- While it's above zero, show the user that more is coming, for example "Claiming 6,600 payments", and read it and the balance again on each {{#enum SdkEvent::Synced}} event. At zero, the balance holds all of them. A payment that arrives while the SDK is connected may not be counted: its events report it.
 - Don't wait for zero without a time limit: a transfer that can't be claimed stays in the count and is tried again at each sync.
 - While many transfers are waiting, each sync refreshes only the newest payments, and the whole list every 5 minutes. Until then, an older payment that was claimed can show as pending.
 - Transfers that arrived before {{#name connect}} are counted once the SDK has looked for them.

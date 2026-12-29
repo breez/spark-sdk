@@ -2104,7 +2104,8 @@ pub struct GetInfoResponse {
     /// is zero, the balance holds all of them. It can grow while the list of
     /// transfers is being read. A transfer that fails to claim stays counted and
     /// is tried again at the next sync. Transfers that arrived before `connect`
-    /// are counted once the SDK has looked for them.
+    /// are counted once the SDK has looked for them. A payment that arrives while
+    /// the SDK is connected may not be counted: its events report it.
     pub pending_claims: u32,
 }
 
@@ -2191,7 +2192,8 @@ pub struct SyncWalletResponse {
     /// The number of incoming transfers found but not in the balance yet. Once it
     /// is zero, the balance holds all of them. It can grow while the list of
     /// transfers is being read. A transfer that fails to claim stays counted and
-    /// is tried again at the next sync.
+    /// is tried again at the next sync. A payment that arrives while the SDK is
+    /// connected may not be counted: its events report it.
     pub pending_claims: u32,
 }
 
