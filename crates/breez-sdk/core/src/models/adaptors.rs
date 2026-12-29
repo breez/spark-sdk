@@ -308,6 +308,17 @@ impl From<SparkInvoiceDetails> for SparkInvoicePaymentDetails {
     }
 }
 
+/// A transfer's amount for this wallet: its share of an incoming transfer with
+/// several receivers, otherwise the whole transfer.
+pub(crate) fn own_amount_sat(transfer: &WalletTransfer) -> u64 {
+    match transfer.direction {
+        TransferDirection::Incoming => transfer
+            .own_share
+            .map_or(transfer.total_value_sat, |share| share.amount_sat),
+        TransferDirection::Outgoing => transfer.total_value_sat,
+    }
+}
+
 impl TryFrom<WalletTransfer> for Payment {
     type Error = SdkError;
     fn try_from(transfer: WalletTransfer) -> Result<Self, Self::Error> {
@@ -329,6 +340,12 @@ impl TryFrom<WalletTransfer> for Payment {
             TransferDirection::Outgoing => PaymentType::Send,
         };
         let mut status = payment_status_of_transfer(transfer.status, &transfer.direction);
+        // A share of a fee-bearing payment is received once claimed, though
+        // the transfer waits on every receiver claiming its own.
+        if status == PaymentStatus::Pending && transfer.own_share.is_some_and(|share| share.claimed)
+        {
+            status = PaymentStatus::Completed;
+        }
         let (fees_sat, mut amount_sat) = match transfer.clone().user_request {
             Some(user_request) => match user_request {
                 SspUserRequest::LightningSendRequest(r) => {
@@ -365,10 +382,15 @@ impl TryFrom<WalletTransfer> for Payment {
                         .saturating_sub(r.credit_amount.as_sats().unwrap_or(0));
                     (fee_sat, transfer.total_value_sat)
                 }
-                SspUserRequest::LeavesSwapRequest(_)
-                | SspUserRequest::LightningReceiveRequest(_) => (0, transfer.total_value_sat),
+                // A fee-bearing receive's total covers every receiver, and the
+                // part not reaching this wallet went to fees.
+                SspUserRequest::LightningReceiveRequest(_) => {
+                    let own = own_amount_sat(&transfer);
+                    (transfer.total_value_sat.saturating_sub(own), own)
+                }
+                SspUserRequest::LeavesSwapRequest(_) => (0, transfer.total_value_sat),
             },
-            None => (0, transfer.total_value_sat),
+            None => (0, own_amount_sat(&transfer)),
         };
 
         let details = match PaymentDetails::from_transfer(&transfer) {
@@ -386,7 +408,7 @@ impl TryFrom<WalletTransfer> for Payment {
                 {
                     status = PaymentStatus::Pending;
                 }
-                amount_sat = transfer.total_value_sat;
+                amount_sat = own_amount_sat(&transfer);
                 None
             }
             // Failing here would stop sync at this transfer on every pass. Recording it as
@@ -455,7 +477,7 @@ impl TryFrom<&WalletTransfer> for HtlcPayment {
                 TransferDirection::Incoming => PaymentType::Receive,
                 TransferDirection::Outgoing => PaymentType::Send,
             },
-            amount_sats: transfer.total_value_sat,
+            amount_sats: own_amount_sat(transfer),
             timestamp: match transfer.created_at.map(|t| t.duration_since(UNIX_EPOCH)) {
                 Some(Ok(duration)) => duration.as_secs(),
                 _ => 0,
@@ -772,8 +794,9 @@ mod tests {
     use platform_utils::time::SystemTime;
     use spark_wallet::{
         BitcoinNetwork, CoopExitFeeQuote, CoopExitSpeedFeeQuote, CurrencyAmount, CurrencyUnit,
+        LightningInvoice, LightningReceiveRequest, LightningReceiveRequestStatus,
         LightningSendRequest, LightningSendRequestStatus, PublicKey, SparkCoopExitRequestStatus,
-        SspTransfer, Transfer, TransferId,
+        SspTransfer, Transfer, TransferId, TransferReceiver,
     };
 
     #[cfg(feature = "browser-tests")]
@@ -826,7 +849,238 @@ mod tests {
             updated_time: Some(now),
             transfer_type,
             spark_invoice: None,
+            receivers: Vec::new(),
         }
+    }
+
+    /// A 10,200 sat payment the SSP split between `payee` and `fee_payee`.
+    fn fee_bearing_transfer(ssp: PublicKey, payee: PublicKey, fee_payee: PublicKey) -> Transfer {
+        let receiver = |identity_public_key, amount_sats| TransferReceiver {
+            id: String::new(),
+            identity_public_key,
+            amount_sats,
+            completed: false,
+        };
+        let mut raw = transfer(ssp, payee, TransferType::PreimageSwap);
+        raw.total_value = 10_200;
+        raw.receivers = vec![receiver(payee, 10_000), receiver(fee_payee, 200)];
+        raw
+    }
+
+    fn waiting_preimage_request() -> PreimageRequest {
+        use bitcoin::hashes::{Hash, sha256};
+
+        PreimageRequest {
+            payment_hash: sha256::Hash::hash(b"preimage"),
+            status: PreimageRequestStatus::WaitingForPreimage,
+            created_time: SystemTime::now(),
+            expiry_time: SystemTime::now(),
+            preimage: None,
+        }
+    }
+
+    const SPEC_INVOICE: &str = "lnbc2500u1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpu9qrsgquk0rl77nj30yxdy8j9vdx85fkpmdla2087ne0xh8nhedh8w27kyke0lp53ut353s06fv3qfegext0eh0ymjpf39tuven09sam30g4vgpfna3rh";
+
+    #[test_all]
+    fn a_lightning_receive_that_also_pays_a_fee_records_what_the_wallet_gets() {
+        let (ssp, ours, fee_payee) = (pk(2), pk(1), pk(7));
+        let amount = CurrencyAmount {
+            original_value: 10_200,
+            original_unit: CurrencyUnit::Satoshi,
+            preferred_currency_unit: CurrencyUnit::Satoshi,
+            preferred_currency_value_rounded: 10_200,
+        };
+        let request = LightningReceiveRequest {
+            id: "request".to_string(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            network: BitcoinNetwork::Regtest,
+            lightning_request_status: LightningReceiveRequestStatus::TransferCompleted,
+            invoice: LightningInvoice {
+                encoded_invoice: SPEC_INVOICE.to_string(),
+                bitcoin_network: BitcoinNetwork::Regtest,
+                payment_hash: "0001020304050607080900010203040506070809000102030405060708090102"
+                    .to_string(),
+                amount: amount.clone(),
+                created_at: Utc::now(),
+                invoice_expired_at: Utc::now(),
+                memo: None,
+            },
+            transfer: None,
+            lightning_receive_payment_preimage: None,
+        };
+        let wallet_transfer = WalletTransfer::from_transfer(
+            fee_bearing_transfer(ssp, ours, fee_payee),
+            Some(SspTransfer {
+                total_amount: amount,
+                spark_id: None,
+                user_request: Some(SspUserRequest::LightningReceiveRequest(request)),
+            }),
+            Some(waiting_preimage_request()),
+            ours,
+            ssp,
+        );
+
+        let payment = Payment::try_from(wallet_transfer).unwrap();
+
+        assert_eq!(payment.payment_type, PaymentType::Receive);
+        assert_eq!(payment.method, PaymentMethod::Lightning);
+        assert!(matches!(
+            payment.details,
+            Some(PaymentDetails::Lightning { .. })
+        ));
+        assert_eq!(payment.amount, 10_000);
+        assert_eq!(payment.fees, 200);
+    }
+
+    #[test_all]
+    fn a_receive_without_an_ssp_request_records_what_the_wallet_gets() {
+        let (ssp, ours, other, fee_payee) = (pk(2), pk(1), pk(7), pk(9));
+        // (case, sender, has details)
+        let cases = [("spark htlc", other, true), ("lightning", ssp, false)];
+        for (case, sender, has_details) in cases {
+            let wallet_transfer = WalletTransfer::from_transfer(
+                fee_bearing_transfer(sender, ours, fee_payee),
+                None,
+                Some(waiting_preimage_request()),
+                ours,
+                ssp,
+            );
+
+            let payment = Payment::try_from(wallet_transfer).unwrap();
+
+            assert_eq!(payment.payment_type, PaymentType::Receive, "{case}");
+            assert_eq!(payment.details.is_some(), has_details, "{case}");
+            assert_eq!(payment.amount, 10_000, "{case}");
+            assert_eq!(payment.fees, 0, "{case}");
+        }
+    }
+
+    #[test_all]
+    fn a_sent_transfer_that_pays_part_back_records_its_total() {
+        let (ssp, ours, other) = (pk(2), pk(1), pk(7));
+        let mut raw = transfer(ours, other, TransferType::Transfer);
+        raw.total_value = 1_000;
+        raw.receivers = vec![
+            TransferReceiver {
+                id: String::new(),
+                identity_public_key: other,
+                amount_sats: 800,
+                completed: false,
+            },
+            TransferReceiver {
+                id: String::new(),
+                identity_public_key: ours,
+                amount_sats: 200,
+                completed: false,
+            },
+        ];
+
+        let payment =
+            Payment::try_from(WalletTransfer::from_transfer(raw, None, None, ours, ssp)).unwrap();
+
+        assert_eq!(payment.payment_type, PaymentType::Send);
+        assert_eq!(payment.amount, 1_000);
+    }
+
+    #[test_all]
+    fn a_spark_receive_records_what_the_wallet_gets_of_a_larger_transfer() {
+        let (ssp, ours, sender, other) = (pk(2), pk(1), pk(7), pk(9));
+        let part = |identity_public_key, amount_sats| TransferReceiver {
+            id: String::new(),
+            identity_public_key,
+            amount_sats,
+            completed: false,
+        };
+        // (case, the receiver the deprecated field names, the receivers listed)
+        let cases = [
+            ("listed alone", ours, vec![part(ours, 1)]),
+            (
+                "listed last",
+                ours,
+                vec![part(other, 1_000_000), part(ours, 1)],
+            ),
+            (
+                "named by the list only",
+                other,
+                vec![part(other, 1_000_000), part(ours, 1)],
+            ),
+        ];
+        for (case, named_receiver, receivers) in cases {
+            let mut raw = transfer(sender, named_receiver, TransferType::Transfer);
+            raw.total_value = 1_000_001;
+            raw.receivers = receivers;
+
+            let payment =
+                Payment::try_from(WalletTransfer::from_transfer(raw, None, None, ours, ssp))
+                    .unwrap();
+
+            assert_eq!(payment.payment_type, PaymentType::Receive, "{case}");
+            assert_eq!(payment.method, PaymentMethod::Spark, "{case}");
+            assert_eq!(payment.status, PaymentStatus::Completed, "{case}");
+            assert_eq!(payment.amount, 1, "{case}");
+            assert_eq!(payment.fees, 0, "{case}");
+        }
+    }
+
+    #[test_all]
+    fn a_receive_completes_once_this_wallet_claims_its_part() {
+        let (ssp, ours, sender, other) = (pk(2), pk(1), pk(7), pk(9));
+        let part = |identity_public_key, amount_sats, completed| TransferReceiver {
+            id: String::new(),
+            identity_public_key,
+            amount_sats,
+            completed,
+        };
+        // (case, the receivers listed, the status expected)
+        let cases = [
+            (
+                "nobody claimed",
+                vec![part(ours, 1_000, false), part(other, 1, false)],
+                PaymentStatus::Pending,
+            ),
+            (
+                "only the other receiver claimed",
+                vec![part(ours, 1_000, false), part(other, 1, true)],
+                PaymentStatus::Pending,
+            ),
+            (
+                "only this wallet claimed",
+                vec![part(ours, 1_000, true), part(other, 1, false)],
+                PaymentStatus::Completed,
+            ),
+            (
+                "this wallet claimed and is listed alone",
+                vec![part(ours, 1_000, true)],
+                PaymentStatus::Completed,
+            ),
+        ];
+        for (case, receivers, expected) in cases {
+            let mut raw = transfer(sender, ours, TransferType::Transfer);
+            raw.status = TransferStatus::SenderKeyTweaked;
+            raw.total_value = 1_001;
+            raw.receivers = receivers;
+
+            let payment =
+                Payment::try_from(WalletTransfer::from_transfer(raw, None, None, ours, ssp))
+                    .unwrap();
+
+            assert_eq!(payment.status, expected, "{case}");
+            assert_eq!(payment.amount, 1_000, "{case}");
+        }
+    }
+
+    #[test_all]
+    fn a_spark_receive_with_no_receivers_listed_records_the_total() {
+        let (ssp, ours, sender) = (pk(2), pk(1), pk(7));
+        let raw = transfer(sender, ours, TransferType::Transfer);
+
+        let payment =
+            Payment::try_from(WalletTransfer::from_transfer(raw, None, None, ours, ssp)).unwrap();
+
+        assert_eq!(payment.payment_type, PaymentType::Receive);
+        assert_eq!(payment.status, PaymentStatus::Completed);
+        assert_eq!(payment.amount, 1_010);
     }
 
     #[test_all]
