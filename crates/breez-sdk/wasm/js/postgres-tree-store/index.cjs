@@ -315,6 +315,26 @@ class PostgresTreeStore {
   }
 
   /**
+   * Ids of the reservations made for a swap.
+   * @returns {Promise<Array<string>>}
+   */
+  async swapReservationIds() {
+    try {
+      const result = await this.pool.query(
+        "SELECT id FROM brz_tree_reservations WHERE user_id = $1 AND purpose = 'Swap'",
+        [this.identity]
+      );
+      return result.rows.map((r) => r.id);
+    } catch (error) {
+      if (error instanceof TreeStoreError) throw error;
+      throw new TreeStoreError(
+        `Failed to get swap reservation ids: ${error.message}`,
+        error
+      );
+    }
+  }
+
+  /**
    * Reconstruct the exit chains for many leaves in one query, each as
    * { leaf, ancestors } with ancestors nearest first. A leaf absent from the store
    * is skipped; a chain that hits a gap comes back partial.

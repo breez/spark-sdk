@@ -24,7 +24,7 @@ use crate::{
             },
         },
     },
-    services::{RenewalCandidate, Swap, TimelockManager},
+    services::{RenewalCandidate, Swap, TimelockManager, TransferId},
     signer::{LeafSigningKey, SparkSigner},
     tree::{
         LeavesReservation, LeavesReservationId, TargetAmounts, TreeNodeId, TreeService, TreeStore,
@@ -41,6 +41,8 @@ use super::{
     LeafKeyTweak, TreeNode, error::TreeServiceError, exit_chain_resolver::LEAVES_PER_FETCH,
 };
 
+mod swap_resume;
+
 pub struct SynchronousTreeService {
     identity_pubkey: PublicKey,
     network: Network,
@@ -52,6 +54,9 @@ pub struct SynchronousTreeService {
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
     swap_service: Option<Arc<Swap>>,
+    /// The swap reservations found by the first `resume_swaps` that are not resolved
+    /// yet. `None` until that first read succeeded.
+    leftover_swaps: tokio::sync::Mutex<Option<Vec<(LeavesReservationId, TransferId)>>>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
     /// exited with, replacing the data a unilateral exit is built from.
@@ -374,6 +379,10 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
+    async fn resume_swaps(&self) {
+        self.resume_leftover_swaps().await;
+    }
+
     #[expect(clippy::too_many_lines)]
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError> {
         // Capture the start time before any network calls from the store's clock.
@@ -621,6 +630,7 @@ impl SynchronousTreeService {
             timelock_manager,
             spark_signer,
             swap_service,
+            leftover_swaps: tokio::sync::Mutex::new(None),
             leaves_added: broadcast::channel(LEAVES_ADDED_CAPACITY).0,
             exit_state_changed,
             #[cfg(test)]
@@ -1720,7 +1730,7 @@ mod tests {
     /// state changes to `exit_state_changed`. Its operator and SSP endpoints are
     /// unroutable, so a test that accidentally leaves local storage fails
     /// instead of reaching a real deployment.
-    async fn service_over(
+    pub(super) async fn service_over(
         store: Arc<dyn TreeStore>,
         exit_state_changed: Option<tokio::sync::watch::Sender<()>>,
     ) -> SynchronousTreeService {
@@ -1832,7 +1842,7 @@ mod tests {
     }
 
     /// A leaf carrying a refund tx with `sequence`.
-    fn leaf_with_refund_sequence(id: &str, sequence: u32) -> TreeNode {
+    pub(super) fn leaf_with_refund_sequence(id: &str, sequence: u32) -> TreeNode {
         let mut leaf = create_test_node_with_parent(id, Some("root"), TreeNodeStatus::Available);
         set_refund_sequence(&mut leaf, sequence);
         leaf

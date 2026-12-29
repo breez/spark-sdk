@@ -432,6 +432,16 @@ impl TreeStore for MysqlTreeStore {
             .collect()
     }
 
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_err)?;
+        conn.exec(
+            "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND purpose = 'Swap'",
+            (self.identity.clone(),),
+        )
+        .await
+        .map_err(map_err)
+    }
+
     async fn get_exit_chains(
         &self,
         leaf_ids: &[TreeNodeId],
@@ -2456,6 +2466,24 @@ mod tests {
     async fn test_leaves_missing_exit_chains() {
         let fixture = MysqlTreeStoreTestFixture::new().await;
         shared_tests::test_leaves_missing_exit_chains(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_swap_completion_reservation_ids() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_swap_completion_reservation_ids(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_swap_completion_finalized_twice() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_swap_completion_finalized_twice(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_swap_completion_finalized_after_cancel() {
+        let fixture = MysqlTreeStoreTestFixture::new().await;
+        shared_tests::test_swap_completion_finalized_after_cancel(&fixture.store).await;
     }
 
     #[tokio::test]

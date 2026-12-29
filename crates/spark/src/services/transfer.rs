@@ -1234,6 +1234,7 @@ impl TransferService {
     async fn query_transfers_inner(
         &self,
         transfer_ids: &[TransferId],
+        types: Vec<i32>,
         paging: PagingFilter,
     ) -> Result<PagingResult<Transfer>, ServiceError> {
         trace!(
@@ -1261,12 +1262,7 @@ impl TransferService {
                 network: self.network.to_proto_network() as i32,
                 limit: paging.limit_i64(),
                 offset: paging.offset_i64(),
-                types: vec![
-                    operator_rpc::spark::TransferType::Transfer.into(),
-                    operator_rpc::spark::TransferType::PreimageSwap.into(),
-                    operator_rpc::spark::TransferType::CooperativeExit.into(),
-                    operator_rpc::spark::TransferType::UtxoSwap.into(),
-                ],
+                types,
                 ..Default::default()
             })
             .await?;
@@ -1283,11 +1279,20 @@ impl TransferService {
         transfer_ids: &[TransferId],
         paging: Option<PagingFilter>,
     ) -> Result<PagingResult<Transfer>, ServiceError> {
+        let types: Vec<i32> = vec![
+            operator_rpc::spark::TransferType::Transfer.into(),
+            operator_rpc::spark::TransferType::PreimageSwap.into(),
+            operator_rpc::spark::TransferType::CooperativeExit.into(),
+            operator_rpc::spark::TransferType::UtxoSwap.into(),
+        ];
         let transfers = match paging {
-            Some(paging) => self.query_transfers_inner(transfer_ids, paging).await?,
+            Some(paging) => {
+                self.query_transfers_inner(transfer_ids, types, paging)
+                    .await?
+            }
             None => {
                 pager(
-                    |f| self.query_transfers_inner(transfer_ids, f),
+                    |f| self.query_transfers_inner(transfer_ids, types.clone(), f),
                     PagingFilter::default(),
                 )
                 .await?
@@ -1431,6 +1436,24 @@ impl TransferService {
             }
             None => Ok(None),
         }
+    }
+
+    /// Queries the given transfers, whatever their type. One is absent from the
+    /// result when the operators do not know it or its record could not be read.
+    pub async fn query_transfers_by_id(
+        &self,
+        transfer_ids: &[TransferId],
+    ) -> Result<Vec<Transfer>, ServiceError> {
+        // A filter without ids matches every transfer of this identity.
+        if transfer_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let transfers = pager(
+            |f| self.query_transfers_inner(transfer_ids, Vec::new(), f),
+            PagingFilter::default(),
+        )
+        .await?;
+        Ok(transfers.items)
     }
 }
 
@@ -1635,6 +1658,22 @@ mod tests {
         drop(cancelled);
 
         assert_eq!(claim_locks.len(), 0, "a cancelled claim stranded its lock");
+    }
+
+    #[async_test_all]
+    async fn no_transfer_ids_are_answered_without_a_request() {
+        let signer: Arc<dyn SparkSigner> = Arc::new(RecordingSparkSigner::new());
+        let service = TransferService::new(
+            Arc::clone(&signer),
+            Network::Regtest,
+            2,
+            unroutable_operator_pool(&signer).await,
+            None,
+            true,
+        );
+
+        // The operators are unroutable, so a request would be an error.
+        assert!(service.query_transfers_by_id(&[]).await.unwrap().is_empty());
     }
 
     /// With the fee ladder on, a claim signs an anchorless cpfp refund and a

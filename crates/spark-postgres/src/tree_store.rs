@@ -353,6 +353,18 @@ impl TreeStore for PostgresTreeStore {
             .collect()
     }
 
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        let client = self.pool.get().await.map_err(map_err)?;
+        let rows = client
+            .query(
+                "SELECT id FROM brz_tree_reservations WHERE user_id = $1 AND purpose = 'Swap'",
+                &[&self.identity],
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
     async fn get_exit_chains(
         &self,
         leaf_ids: &[TreeNodeId],
@@ -2117,6 +2129,24 @@ mod tests {
     async fn test_leaves_missing_exit_chains() {
         let fixture = PostgresTreeStoreTestFixture::new().await;
         shared_tests::test_leaves_missing_exit_chains(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_swap_completion_reservation_ids() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_swap_completion_reservation_ids(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_swap_completion_finalized_twice() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_swap_completion_finalized_twice(&fixture.store).await;
+    }
+
+    #[tokio::test]
+    async fn test_swap_completion_finalized_after_cancel() {
+        let fixture = PostgresTreeStoreTestFixture::new().await;
+        shared_tests::test_swap_completion_finalized_after_cancel(&fixture.store).await;
     }
 
     #[tokio::test]

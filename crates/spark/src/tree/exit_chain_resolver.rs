@@ -456,6 +456,10 @@ mod tests {
             unimplemented!("not exercised by ExitChainResolver")
         }
 
+        async fn resume_swaps(&self) {
+            unimplemented!("not exercised by ExitChainResolver")
+        }
+
         async fn insert_leaves(
             &self,
             _leaves: Vec<TreeNode>,

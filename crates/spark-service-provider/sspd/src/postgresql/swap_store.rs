@@ -149,6 +149,24 @@ impl SwapStore for SwapRepository {
             .map_err(|e| e.to_string())
     }
 
+    async fn get_by_user_transfer_ids(
+        &self,
+        user_transfer_ids: &[String],
+    ) -> Result<Vec<SwapRecord>, String> {
+        let user_transfer_ids: Vec<Uuid> = user_transfer_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        let rows = query(
+            &self.pool.get().await.map_err(|e| e.to_string())?,
+            &format!("SELECT {SWAP_COLUMNS} FROM brz_ssp_swaps WHERE user_transfer_id = ANY($1)"),
+            &[&user_transfer_ids],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        swap_records(&rows)
+    }
+
     async fn delete_swap(&self, swap_id: &str) -> Result<(), String> {
         execute(
             &self.pool.get().await.map_err(|e| e.to_string())?,
@@ -422,6 +440,25 @@ mod tests {
         assert_eq!(found(&other.user_transfer_id).await, Some(other.id));
         assert_eq!(found(&swap.counter_transfer_id).await, None);
         assert_eq!(found(&TransferId::generate()).await, None);
+    }
+
+    #[tokio::test]
+    async fn swaps_are_found_by_the_users_transfers_that_have_one() {
+        let fixture = Fixture::new().await;
+        let (swap, _other) = (fixture.swap().await, fixture.swap().await);
+
+        let found = fixture
+            .store
+            .get_by_user_transfer_ids(&[
+                swap.user_transfer_id.to_string(),
+                TransferId::generate().to_string(),
+                "not-a-uuid".to_string(),
+            ])
+            .await
+            .unwrap();
+
+        let found: Vec<String> = found.iter().map(fields).collect();
+        assert_eq!(found, [fields(&swap)]);
     }
 
     #[tokio::test]
