@@ -1015,6 +1015,7 @@ mod tests {
                 updated_time: None,
                 transfer_type,
                 spark_invoice: None,
+                receivers: Vec::new(),
             };
             let preimage_request = PreimageRequest {
                 payment_hash: sha256::Hash::hash(b"preimage"),

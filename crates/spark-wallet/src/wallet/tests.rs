@@ -1135,6 +1135,7 @@ fn claimable_transfers(count: usize) -> Vec<Transfer> {
             updated_time: None,
             transfer_type: TransferType::Transfer,
             spark_invoice: None,
+            receivers: Vec::new(),
         })
         .collect()
 }

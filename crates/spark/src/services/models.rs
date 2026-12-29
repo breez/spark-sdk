@@ -495,6 +495,45 @@ pub struct Transfer {
     pub updated_time: Option<u64>,
     pub transfer_type: TransferType,
     pub spark_invoice: Option<String>,
+    /// The receivers the operators list, with the part each gets. A payment that
+    /// also pays out fees has several, and a view narrowed to one receiver lists
+    /// only that one.
+    pub receivers: Vec<TransferReceiver>,
+}
+
+impl Transfer {
+    /// `receiver`'s part, when the operators show it.
+    pub fn receiver(&self, receiver: &PublicKey) -> Option<&TransferReceiver> {
+        self.receivers
+            .iter()
+            .find(|r| r.identity_public_key == *receiver)
+    }
+}
+
+/// One receiver of a transfer and its part of the transfer's value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferReceiver {
+    /// What this receiver's leaves name as their `transfer_receiver_id`.
+    pub id: String,
+    pub identity_public_key: PublicKey,
+    pub amount_sats: u64,
+    /// Whether this receiver has claimed its part.
+    pub completed: bool,
+}
+
+impl TryFrom<operator_rpc::spark::TransferReceiver> for TransferReceiver {
+    type Error = ServiceError;
+
+    fn try_from(receiver: operator_rpc::spark::TransferReceiver) -> Result<Self, Self::Error> {
+        Ok(TransferReceiver {
+            id: receiver.id.clone(),
+            identity_public_key: PublicKey::from_slice(&receiver.identity_public_key).map_err(
+                |e| ServiceError::Generic(format!("Invalid transfer receiver public key: {e}")),
+            )?,
+            amount_sats: receiver.amount_sats,
+            completed: receiver.status() == operator_rpc::spark::TransferReceiverStatus::Completed,
+        })
+    }
 }
 
 /// Converts a page of operator records, dropping the ones that fail.
@@ -544,7 +583,8 @@ impl TryFrom<operator_rpc::spark::Transfer> for Transfer {
     type Error = ServiceError;
 
     // The single-sender and single-receiver fields are deprecated upstream in favour of
-    // `senders` and `receivers`, which this SDK does not read yet.
+    // `senders` and `receivers`. This SDK reads `receivers` only for each one's part
+    // and whether it was claimed.
     #[allow(deprecated)]
     fn try_from(transfer: operator_rpc::spark::Transfer) -> Result<Self, Self::Error> {
         let id = TransferId::from_str(&transfer.id)
@@ -590,6 +630,12 @@ impl TryFrom<operator_rpc::spark::Transfer> for Transfer {
             Some(transfer.spark_invoice)
         };
 
+        let receivers = transfer
+            .receivers
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<_>, _>>()?;
+
         Ok(Transfer {
             id,
             sender_identity_public_key,
@@ -602,6 +648,7 @@ impl TryFrom<operator_rpc::spark::Transfer> for Transfer {
             updated_time,
             transfer_type,
             spark_invoice,
+            receivers,
         })
     }
 }
@@ -1737,7 +1784,7 @@ where
 mod tests {
     use bitcoin::consensus::{deserialize, serialize};
     use bitcoin::hashes::Hash;
-    use bitcoin::secp256k1::{PublicKey, Secp256k1};
+    use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
     use bitcoin::{
         Amount, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, absolute::LockTime,
         transaction::Version,
@@ -2131,6 +2178,83 @@ mod tests {
             convert_page::<u32, Converted>(vec![], "record")
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    fn receiver_key(seed: u8) -> PublicKey {
+        SecretKey::from_slice(&[seed; 32])
+            .unwrap()
+            .public_key(&Secp256k1::new())
+    }
+
+    fn proto_receiver(
+        identity_public_key: &[u8],
+        amount_sats: u64,
+    ) -> operator_rpc::spark::TransferReceiver {
+        operator_rpc::spark::TransferReceiver {
+            identity_public_key: identity_public_key.to_vec(),
+            amount_sats,
+            ..Default::default()
+        }
+    }
+
+    #[allow(deprecated)]
+    fn proto_transfer(
+        receivers: Vec<operator_rpc::spark::TransferReceiver>,
+    ) -> operator_rpc::spark::Transfer {
+        operator_rpc::spark::Transfer {
+            id: super::TransferId::generate().to_string(),
+            sender_identity_public_key: TEST_PUBKEY_BYTES.to_vec(),
+            receiver_identity_public_key: TEST_PUBKEY_BYTES.to_vec(),
+            total_value: 1_000,
+            receivers,
+            ..Default::default()
+        }
+    }
+
+    #[test_all]
+    fn a_transfer_keeps_the_part_of_each_receiver() {
+        let (payee, fee_payee) = (receiver_key(1), receiver_key(2));
+
+        let transfer = super::Transfer::try_from(proto_transfer(vec![
+            proto_receiver(&payee.serialize(), 800),
+            proto_receiver(&fee_payee.serialize(), 200),
+        ]))
+        .unwrap();
+
+        let part = |key| transfer.receiver(key).map(|r| r.amount_sats);
+        assert_eq!(part(&payee), Some(800));
+        assert_eq!(part(&fee_payee), Some(200));
+        assert_eq!(part(&receiver_key(3)), None);
+        assert_eq!(transfer.total_value, 1_000);
+    }
+
+    #[test_all]
+    fn a_transfer_keeps_which_receivers_have_claimed() {
+        use operator_rpc::spark::TransferReceiverStatus;
+
+        let (payee, fee_payee) = (receiver_key(1), receiver_key(2));
+        let mut claimed = proto_receiver(&payee.serialize(), 800);
+        claimed.id = "payee".to_string();
+        claimed.set_status(TransferReceiverStatus::Completed);
+        let mut waiting = proto_receiver(&fee_payee.serialize(), 200);
+        waiting.set_status(TransferReceiverStatus::KeyTweaked);
+
+        let transfer = super::Transfer::try_from(proto_transfer(vec![claimed, waiting])).unwrap();
+
+        let payee_part = transfer.receiver(&payee).unwrap();
+        assert_eq!(payee_part.id, "payee");
+        assert!(payee_part.completed);
+        assert!(!transfer.receiver(&fee_payee).unwrap().completed);
+    }
+
+    #[test_all]
+    fn a_transfer_with_an_unreadable_receiver_key_is_rejected() {
+        let result = super::Transfer::try_from(proto_transfer(vec![proto_receiver(&[0; 33], 800)]));
+
+        assert!(
+            matches!(result, Err(ServiceError::Generic(_))),
+            "{result:?}"
         );
     }
 
