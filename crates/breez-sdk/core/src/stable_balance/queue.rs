@@ -850,7 +850,7 @@ mod tests {
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
             last_batch_at: AtomicU64::new(0),
-            claims_outran_a_sync: AtomicBool::new(false),
+            had_claim_backlog: AtomicBool::new(false),
         });
         let signer = Arc::new(spark_wallet::SparkSignerAdapter::new(Arc::new(
             spark_wallet::DefaultSigner::new(&[7u8; 32], spark_wallet::Network::Regtest).unwrap(),
@@ -897,10 +897,9 @@ mod tests {
         assert!(stable_balance.core.queue.retry_delay().await.is_some());
     }
 
-    /// Once a sync ended with transfers left to claim, a payment made before the
-    /// last batch conversion may have had its sats converted by it, so converting
-    /// its amount again would fail. Until then every payment in a batch was
-    /// reported before it.
+    /// After a claim backlog, a payment made before the last batch conversion may
+    /// have had its sats converted by it, so converting its amount again would
+    /// fail. Until then every payment in a batch was reported before it.
     #[tokio::test]
     async fn after_a_claim_backlog_a_payment_older_than_the_last_batch_is_left_to_the_next() {
         let stable_balance = stable_balance("made-before-batch").await;
@@ -934,13 +933,18 @@ mod tests {
 
         // The sats can be gone even when the conversion fails, as here.
         assert!(stable_balance.auto_convert().await.is_err());
-        stable_balance.balance_synced(0);
         assert!(core.should_trigger_per_receive(&before).await);
 
-        stable_balance.balance_synced(3);
+        stable_balance.mark_claim_backlog();
         assert!(!core.should_trigger_per_receive(&before).await);
-        let after = made_at(now_secs().saturating_add(60));
-        assert!(core.should_trigger_per_receive(&after).await);
+        // The operators date the payment, and their clock can be ahead of this one.
+        let dated_a_minute_after = made_at(now_secs().saturating_add(60));
+        assert!(!core.should_trigger_per_receive(&dated_a_minute_after).await);
+        let dated_ten_minutes_after = made_at(now_secs().saturating_add(600));
+        assert!(
+            core.should_trigger_per_receive(&dated_ten_minutes_after)
+                .await
+        );
     }
 
     #[test]

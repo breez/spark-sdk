@@ -190,6 +190,10 @@ use crate::{
 /// TTL for cached effective values (1 hour)
 pub(super) const EFFECTIVE_VALUES_TTL_MS: u128 = 3_600_000;
 
+/// How far the operators' clock, which dates a payment, may be ahead of this
+/// device's, which dates a batch conversion.
+const CLOCK_SKEW_MARGIN_SECS: u64 = 300;
+
 /// Deterministic transfer ID for a per-receive conversion.
 /// Used for idempotency across instances.
 pub(super) fn per_receive_transfer_id(payment_id: &str) -> TransferId {
@@ -285,7 +289,7 @@ pub(crate) struct StableBalanceCore {
     /// Set for the rest of the session once a sync saved a balance while
     /// transfers were left to claim. From then on the balance can hold sats of
     /// a payment that is not reported yet.
-    pub(super) claims_outran_a_sync: AtomicBool,
+    pub(super) had_claim_backlog: AtomicBool,
 }
 
 /// Event middleware that feeds the conversion queue from payment and sync
@@ -374,7 +378,7 @@ impl StableBalance {
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
             last_batch_at: AtomicU64::new(0),
-            claims_outran_a_sync: AtomicBool::new(false),
+            had_claim_backlog: AtomicBool::new(false),
         });
 
         event_emitter
@@ -420,13 +424,9 @@ impl StableBalance {
         }
     }
 
-    /// Tells how many transfers were left to claim when a sync read the balance.
-    pub(crate) fn balance_synced(&self, left_to_claim: u32) {
-        if left_to_claim > 0 {
-            self.core
-                .claims_outran_a_sync
-                .store(true, Ordering::Relaxed);
-        }
+    /// Called when a sync read the balance while transfers were left to claim.
+    pub(crate) fn mark_claim_backlog(&self) {
+        self.core.had_claim_backlog.store(true, Ordering::Relaxed);
     }
 
     /// Acquires a payment guard that suppresses auto-convert while held.
@@ -752,8 +752,8 @@ impl StableBalanceCore {
     /// - Stable balance is active
     /// - Payment amount meets the minimum conversion threshold
     /// - No retry delay from a previous failure is running
-    /// - No batch conversion ran since the payment was made, in a session where
-    ///   a sync ended with transfers left to claim
+    /// - No batch conversion ran since the payment was made, in a session that
+    ///   had a claim backlog
     async fn should_trigger_per_receive(&self, payment: &Payment) -> bool {
         if payment.payment_type != PaymentType::Receive || payment.method == PaymentMethod::Token {
             return false;
@@ -775,11 +775,13 @@ impl StableBalanceCore {
             return false;
         }
 
-        // While many transfers are claimed, a payment is reported long after its
-        // sats joined the balance, so a batch may have converted them already.
-        // Any sats that are left go to the next batch.
-        if self.claims_outran_a_sync.load(Ordering::Relaxed)
-            && payment.timestamp <= self.last_batch_at.load(Ordering::Relaxed)
+        // During a claim backlog a payment is reported long after its sats joined
+        // the balance, so a batch may have converted them already. Any sats that
+        // are left go to the next batch. The margin keeps a device clock that is
+        // behind from dating the batch before the payment.
+        let last_batch_at = self.last_batch_at.load(Ordering::Relaxed);
+        if self.had_claim_backlog.load(Ordering::Relaxed)
+            && payment.timestamp <= last_batch_at.saturating_add(CLOCK_SKEW_MARGIN_SECS)
         {
             debug!(
                 "Skipping per-receive for {}: a batch conversion ran since",
@@ -1195,7 +1197,7 @@ mod tests {
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
             last_batch_at: AtomicU64::new(0),
-            claims_outran_a_sync: AtomicBool::new(false),
+            had_claim_backlog: AtomicBool::new(false),
         };
         let payment = Payment {
             id: "received".to_string(),
@@ -1242,7 +1244,7 @@ mod tests {
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
             last_batch_at: AtomicU64::new(0),
-            claims_outran_a_sync: AtomicBool::new(false),
+            had_claim_backlog: AtomicBool::new(false),
         };
 
         core.queue.push_per_receive("payment-1".to_string()).await;
@@ -1280,7 +1282,7 @@ mod tests {
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
             last_batch_at: AtomicU64::new(0),
-            claims_outran_a_sync: AtomicBool::new(false),
+            had_claim_backlog: AtomicBool::new(false),
         })
     }
 
