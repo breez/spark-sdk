@@ -70,7 +70,7 @@ The {{#enum SdkEvent::Synced}} event pattern documented in [Listening to events]
 
 {{#name sync_wallet}} is also what keeps [unilateral exit](recover_funds.md) possible here. The data that makes a leaf exitable without the Spark operators is normally collected by a background task, which does not exist in this configuration, so the sync collects it instead: any leaf still missing a chain is attempted before the sync returns. Every sync pays a scan of the stored leaves for this, plus a round trip to the operators on the syncs that find leaves needing one.
 
-If a process stops while {{#name optimize_leaves}} is running, the funds of the swap it was making cannot be spent. Call {{#name sync_wallet}} for that wallet once the process is running again: the first sync after a start finishes a swap that went through. One that did not go through frees its funds on its own within 5 minutes.
+If a process stops while {{#name optimize_leaves}} is running, the funds of the swap it was making cannot be spent. Call {{#name sync_wallet}} for that wallet once the process is running again: the first sync after a start finishes a swap that went through. If the funds are still blocked, call {{#name sync_wallet}} once more when 5 minutes have passed since the stop, which frees them.
 
 ### Claiming on-chain deposits
 
