@@ -290,10 +290,16 @@ fn inline_test_module(file: &str, text: &str) -> Option<String> {
         .unwrap()
         .captures(lines[first - 1])
         .map_or("tests".to_string(), |c| c[1].to_string());
-    let own_file = secret_debug::child_dir(Path::new(file)).join(format!("{name}.rs"));
+    // The rules for shipped code skip a test file by its name.
+    let own_name = if shipped::is_test_file(&format!("{name}.rs")) {
+        name.clone()
+    } else {
+        format!("{name}_tests")
+    };
+    let own_file = secret_debug::child_dir(Path::new(file)).join(format!("{own_name}.rs"));
     Some(format!(
         "{file}:{first}: the test module `{name}` is written inside the file it tests.\n  \
-         Fix: leave `#[cfg(test)] mod {name};` here and move its body to {} \
+         Fix: leave `#[cfg(test)] mod {own_name};` here and move its body to {} \
          (docs/dev/build-and-test.md).",
         own_file.display()
     ))

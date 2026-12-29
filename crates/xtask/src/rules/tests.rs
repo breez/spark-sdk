@@ -61,10 +61,17 @@ fn a_test_module_inside_the_file_it_tests_fails() {
         failure.starts_with("crates/x/src/m.rs:5: the test module `unit`"),
         "{failure}"
     );
-    assert!(failure.contains("crates/x/src/m/unit.rs"), "{failure}");
+    assert!(failure.contains("mod unit_tests;"), "{failure}");
+    assert!(
+        failure.contains("crates/x/src/m/unit_tests.rs"),
+        "{failure}"
+    );
 
-    let failure = inline_test_module("crates/x/src/m/mod.rs", inline).unwrap();
-    assert!(failure.contains("crates/x/src/m/unit.rs"), "{failure}");
+    for module in ["mod tests {", "pub(super) mod tests {", "pub mod tests {"] {
+        let inline = format!("#[cfg(all(test, unix))]\n{module}\n}}\n");
+        let failure = inline_test_module("crates/x/src/m/mod.rs", &inline).unwrap();
+        assert!(failure.contains("crates/x/src/m/tests.rs"), "{failure}");
+    }
 }
 
 #[test]
