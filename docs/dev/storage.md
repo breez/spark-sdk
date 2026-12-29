@@ -19,9 +19,9 @@ All implementations run the **same shared test suite** in `crates/breez-sdk/core
 1. Update every implementation listed above
 2. Add test coverage to the shared test suite (`tests.rs`)
 3. Add calls to any new test functions in **each** implementation's test harness:
-   - Rust SQLite: `crates/breez-sdk/core/src/persist/sqlite.rs` (test module at bottom)
-   - Rust Postgres: `crates/breez-sdk/core/src/persist/postgres/storage.rs` (test module at bottom)
-   - Rust MySQL: `crates/breez-sdk/core/src/persist/mysql/storage.rs` (test module at bottom)
+   - Rust SQLite: `crates/breez-sdk/core/src/persist/sqlite/tests.rs`
+   - Rust Postgres: `crates/breez-sdk/core/src/persist/postgres/storage/tests.rs`
+   - Rust MySQL: `crates/breez-sdk/core/src/persist/mysql/storage/tests.rs`
    - Web: `crates/breez-sdk/wasm/src/persist/tests/web.rs`
    - Node SQLite: `crates/breez-sdk/wasm/src/persist/tests/node.rs`
    - Node Postgres: `crates/breez-sdk/wasm/src/persist/tests/postgres.rs`

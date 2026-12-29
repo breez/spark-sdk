@@ -44,8 +44,8 @@ service. For a docs change, the check is what the page must say, `test_file` is 
 `runs` is `manual`.
 
 - `test_file`: where that test would go, from the repo root. An existing file, or a new file
-  in a folder that exists. Unit tests live in `#[cfg(test)]` modules next to the code and in
-  `crates/*/tests/`.
+  in a folder that exists. Unit tests live in a file next to the code (`foo/tests.rs` for
+  `foo.rs`) and in `crates/*/tests/`.
 - `runs`:
   - `unit`: runs with `cargo test` and no services
   - `itest-local`: needs the Docker regtest services (`crates/spark-itest`, `make itest`)

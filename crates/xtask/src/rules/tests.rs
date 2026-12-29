@@ -54,6 +54,26 @@ fn a_file_other_than_mod_rs_keeps_submodules_in_its_own_folder() {
 }
 
 #[test]
+fn a_test_module_inside_the_file_it_tests_fails() {
+    let inline = "fn a() {}\n\n#[cfg(test)]\n#[allow(x)]\nmod unit {\n    fn b() {}\n}\n";
+    let failure = inline_test_module("crates/x/src/m.rs", inline).unwrap();
+    assert!(
+        failure.starts_with("crates/x/src/m.rs:5: the test module `unit`"),
+        "{failure}"
+    );
+    assert!(failure.contains("crates/x/src/m/unit.rs"), "{failure}");
+
+    let failure = inline_test_module("crates/x/src/m/mod.rs", inline).unwrap();
+    assert!(failure.contains("crates/x/src/m/unit.rs"), "{failure}");
+}
+
+#[test]
+fn a_test_module_in_its_own_file_or_a_test_only_item_passes() {
+    let text = "#[cfg(test)]\nmod tests;\n\n#[cfg(test)]\nfn helper() {\n}\n\nmod b {\n}\n";
+    assert_eq!(inline_test_module("crates/x/src/m.rs", text), None);
+}
+
+#[test]
 fn dashes_fail_only_on_added_lines() {
     let text = "a\nb \u{2014} c\nd \u{2013} e\n";
     let failure = dashes_in_file("a.md", text, &BTreeSet::from([2])).unwrap();

@@ -22,7 +22,7 @@ fn kebab_case(name: &str) -> String {
     id
 }
 
-/// This file's `SdkError` definition.
+/// The `SdkError` definition in `error.rs`.
 fn sdk_error_source() -> &'static str {
     let source = include_str!("../error.rs");
     let start = source

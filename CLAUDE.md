@@ -36,6 +36,9 @@ command: [docs/dev/build-and-test.md](docs/dev/build-and-test.md).
 
 - No em-dashes or en-dashes anywhere: code, comments, commits, PR text, docs.
   Use a colon, a period, a comma and a conjunction, parentheses, or "to".
+- Write unit tests in a file of their own, never inside the file they test:
+  `foo.rs` ends with `#[cfg(test)] mod tests;` and the tests go in `foo/tests.rs`
+  ([docs/dev/build-and-test.md](docs/dev/build-and-test.md)).
 - Write no comment unless the why is non-obvious. Keep the ones that stay to
   3 to 5 lines, describe the code as it is (no history), and never leak
   production identifiers. Full rules: [docs/dev/comment-style.md](docs/dev/comment-style.md).

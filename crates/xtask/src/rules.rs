@@ -31,9 +31,9 @@ const SHARED_SUITES: &[SharedSuite] = &[
     SharedSuite {
         tests: "crates/breez-sdk/core/src/persist/tests.rs",
         harnesses: &[
-            "crates/breez-sdk/core/src/persist/sqlite.rs",
-            "crates/breez-sdk/core/src/persist/postgres/storage.rs",
-            "crates/breez-sdk/core/src/persist/mysql/storage.rs",
+            "crates/breez-sdk/core/src/persist/sqlite/tests.rs",
+            "crates/breez-sdk/core/src/persist/postgres/storage/tests.rs",
+            "crates/breez-sdk/core/src/persist/mysql/storage/tests.rs",
             "crates/breez-sdk/wasm/src/persist/tests/web.rs",
             "crates/breez-sdk/wasm/src/persist/tests/node.rs",
             "crates/breez-sdk/wasm/src/persist/tests/postgres.rs",
@@ -43,10 +43,10 @@ const SHARED_SUITES: &[SharedSuite] = &[
     SharedSuite {
         tests: "crates/spark/src/tree/tests.rs",
         harnesses: &[
-            "crates/spark/src/tree/store.rs",
-            "crates/spark-sqlite/src/lib.rs",
-            "crates/spark-postgres/src/tree_store.rs",
-            "crates/spark-mysql/src/tree_store.rs",
+            "crates/spark/src/tree/store/tests.rs",
+            "crates/spark-sqlite/src/tests.rs",
+            "crates/spark-postgres/src/tree_store/tests.rs",
+            "crates/spark-mysql/src/tree_store/tests.rs",
             "crates/breez-sdk/wasm/src/tree_store/tests/web.rs",
             "crates/breez-sdk/wasm/src/tree_store/tests/node.rs",
             "crates/breez-sdk/wasm/src/tree_store/tests/postgres.rs",
@@ -57,8 +57,8 @@ const SHARED_SUITES: &[SharedSuite] = &[
         tests: "crates/spark/src/token/tests.rs",
         harnesses: &[
             "crates/spark/src/token/store/tests.rs",
-            "crates/spark-postgres/src/token_store.rs",
-            "crates/spark-mysql/src/token_store.rs",
+            "crates/spark-postgres/src/token_store/tests.rs",
+            "crates/spark-mysql/src/token_store/tests.rs",
             "crates/breez-sdk/wasm/src/token_store/tests/postgres.rs",
             "crates/breez-sdk/wasm/src/token_store/tests/mysql.rs",
         ],
@@ -66,9 +66,9 @@ const SHARED_SUITES: &[SharedSuite] = &[
     SharedSuite {
         tests: "crates/spark/src/session_store/tests.rs",
         harnesses: &[
-            "crates/spark/src/session_store/mod.rs",
-            "crates/spark-postgres/src/session_store.rs",
-            "crates/spark-mysql/src/session_store.rs",
+            "crates/spark/src/session_store/in_memory_tests.rs",
+            "crates/spark-postgres/src/session_store/tests.rs",
+            "crates/spark-mysql/src/session_store/tests.rs",
             "crates/breez-sdk/wasm/src/persist/tests/postgres.rs",
             "crates/breez-sdk/wasm/src/persist/tests/mysql.rs",
         ],
@@ -133,6 +133,7 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     let added = added_since(base)?;
     let mut failures = Vec::new();
     failures.extend(undeclared_source_files()?);
+    failures.extend(inline_test_modules()?);
     failures.extend(storage_test_parity()?);
     failures.extend(snippet_anchors()?);
     failures.extend(shipped_crates_msrv()?);
@@ -262,6 +263,40 @@ fn undeclared_source_files() -> Result<Vec<String>> {
             )
         })
         .collect())
+}
+
+/// Test modules written inside the file they test, where a diff shows changes to the
+/// tests and to the code as one.
+fn inline_test_modules() -> Result<Vec<String>> {
+    let listed = git(&[
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "*.rs",
+    ])?;
+    Ok(listed
+        .lines()
+        .filter(|file| !shipped::is_test_file(file))
+        .filter_map(|file| inline_test_module(file, &fs::read_to_string(file).ok()?))
+        .collect())
+}
+
+fn inline_test_module(file: &str, text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let first = *shipped::test_module_lines(&lines).first()?;
+    let name = Regex::new(r"\bmod\s+(\w+)")
+        .unwrap()
+        .captures(lines[first - 1])
+        .map_or("tests".to_string(), |c| c[1].to_string());
+    let own_file = secret_debug::child_dir(Path::new(file)).join(format!("{name}.rs"));
+    Some(format!(
+        "{file}:{first}: the test module `{name}` is written inside the file it tests.\n  \
+         Fix: leave `#[cfg(test)] mod {name};` here and move its body to {} \
+         (docs/dev/build-and-test.md).",
+        own_file.display()
+    ))
 }
 
 /// A file under `src` other than a crate root: `lib.rs`, `main.rs` or a binary.
@@ -579,19 +614,16 @@ fn shared_db_prefix(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<Vec<Str
     let constraint = Regex::new(r#"(?i)(?:^|\bADD\s+|,\s*)CONSTRAINT\s+[`"]?(\w+)"#).unwrap();
     let mut failures = Vec::new();
     for (file, lines) in added {
-        if !SHARED_DB_SCHEMA_PREFIXES
+        let in_shared_db = SHARED_DB_SCHEMA_PREFIXES
             .iter()
-            .any(|p| file.starts_with(p))
-        {
+            .any(|p| file.starts_with(p));
+        if !in_shared_db || shipped::is_test_file(file) {
             continue;
         }
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
         for (n, line) in text.lines().enumerate().map(|(i, l)| (i + 1, l)) {
-            if file.ends_with(".rs") && line.trim_start().starts_with("#[cfg(test)]") {
-                break;
-            }
             if !lines.contains(&n) {
                 continue;
             }

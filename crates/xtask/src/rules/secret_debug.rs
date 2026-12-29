@@ -101,7 +101,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 /// The directory that holds the files of the modules `file` declares.
-fn child_dir(file: &Path) -> PathBuf {
+pub fn child_dir(file: &Path) -> PathBuf {
     let parent = file.parent().unwrap_or(Path::new(""));
     match file.file_stem().and_then(|s| s.to_str()) {
         Some("lib" | "main" | "mod") | None => parent.to_path_buf(),
