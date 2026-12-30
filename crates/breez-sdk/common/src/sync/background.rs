@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
+use tonic::{Code, Status};
 use tracing::{debug, error, warn};
 
 use crate::sync::{
@@ -87,6 +88,9 @@ pub struct SyncProcessor {
     /// Set once a pull completed, which includes the check that the server still has
     /// the content this device synced with. Nothing is pushed before that.
     server_checked: AtomicBool,
+    /// Pushes the server refused because of the record itself, each with its local
+    /// queue id. Not sent again in this run, since the answer would be the same.
+    refused_pushes: Mutex<HashSet<(RecordId, u64)>>,
 }
 
 impl SyncProcessor {
@@ -104,6 +108,7 @@ impl SyncProcessor {
             merged_revisions: Mutex::new(HashMap::new()),
             all_records_synced: AtomicBool::new(false),
             server_checked: AtomicBool::new(false),
+            refused_pushes: Mutex::new(HashSet::new()),
         }
     }
 
@@ -156,11 +161,12 @@ impl SyncProcessor {
     }
 
     async fn pull_and_push(&self, pull: bool) -> anyhow::Result<()> {
-        if pull || !self.server_checked.load(Ordering::Relaxed) {
+        let pull = pull || !self.server_checked.load(Ordering::Relaxed);
+        if pull {
             let incoming_count = self.pull_sync_once().await?;
             self.report_completed(incoming_count, None).await;
         }
-        let outgoing_count = self.push_sync_once().await?;
+        let outgoing_count = self.push_sync_once(pull).await?;
         if outgoing_count.is_some() {
             self.report_completed(None, outgoing_count).await;
         }
@@ -180,6 +186,7 @@ impl SyncProcessor {
     async fn reset_sync_state(&self) -> anyhow::Result<()> {
         self.storage.reset_sync_state().await?;
         self.merged_revisions.lock().await.clear();
+        self.refused_pushes.lock().await.clear();
         self.all_records_synced.store(false, Ordering::Relaxed);
         Ok(())
     }
@@ -374,14 +381,16 @@ impl SyncProcessor {
         });
     }
 
-    async fn push_sync_once(&self) -> anyhow::Result<Option<u32>> {
+    /// `just_pulled` tells whether a pull succeeded right before. Without one, a refused
+    /// push fails, and its retry pulls first.
+    async fn push_sync_once(&self, just_pulled: bool) -> anyhow::Result<Option<u32>> {
         if !self.server_checked.load(Ordering::Relaxed) {
             debug!("Not pushing: the sync server was not checked yet");
             return Ok(None);
         }
         debug!("Push syncing once");
 
-        let unsynced_count = self.push_unsynced_records().await?;
+        let unsynced_count = self.push_unsynced_records(just_pulled).await?;
 
         // Read after the unsynced records went out: a queued change goes on top of
         // the revision its record has by then.
@@ -389,7 +398,7 @@ impl SyncProcessor {
         let queued_count = if changes.is_empty() {
             0
         } else {
-            self.push_sync_batch(changes).await?
+            self.push_sync_batch(changes, just_pulled).await?
         };
 
         Ok(match unsynced_count.saturating_add(queued_count) {
@@ -398,7 +407,7 @@ impl SyncProcessor {
         })
     }
 
-    async fn push_unsynced_records(&self) -> anyhow::Result<u32> {
+    async fn push_unsynced_records(&self, just_pulled: bool) -> anyhow::Result<u32> {
         if self.all_records_synced.load(Ordering::Relaxed) {
             return Ok(0);
         }
@@ -432,7 +441,12 @@ impl SyncProcessor {
             }
 
             let record_id = record.id.clone();
-            self.push_record(record, NO_QUEUED_CHANGE).await?;
+            if !self
+                .push_unless_refused(record, NO_QUEUED_CHANGE, just_pulled)
+                .await?
+            {
+                continue;
+            }
             if let Some(server_copy) = server_copy {
                 self.storage.delete_incoming_record(server_copy).await?;
                 self.merged_revisions.lock().await.remove(&record_id);
@@ -451,6 +465,7 @@ impl SyncProcessor {
     async fn push_sync_batch(
         &self,
         changes: Vec<crate::sync::storage::OutgoingChange>,
+        just_pulled: bool,
     ) -> anyhow::Result<u32> {
         debug!(
             "Processing sync batch of {} outgoing changes",
@@ -460,8 +475,14 @@ impl SyncProcessor {
         let incoming = self.storage.get_incoming_records(u32::MAX).await?;
         let pending_ids: HashSet<RecordId> = incoming.into_iter().map(|r| r.new_state.id).collect();
 
+        let mut refused_ids: HashSet<RecordId> = HashSet::new();
         let mut pushed_count: u32 = 0;
         for storage_change in changes {
+            // A later change must not overtake a refused one, which a server with other
+            // limits may still take.
+            if refused_ids.contains(&storage_change.change.id) {
+                continue;
+            }
             if pending_ids.contains(&storage_change.change.id) {
                 debug!(
                     "Deferring outgoing push for record {:?} — pending incoming change exists",
@@ -470,16 +491,48 @@ impl SyncProcessor {
                 continue;
             }
             let change: OutgoingChange = storage_change.try_into()?;
-            self.push_sync_record(change).await?;
-            pushed_count = pushed_count.saturating_add(1);
+            let local_revision = change.change.local_revision;
+            let record = change.merge();
+            let record_id = record.id.clone();
+            if self
+                .push_unless_refused(record, local_revision, just_pulled)
+                .await?
+            {
+                pushed_count = pushed_count.saturating_add(1);
+            } else {
+                refused_ids.insert(record_id);
+            }
         }
 
         Ok(pushed_count)
     }
 
-    async fn push_sync_record(&self, change: OutgoingChange) -> anyhow::Result<()> {
-        let local_revision = change.change.local_revision;
-        self.push_record(change.merge(), local_revision).await
+    /// Pushes a record like [`Self::push_record`]. Returns `false` if the server refuses
+    /// it, now or earlier in this run, so that one bad record does not hold up the rest.
+    async fn push_unless_refused(
+        &self,
+        record: Record,
+        local_revision: u64,
+        just_pulled: bool,
+    ) -> anyhow::Result<bool> {
+        let push = (record.id.clone(), local_revision);
+        if self.refused_pushes.lock().await.contains(&push) {
+            return Ok(false);
+        }
+        match self.push_record(record, local_revision).await {
+            Ok(()) => Ok(true),
+            // The same code means that the device's clock is off, but then the pull
+            // would have failed too.
+            Err(e) if just_pulled && is_invalid_argument(&e) => {
+                error!(
+                    "The sync server refused record {:?}, skipping it: {e}",
+                    push.0
+                );
+                self.refused_pushes.lock().await.insert(push);
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Pushes a full record, with its revision as the parent revision, and stores
@@ -819,6 +872,12 @@ impl SyncProcessor {
     }
 }
 
+fn is_invalid_argument(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Status>()
+        .is_some_and(|status| status.code() == Code::InvalidArgument)
+}
+
 /// One reply to a `ListChanges` request, in ascending revision order.
 struct ChangesPage {
     records: Vec<Record>,
@@ -916,13 +975,16 @@ mod tests {
     };
 
     use anyhow::anyhow;
-    use mockall::{Sequence, predicate::eq};
+    use mockall::{
+        Sequence,
+        predicate::{always, eq},
+    };
     use platform_utils::{time::Instant, tokio};
     use std::collections::HashMap;
     use std::sync::{Arc, atomic::Ordering};
     use std::time::Duration;
     use tokio::sync::{Mutex, Semaphore, broadcast, mpsc, watch};
-    use tonic::Streaming;
+    use tonic::{Status, Streaming};
 
     // Helper function to create test records
     fn create_record(id_type: &str, id_data: &str, revision: u64) -> crate::sync::storage::Record {
@@ -1153,7 +1215,7 @@ mod tests {
         ));
 
         // Execute
-        let result = sync_processor.push_sync_once().await;
+        let result = sync_processor.push_sync_once(true).await;
 
         // Verify
         assert!(result.is_ok());
@@ -1208,7 +1270,7 @@ mod tests {
         ));
 
         // Execute
-        let result = sync_processor.push_sync_once().await;
+        let result = sync_processor.push_sync_once(true).await;
 
         // Verify
         assert!(result.is_ok());
@@ -1256,7 +1318,7 @@ mod tests {
         ));
 
         // Execute
-        let result = sync_processor.push_sync_once().await;
+        let result = sync_processor.push_sync_once(true).await;
 
         // Verify
         assert!(result.is_err());
@@ -1307,7 +1369,7 @@ mod tests {
             Arc::new(mock_storage),
         ));
 
-        let result = sync_processor.push_sync_once().await;
+        let result = sync_processor.push_sync_once(true).await;
 
         assert!(result.is_err());
     }
@@ -1634,7 +1696,7 @@ mod tests {
         ));
 
         // Execute
-        let result = sync_processor.push_sync_once().await;
+        let result = sync_processor.push_sync_once(true).await;
 
         // Verify: only the non-conflicting record was pushed
         assert_eq!(result.unwrap(), Some(1));
@@ -2130,7 +2192,7 @@ mod tests {
         ));
 
         // Execute
-        let result = sync_processor.push_sync_once().await;
+        let result = sync_processor.push_sync_once(true).await;
 
         // Verify
         assert!(result.is_err());
@@ -2293,7 +2355,7 @@ mod tests {
         ));
 
         // Execute
-        let result = sync_processor.push_sync_once().await;
+        let result = sync_processor.push_sync_once(true).await;
 
         // Verify
         assert!(result.is_err());
@@ -2627,7 +2689,7 @@ mod tests {
             let processor = checked(create_processor(storage, handler, client));
 
             assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
-            assert_eq!(processor.push_sync_once().await.unwrap(), None);
+            assert_eq!(processor.push_sync_once(true).await.unwrap(), None);
         }
     }
 
@@ -2647,7 +2709,7 @@ mod tests {
         let processor = checked(create_processor(storage, handler, client));
 
         assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
-        assert_eq!(processor.push_sync_once().await.unwrap(), None);
+        assert_eq!(processor.push_sync_once(true).await.unwrap(), None);
 
         let mut storage = storage_with_unmerged_record();
         storage
@@ -2676,7 +2738,7 @@ mod tests {
         let processor = checked(create_processor(storage, upgraded_handler, client));
 
         assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
-        assert_eq!(processor.push_sync_once().await.unwrap(), Some(1));
+        assert_eq!(processor.push_sync_once(true).await.unwrap(), Some(1));
     }
 
     /// A reset puts a record this app could not apply at revision 0 on both sides.
@@ -2723,9 +2785,92 @@ mod tests {
         let processor = checked(create_processor(storage, handler, client));
 
         assert_eq!(processor.pull_sync_once_local().await.unwrap(), 0);
-        assert_eq!(processor.push_sync_once().await.unwrap(), None);
+        assert_eq!(processor.push_sync_once(true).await.unwrap(), None);
         assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
-        assert_eq!(processor.push_sync_once().await.unwrap(), Some(1));
+        assert_eq!(processor.push_sync_once(true).await.unwrap(), Some(1));
+    }
+
+    /// Storage with queued changes 1 and 3 on record "a", and 2 on record "b".
+    fn storage_with_changes_to_two_records(completed_ids: Vec<u64>) -> MockSyncStorage {
+        let mut storage = MockSyncStorage::new();
+        storage
+            .expect_get_sync_records()
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_get_incoming_records()
+            .returning(|_| Ok(Vec::new()));
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| {
+                Ok(vec![
+                    create_outgoing_change("test", "a", 1),
+                    create_outgoing_change("test", "b", 2),
+                    create_outgoing_change("test", "a", 3),
+                ])
+            });
+        for id in completed_ids {
+            storage
+                .expect_complete_outgoing_sync()
+                .times(1)
+                .with(always(), eq(id))
+                .returning(|_, _| Ok(()));
+        }
+        storage
+    }
+
+    fn refuse_record(client: &mut MockSyncerClient, data_id: &str, times: usize) {
+        let id = RecordId::new("test", data_id).to_id_string();
+        client
+            .expect_set_record()
+            .times(times)
+            .withf(move |req| req.record.as_ref().is_some_and(|record| record.id == id))
+            .returning(|_| Err(Status::invalid_argument("too large").into()));
+    }
+
+    #[macros::async_test_all]
+    async fn refused_change_holds_back_only_its_record() {
+        let mut client = MockSyncerClient::new();
+        refuse_record(&mut client, "a", 1);
+        expect_push(&mut client, 0, 1);
+        let processor = checked(create_processor(
+            storage_with_changes_to_two_records(vec![2]),
+            MockNewRecordHandler::new(),
+            client,
+        ));
+
+        assert_eq!(processor.push_sync_once(true).await.unwrap(), Some(1));
+    }
+
+    #[macros::async_test_all]
+    async fn refused_change_is_sent_once() {
+        let mut client = MockSyncerClient::new();
+        refuse_record(&mut client, "a", 1);
+        refuse_record(&mut client, "b", 1);
+        let processor = checked(create_processor(
+            storage_with_changes_to_two_records(vec![]),
+            MockNewRecordHandler::new(),
+            client,
+        ));
+
+        for _ in 0..2 {
+            assert_eq!(processor.push_sync_once(true).await.unwrap(), None);
+        }
+    }
+
+    /// The server gives the same answer when the clock of the device is off.
+    #[macros::async_test_all]
+    async fn refused_change_is_not_skipped_without_a_pull() {
+        let mut client = MockSyncerClient::new();
+        refuse_record(&mut client, "a", 2);
+        let processor = checked(create_processor(
+            storage_with_changes_to_two_records(vec![]),
+            MockNewRecordHandler::new(),
+            client,
+        ));
+
+        for _ in 0..2 {
+            processor.push_sync_once(false).await.unwrap_err();
+        }
     }
 
     #[macros::async_test_all]
@@ -2903,10 +3048,10 @@ mod tests {
             MockSyncerClient::new(),
         ));
 
-        processor.push_sync_once().await.unwrap();
-        processor.push_sync_once().await.unwrap();
+        processor.push_sync_once(true).await.unwrap();
+        processor.push_sync_once(true).await.unwrap();
         processor.prepare(true).await.unwrap();
-        processor.push_sync_once().await.unwrap();
+        processor.push_sync_once(true).await.unwrap();
     }
 
     fn contact_model(revision: u64, name: &str) -> Record {
@@ -3020,7 +3165,7 @@ mod tests {
         let error = processor.pull_sync_once().await.unwrap_err();
 
         assert_eq!(error.to_string(), "second page failed");
-        assert_eq!(processor.push_sync_once().await.unwrap(), None);
+        assert_eq!(processor.push_sync_once(true).await.unwrap(), None);
     }
 
     #[macros::async_test_all]

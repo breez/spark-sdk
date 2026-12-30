@@ -19,7 +19,7 @@ use breez_sdk_common::sync::{
     storage::SyncStorage,
 };
 use serde_json::{Value, json};
-use tonic::Streaming;
+use tonic::{Status, Streaming};
 
 use super::{SyncedRecordHandler, SyncedStorage, storage::RecordType};
 use crate::{
@@ -29,6 +29,7 @@ use crate::{
 };
 
 const LIST_CHANGES_LIMIT: usize = 1_000;
+const MAX_RECORD_SIZE: usize = 65_536;
 
 #[derive(Clone, Default)]
 struct Snapshot {
@@ -51,6 +52,8 @@ struct ServerState {
     /// How many more pushes succeed. `None` is no limit.
     pushes_left: Option<usize>,
     write_before_next_push: Option<ProtoRecord>,
+    /// Whether records larger than [`MAX_RECORD_SIZE`] are stored.
+    takes_large_records: bool,
     push_count: usize,
     last_list_len: usize,
 }
@@ -137,6 +140,9 @@ impl SyncerClient for FakeSyncServer {
         }
 
         let record = req.record.unwrap();
+        if record.data.len() > MAX_RECORD_SIZE && !state.takes_large_records {
+            return Err(Status::invalid_argument("record data exceeds maximum size").into());
+        }
         if let Some(existing) = state.stored.records.get(&record.id)
             && existing.revision != record.revision
         {
@@ -909,4 +915,30 @@ async fn emptied_rows_are_restored_from_the_server() {
     assert_eq!(restored_rows[0].data, synced_rows[0].data);
     assert_eq!(server.contact_updated_at("c"), Some(10));
     assert_eq!(device.contact_updated_at("c").await, Some(10));
+}
+
+/// An older server stored records of any size.
+#[tokio::test]
+async fn record_the_new_server_refuses_does_not_stop_a_move() {
+    let old_server = FakeSyncServer::new();
+    old_server.state().takes_large_records = true;
+    let dir = new_dir();
+    let device = Device::open(&dir, &old_server, false).await;
+    let large_contact = Contact {
+        name: "x".repeat(MAX_RECORD_SIZE),
+        ..contact("large", 10)
+    };
+    let storage = device.storage();
+    storage.insert_contact(large_contact).await.unwrap();
+    device.save_contact("c", 10).await;
+    device.sync().await.unwrap();
+
+    let new_server = FakeSyncServer::new();
+    let device = Device::open(&dir, &new_server, true).await;
+    device.save_contact("queued", 10).await;
+    device.sync().await.unwrap();
+
+    assert_eq!(new_server.contact_updated_at("c"), Some(10));
+    assert_eq!(new_server.contact_updated_at("queued"), Some(10));
+    assert_eq!(new_server.contact_updated_at("large"), None);
 }
