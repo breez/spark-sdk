@@ -653,6 +653,22 @@ class BindingsChecks(unittest.TestCase):
         missing += [f"cli {c}" for c in clis if not re.search(rf"\bcheck-{c}\s", ran)]
         self.assertEqual(missing, [])
 
+    def test_one_job_saves_each_rust_cache(self):
+        # The first job to finish saves a key, and the others then find it taken.
+        savers = {}
+        for job_id, job in self.jobs.items():
+            for setup in (s["with"] for s in job.get("steps", []) if s.get("uses", "").endswith("/setup-build")):
+                key, save = setup.get("rust-cache-shared-key", job_id), setup.get("rust-cache-save", "true")
+                for entry in job.get("strategy", {}).get("matrix", {}).get("include", [{}]):
+                    unless = re.fullmatch(r"\$\{\{ !matrix\.([\w-]+) \}\}", save)
+                    self.assertTrue(unless or save in ("true", "false"), save)
+                    if save == "true" or (unless and not entry.get(unless[1])):
+                        runner = entry.get("runner") or entry.get("os") or job["runs-on"]
+                        name = entry.get("lang") or entry.get("platform") or entry.get("name") or job_id
+                        savers.setdefault((key, runner), []).append(name)
+        self.assertEqual(savers[("check-snippets", "ubuntu-latest")], ["bindings-linux"])
+        self.assertEqual({k: v for k, v in savers.items() if len(v) > 1}, {})
+
     def test_a_failed_check_does_not_skip_the_next(self):
         for name in ("bindings-linux", "bindings-macos", "flutter"):
             steps = self.jobs[name]["steps"]

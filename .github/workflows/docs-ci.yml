@@ -30,6 +30,9 @@ jobs:
         uses: ./.github/actions/setup-build
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          # `Bindings (Linux)` shares this cache and is the one to save it: these jobs
+          # finish first, without the release library it needs from the cache.
+          rust-cache-save: 'false'
 
       - name: Setup Node.js
         if: matrix.node-version
