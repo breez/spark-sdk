@@ -233,13 +233,22 @@ mod replay {
         atomic::{AtomicUsize, Ordering},
     };
 
+    use std::str::FromStr;
+
+    use bitcoin::hashes::{Hash, sha256};
+    use platform_utils::time::SystemTime;
+    use spark_wallet::{
+        LightningSendRoute, PayLightningInvoiceResult, PreimageRequest, PreimageRequestStatus,
+        PublicKey, Transfer, TransferId, TransferStatus, TransferType, WalletTransfer,
+    };
+
     use super::{BOLT11, invoice_details, pay_request_details};
     use crate::{
         EventListener, FeePolicy, LnurlPayRequest, Network, Payment, PaymentDetails, PaymentMethod,
         PaymentStatus, PaymentType, PrepareLnurlPayResponse, SdkEvent, SparkHtlcDetails,
         SparkHtlcStatus,
         persist::ObjectCacheRepository,
-        sdk::{BreezSdk, test_sdk::offline_sdk_in},
+        sdk::{BreezSdk, PendingLightningSend, test_sdk::offline_sdk_in},
     };
 
     const PAYMENT_ID: &str = "019b1f8e-5e0b-7b5c-9d43-2a1f3c4d5e6f";
@@ -341,6 +350,121 @@ mod replay {
         assert_eq!(lnurl_pay_info.comment.as_deref(), Some("thanks"));
         assert_eq!(lnurl_pay_info.domain.as_deref(), Some("example.com"));
         assert_eq!(events.load(Ordering::SeqCst), 0, "a replay emits no event");
+        sdk.disconnect().await.unwrap();
+    }
+
+    const SENT_BOLT11: &str = "lnbc110n1p38q3gtpp5ypz09jrd8p993snjwnm68cph4ftwp22le34xd4r8ftspwshxhmnsdqqxqyjw5qcqpxsp5htlg8ydpywvsa7h3u4hdn77ehs4z4e844em0apjyvmqfkzqhhd2q9qgsqqqyssqszpxzxt9uuqzymr7zxcdccj5g69s8q7zzjs7sgxn9ejhnvdh6gqjcy22mss2yexunagm5r2gqczh8k24cwrqml3njskm548aruhpwssq9nvrvz";
+
+    /// Records a send under `PAYMENT_ID` and hands its result to the sender,
+    /// as a send does once the wallet returns. Returns the payment and the
+    /// records left for the next sync.
+    async fn finish_send(
+        sdk: &BreezSdk,
+        transfer_type: TransferType,
+        route: LightningSendRoute,
+    ) -> (Payment, Vec<PendingLightningSend>) {
+        let ours = sdk.spark_wallet.get_identity_public_key();
+        let ssp = PublicKey::from_slice(&[2; 33]).unwrap();
+        let transfer = Transfer {
+            id: TransferId::from_str(PAYMENT_ID).unwrap(),
+            sender_identity_public_key: ours,
+            receiver_identity_public_key: ssp,
+            status: TransferStatus::SenderKeyTweakPending,
+            total_value: 10_000,
+            expiry_time: None,
+            leaves: Vec::new(),
+            created_time: Some(1_700_000_000),
+            updated_time: None,
+            transfer_type,
+            spark_invoice: None,
+            receivers: Vec::new(),
+        };
+        let preimage_request = PreimageRequest {
+            payment_hash: sha256::Hash::hash(b"preimage"),
+            status: PreimageRequestStatus::WaitingForPreimage,
+            created_time: SystemTime::now(),
+            expiry_time: SystemTime::now(),
+            preimage: None,
+        };
+        drop(
+            sdk.lightning_sender
+                .record_pending_send(&PendingLightningSend {
+                    transfer_id: PAYMENT_ID.to_string(),
+                    invoice: SENT_BOLT11.to_string(),
+                    amount_sats: Some(9_970),
+                    displayed_amount: 9_970,
+                })
+                .await,
+        );
+
+        let payment = sdk
+            .lightning_sender
+            .payment_from_pay_result(
+                PayLightningInvoiceResult {
+                    transfer: WalletTransfer::from_transfer(
+                        transfer,
+                        None,
+                        Some(preimage_request),
+                        ours,
+                        ssp,
+                    ),
+                    route,
+                },
+                SENT_BOLT11,
+                9_970,
+                0,
+            )
+            .await
+            .unwrap();
+
+        let records = ObjectCacheRepository::new(sdk.storage.clone())
+            .fetch_pending_lightning_sends()
+            .await
+            .unwrap();
+        (payment, records)
+    }
+
+    /// The operators hold the leaves of this send, so sending again would pay
+    /// twice or find the wallet short. Offline, returning the stored payment
+    /// is the only way the retry succeeds.
+    #[tokio::test]
+    async fn retry_of_a_send_whose_ssp_request_failed_returns_it_pending() {
+        let sdk = offline_sdk().await;
+        let (sent, records) = finish_send(
+            &sdk,
+            TransferType::PreimageSwap,
+            LightningSendRoute::SspRequestFailed,
+        )
+        .await;
+        assert_eq!(sent.status, PaymentStatus::Pending);
+        assert_eq!((sent.amount, sent.fees), (9_970, 30));
+        assert_eq!(records.len(), 1, "the next sync asks the SSP again");
+
+        let response = super::super::send(&sdk, retry_request()).await.unwrap();
+
+        assert_eq!(response.payment.id, PAYMENT_ID);
+        assert_eq!(response.payment.status, PaymentStatus::Pending);
+        let Some(PaymentDetails::Lightning { lnurl_pay_info, .. }) = response.payment.details
+        else {
+            panic!("expected lightning details");
+        };
+        assert!(lnurl_pay_info.is_some());
+        let records = ObjectCacheRepository::new(sdk.storage.clone())
+            .fetch_pending_lightning_sends()
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1, "a resume that fails keeps the record");
+        sdk.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_send_that_needs_no_more_from_the_ssp_is_forgotten() {
+        let sdk = offline_sdk().await;
+
+        let (_, records) =
+            finish_send(&sdk, TransferType::Transfer, LightningSendRoute::Spark).await;
+
+        assert!(records.is_empty());
         sdk.disconnect().await.unwrap();
     }
 

@@ -53,9 +53,9 @@ pub(in crate::sdk) async fn publish_signed_package(
             },
             TransferSignature::Transfer { signed },
         ) => {
-            if let Ok(payment) = sdk
-                .storage
-                .get_payment_by_id(prepare_transfer.transfer_id.clone())
+            if let Some(payment) = sdk
+                .lightning_sender
+                .replayed_payment(&prepare_transfer.transfer_id)
                 .await
             {
                 return Ok(PublishOutcome::Replayed(vec![payment]));
@@ -328,7 +328,7 @@ pub(in crate::sdk) async fn orchestrate_send(
         // here, matching the shape the first call returned. Only a missing payment may fall
         // through to sending: a failure to derive degrades the response instead, since
         // re-sending is what this guard exists to prevent.
-        if let Ok(mut payment) = sdk.storage.get_payment_by_id(idempotency_key.clone()).await {
+        if let Some(mut payment) = sdk.lightning_sender.replayed_payment(idempotency_key).await {
             if let Err(e) = enrich_payment_conversions(&mut payment, &sdk.storage).await {
                 warn!(
                     "Failed to derive conversion details for payment {}: {e:?}",

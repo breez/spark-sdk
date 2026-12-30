@@ -452,6 +452,9 @@ impl From<flashnet::FlashnetError> for SdkError {
             flashnet::FlashnetError::RequestInProgress { reason } => {
                 SdkError::NetworkError(format!("{reason} (code: 409)"))
             }
+            flashnet::FlashnetError::Wallet(SparkWalletError::InsufficientFunds {
+                token_identifier,
+            }) => SdkError::InsufficientFunds { token_identifier },
             _ => SdkError::Generic(e.to_string()),
         }
     }
@@ -531,12 +534,9 @@ impl From<SparkWalletError> for crate::SyncError {
 impl From<SparkWalletError> for SdkError {
     fn from(e: SparkWalletError) -> Self {
         match e {
-            SparkWalletError::InsufficientFunds => SdkError::InsufficientFunds {
-                token_identifier: None,
-            },
-            SparkWalletError::TokenOutputServiceError(
-                spark_wallet::TokenOutputServiceError::InsufficientFunds { token_identifier },
-            ) => SdkError::InsufficientFunds { token_identifier },
+            SparkWalletError::InsufficientFunds { token_identifier } => {
+                SdkError::InsufficientFunds { token_identifier }
+            }
             SparkWalletError::ServiceError(spark_wallet::ServiceError::InvalidInput(msg)) => {
                 SdkError::InvalidInput(msg)
             }
