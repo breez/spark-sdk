@@ -1406,7 +1406,26 @@ impl SparkWallet {
             .provide_preimage(preimage, transfer_id)
             .await?;
 
-        // Fetch SSP transfer data so Lightning payments get user_request
+        // Fetch HTLC preimage request data
+        let preimage_request = self
+            .htlc_service
+            .query_htlc(
+                QueryHtlcFilter {
+                    payment_hashes: vec![preimage.compute_hash().to_string()],
+                    identity_public_key: self.identity_public_key,
+                    status: None,
+                    transfer_ids: vec![transfer.id.to_string()],
+                    match_role: PreimageRequestRole::Receiver,
+                },
+                None,
+            )
+            .await?
+            .items
+            .first()
+            .cloned()
+            .ok_or(SparkWalletError::Generic("HTLC not found".to_string()))?;
+
+        // Also fetch SSP transfer data so Lightning payments get user_request
         let ssp_transfer = self
             .ssp_client
             .get_transfers(vec![transfer.id.to_string()])
@@ -1414,64 +1433,31 @@ impl SparkWallet {
             .into_iter()
             .next();
 
-        // The operators took the preimage, so the request is known without reading it
-        // back. They would not list it to the payee of another wallet's quoted invoice.
         Ok(WalletTransfer::from_transfer(
             transfer,
             ssp_transfer,
-            None,
+            Some(preimage_request.into()),
             self.identity_public_key,
             self.config.service_provider_config.identity_public_key,
-        )
-        .with_preimage_request(
-            preimage.compute_hash(),
-            PreimageRequestStatus::PreimageShared,
-            Some(preimage.clone()),
         ))
     }
 
-    /// The HTLCs this wallet can claim. One held for a quoted invoice that another
-    /// wallet created for this one is found only by its `payment_hash`.
     pub async fn list_claimable_htlc_transfers(
         &self,
         payment_hash: Option<&str>,
         paging: Option<PagingFilter>,
     ) -> Result<Vec<WalletTransfer>, SparkWalletError> {
-        let claimable = self
-            .query_htlc_transfers(
-                QueryHtlcFilter {
-                    identity_public_key: self.identity_public_key,
-                    status: Some(PreimageRequestStatus::WaitingForPreimage),
-                    transfer_ids: Vec::new(),
-                    payment_hashes: payment_hash.map(ToString::to_string).into_iter().collect(),
-                    match_role: PreimageRequestRole::Receiver,
-                },
-                paging,
-            )
-            .await?;
-        let Some(payment_hash) = payment_hash.filter(|_| claimable.is_empty()) else {
-            return Ok(claimable);
-        };
-
-        // The operators list a quoted invoice's HTLC to the wallet that created the
-        // invoice, not to its payee, though they take the preimage from the payee.
-        // The payee does see the transfer, and the SSP knows its payment hash.
-        let held = self
-            .transfer_service
-            .query_held_receiver_transfers()
-            .await?;
-        Ok(create_transfers(
-            held,
-            &self.ssp_client,
-            &self.htlc_service,
-            self.identity_public_key,
-            self.config.service_provider_config.identity_public_key,
+        self.query_htlc_transfers(
+            QueryHtlcFilter {
+                identity_public_key: self.identity_public_key,
+                status: Some(PreimageRequestStatus::WaitingForPreimage),
+                transfer_ids: Vec::new(),
+                payment_hashes: payment_hash.map(ToString::to_string).into_iter().collect(),
+                match_role: PreimageRequestRole::Receiver,
+            },
+            paging,
         )
-        .await?
-        .items
-        .into_iter()
-        .filter_map(|transfer| transfer.into_held_receive(payment_hash))
-        .collect())
+        .await
     }
 
     /// Queries the operators for the HTLC transfers this wallet sent or received for a payment hash.
@@ -1493,7 +1479,8 @@ impl SparkWallet {
     }
 
     /// Leaves out the HTLCs this wallet neither sends nor receives: the operators
-    /// also list those of the quoted invoices it created for other wallets.
+    /// also list those of the quoted invoices it created for other wallets, and
+    /// let it release them.
     async fn query_htlc_transfers(
         &self,
         filter: QueryHtlcFilter,
@@ -3023,6 +3010,18 @@ where
         .collect())
 }
 
+/// Whether a listed preimage request is this wallet's own: it sent the HTLC, or
+/// the request names it as the receiver. The operators list a quoted receive to
+/// everyone it pays but name only the wallet that requested the quote, so for a
+/// wallet that just earns a fee from it the request is someone else's.
+fn is_own_preimage_request(request: &PreimageRequestWithTransfer, ours: &PublicKey) -> bool {
+    request.receiver_identity_pubkey == *ours
+        || request
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.sender_identity_public_key == *ours)
+}
+
 async fn create_transfers(
     transfers: PagingResult<Transfer>,
     ssp_client: &Arc<ServiceProvider>,
@@ -3067,6 +3066,7 @@ async fn create_transfers(
 
     let htlc_requests_map: HashMap<String, PreimageRequestWithTransfer> = htlc_requests
         .into_iter()
+        .filter(|request| is_own_preimage_request(request, &our_public_key))
         .filter_map(|t| {
             t.transfer
                 .clone()
@@ -3115,8 +3115,8 @@ async fn create_transfer(
             )
             .await?
             .items
-            .first()
-            .cloned()
+            .into_iter()
+            .find(|request| is_own_preimage_request(request, &our_public_key))
     } else {
         None
     };
@@ -3443,8 +3443,8 @@ impl BackgroundProcessor {
                 )
                 .await?
                 .items
-                .first()
-                .cloned()
+                .into_iter()
+                .find(|request| is_own_preimage_request(request, &self.identity_public_key))
                 .map(Into::into)
         } else {
             None

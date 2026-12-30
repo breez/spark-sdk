@@ -705,7 +705,7 @@ fn a_share_with_this_wallets_htlc_is_not_a_fee_share() {
 }
 
 /// The payee's side of a fee-bearing receive another wallet attested for,
-/// such as an LNURL server: the operators keep its HTLC with the attestor.
+/// such as an LNURL server, when the operators list no HTLC for it.
 #[test_all]
 fn a_receive_attested_for_the_payee_completes_once_its_share_is_claimed() {
     let (ssp, ours, fee_payee) = (pk(2), pk(1), pk(7));

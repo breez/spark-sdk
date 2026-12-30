@@ -3501,9 +3501,7 @@ pub struct HtlcPayment {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FetchHtlcPaymentsResponse {
     /// The payments this wallet sent or received that are locked to the payment hash, newest
-    /// first. Claimed and returned ones are included. A payment to an invoice that another
-    /// wallet created for this one, as an LNURL server does, is missing when a partner fee
-    /// applies to it.
+    /// first. Claimed and returned ones are included.
     pub payments: Vec<HtlcPayment>,
 }
 

@@ -179,48 +179,6 @@ impl WalletTransfer {
             || self.raw.receiver(wallet).is_some()
     }
 
-    pub(crate) fn with_preimage_request(
-        mut self,
-        payment_hash: sha256::Hash,
-        status: PreimageRequestStatus,
-        preimage: Option<Preimage>,
-    ) -> Self {
-        self.htlc_preimage_request = Some(PreimageRequest {
-            payment_hash,
-            status,
-            created_time: self.created_at.unwrap_or(UNIX_EPOCH),
-            expiry_time: self.expiry_time.unwrap_or(UNIX_EPOCH),
-            preimage,
-        });
-        self
-    }
-
-    /// This transfer as an HTLC, when it is a Lightning receive the SSP reports
-    /// under `payment_hash` that still waits for its preimage.
-    pub(crate) fn into_held_receive(self, payment_hash: &str) -> Option<Self> {
-        let Some(SspUserRequest::LightningReceiveRequest(request)) = &self.user_request else {
-            return None;
-        };
-        let held = self.direction == TransferDirection::Incoming
-            && matches!(
-                self.status,
-                TransferStatus::SenderKeyTweakPending | TransferStatus::SenderInitiatedCoordinator
-            )
-            && request
-                .invoice
-                .payment_hash
-                .eq_ignore_ascii_case(payment_hash);
-        if !held {
-            return None;
-        }
-        let payment_hash = payment_hash.parse().ok()?;
-        Some(self.with_preimage_request(
-            payment_hash,
-            PreimageRequestStatus::WaitingForPreimage,
-            None,
-        ))
-    }
-
     /// The same transfer at the status a successful claim leaves it in. Promotes
     /// the underlying `Transfer` alongside the projection, since that is what a
     /// caller re-claims from.

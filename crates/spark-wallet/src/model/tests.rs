@@ -1,13 +1,6 @@
 use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
-use chrono::Utc;
 use macros::test_all;
-use spark::services::{
-    PreimageRequestStatus, Transfer, TransferId, TransferReceiver, TransferStatus, TransferType,
-};
-use spark::ssp::{
-    BitcoinNetwork, CurrencyAmount, CurrencyUnit, LightningInvoice, LightningReceiveRequest,
-    LightningReceiveRequestStatus, SspTransfer, SspUserRequest,
-};
+use spark::services::{Transfer, TransferId, TransferReceiver, TransferStatus, TransferType};
 
 use super::{TransferShare, WalletTransfer};
 
@@ -94,104 +87,12 @@ fn a_wallet_that_is_no_receiver_has_no_share() {
     assert_eq!(received(&[(FEE_PAYEE, 1_000)]).own_share, None);
 }
 
-fn split_transfer(ssp: PublicKey, payee: PublicKey, ours: PublicKey) -> Transfer {
-    let receiver = |identity_public_key, amount_sats| TransferReceiver {
-        id: String::new(),
-        identity_public_key,
-        amount_sats,
-        completed: false,
-    };
-    Transfer {
-        id: TransferId::generate(),
-        sender_identity_public_key: ssp,
-        receiver_identity_public_key: payee,
-        status: TransferStatus::SenderKeyTweaked,
-        total_value: 10_200,
-        expiry_time: None,
-        leaves: Vec::new(),
-        created_time: None,
-        updated_time: None,
-        transfer_type: TransferType::PreimageSwap,
-        spark_invoice: None,
-        receivers: vec![
-            receiver(payee, 10_000),
-            receiver(ours, 170),
-            receiver(ssp, 30),
-        ],
-    }
-}
-
-const PAYMENT_HASH: &str = "0001020304050607080900010203040506070809000102030405060708090102";
-
-fn lightning_receive(status: TransferStatus) -> WalletTransfer {
-    let (ssp, ours, partner) = (pk(2), pk(1), pk(3));
-    let mut raw = split_transfer(ssp, ours, partner);
-    raw.status = status;
-    raw.expiry_time = Some(1_800_000_000);
-    let amount = CurrencyAmount {
-        original_value: 10_200,
-        original_unit: CurrencyUnit::Satoshi,
-        preferred_currency_unit: CurrencyUnit::Satoshi,
-        preferred_currency_value_rounded: 10_200,
-    };
-    let request = LightningReceiveRequest {
-        id: String::new(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        network: BitcoinNetwork::Regtest,
-        lightning_request_status: LightningReceiveRequestStatus::InvoiceCreated,
-        invoice: LightningInvoice {
-            encoded_invoice: String::new(),
-            bitcoin_network: BitcoinNetwork::Regtest,
-            payment_hash: PAYMENT_HASH.to_string(),
-            amount: amount.clone(),
-            created_at: Utc::now(),
-            invoice_expired_at: Utc::now(),
-            memo: None,
-        },
-        transfer: None,
-        lightning_receive_payment_preimage: None,
-    };
-    let ssp_transfer = SspTransfer {
-        total_amount: amount,
-        spark_id: None,
-        user_request: Some(SspUserRequest::LightningReceiveRequest(request)),
-    };
-    WalletTransfer::from_transfer(raw, Some(ssp_transfer), None, ours, ssp)
-}
-
-#[test_all]
-fn a_receive_waiting_for_its_preimage_is_found_by_payment_hash() {
-    let held = lightning_receive(TransferStatus::SenderKeyTweakPending)
-        .into_held_receive(PAYMENT_HASH)
-        .unwrap();
-
-    let request = held.htlc_preimage_request.unwrap();
-    assert_eq!(request.payment_hash.to_string(), PAYMENT_HASH);
-    assert_eq!(request.status, PreimageRequestStatus::WaitingForPreimage);
-    assert_eq!(Some(request.expiry_time), held.expiry_time);
-}
-
-#[test_all]
-fn only_a_waiting_receive_with_the_payment_hash_is_held() {
-    assert!(
-        lightning_receive(TransferStatus::SenderKeyTweakPending)
-            .into_held_receive(&"11".repeat(32))
-            .is_none()
-    );
-    assert!(
-        lightning_receive(TransferStatus::SenderKeyTweaked)
-            .into_held_receive(PAYMENT_HASH)
-            .is_none()
-    );
-}
-
 #[test_all]
 fn a_wallet_that_only_created_the_invoice_is_not_involved() {
-    let transfer = lightning_receive(TransferStatus::SenderKeyTweakPending);
+    let transfer = received(&[(OURS, 800), (FEE_PAYEE, 200)]);
 
-    for wallet in [pk(1), pk(2), pk(3)] {
-        assert!(transfer.involves(&wallet));
+    for wallet in [OURS, SSP, FEE_PAYEE] {
+        assert!(transfer.involves(&pk(wallet)));
     }
     assert!(!transfer.involves(&pk(9)));
 }

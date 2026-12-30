@@ -1327,3 +1327,28 @@ async fn resuming_swaps_goes_on_while_one_is_left() {
         .await
         .expect("a shutdown ends it");
 }
+
+#[macros::test_all]
+fn a_preimage_request_is_own_for_its_sender_and_the_receiver_it_names() {
+    let key = |seed: u8| {
+        SecretKey::from_slice(&[seed; 32])
+            .unwrap()
+            .public_key(&Secp256k1::new())
+    };
+    let (sender, requester, fee_payee) = (key(1), key(2), key(3));
+    let mut transfer = claimable_transfers(1).remove(0);
+    transfer.sender_identity_public_key = sender;
+    let request = PreimageRequestWithTransfer {
+        payment_hash: bitcoin::hashes::Hash::hash(b"preimage"),
+        receiver_identity_pubkey: requester,
+        status: PreimageRequestStatus::WaitingForPreimage,
+        created_time: UNIX_EPOCH,
+        expiry_time: UNIX_EPOCH,
+        transfer: Some(transfer),
+        preimage: None,
+    };
+
+    assert!(is_own_preimage_request(&request, &sender));
+    assert!(is_own_preimage_request(&request, &requester));
+    assert!(!is_own_preimage_request(&request, &fee_payee));
+}
