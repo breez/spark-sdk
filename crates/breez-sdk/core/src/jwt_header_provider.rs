@@ -29,6 +29,9 @@ const JWT_SERVE_SKEW_SECS: u64 = 30;
 const JWT_FALLBACK_INTERVAL_SECS: u64 = 60;
 const JWT_BACKOFF_MAX_SECS: u64 = 60 * 5;
 const JWT_BREEZSERVER_URL: &str = "https://nd1.breez.technology:443";
+/// How long a token fetched on demand stands before another demand fetches
+/// again, so callers refreshing together share one fetch.
+const JWT_ON_DEMAND_MIN_INTERVAL_SECS: u64 = 30;
 
 #[derive(Deserialize)]
 struct Jwt {
@@ -59,6 +62,9 @@ struct Inner {
     /// spawns; empty when the provider persists nothing (in-memory only).
     storage: OnceLock<Arc<dyn Storage>>,
     http_client: Arc<dyn HttpClient>,
+    /// When a token was last fetched on demand, in seconds since the epoch.
+    /// Held across the fetch, so demands made meanwhile wait for its result.
+    last_on_demand_fetch: tokio::sync::Mutex<Option<u64>>,
 }
 
 /// Header provider that injects the Breez partner JWT (`x-partner-jwt`) into
@@ -69,6 +75,8 @@ struct Inner {
 /// refreshes run on a background task. Until the first successful load,
 /// [`headers`](Self::headers) returns an empty map, so calls proceed without
 /// the `x-partner-jwt` header rather than blocking on the JWT fetch.
+/// [`renew`](HeaderProvider::renew) fetches one on demand, for a fee quote the
+/// SSP left unpriced for want of a valid token.
 ///
 /// The background task uses exponential backoff (capped at 5 minutes) on
 /// fetch failures, and refreshes near token expiry on success.
@@ -97,6 +105,7 @@ impl BreezJwtHeaderProvider {
             api_key,
             storage: OnceLock::new(),
             http_client,
+            last_on_demand_fetch: tokio::sync::Mutex::new(None),
         });
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -145,6 +154,24 @@ impl HeaderProvider for BreezJwtHeaderProvider {
             PARTNER_ID_HEADER.to_string(),
             cached.token.clone(),
         )]))
+    }
+
+    /// Fetches a token now, for a caller the SSP told the token was missing or
+    /// rejected. A failed fetch keeps the old one: the background task keeps
+    /// retrying.
+    async fn renew(&self) -> Result<(), HeaderProviderError> {
+        let mut last_fetch = self.inner.last_on_demand_fetch.lock().await;
+        let now = u64::from(now());
+        let recent =
+            last_fetch.is_some_and(|at| now.saturating_sub(at) < JWT_ON_DEMAND_MIN_INTERVAL_SECS);
+        if !recent {
+            match fetch_new_jwt(&self.inner.api_key, &self.inner.http_client).await {
+                Ok(token) => store_token(&self.inner, token).await,
+                Err(err) => warn!("Could not refresh JWT on demand: {err}"),
+            }
+            *last_fetch = Some(now);
+        }
+        Ok(())
     }
 }
 

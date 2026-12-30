@@ -111,6 +111,7 @@ where
             actual_domain: actual_domain.map(Into::into),
             username: username.map(Into::into),
             amount_received_sat: None,
+            fee_sat: None,
         };
     for stored in [
         invoice("requested-on-the-domain", Some("tips.example"), Some("pia")),
@@ -608,11 +609,30 @@ where
         .find(|d| d.domain == "b.com")
         .expect("domain with no api key");
     assert_eq!(without_key.api_key, None);
+    assert!(
+        domains.iter().all(|d| !d.quote_receives),
+        "fee quoting is off until switched on"
+    );
 }
 
-/// `set_domain_jwt` updates the cached JWT of a domain with an api key
-/// (readable via `list_domains`); a domain with no attribution row is a
-/// no-op, not an error. The caller seeds `a.com` with an api key (allowlisted
+/// `list_domains` surfaces a domain's fee quoting switch. The caller seeds
+/// `a.com` with an api key and switches it on first, since both are direct
+/// row writes with no trait method.
+pub async fn list_domains_surfaces_fee_quoting<DB>(db: &DB)
+where
+    DB: LnurlRepository + Clone + Send + Sync + 'static,
+{
+    db.add_domain("b.com").await.unwrap();
+
+    let domains = db.list_domains().await.unwrap();
+    let quoting = |name: &str| domains.iter().find(|d| d.domain == name).unwrap();
+    assert!(quoting("a.com").quote_receives);
+    assert!(!quoting("b.com").quote_receives);
+}
+
+/// `set_domain_jwt` updates the cached JWT of a domain with an api key and
+/// the hash of the key it was fetched with (readable via `list_domains`); a
+/// domain with no attribution row is a no-op, not an error. The caller seeds `a.com` with an api key (allowlisted
 /// + `api_key` set) first, since a row can only be created by setting an api key.
 pub async fn set_domain_jwt_round_trips<DB>(db: &DB)
 where
@@ -624,20 +644,14 @@ where
         None
     );
 
-    db.set_domain_jwt("a.com", "tok").await.unwrap();
+    db.set_domain_jwt("a.com", "tok", "hash").await.unwrap();
     // A domain with no attribution row updates zero rows, not an error.
-    db.set_domain_jwt("missing.com", "x").await.unwrap();
+    db.set_domain_jwt("missing.com", "x", "hash").await.unwrap();
 
     let after = db.list_domains().await.unwrap();
-    assert_eq!(
-        after
-            .iter()
-            .find(|d| d.domain == "a.com")
-            .unwrap()
-            .jwt
-            .as_deref(),
-        Some("tok")
-    );
+    let a = after.iter().find(|d| d.domain == "a.com").unwrap();
+    assert_eq!(a.jwt.as_deref(), Some("tok"));
+    assert_eq!(a.jwt_key_hash.as_deref(), Some("hash"));
 }
 
 /// A limit inside a window that never expires during the test.

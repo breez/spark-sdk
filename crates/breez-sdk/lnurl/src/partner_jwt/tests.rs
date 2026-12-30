@@ -1,4 +1,5 @@
 use super::*;
+use crate::domains::DomainSettings;
 use std::sync::Mutex;
 
 fn make_jwt(exp: u64) -> String {
@@ -20,9 +21,15 @@ fn test_cache_with_store(
     default: Option<&str>,
     store: Option<Arc<dyn JwtStore>>,
 ) -> Arc<JwtCache> {
-    let map: HashMap<String, Option<String>> = domains
+    let map: crate::domains::DomainMap = domains
         .iter()
-        .map(|(d, k)| ((*d).to_string(), k.map(str::to_string)))
+        .map(|(d, k)| {
+            let settings = DomainSettings {
+                api_key: k.map(str::to_string),
+                quote_receives: false,
+            };
+            ((*d).to_string(), settings)
+        })
         .collect();
     Arc::new(JwtCache {
         domains: Arc::new(RwLock::new(map)),
@@ -33,6 +40,8 @@ fn test_cache_with_store(
         // Port 1 refuses instantly, so a fetch fails without real network.
         jwt_url: "http://127.0.0.1:1/api/jwt".to_string(),
         http: reqwest::Client::new(),
+        fixed: false,
+        last_renewal: tokio::sync::Mutex::default(),
     })
 }
 
@@ -42,8 +51,7 @@ async fn seed(cache: &JwtCache, domain: &str, exp: u64) {
         .read()
         .await
         .get(domain)
-        .cloned()
-        .flatten()
+        .and_then(|s| s.api_key.clone())
         .unwrap_or_default();
     cache.cache.write().await.insert(
         domain.to_string(),
@@ -77,22 +85,26 @@ async fn served_default(cache: &Arc<JwtCache>) -> Option<String> {
 
 /// In-memory [`JwtStore`] indexed by domain.
 #[derive(Default)]
-struct MapStore(Mutex<HashMap<String, String>>);
+struct MapStore(Mutex<HashMap<String, PersistedJwt>>);
+impl MapStore {
+    fn put(&self, domain: &str, jwt: &str, key_hash: Option<String>) {
+        self.0.lock().unwrap().insert(
+            domain.to_string(),
+            PersistedJwt {
+                domain: domain.to_string(),
+                jwt: jwt.to_string(),
+                key_hash,
+            },
+        );
+    }
+}
 #[async_trait::async_trait]
 impl JwtStore for MapStore {
-    async fn load_all(&self) -> Vec<(String, String)> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(d, j)| (d.clone(), j.clone()))
-            .collect()
+    async fn load_all(&self) -> Vec<PersistedJwt> {
+        self.0.lock().unwrap().values().cloned().collect()
     }
-    async fn store(&self, domain: &str, jwt: &str) {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(domain.to_string(), jwt.to_string());
+    async fn store(&self, domain: &str, jwt: &str, key_hash: &str) {
+        self.put(domain, jwt, Some(key_hash.to_string()));
     }
 }
 
@@ -199,7 +211,9 @@ async fn hydrate_refetches_when_key_rotated() {
         .domains
         .write()
         .await
-        .insert("a.com".to_string(), Some("key-b".to_string()));
+        .get_mut("a.com")
+        .unwrap()
+        .api_key = Some("key-b".to_string());
     cache.hydrate_once(&mut state).await;
     assert!(
         state.per_domain["a.com"].attempt > 0,
@@ -238,7 +252,10 @@ async fn hydrate_fetches_caches_serves_and_persists() {
     let cache = Arc::new(JwtCache {
         domains: Arc::new(RwLock::new(HashMap::from([(
             "a.com".to_string(),
-            Some("key-a".to_string()),
+            DomainSettings {
+                api_key: Some("key-a".to_string()),
+                quote_receives: false,
+            },
         )]))),
         default_key: None,
         cache: RwLock::new(HashMap::new()),
@@ -246,12 +263,64 @@ async fn hydrate_fetches_caches_serves_and_persists() {
         store: Some(Arc::clone(&store)),
         http: reqwest::Client::new(),
         jwt_url: format!("http://{addr}/api/jwt"),
+        fixed: false,
+        last_renewal: tokio::sync::Mutex::default(),
     });
 
     cache.hydrate_once(&mut HydrateState::default()).await;
 
     assert_eq!(served(&cache, "a.com").await, Some(token.clone()));
-    assert_eq!(store.load_all().await, vec![("a.com".to_string(), token)]);
+    assert_eq!(
+        store.load_all().await,
+        vec![PersistedJwt {
+            domain: "a.com".to_string(),
+            jwt: token,
+            key_hash: Some(api_key_hash("key-a")),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_token_is_renewed_once_for_renewals_close_together() {
+    use axum::{Json, Router, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let token = make_jwt(now_secs() + 3600);
+    let (counted, response_token) = (Arc::clone(&fetches), token.clone());
+    let app = Router::new().route(
+        "/api/jwt",
+        get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let token = response_token.clone();
+            async move { Json(serde_json::json!({ "token": token })) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let store: Arc<dyn JwtStore> = Arc::new(MapStore::default());
+    let cache = test_cache_with_store(&[("a.com", Some("key-a"))], None, Some(Arc::clone(&store)));
+    let cache = Arc::new(JwtCache {
+        jwt_url: format!("http://{addr}/api/jwt"),
+        ..Arc::into_inner(cache).unwrap()
+    });
+    // Fresh, so the hydrator would leave it: only a renewal replaces it.
+    seed(&cache, "a.com", now_secs() + 7200).await;
+    let own = cache.own_provider_for("a.com".to_string());
+
+    own.renew().await.unwrap();
+    own.renew().await.unwrap();
+
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    let headers = own.headers().await.unwrap();
+    assert_eq!(headers.get(PARTNER_JWT_HEADER), Some(&token));
+    assert_eq!(
+        store.load_all().await.len(),
+        1,
+        "the renewed token is persisted"
+    );
 }
 
 #[tokio::test]
@@ -287,9 +356,10 @@ async fn an_oversized_jwt_response_is_refused() {
 #[tokio::test]
 async fn load_persisted_loads_valid_skips_expired_and_without_api_key() {
     let store = Arc::new(MapStore::default());
-    store.store("a.com", &make_jwt(now_secs() + 3600)).await; // valid + has key
-    store.store("b.com", &make_jwt(1)).await; // expired + has key
-    store.store("c.com", &make_jwt(now_secs() + 3600)).await; // valid but no key
+    let valid = make_jwt(now_secs() + 3600);
+    store.put("a.com", &valid, Some(api_key_hash("key-a"))); // valid + has key
+    store.put("b.com", &make_jwt(1), Some(api_key_hash("key-b"))); // expired + has key
+    store.put("c.com", &valid, Some(api_key_hash("key-c"))); // valid but no key
     let cache = test_cache_with_store(
         &[
             ("a.com", Some("key-a")),
@@ -306,6 +376,43 @@ async fn load_persisted_loads_valid_skips_expired_and_without_api_key() {
     assert!(c.contains_key("a.com"));
     assert!(!c.contains_key("b.com"));
     assert!(!c.contains_key("c.com"));
+}
+
+#[tokio::test]
+async fn load_persisted_skips_tokens_from_another_or_unknown_key() {
+    let store = Arc::new(MapStore::default());
+    let valid = make_jwt(now_secs() + 3600);
+    store.put("a.com", &valid, Some(api_key_hash("key-old"))); // the domain's old key
+    store.put("b.com", &valid, None); // stored before keys were recorded
+    let cache = test_cache_with_store(
+        &[("a.com", Some("key-a")), ("b.com", Some("key-b"))],
+        None,
+        Some(store),
+    );
+
+    cache.load_persisted().await;
+
+    assert!(cache.cache.read().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_domain_moved_to_another_key_is_not_served_the_old_token() {
+    let cache = test_cache(&[("a.com", Some("key-a"))], None);
+    let exp = now_secs() + 3600;
+    seed(&cache, "a.com", exp).await;
+    assert_eq!(served(&cache, "a.com").await, Some(make_jwt(exp)));
+    assert!(cache.serve_domain("a.com").await.is_some());
+
+    cache
+        .domains
+        .write()
+        .await
+        .get_mut("a.com")
+        .unwrap()
+        .api_key = Some("key-b".to_string());
+
+    assert_eq!(served(&cache, "a.com").await, None);
+    assert!(cache.serve_domain("a.com").await.is_none());
 }
 
 #[tokio::test]
@@ -339,6 +446,106 @@ async fn falls_back_to_default_until_own_token_is_cached() {
     let own_exp = now_secs() + 7200;
     seed(&cache, "a.com", own_exp).await;
     assert_eq!(served(&cache, "a.com").await, Some(make_jwt(own_exp)));
+}
+
+#[tokio::test]
+async fn own_provider_never_serves_the_default() {
+    let cache = test_cache(&[("a.com", Some("key-a"))], Some("key-default"));
+    let default_exp = now_secs() + 3600;
+    *cache.default_token.write().await = Some(CachedToken {
+        api_key: "key-default".to_string(),
+        token: make_jwt(default_exp),
+        exp: default_exp,
+    });
+    let own = cache.own_provider_for("a.com".to_string());
+    assert!(own.headers().await.unwrap().is_empty());
+
+    let own_exp = now_secs() + 7200;
+    seed(&cache, "a.com", own_exp).await;
+    assert_eq!(
+        own.headers().await.unwrap().get(PARTNER_JWT_HEADER),
+        Some(&make_jwt(own_exp))
+    );
+}
+
+#[tokio::test]
+async fn quotes_receives_only_when_switched_on_with_its_own_token() {
+    let cache = test_cache(&[("a.com", Some("key-a"))], Some("key-default"));
+    let exp = now_secs() + 3600;
+    *cache.default_token.write().await = Some(CachedToken {
+        api_key: "key-default".to_string(),
+        token: make_jwt(exp),
+        exp,
+    });
+    seed(&cache, "a.com", exp).await;
+    assert!(!cache.quotes_receives("a.com").await, "switched off");
+
+    cache
+        .domains
+        .write()
+        .await
+        .get_mut("a.com")
+        .unwrap()
+        .quote_receives = true;
+    assert!(cache.quotes_receives("a.com").await);
+
+    // Without its own token, the default's would carry the fee to another
+    // partner.
+    cache.cache.write().await.clear();
+    assert!(!cache.quotes_receives("a.com").await);
+    assert!(!cache.quotes_receives("unknown.com").await);
+}
+
+fn quoting_domains(domains: &[&str]) -> DomainKeys {
+    let map = domains
+        .iter()
+        .map(|d| {
+            let settings = DomainSettings {
+                api_key: None,
+                quote_receives: true,
+            };
+            ((*d).to_string(), settings)
+        })
+        .collect();
+    Arc::new(RwLock::new(map))
+}
+
+#[tokio::test]
+async fn fixed_serves_its_token_for_every_domain_and_the_default() {
+    let token = make_jwt(now_secs() + 3600);
+    let cache = JwtCache::fixed(quoting_domains(&["a.com"]), token.clone()).unwrap();
+    assert_eq!(served(&cache, "a.com").await, Some(token.clone()));
+    assert_eq!(served(&cache, "unknown.com").await, Some(token.clone()));
+    assert_eq!(served_default(&cache).await, Some(token.clone()));
+    assert_eq!(
+        cache
+            .own_provider_for("a.com".to_string())
+            .headers()
+            .await
+            .unwrap()
+            .get(PARTNER_JWT_HEADER),
+        Some(&token)
+    );
+}
+
+#[tokio::test]
+async fn fixed_quotes_only_switched_on_domains() {
+    let token = make_jwt(now_secs() + 3600);
+    let cache = JwtCache::fixed(quoting_domains(&["a.com"]), token).unwrap();
+    assert!(cache.quotes_receives("a.com").await);
+    assert!(!cache.quotes_receives("unknown.com").await);
+}
+
+#[tokio::test]
+async fn fixed_stops_serving_an_expired_token() {
+    let cache = JwtCache::fixed(quoting_domains(&["a.com"]), make_jwt(1)).unwrap();
+    assert_eq!(served(&cache, "a.com").await, None);
+    assert!(!cache.quotes_receives("a.com").await);
+}
+
+#[test]
+fn fixed_rejects_a_token_that_is_not_a_jwt() {
+    assert!(JwtCache::fixed(quoting_domains(&[]), "not-a-jwt".to_string()).is_err());
 }
 
 struct StubAuth;

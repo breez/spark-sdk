@@ -273,6 +273,10 @@ pub struct ExternalTransferLeafInput {
     pub node_id: ExternalTreeNodeId,
     pub new_leaf_id: ExternalTreeNodeId,
     pub signing_key: ExternalLeafSigningKey,
+    /// Identity public key (33 bytes compressed) of the wallet this leaf goes
+    /// to. The new leaf key must be encrypted for it. One transfer may send
+    /// leaves to several receivers.
+    pub receiver_public_key: Vec<u8>,
 }
 
 impl ExternalTransferLeafInput {
@@ -283,7 +287,12 @@ impl ExternalTransferLeafInput {
             node_id: ExternalTreeNodeId::from_tree_node_id(&leaf.node.id)?,
             new_leaf_id: ExternalTreeNodeId::from_tree_node_id(&leaf.new_leaf_id)?,
             signing_key: ExternalLeafSigningKey::from_leaf_signing_key(&leaf.signing_key)?,
+            receiver_public_key: leaf.receiver_public_key.serialize().to_vec(),
         })
+    }
+
+    pub fn receiver_pubkey(&self) -> Result<secp256k1::PublicKey, SdkError> {
+        public_key_from_bytes(&self.receiver_public_key, "receiver public key")
     }
 }
 
@@ -313,7 +322,9 @@ impl ExternalNewLeafKey {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ExternalPrepareTransferRequest {
     pub transfer_id: String,
-    /// Receiver public key (33 bytes compressed).
+    /// Receiver public key (33 bytes compressed) of every leaf, when they all
+    /// go to one receiver. Empty when the transfer sends its leaves to several:
+    /// each leaf's `receiver_public_key` names its own.
     pub receiver_public_key: Vec<u8>,
     pub leaves: Vec<ExternalTransferLeafInput>,
     pub operator_recipients: Vec<ExternalOperatorRecipient>,
@@ -324,9 +335,16 @@ impl ExternalPrepareTransferRequest {
     pub fn from_prepare_transfer_request(
         r: &spark_wallet::PrepareTransferRequest,
     ) -> Result<Self, SdkError> {
+        let single_receiver = r
+            .leaves
+            .first()
+            .map(|l| l.receiver_public_key)
+            .filter(|first| r.leaves.iter().all(|l| l.receiver_public_key == *first));
         Ok(Self {
             transfer_id: r.transfer_id.to_string(),
-            receiver_public_key: r.receiver_public_key.serialize().to_vec(),
+            receiver_public_key: single_receiver
+                .map(|key| key.serialize().to_vec())
+                .unwrap_or_default(),
             leaves: r
                 .leaves
                 .iter()
@@ -352,8 +370,24 @@ impl ExternalPrepareTransferRequest {
         spark_wallet::TransferId::from_str(&self.transfer_id).map_err(SdkError::Generic)
     }
 
+    /// The receiver every leaf goes to. Refuses a transfer that splits its
+    /// leaves across receivers, or has none.
     pub fn receiver_pubkey(&self) -> Result<secp256k1::PublicKey, SdkError> {
-        public_key_from_bytes(&self.receiver_public_key, "receiver public key")
+        let mut receivers = self
+            .leaves
+            .iter()
+            .map(ExternalTransferLeafInput::receiver_pubkey);
+        let first = receivers
+            .next()
+            .ok_or_else(|| SdkError::InvalidInput("transfer has no leaves".to_string()))??;
+        for receiver in receivers {
+            if receiver? != first {
+                return Err(SdkError::InvalidInput(
+                    "transfer sends leaves to more than one receiver".to_string(),
+                ));
+            }
+        }
+        Ok(first)
     }
 }
 
@@ -886,6 +920,79 @@ impl ExternalPreparedTokenTransaction {
         Ok(spark_wallet::PreparedTokenTransaction {
             signature: self.signature.to_signature()?,
         })
+    }
+}
+
+// ─── quote signing ──────────────────────────────────────────────────────────
+
+/// FFI-safe representation of `spark_wallet::SignQuoteRequest`: a signature
+/// over a fee-bearing (quoted) payment. The signer computes the digest it signs
+/// from the quote, with [`quote_signing_digest`](crate::quote_signing_digest).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ExternalSignQuoteRequest {
+    /// A sender's consent to how the payment it funds is split.
+    TransferManifest { serialized_manifest: Vec<u8> },
+    /// The attestor's endorsement of a receive quote, bound to the invoice
+    /// paid under it.
+    ReceiveAttestation {
+        serialized_manifest: Vec<u8>,
+        payment_hash: Vec<u8>,
+    },
+}
+
+impl ExternalSignQuoteRequest {
+    pub fn from_sign_quote_request(r: &spark_wallet::SignQuoteRequest) -> Self {
+        match r {
+            spark_wallet::SignQuoteRequest::TransferManifest {
+                serialized_manifest,
+            } => Self::TransferManifest {
+                serialized_manifest: serialized_manifest.clone(),
+            },
+            spark_wallet::SignQuoteRequest::ReceiveAttestation {
+                serialized_manifest,
+                payment_hash,
+            } => Self::ReceiveAttestation {
+                serialized_manifest: serialized_manifest.clone(),
+                payment_hash: payment_hash.to_vec(),
+            },
+        }
+    }
+
+    pub fn to_sign_quote_request(&self) -> Result<spark_wallet::SignQuoteRequest, SdkError> {
+        Ok(match self {
+            Self::TransferManifest {
+                serialized_manifest,
+            } => spark_wallet::SignQuoteRequest::TransferManifest {
+                serialized_manifest: serialized_manifest.clone(),
+            },
+            Self::ReceiveAttestation {
+                serialized_manifest,
+                payment_hash,
+            } => spark_wallet::SignQuoteRequest::ReceiveAttestation {
+                serialized_manifest: serialized_manifest.clone(),
+                payment_hash: payment_hash.as_slice().try_into().map_err(|e| {
+                    SdkError::InvalidInput(format!("payment hash must be 32 bytes: {e}"))
+                })?,
+            },
+        })
+    }
+}
+
+/// FFI-safe representation of `spark_wallet::SignedQuote`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ExternalSignedQuote {
+    pub signature: EcdsaSignatureBytes,
+}
+
+impl ExternalSignedQuote {
+    pub fn to_signed_quote(&self) -> Result<spark_wallet::SignedQuote, SdkError> {
+        let mut signature = self.signature.to_signature()?;
+        // The operators and the SSP refuse high-S signatures, and a foreign
+        // signer may return one.
+        signature.normalize_s();
+        Ok(spark_wallet::SignedQuote { signature })
     }
 }
 

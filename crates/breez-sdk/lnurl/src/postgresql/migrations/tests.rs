@@ -269,7 +269,14 @@ async fn every_partial_state_converges() {
 #[tokio::test]
 async fn existing_invoices_get_the_address_of_their_user() {
     let pool = empty_test_pool().await;
-    let before_addresses = migrations().len() - 1;
+    let before_addresses = migrations()
+        .iter()
+        .position(|statements| {
+            statements
+                .iter()
+                .any(|s| s.contains("ADD COLUMN actual_domain"))
+        })
+        .unwrap();
     spark_postgres::run_migrations(
         &pool,
         MIGRATIONS_TABLE,

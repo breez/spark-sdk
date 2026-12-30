@@ -148,6 +148,7 @@ fn a_sent_leaf_goes_to_turnkey_under_the_key_it_is_held_under() {
         signing_key: ExternalLeafSigningKey {
             derived_from: id("held"),
         },
+        receiver_public_key: vec![2; 33],
     };
 
     let request = serde_json::to_value(super::transfer_leaf(&leaf).unwrap()).unwrap();

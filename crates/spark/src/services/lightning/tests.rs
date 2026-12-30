@@ -1,4 +1,5 @@
 use super::*;
+use crate::utils::time::web_time_to_prost_timestamp;
 
 const EVERY_STATUS: [TransferStatus; 12] = [
     TransferStatus::SenderInitiated,
@@ -70,4 +71,48 @@ fn in_flight_preimage_swaps_resume() {
             "{status} still holds committed leaves and must resume"
         );
     }
+}
+fn manifest_expiring_in(secs: u64) -> TransferManifest {
+    let expiry = SystemTime::now() + Duration::from_secs(secs);
+    TransferManifest {
+        transfer_expiry_time: Some(web_time_to_prost_timestamp(&expiry).unwrap()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_quoted_send_expires_when_its_manifest_says() {
+    let manifest = manifest_expiring_in(DEFAULT_SEND_EXPIRY_SECS);
+    assert_eq!(
+        quoted_send_expiry(&manifest).unwrap(),
+        prost_timestamp_to_web_time(manifest.transfer_expiry_time.as_ref().unwrap()).unwrap()
+    );
+}
+
+#[test]
+fn a_manifest_may_run_past_the_default_by_clock_skew_alone() {
+    let within = manifest_expiring_in(DEFAULT_SEND_EXPIRY_SECS + MANIFEST_EXPIRY_SKEW_SECS / 2);
+    assert!(quoted_send_expiry(&within).is_ok());
+    let beyond = manifest_expiring_in(DEFAULT_SEND_EXPIRY_SECS + 2 * MANIFEST_EXPIRY_SKEW_SECS);
+    assert!(quoted_send_expiry(&beyond).is_err());
+}
+
+#[test]
+fn a_quoted_send_whose_manifest_names_no_expiry_gets_the_default() {
+    let before = SystemTime::now() + Duration::from_secs(DEFAULT_SEND_EXPIRY_SECS);
+    let expiry = quoted_send_expiry(&TransferManifest::default()).unwrap();
+    assert!(expiry >= before);
+    assert!(expiry <= SystemTime::now() + Duration::from_secs(DEFAULT_SEND_EXPIRY_SECS));
+}
+
+#[test]
+fn an_unreadable_manifest_expiry_refuses_the_quote() {
+    let manifest = TransferManifest {
+        transfer_expiry_time: Some(prost_types::Timestamp {
+            seconds: -1,
+            nanos: 0,
+        }),
+        ..Default::default()
+    };
+    assert!(quoted_send_expiry(&manifest).is_err());
 }

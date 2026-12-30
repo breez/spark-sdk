@@ -18,7 +18,57 @@ fn entry(transfer_id: &str, invoice: &str) -> PendingLightningSend {
         invoice: invoice.to_string(),
         amount_sats: Some(1_000),
         displayed_amount: 1_000,
+        fee_quote: None,
     }
+}
+
+#[test]
+fn a_quote_about_to_expire_is_not_committed_as_is() {
+    assert!(commits_in_time(1_000 + QUOTE_COMMIT_MARGIN_SECS + 1, 1_000));
+    assert!(!commits_in_time(1_000 + QUOTE_COMMIT_MARGIN_SECS, 1_000));
+    assert!(!commits_in_time(1_010, 1_000));
+    assert!(!commits_in_time(900, 1_000));
+}
+
+#[test]
+fn a_failing_resume_waits_longer_each_time_up_to_a_cap() {
+    assert_eq!(resume_backoff_secs(0), 30);
+    assert_eq!(resume_backoff_secs(1), 60);
+    assert_eq!(resume_backoff_secs(4), 480);
+    assert_eq!(resume_backoff_secs(5), 900);
+    assert_eq!(resume_backoff_secs(40), 900);
+}
+
+// Records written before quoted sends existed carry no quote field.
+#[test]
+fn a_record_from_before_quotes_loads_unquoted() {
+    let entry: PendingLightningSend = serde_json::from_str(
+        r#"{"transfer_id":"t","invoice":"lnbc1","amount_sats":1000,"displayed_amount":1000}"#,
+    )
+    .unwrap();
+    assert!(entry.fee_quote.is_none());
+}
+
+#[test]
+fn a_quote_round_trips_to_the_bytes_the_ssp_issued() {
+    let quote = issued_quote(&LightningFeeQuote {
+        serialized_manifest: "0801".to_string(),
+        issuer_signature: "3044".to_string(),
+        expires_at: 0,
+        payment_msats: 1_000_000,
+    })
+    .unwrap();
+    assert_eq!(quote.serialized_manifest, vec![0x08, 0x01]);
+    assert_eq!(quote.issuer_signature, vec![0x30, 0x44]);
+    assert!(
+        issued_quote(&LightningFeeQuote {
+            serialized_manifest: "zz".to_string(),
+            issuer_signature: String::new(),
+            expires_at: 0,
+            payment_msats: 1_000_000,
+        })
+        .is_err()
+    );
 }
 
 #[tokio::test]

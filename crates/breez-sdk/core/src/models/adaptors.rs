@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use platform_utils::time::UNIX_EPOCH;
 use tracing::{debug, warn};
+use utils::amount::msat_to_sat_ceil;
 
 use crate::{
     AutoOptimizationEvent, Fee, HtlcPayment, Network, OnchainConfirmationSpeed,
@@ -27,8 +28,10 @@ use crate::{
 const HTLC_DATA_REQUIRED_SINCE: Duration = Duration::from_secs(1_769_904_000);
 
 /// Derive HTLC details from SSP request fields when the operator lacks the
-/// `PreimageRequest`. Only allowed for old transfers (before [`HTLC_DATA_REQUIRED_SINCE`]);
-/// new transfers without HTLC data are considered an error.
+/// `PreimageRequest`. Only allowed for old transfers (before [`HTLC_DATA_REQUIRED_SINCE`])
+/// and for a share of a fee-bearing payment, whose `PreimageRequest` belongs to
+/// whoever attested its quote: on a receive created on the payee's behalf, not
+/// the payee. Other new transfers without HTLC data are considered an error.
 fn derive_htlc_details_from_ssp(
     transfer: &WalletTransfer,
     payment_hash: &str,
@@ -38,17 +41,24 @@ fn derive_htlc_details_from_ssp(
         .checked_add(HTLC_DATA_REQUIRED_SINCE)
         .ok_or_else(|| SdkError::Generic("HTLC cutoff time overflow".to_string()))?;
     let is_old = transfer.created_at.is_none_or(|t| t < cutoff);
-    if !is_old {
+    if !is_old && transfer.own_share.is_none() {
         return Err(SdkError::Generic(format!(
             "Missing HTLC details for Lightning payment transfer {}",
             transfer.id
         )));
     }
 
-    warn!(
-        "Missing HTLC preimage request for Lightning transfer {}, deriving from SSP data",
-        transfer.id
-    );
+    if is_old {
+        warn!(
+            "Missing HTLC preimage request for Lightning transfer {}, deriving from SSP data",
+            transfer.id
+        );
+    } else {
+        debug!(
+            "Deriving HTLC details for fee-bearing transfer {} from SSP data",
+            transfer.id
+        );
+    }
 
     let status = match transfer.status {
         TransferStatus::Completed => SparkHtlcStatus::PreimageShared,
@@ -64,15 +74,17 @@ fn derive_htlc_details_from_ssp(
         | TransferStatus::ApplyingSenderKeyTweak
         | TransferStatus::Unknown => SparkHtlcStatus::WaitingForPreimage,
     };
-    Ok(SparkHtlcDetails {
+    let mut details = SparkHtlcDetails {
         payment_hash: payment_hash.to_string(),
-        preimage: preimage.map(ToString::to_string),
+        preimage: None,
         expiry_time: transfer
             .expiry_time
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs()),
         status,
-    })
+    };
+    reconcile_htlc_preimage(&mut details, preimage);
+    Ok(details)
 }
 
 /// If the HTLC details are missing a preimage, fill it in from the given fallback and update
@@ -308,6 +320,26 @@ impl From<SparkInvoiceDetails> for SparkInvoicePaymentDetails {
     }
 }
 
+/// A Lightning send's fee and amount. The amount is what the invoice asks for
+/// when it names one: a fee-bearing send funds the SSP and the partner fee
+/// payees in one transfer, so the SSP's own fee does not cover everything sent
+/// beyond the amount. An amountless invoice pays what the SSP received
+/// (`ssp_received_sat`) less its fee.
+fn lightning_send_fee_and_amount(
+    total_sat: u64,
+    ssp_received_sat: u64,
+    ssp_fee_sat: u64,
+    invoice: &str,
+) -> (u64, u64) {
+    let invoice_amount_sat = input::parse_invoice(invoice)
+        .and_then(|details| details.amount_msat)
+        .map(msat_to_sat_ceil)
+        .filter(|amount| *amount > 0 && *amount <= total_sat);
+    let amount = invoice_amount_sat
+        .unwrap_or_else(|| ssp_received_sat.min(total_sat).saturating_sub(ssp_fee_sat));
+    (total_sat.saturating_sub(amount), amount)
+}
+
 /// A transfer's amount for this wallet: its share of an incoming transfer with
 /// several receivers, otherwise the whole transfer.
 pub(crate) fn own_amount_sat(transfer: &WalletTransfer) -> u64 {
@@ -319,8 +351,50 @@ pub(crate) fn own_amount_sat(transfer: &WalletTransfer) -> u64 {
     }
 }
 
+fn payment_timestamp(transfer: &WalletTransfer) -> u64 {
+    match transfer.created_at.map(|t| t.duration_since(UNIX_EPOCH)) {
+        Some(Ok(duration)) => duration.as_secs(),
+        _ => 0,
+    }
+}
+
+/// A fee this wallet earned from someone else's payment, which reached it as
+/// one share of a transfer with several receivers. No request describes it to
+/// this wallet, so it is a plain receive of the share, settled once claimed.
+/// A share this wallet holds the HTLC for, or whose SSP request could not be
+/// looked up, may be the payee's own receive, so it is not one.
+fn fee_share_payment(transfer: &WalletTransfer, status: PaymentStatus) -> Option<Payment> {
+    let share = transfer.own_share?;
+    if transfer.direction != TransferDirection::Incoming
+        || transfer.user_request.is_some()
+        || transfer.user_request_unknown
+        || transfer.htlc_preimage_request.is_some()
+    {
+        return None;
+    }
+    Some(Payment {
+        id: transfer.id.to_string(),
+        payment_type: PaymentType::Receive,
+        status,
+        amount: share.amount_sat.into(),
+        fees: 0,
+        timestamp: payment_timestamp(transfer),
+        method: PaymentMethod::Spark,
+        details: Some(PaymentDetails::Spark {
+            invoice_details: None,
+            htlc_details: None,
+            conversion_info: None,
+        }),
+        conversion_details: None,
+    })
+}
+
 impl TryFrom<WalletTransfer> for Payment {
     type Error = SdkError;
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match over every SSP request a transfer can carry"
+    )]
     fn try_from(transfer: WalletTransfer) -> Result<Self, Self::Error> {
         if [
             TransferType::CounterSwap,
@@ -346,6 +420,9 @@ impl TryFrom<WalletTransfer> for Payment {
         {
             status = PaymentStatus::Completed;
         }
+        if let Some(payment) = fee_share_payment(&transfer, status) {
+            return Ok(payment);
+        }
         let (fees_sat, mut amount_sat) = match transfer.clone().user_request {
             Some(user_request) => match user_request {
                 SspUserRequest::LightningSendRequest(r) => {
@@ -354,8 +431,15 @@ impl TryFrom<WalletTransfer> for Payment {
                     if r.lightning_send_payment_preimage.is_some() {
                         status = PaymentStatus::Completed;
                     }
-                    let fee_sat = r.fee.as_sats().unwrap_or(0);
-                    (fee_sat, transfer.total_value_sat.saturating_sub(fee_sat))
+                    lightning_send_fee_and_amount(
+                        transfer.total_value_sat,
+                        transfer
+                            .received_by(&transfer.receiver_id)
+                            .unwrap_or(transfer.total_value_sat),
+                        // amount: a send request without a fee charged none.
+                        r.fee.as_sats().unwrap_or(0),
+                        &r.encoded_invoice,
+                    )
                 }
                 SspUserRequest::CoopExitRequest(r) => {
                     // A committed transfer hands the funds to the provider; only
@@ -430,10 +514,7 @@ impl TryFrom<WalletTransfer> for Payment {
             status,
             amount: amount_sat.into(),
             fees: fees_sat.into(),
-            timestamp: match transfer.created_at.map(|t| t.duration_since(UNIX_EPOCH)) {
-                Some(Ok(duration)) => duration.as_secs(),
-                _ => 0,
-            },
+            timestamp: payment_timestamp(&transfer),
             method: PaymentMethod::from_transfer(&transfer),
             details,
             conversion_details: None,
@@ -478,10 +559,7 @@ impl TryFrom<&WalletTransfer> for HtlcPayment {
                 TransferDirection::Outgoing => PaymentType::Send,
             },
             amount_sats: own_amount_sat(transfer),
-            timestamp: match transfer.created_at.map(|t| t.duration_since(UNIX_EPOCH)) {
-                Some(Ok(duration)) => duration.as_secs(),
-                _ => 0,
-            },
+            timestamp: payment_timestamp(transfer),
             htlc_details: htlc_details_from_preimage_request(request, None)?,
         })
     }
@@ -489,6 +567,8 @@ impl TryFrom<&WalletTransfer> for HtlcPayment {
 
 impl Payment {
     /// Creates a [`Payment`] from a [`LightningSendPayment`] and its associated HTLC details.
+    /// `sent_sat` is everything the send's transfer carried: its fees are what it sent
+    /// beyond `amount_sat`.
     ///
     /// The `htlc_details` may be stale (e.g. captured at payment creation time), so this
     /// method reconciles them with the current state of the `payment`:
@@ -498,6 +578,7 @@ impl Payment {
     pub fn from_lightning(
         payment: LightningSendPayment,
         amount_sat: u128,
+        sent_sat: u128,
         transfer_id: String,
         mut htlc_details: SparkHtlcDetails,
     ) -> Result<Self, SdkError> {
@@ -542,12 +623,28 @@ impl Payment {
             payment_type: PaymentType::Send,
             status,
             amount: amount_sat,
-            fees: payment.fee_sat.into(),
+            // The SSP's fee leaves out any partner fee the send also paid.
+            fees: if sent_sat > amount_sat {
+                sent_sat.saturating_sub(amount_sat)
+            } else {
+                payment.fee_sat.into()
+            },
             timestamp: payment.created_at.cast_unsigned(),
             method: PaymentMethod::Lightning,
             details: Some(details),
             conversion_details: None,
         })
+    }
+}
+
+impl From<&spark_wallet::QuotedLightningSend> for crate::LightningFeeQuote {
+    fn from(quote: &spark_wallet::QuotedLightningSend) -> Self {
+        Self {
+            serialized_manifest: hex::encode(&quote.issued_quote.serialized_manifest),
+            issuer_signature: hex::encode(&quote.issued_quote.issuer_signature),
+            expires_at: quote.expires_at,
+            payment_msats: quote.payment_msats,
+        }
     }
 }
 

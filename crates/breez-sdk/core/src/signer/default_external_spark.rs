@@ -20,11 +20,12 @@ use crate::signer::external_spark_types::{
     ExternalPrepareTokenTransactionRequest, ExternalPrepareTransferRequest, ExternalPreparedClaim,
     ExternalPreparedLightningReceive, ExternalPreparedStaticDeposit,
     ExternalPreparedStaticDepositClaim, ExternalPreparedTokenTransaction, ExternalPreparedTransfer,
-    ExternalSignSparkInvoiceRequest, ExternalSignStaticDepositRefundRequest,
-    ExternalSignWatchtowerExitRecoveryRequest, ExternalSignedSparkInvoice,
-    ExternalSparkInvoiceKind, ExternalStartStaticDepositRefundRequest,
-    ExternalStartWatchtowerExitRecoveryRequest, ExternalStartedStaticDepositRefund,
-    ExternalStartedWatchtowerExitRecovery, ExternalTokenTransactionKind, ExternalTransferLeafInput,
+    ExternalSignQuoteRequest, ExternalSignSparkInvoiceRequest,
+    ExternalSignStaticDepositRefundRequest, ExternalSignWatchtowerExitRecoveryRequest,
+    ExternalSignedQuote, ExternalSignedSparkInvoice, ExternalSparkInvoiceKind,
+    ExternalStartStaticDepositRefundRequest, ExternalStartWatchtowerExitRecoveryRequest,
+    ExternalStartedStaticDepositRefund, ExternalStartedWatchtowerExitRecovery,
+    ExternalTokenTransactionKind, ExternalTransferLeafInput,
 };
 use crate::signer::external_types::{
     EcdsaSignatureBytes, ExternalFrostCommitments, ExternalFrostSignature, ExternalTreeNodeId,
@@ -166,6 +167,7 @@ impl TryFrom<&ExternalTransferLeafInput> for TransferLeafInput {
             node: node_with_id(leaf.node_id.to_tree_node_id().map_err(err)?),
             new_leaf_id: leaf.new_leaf_id.to_tree_node_id().map_err(err)?,
             signing_key: leaf.signing_key.to_leaf_signing_key().map_err(err)?,
+            receiver_public_key: public_key(&leaf.receiver_public_key)?,
         })
     }
 }
@@ -206,6 +208,10 @@ impl ExternalSparkSigner for DefaultExternalSparkSigner {
 
     fn supports_adaptor_v2(&self) -> bool {
         self.inner.supports_adaptor_v2()
+    }
+
+    fn supports_split_transfers(&self) -> bool {
+        self.inner.supports_split_transfers()
     }
 
     async fn get_static_deposit_public_key(
@@ -272,7 +278,6 @@ impl ExternalSparkSigner for DefaultExternalSparkSigner {
     ) -> Result<ExternalPreparedTransfer, SignerError> {
         let native_request = PrepareTransferRequest {
             transfer_id: request.transfer_id.parse().map_err(err)?,
-            receiver_public_key: public_key(&request.receiver_public_key)?,
             leaves: request
                 .leaves
                 .iter()
@@ -549,6 +554,20 @@ impl ExternalSparkSigner for DefaultExternalSparkSigner {
         Ok(ExternalPreparedStaticDepositClaim {
             deposit_secret_key: SecretBytes::from_secret_key(&prepared.deposit_secret_key),
             user_signature: EcdsaSignatureBytes::from_signature(&prepared.user_signature),
+        })
+    }
+
+    async fn sign_quote(
+        &self,
+        request: ExternalSignQuoteRequest,
+    ) -> Result<ExternalSignedQuote, SignerError> {
+        let signed = self
+            .inner
+            .sign_quote(request.to_sign_quote_request().map_err(err)?)
+            .await
+            .map_err(err)?;
+        Ok(ExternalSignedQuote {
+            signature: EcdsaSignatureBytes::from_signature(&signed.signature),
         })
     }
 }

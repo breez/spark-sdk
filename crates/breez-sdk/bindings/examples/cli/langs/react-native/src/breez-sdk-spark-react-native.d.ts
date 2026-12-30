@@ -86,6 +86,7 @@ declare module '@breeztech/breez-sdk-spark-react-native' {
   export type Bolt11InvoiceDescription = any;
 
   export const ReceivePaymentMethod: any;
+  export const ReceiveFee_Tags: any;
   export const SendPaymentMethod_Tags: any;
   export const SendPaymentOptions: any;
   export const OnchainConfirmationSpeed: any;

@@ -35,7 +35,7 @@ async fn sign_sending_refunds(
         cpfp_signing_commitments: vec![operator_commitments(3).await],
         direct_signing_commitments: vec![operator_commitments(3).await],
         direct_from_cpfp_signing_commitments: vec![operator_commitments(3).await],
-        receiver_pubkey: &receiver,
+        receiver_pubkeys: &[receiver],
         payment_hash: None,
         network: Network::Regtest,
         cpfp_adaptor: None,

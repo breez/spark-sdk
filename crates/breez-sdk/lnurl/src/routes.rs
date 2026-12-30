@@ -798,7 +798,10 @@ where
         };
 
         let pubkey = parse_pubkey(&user.pubkey)?;
-        let wallet = state.invoice_wallet(&domain).await;
+        let (wallet, quote_basis) = state.invoice_wallet(&domain).await.map_err(|e| {
+            error!("failed to build the quoting wallet for '{domain}': {e}");
+            lnurl_error("failed to create invoice")
+        })?;
         let res = wallet
             .create_lightning_invoice(
                 amount_msat / 1000,
@@ -809,6 +812,7 @@ where
                 Some(pubkey),
                 params.expiry,
                 state.include_spark_address,
+                quote_basis,
             )
             .await
             .map_err(|e| {
@@ -892,6 +896,8 @@ where
             &res.invoice,
             invoice_expiry,
             &actual_domain,
+            res.quote_fee
+                .and_then(|fee| i64::try_from(fee.flat_sats).ok()),
         )
         .await
         {
@@ -2088,6 +2094,7 @@ struct SspWebhookPayload {
     event_type: String,
     payment_preimage: Option<String>,
     receiver_identity_public_key: Option<String>,
+    /// What the payer sent, any partner fee included.
     htlc_amount: Option<SspAmount>,
 }
 

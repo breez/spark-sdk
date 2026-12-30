@@ -164,35 +164,77 @@ fn test_validate_lnurl_pay_no_token_identifier_no_fee_policy_ok() {
 }
 
 #[test_all]
-fn test_conversion_send_amount_table() {
-    use super::conversion_send_amount;
-    use crate::{ConversionEstimate, PrepareLnurlPayResponse};
+fn test_metadata_payment_id() {
+    use super::metadata_payment_id;
+    use spark_wallet::TransferId;
 
-    let prepared = |amount_sats: u64, amount_out: Option<u128>| PrepareLnurlPayResponse {
-        amount_sats,
-        comment: None,
-        pay_request: pay_request_details(),
-        fee_sats: 30,
-        invoice_details: invoice_details(),
-        success_action: None,
-        conversion_estimate: amount_out.map(|amount_out| ConversionEstimate {
-            options: to_bitcoin_options(),
-            amount_in: 1_000,
-            amount_out,
-            fee: 0,
-            amount_adjustment: None,
-        }),
-        fee_policy: FeePolicy::FeesIncluded,
-    };
-    // (case, prepared_amount_sats, conversion_amount_out, receiver_amount_sats, expected)
+    let key = TransferId::generate().to_string();
+    let quoted = TransferId::generate();
+
+    // The caller's key is the id and is sent, quoted or not.
+    for quote in [None, Some(quoted.clone())] {
+        assert_eq!(
+            metadata_payment_id(Some(key.clone()), quote, false).unwrap(),
+            (Some(key.clone()), Some(key.clone()))
+        );
+    }
+    // An unkeyed quoted send stays unkeyed, under its quote's transfer.
+    assert_eq!(
+        metadata_payment_id(None, Some(quoted.clone()), false).unwrap(),
+        (Some(quoted.to_string()), None)
+    );
+    // Any other unkeyed send gets a generated key.
+    let (id, sent_key) = metadata_payment_id(None, None, false).unwrap();
+    assert!(id.is_some());
+    assert_eq!(id, sent_key);
+    // A conversion saves after the send, and passes the key on as is.
+    assert_eq!(
+        metadata_payment_id(Some(key.clone()), Some(quoted), true).unwrap(),
+        (None, Some(key))
+    );
+    assert!(metadata_payment_id(Some("not a uuid".to_string()), None, false).is_err());
+}
+
+#[test_all]
+fn test_lnurl_send_amount_table() {
+    use super::lnurl_send_amount;
+    use crate::{ConversionEstimate, LightningFeeQuote, PrepareLnurlPayResponse};
+
+    let prepared =
+        |amount_sats: u64, amount_out: Option<u128>, quoted: bool| PrepareLnurlPayResponse {
+            amount_sats,
+            comment: None,
+            pay_request: pay_request_details(),
+            fee_sats: 30,
+            invoice_details: invoice_details(),
+            success_action: None,
+            conversion_estimate: amount_out.map(|amount_out| ConversionEstimate {
+                options: to_bitcoin_options(),
+                amount_in: 1_000,
+                amount_out,
+                fee: 0,
+                amount_adjustment: None,
+            }),
+            fee_policy: FeePolicy::FeesIncluded,
+            fee_quote: quoted.then(|| LightningFeeQuote {
+                serialized_manifest: String::new(),
+                issuer_signature: String::new(),
+                expires_at: 0,
+                payment_msats: 0,
+            }),
+        };
+    // (case, prepared_amount_sats, conversion_amount_out, quoted, receiver_amount_sats, expected)
     let cases = [
-        ("no conversion", 10_000, None, 9_970, 9_970),
+        ("no conversion", 10_000, None, false, 9_970, 9_970),
+        // The quote's total is the prepared amount, the fee included.
+        ("quoted, no conversion", 10_000, None, true, 9_970, 10_000),
         // The send adds the fee to the invoice amount, so 9_970 + 30 is
         // converted, not 10_030.
         (
             "min amount out with slack",
             10_000,
             Some(10_005),
+            false,
             9_970,
             9_970,
         ),
@@ -200,6 +242,17 @@ fn test_conversion_send_amount_table() {
             "min amount out, one sat of slack",
             10_000,
             Some(10_001),
+            false,
+            9_970,
+            9_970,
+        ),
+        // A quoted conversion's quote prices the invoice, and the send
+        // adds its fee once, as unquoted.
+        (
+            "quoted, min amount out",
+            10_000,
+            Some(10_005),
+            true,
             9_970,
             9_970,
         ),
@@ -209,15 +262,24 @@ fn test_conversion_send_amount_table() {
             "output equals prepared",
             10_000,
             Some(10_000),
+            false,
+            9_970,
+            10_000,
+        ),
+        (
+            "quoted, output equals prepared",
+            10_000,
+            Some(10_000),
+            true,
             9_970,
             10_000,
         ),
         // Send all: the prepared amount adds the sat balance.
-        ("send all", 12_000, Some(10_000), 11_970, 12_000),
+        ("send all", 12_000, Some(10_000), false, 11_970, 12_000),
     ];
-    for (case, amount_sats, amount_out, receiver, expected) in cases {
+    for (case, amount_sats, amount_out, quoted, receiver, expected) in cases {
         assert_eq!(
-            conversion_send_amount(&prepared(amount_sats, amount_out), receiver),
+            lnurl_send_amount(&prepared(amount_sats, amount_out, quoted), receiver),
             expected,
             "{case}"
         );
@@ -322,6 +384,7 @@ mod replay {
                 success_action: None,
                 conversion_estimate: None,
                 fee_policy: FeePolicy::FeesIncluded,
+                fee_quote: None,
             },
             idempotency_key: Some(PAYMENT_ID.to_string()),
         }
@@ -393,6 +456,7 @@ mod replay {
                     invoice: SENT_BOLT11.to_string(),
                     amount_sats: Some(9_970),
                     displayed_amount: 9_970,
+                    fee_quote: None,
                 })
                 .await,
         );

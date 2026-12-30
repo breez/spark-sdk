@@ -13,6 +13,7 @@ fn record(transfer_id: &str) -> PendingLightningSend {
         invoice: "lnbc-invoice".to_string(),
         amount_sats: Some(1_000),
         displayed_amount: 1_000,
+        fee_quote: None,
     }
 }
 

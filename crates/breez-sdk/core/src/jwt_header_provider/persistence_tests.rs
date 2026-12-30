@@ -21,6 +21,7 @@ fn inner_with_storage(storage: Option<Arc<dyn Storage>>) -> Inner {
         api_key: "test-key".to_string(),
         storage: cell,
         http_client: create_http_client(Some("jwt-test")).expect("http client"),
+        last_on_demand_fetch: tokio::sync::Mutex::new(None),
     }
 }
 
@@ -97,6 +98,80 @@ impl HttpClient for Unreachable {
             "unreachable".to_string(),
         ))
     }
+}
+
+/// Serves one fresh token, counting the fetches.
+#[derive(Default)]
+struct CountingJwtServer(Mutex<u32>);
+
+#[macros::async_trait]
+impl HttpClient for CountingJwtServer {
+    async fn get(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        let mut fetches = self.0.lock().unwrap();
+        *fetches = fetches.saturating_add(1);
+        drop(fetches);
+        Ok(platform_utils::HttpResponse {
+            status: 200,
+            body: format!(r#"{{"token":"{}"}}"#, make_jwt(u64::from(now()) + 3600)),
+            headers: HashMap::new(),
+        })
+    }
+    async fn post(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        unimplemented!("the JWT is only fetched")
+    }
+    async fn delete(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        unimplemented!("the JWT is only fetched")
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_fetches_a_token_once_for_callers_close_together() {
+    let server = Arc::new(CountingJwtServer::default());
+    let provider = BreezJwtHeaderProvider::new("key".to_string(), server.clone());
+    assert!(
+        provider.headers().await.unwrap().is_empty(),
+        "nothing loaded yet"
+    );
+
+    provider.renew().await.unwrap();
+    assert!(
+        provider
+            .headers()
+            .await
+            .unwrap()
+            .contains_key(PARTNER_ID_HEADER)
+    );
+    provider.renew().await.unwrap();
+    assert_eq!(*server.0.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_refresh_serves_no_token_rather_than_failing() {
+    let provider = BreezJwtHeaderProvider::new("key".to_string(), Arc::new(Unreachable));
+    provider.renew().await.unwrap();
+    assert!(provider.headers().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_refresh_never_fetches_a_token() {
+    let server = Arc::new(CountingJwtServer::default());
+    let provider = BreezJwtHeaderProvider::new("key".to_string(), server.clone());
+    assert!(provider.headers_refresh().await.unwrap().is_empty());
+    assert_eq!(*server.0.lock().unwrap(), 0);
 }
 
 /// Records the instance of every warning the provider logs.

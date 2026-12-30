@@ -50,6 +50,8 @@ const SDK_ERROR: &'static str = r#"export type SdkErrorKind =
     | "crossChainAmountOutOfRange"
     | "crossChainRouteUnavailable"
     | "crossChainDisabled"
+    | "feesChanged"
+    | "quoteExpired"
     | "networkError"
     | "storageError"
     | "chainServiceError"
@@ -90,6 +92,8 @@ fn kind(err: &SdkError) -> &'static str {
         SdkError::CrossChainAmountOutOfRange { .. } => "crossChainAmountOutOfRange",
         SdkError::CrossChainRouteUnavailable { .. } => "crossChainRouteUnavailable",
         SdkError::CrossChainDisabled { .. } => "crossChainDisabled",
+        SdkError::FeesChanged { .. } => "feesChanged",
+        SdkError::QuoteExpired { .. } => "quoteExpired",
         SdkError::NetworkError(_) => "networkError",
         SdkError::StorageError(_) => "storageError",
         SdkError::ChainServiceError(_) => "chainServiceError",

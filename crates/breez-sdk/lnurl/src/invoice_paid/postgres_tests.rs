@@ -8,6 +8,12 @@ async fn invoice_paid_enqueues_zap_when_preimage_already_stored() {
 }
 
 #[tokio::test]
+async fn invoice_paid_keeps_the_fee_out_of_the_amount_received() {
+    let db = test_db().await;
+    shared_tests::invoice_paid_keeps_the_fee_out_of_the_amount_received(&db).await;
+}
+
+#[tokio::test]
 async fn create_invoice_records_the_address_it_was_requested_for() {
     let db = test_db().await;
     shared_tests::create_invoice_records_the_address_it_was_requested_for(&db).await;

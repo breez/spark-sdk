@@ -384,6 +384,7 @@ dependencies = [
  "tower-service",
  "tracing",
  "url",
+ "utils",
 ]
 
 [[package]]
@@ -402,7 +403,6 @@ dependencies = [
  "frost-secp256k1-tr",
  "futures",
  "hex",
- "k256",
  "lnurl-models",
  "macros",
  "platform-utils",
@@ -1040,18 +1040,14 @@ name = "flashnet"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64",
  "bitcoin",
  "getrandom 0.2.16",
  "hex",
  "macros",
  "platform-utils",
- "rand 0.8.5",
  "serde",
  "serde_json",
  "serde_urlencoded",
- "serde_with",
- "spark",
  "spark-wallet",
  "thiserror 2.0.17",
  "tokio",
@@ -3390,7 +3386,6 @@ dependencies = [
  "macros",
  "mysql_async",
  "platform-utils",
- "serde",
  "serde_json",
  "spark-wallet",
  "thiserror 2.0.17",
@@ -3412,7 +3407,6 @@ dependencies = [
  "macros",
  "platform-utils",
  "rustls",
- "serde",
  "serde_json",
  "spark-wallet",
  "thiserror 2.0.17",
@@ -3452,7 +3446,6 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "spark-wallet",
- "tracing",
  "uuid",
 ]
 

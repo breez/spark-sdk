@@ -281,6 +281,10 @@ impl SparkSigner for SparkSignerAdapter {
         true
     }
 
+    fn supports_split_transfers(&self) -> bool {
+        true
+    }
+
     async fn get_static_deposit_public_key(&self, index: u32) -> Result<PublicKey, SignerError> {
         self.signer
             .derive_public_key(&static_deposit_path(index)?)
@@ -339,7 +343,6 @@ impl SparkSigner for SparkSignerAdapter {
     ) -> Result<PreparedTransfer, SignerError> {
         let PrepareTransferRequest {
             transfer_id,
-            receiver_public_key,
             leaves,
             operator_recipients,
             threshold,
@@ -376,7 +379,7 @@ impl SparkSigner for SparkSignerAdapter {
             // The new leaf key, encrypted for the receiver to claim with.
             let secret_cipher = self
                 .signer
-                .encrypt_secret_for_receiver(&new_signing_key, &receiver_public_key)
+                .encrypt_secret_for_receiver(&new_signing_key, &leaf.receiver_public_key)
                 .await?;
 
             // Per-leaf signature: leaf_id || transfer_id || secret_cipher.
@@ -715,6 +718,17 @@ impl SparkSigner for SparkSignerAdapter {
             .sign_hash_schnorr(&identity_path()?, &request.digest)
             .await?;
         Ok(PreparedTokenTransaction { signature })
+    }
+
+    async fn sign_quote(&self, request: SignQuoteRequest) -> Result<SignedQuote, SignerError> {
+        let digest = request
+            .digest()
+            .map_err(|e| SignerError::Generic(e.to_string()))?;
+        let signature = self
+            .signer
+            .sign_digest_ecdsa(&identity_path()?, &digest)
+            .await?;
+        Ok(SignedQuote { signature })
     }
 }
 

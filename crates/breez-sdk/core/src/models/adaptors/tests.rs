@@ -42,8 +42,8 @@ fn pk(fill_byte: u8) -> PublicKey {
     PublicKey::from_slice(&bytes).unwrap()
 }
 
-/// A completed transfer created now, sent from `sender` to `receiver`.
-fn transfer(sender: PublicKey, receiver: PublicKey, transfer_type: TransferType) -> Transfer {
+/// A completed transfer created now, sent from `sender` to `receiver_key`.
+fn transfer(sender: PublicKey, receiver_key: PublicKey, transfer_type: TransferType) -> Transfer {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -51,7 +51,7 @@ fn transfer(sender: PublicKey, receiver: PublicKey, transfer_type: TransferType)
     Transfer {
         id: TransferId::generate(),
         sender_identity_public_key: sender,
-        receiver_identity_public_key: receiver,
+        receiver_identity_public_key: receiver_key,
         status: TransferStatus::Completed,
         total_value: 1_010,
         expiry_time: None,
@@ -398,6 +398,37 @@ fn an_unknown_preimage_status_with_a_known_preimage_is_preimage_shared() {
     assert_eq!(details.preimage, Some(preimage));
 }
 
+/// BOLT11's specification example: 2500u, so `250_000` sats.
+// A fee-bearing send also pays partner fee payees, which the SSP's own fee
+// does not cover: everything sent beyond the invoice amount is fees.
+#[test_all]
+fn a_send_pays_the_invoice_amount_and_the_rest_is_fees() {
+    assert_eq!(
+        lightning_send_fee_and_amount(252_000, 251_000, 1_500, SPEC_INVOICE),
+        (2_000, 250_000)
+    );
+    // Unquoted, the result is unchanged.
+    assert_eq!(
+        lightning_send_fee_and_amount(251_500, 251_500, 1_500, SPEC_INVOICE),
+        (1_500, 250_000)
+    );
+}
+
+#[test_all]
+fn an_amountless_send_pays_what_the_ssp_received_less_its_fee() {
+    // Unquoted, the SSP receives everything.
+    assert_eq!(
+        lightning_send_fee_and_amount(10_500, 10_500, 500, "not an invoice"),
+        (500, 10_000)
+    );
+    // Quoted, the partner fee payees receive the rest: 3_068 sent, the SSP
+    // received 3_017 of it and kept 17.
+    assert_eq!(
+        lightning_send_fee_and_amount(3_068, 3_017, 17, "not an invoice"),
+        (68, 3_000)
+    );
+}
+
 /// A Lightning send to the SSP that the operators hold leaves for, with the
 /// transfer in `status`.
 fn committed_lightning_send(status: TransferStatus) -> WalletTransfer {
@@ -583,4 +614,176 @@ fn no_output_index_when_the_exit_transaction_does_not_decode() {
     let vout = withdrawal_vout(&coop_exit(&address.to_string(), "not a transaction"));
 
     assert_eq!(vout, None);
+}
+
+fn receiver(key: PublicKey, amount_sats: u64, completed: bool) -> TransferReceiver {
+    TransferReceiver {
+        id: String::new(),
+        identity_public_key: key,
+        amount_sats,
+        completed,
+    }
+}
+
+/// A 10,200 sat payment the SSP split between the payee, `fee_payee` and
+/// itself, with only `fee_payee`'s share claimed so far.
+fn payment_split_with_the_ssp(ssp: PublicKey, payee: PublicKey, fee_payee: PublicKey) -> Transfer {
+    let mut raw = transfer(ssp, payee, TransferType::PreimageSwap);
+    raw.status = TransferStatus::SenderKeyTweaked;
+    raw.total_value = 10_200;
+    raw.receivers = vec![
+        receiver(payee, 10_000, false),
+        receiver(fee_payee, 170, true),
+        receiver(ssp, 30, false),
+    ];
+    raw
+}
+
+#[test_all]
+fn a_claimed_fee_share_is_a_completed_receive_of_the_share() {
+    let (ssp, payee, ours) = (pk(2), pk(7), pk(1));
+    let wallet_transfer = WalletTransfer::from_transfer(
+        payment_split_with_the_ssp(ssp, payee, ours),
+        None,
+        None,
+        ours,
+        ssp,
+    );
+
+    let payment = Payment::try_from(wallet_transfer).unwrap();
+
+    assert_eq!(payment.payment_type, PaymentType::Receive);
+    assert_eq!(payment.status, PaymentStatus::Completed);
+    assert_eq!(payment.amount, 170);
+    assert_eq!(payment.fees, 0);
+    assert_eq!(payment.method, PaymentMethod::Spark);
+}
+
+/// The payee's claimed share of a receive whose SSP request the wallet
+/// could not look up: it is kept pending, not read as a fee share.
+#[test_all]
+fn a_share_whose_ssp_request_is_unknown_is_not_a_fee_share() {
+    let (ssp, payee, fee_payee) = (pk(2), pk(1), pk(7));
+    for (ours, share) in [(payee, 10_000), (fee_payee, 170)] {
+        let mut raw = payment_split_with_the_ssp(ssp, payee, fee_payee);
+        for receiver in &mut raw.receivers {
+            receiver.completed = true;
+        }
+        let mut wallet_transfer = WalletTransfer::from_transfer(raw, None, None, ours, ssp);
+        wallet_transfer.user_request_unknown = true;
+
+        let payment = Payment::try_from(wallet_transfer).unwrap();
+
+        assert_eq!(payment.status, PaymentStatus::Pending);
+        assert_eq!(payment.amount, share, "only this wallet's share reaches it");
+    }
+}
+
+/// A share this wallet holds the HTLC for is the payee's own receive.
+#[test_all]
+fn a_share_with_this_wallets_htlc_is_not_a_fee_share() {
+    use bitcoin::hashes::{Hash, sha256};
+
+    let (ssp, ours, fee_payee) = (pk(2), pk(1), pk(7));
+    let preimage_request = PreimageRequest {
+        payment_hash: sha256::Hash::hash(b"preimage"),
+        status: PreimageRequestStatus::WaitingForPreimage,
+        created_time: SystemTime::now(),
+        expiry_time: SystemTime::now(),
+        preimage: None,
+    };
+    let mut raw = payment_split_with_the_ssp(ssp, ours, fee_payee);
+    for receiver in &mut raw.receivers {
+        receiver.completed = true;
+    }
+    let wallet_transfer =
+        WalletTransfer::from_transfer(raw, None, Some(preimage_request), ours, ssp);
+
+    let payment = Payment::try_from(wallet_transfer).unwrap();
+
+    assert_eq!(payment.status, PaymentStatus::Pending);
+}
+
+/// The payee's side of a fee-bearing receive another wallet attested for,
+/// such as an LNURL server: the operators keep its HTLC with the attestor.
+#[test_all]
+fn a_receive_attested_for_the_payee_completes_once_its_share_is_claimed() {
+    let (ssp, ours, fee_payee) = (pk(2), pk(1), pk(7));
+    let mut raw = payment_split_with_the_ssp(ssp, ours, fee_payee);
+    for receiver in &mut raw.receivers {
+        if receiver.identity_public_key == ours {
+            receiver.completed = true;
+        }
+    }
+    let amount = CurrencyAmount {
+        original_value: 10_200,
+        original_unit: CurrencyUnit::Satoshi,
+        preferred_currency_unit: CurrencyUnit::Satoshi,
+        preferred_currency_value_rounded: 10_200,
+    };
+    let request = LightningReceiveRequest {
+        id: "request".to_string(),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        network: BitcoinNetwork::Regtest,
+        lightning_request_status: LightningReceiveRequestStatus::TransferCompleted,
+        invoice: LightningInvoice {
+            encoded_invoice: SPEC_INVOICE.to_string(),
+            bitcoin_network: BitcoinNetwork::Regtest,
+            payment_hash: "0001020304050607080900010203040506070809000102030405060708090102"
+                .to_string(),
+            amount: amount.clone(),
+            created_at: Utc::now(),
+            invoice_expired_at: Utc::now(),
+            memo: None,
+        },
+        transfer: None,
+        lightning_receive_payment_preimage: Some("11".repeat(32)),
+    };
+    let wallet_transfer = WalletTransfer::from_transfer(
+        raw,
+        Some(SspTransfer {
+            total_amount: amount,
+            spark_id: None,
+            user_request: Some(SspUserRequest::LightningReceiveRequest(request)),
+        }),
+        None,
+        ours,
+        ssp,
+    );
+
+    let payment = Payment::try_from(wallet_transfer).unwrap();
+
+    assert_eq!(payment.status, PaymentStatus::Completed);
+    assert_eq!(payment.method, PaymentMethod::Lightning);
+    assert_eq!(payment.amount, 10_000);
+    assert_eq!(payment.fees, 200);
+    let Some(PaymentDetails::Lightning { htlc_details, .. }) = payment.details else {
+        panic!("expected Lightning details, got {:?}", payment.details);
+    };
+    assert_eq!(htlc_details.status, SparkHtlcStatus::PreimageShared);
+}
+
+#[test_all]
+fn an_unclaimed_fee_share_is_pending() {
+    let (ssp, payee, ours) = (pk(2), pk(7), pk(1));
+    let mut raw = payment_split_with_the_ssp(ssp, payee, ours);
+    raw.receivers[1].completed = false;
+    let wallet_transfer = WalletTransfer::from_transfer(raw, None, None, ours, ssp);
+
+    let payment = Payment::try_from(wallet_transfer).unwrap();
+
+    assert_eq!(payment.status, PaymentStatus::Pending);
+    assert_eq!(payment.amount, 170);
+}
+
+#[test_all]
+fn a_transfer_with_one_receiver_is_not_a_fee_share() {
+    let (ours, other, ssp) = (pk(1), pk(7), pk(2));
+    let mut raw = transfer(other, ours, TransferType::Transfer);
+    raw.receivers = vec![receiver(ours, 1_010, true)];
+    let wallet_transfer = WalletTransfer::from_transfer(raw, None, None, ours, ssp);
+
+    assert!(wallet_transfer.own_share.is_none());
+    assert_eq!(Payment::try_from(wallet_transfer).unwrap().amount, 1_010);
 }

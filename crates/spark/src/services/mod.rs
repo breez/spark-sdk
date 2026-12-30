@@ -19,7 +19,7 @@ pub use htlc::*;
 pub use lightning::{
     InvoiceDescription, InvoicePreimage, LightningReceivePayment, LightningSendAmounts,
     LightningSendPayment, LightningSendStatus, LightningService, PayLightningResult,
-    store_preimage_shares,
+    QuotedLightningSend, SendQuoteAmount, send_quote_transfer_id, store_preimage_shares,
 };
 pub use models::*;
 pub use silent_payment::{

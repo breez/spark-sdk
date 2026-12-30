@@ -29,6 +29,23 @@ async fn list_domains_surfaces_api_keys() {
 }
 
 #[tokio::test]
+async fn list_domains_surfaces_fee_quoting() {
+    let pool = test_pool().await;
+    seed_domain_with_api_key(&pool).await;
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE domain_attribution SET quote_receives = TRUE WHERE domain = 'a.com'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let db = super::LnurlRepository::new(pool);
+    shared_tests::list_domains_surfaces_fee_quoting(&db).await;
+}
+
+#[tokio::test]
 async fn set_domain_jwt_round_trips() {
     let pool = test_pool().await;
     seed_domain_with_api_key(&pool).await;
