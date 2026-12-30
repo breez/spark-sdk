@@ -4976,13 +4976,7 @@ async fn transfer_until_renewed(sdk: &LocalSdk, partner: &LocalSdk) -> Result<()
         };
         let address = to.spark_wallet.get_spark_address()?;
         let mut events = to.spark_wallet.subscribe_events();
-        // Both wallets of `from` renew a leaf that arrives due, and the one the
-        // operators refuse keeps its old copy. The transfer asks again and gets
-        // the renewed leaf, but only once the operators have stored their answer
-        // to the other wallet, which can take most of a second.
-        if held_refund_timelock(from).await? <= Some(RENEWAL_TIMELOCK) {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        wait_until_renewed(from).await?;
         let balance = from.spark_wallet.get_balance().await?;
         from.spark_wallet.transfer(balance, &address, None).await?;
         wait_for_event(&mut events, 30, "TransferClaimed", |event| match &event {
@@ -5011,6 +5005,25 @@ async fn transfer_until_renewed(sdk: &LocalSdk, partner: &LocalSdk) -> Result<()
         "no renewal after {MAX_TRANSFERS_PER_RENEWAL} transfers; the leaf's refund timelock is {:?}",
         refund_sequence(sdk).await?
     )
+}
+
+/// Syncs `sdk.spark_wallet` until its one leaf is not due a renewal. Both wallets
+/// of `sdk` renew a leaf that arrives due, and the one the operators refuse keeps
+/// its old copy, which they do not accept in a transfer. A sync takes the renewed
+/// leaf, and holds no available leaf while the operators' copies still differ.
+async fn wait_until_renewed(sdk: &LocalSdk) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let held = held_refund_timelock(sdk).await;
+        if matches!(held, Ok(Some(timelock)) if timelock > RENEWAL_TIMELOCK) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!("the wallet never got its renewed leaf; it holds {held:?}");
+        }
+        tokio::time::sleep(POLL).await;
+        sdk.spark_wallet.sync().await?;
+    }
 }
 
 /// The refund timelock of the one leaf `sdk.spark_wallet` holds.
