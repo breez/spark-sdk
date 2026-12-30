@@ -11,6 +11,7 @@ on:
     # files starts no runner.
     paths:
       - "crates/spark/src/address/**"
+      - "crates/spark/src/quote/**"
       - "crates/spark/src/signer/default_signer.rs"
       - "crates/spark/src/tree/chain.rs"
       - "crates/spark/src/tree/leaf_optimizer.rs"
