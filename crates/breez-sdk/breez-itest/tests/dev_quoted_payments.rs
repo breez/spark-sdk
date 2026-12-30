@@ -584,6 +584,29 @@ async fn a_retry_resumes_a_send_whose_commit_failed(
     Ok(())
 }
 
+/// The quotes of a partner's payout wallet pay it its own fee, so it sends
+/// unquoted.
+async fn a_payout_wallet_sends_without_the_fee(dev: &DevEnv) -> Result<()> {
+    let mut payee = dev.wallet(DevWalletOptions::default()).await?;
+    let request = invoice(&payee, Some(1_000), None).await?.payment_request;
+    let mut prepared = Vec::new();
+    for wallet in dev.payout_wallets().await? {
+        let response = prepare(wallet, &request, None).await?;
+        let SendPaymentMethod::Bolt11Invoice { fee_quote, .. } = &response.payment_method else {
+            bail!("not a Lightning send: {:?}", response.payment_method);
+        };
+        assert!(fee_quote.is_none(), "the send was quoted");
+        prepared.push((wallet, response));
+    }
+
+    let (partner, response) = prepared.pop().expect("the partner's payout wallet");
+    let sent = pay(partner, response).await?;
+
+    assert_eq!(settled(partner, &sent.id).await?.amount, 1_000);
+    assert_eq!(received(&mut payee).await?.amount, 1_000);
+    Ok(())
+}
+
 async fn send_over_spark(from: &SdkInstance, to: &SdkInstance, amount_sats: u64) -> Result<()> {
     let address = to
         .sdk
@@ -903,7 +926,8 @@ async fn quoted_sends_on_dev() -> Result<()> {
     a_quoted_send_commits_its_idempotency_key(&dev, &payer).await?;
     a_paid_prepare_response_sent_again_returns_its_payment(&dev, &payer).await?;
     a_refused_quoted_commit_is_committed_again(&dev, &funder).await?;
-    a_retry_resumes_a_send_whose_commit_failed(&dev, &funder).await
+    a_retry_resumes_a_send_whose_commit_failed(&dev, &funder).await?;
+    a_payout_wallet_sends_without_the_fee(&dev).await
 }
 
 /// A send committed after its quote expired, as when an app stops between the

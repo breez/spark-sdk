@@ -212,6 +212,7 @@ impl DevEnv {
             for mnemonic in &self.payout_mnemonics {
                 let options = DevWalletOptions {
                     mnemonic: Some(mnemonic.clone()),
+                    partner_jwt: true,
                     ..Default::default()
                 };
                 wallets.push(self.wallet(options).await?);

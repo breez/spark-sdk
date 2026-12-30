@@ -21,7 +21,7 @@ use crate::{
     sdk::{
         BreezSdk,
         helpers::process_success_action,
-        payments::{client_signing, conversion, send, validation},
+        payments::{client_signing, conversion, send, send_fee_quote, validation},
     },
     token_conversion::DEFAULT_CONVERSION_MAX_SLIPPAGE_BPS,
     utils::{
@@ -291,15 +291,13 @@ async fn prepare_quoted_fees_included(
             (budget_sats == amount_sats).then_some(sizing_invoice),
         ));
     }
-    let sizing_quote = sdk
-        .spark_wallet
-        .fetch_lightning_send_quote(&sizing_invoice.pr, SendQuoteAmount::Invoice, None)
-        .await?;
-    if !sizing_quote.carries_partner_fee() {
+    let Some(sizing_quote) =
+        send_fee_quote(sdk, &sizing_invoice.pr, SendQuoteAmount::Invoice, None).await?
+    else {
         return Ok(QuotedFeesIncluded::NoPartnerFee(
             (budget_sats == amount_sats).then_some(sizing_invoice),
         ));
-    }
+    };
     let actual_amount = budget_sats.saturating_sub(
         sizing_quote
             .total_sats

@@ -1169,7 +1169,7 @@ fn send_refuses_an_edge_paying_the_sending_wallet() {
         vec![send_edge(SSP, 10_500), send_edge(SENDER, 1_000)],
         vec![],
     );
-    assert_refused(validate_send(&quoted), "pays the sending wallet");
+    assert_eq!(validate_send(&quoted), Err(QuoteError::PaysSender));
 }
 
 #[test_all]

@@ -274,9 +274,7 @@ pub fn validate_quoted_send_manifest(
             )));
         }
         if edge.receiver_identity_public_key == sender {
-            return Err(QuoteError::invalid(format!(
-                "edges[{i}] pays the sending wallet"
-            )));
+            return Err(QuoteError::PaysSender);
         }
         // The operators refuse a repeated sender/receiver pair, so funding one
         // would strand the leaves at their prepare step.

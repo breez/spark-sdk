@@ -1220,6 +1220,29 @@ async fn fetched_send_quote(
     (ssp.operations(), result)
 }
 
+/// Callers send unquoted from a wallet the partner fee is paid to, and fail on
+/// any other bad quote.
+#[async_test_all]
+async fn a_send_quote_paying_the_sender_is_refused_as_such() {
+    let (_, result) = fetched_send_quote(|op, me| match op {
+        "LightningSendQuote" => {
+            let mut manifest = TransferManifest::decode(send_manifest(me, 600).as_slice()).unwrap();
+            let me = me.serialize().to_vec();
+            manifest.edges[1]
+                .receiver_identity_public_key
+                .clone_from(&me);
+            manifest.fees[0].receiver_identity_public_key = me;
+            signed_send_quote(&manifest.encode_to_vec())
+        }
+        other => panic!("unexpected {other}"),
+    })
+    .await;
+    assert!(
+        matches!(result, Err(ServiceError::Quote(QuoteError::PaysSender))),
+        "{result:?}"
+    );
+}
+
 #[async_test_all]
 async fn a_send_quote_the_ssp_cannot_issue_fails() {
     let (operations, result) = fetched_send_quote(|op, _| match op {

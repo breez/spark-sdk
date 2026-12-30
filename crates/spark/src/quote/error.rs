@@ -8,6 +8,9 @@ pub enum QuoteError {
     /// The quoted manifest does not describe the payment it was requested for.
     #[error("invalid quoted manifest: {0}")]
     InvalidManifest(String),
+    /// A send quote pays part of its fees to the sending wallet itself.
+    #[error("the quote pays the sending wallet")]
+    PaysSender,
     #[error("invalid quote signature: {0}")]
     InvalidSignature(String),
     /// The quote is past its expiry, so the SSP no longer commits it.

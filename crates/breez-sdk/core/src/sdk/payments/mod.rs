@@ -359,24 +359,39 @@ impl BreezSdk {
 }
 
 /// A partner fee quote for paying `invoice` for `amount`, committing
-/// `transfer_id` when set, or `None` when the SSP prices no partner fee and the
-/// send goes unquoted. A quote that can't be had or doesn't check out fails,
-/// like the fee estimate it replaces.
+/// `transfer_id` when set, or `None` when the send goes unquoted: the SSP prices
+/// no partner fee, or this wallet is one the fee is paid to. A quote that can't
+/// be had or doesn't check out fails, like the fee estimate it replaces.
 pub(in crate::sdk) async fn send_fee_quote(
     sdk: &BreezSdk,
     invoice: &str,
     amount: spark_wallet::SendQuoteAmount,
     transfer_id: Option<&spark_wallet::TransferId>,
 ) -> Result<Option<spark_wallet::QuotedLightningSend>, crate::error::SdkError> {
-    let quote = sdk
-        .spark_wallet
-        .fetch_lightning_send_quote(invoice, amount, transfer_id)
-        .await?;
-    if !quote.carries_partner_fee() {
-        tracing::debug!("Sending without a fee quote: it carries no partner fee");
-        return Ok(None);
+    fee_bearing_quote(
+        sdk.spark_wallet
+            .fetch_lightning_send_quote(invoice, amount, transfer_id)
+            .await,
+    )
+}
+
+fn fee_bearing_quote(
+    fetched: Result<spark_wallet::QuotedLightningSend, spark_wallet::SparkWalletError>,
+) -> Result<Option<spark_wallet::QuotedLightningSend>, crate::error::SdkError> {
+    match fetched {
+        Ok(quote) if quote.carries_partner_fee() => Ok(Some(quote)),
+        Ok(_) => {
+            tracing::debug!("Sending without a fee quote: it carries no partner fee");
+            Ok(None)
+        }
+        Err(spark_wallet::SparkWalletError::ServiceError(spark_wallet::ServiceError::Quote(
+            spark_wallet::QuoteError::PaysSender,
+        ))) => {
+            tracing::debug!("Sending without a fee quote: this wallet is paid the partner fee");
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
     }
-    Ok(Some(quote))
 }
 
 /// What a send quote prices for a Lightning payment of `amount`: the total
@@ -397,3 +412,6 @@ pub(in crate::sdk) fn send_quote_amount(
         }
     })
 }
+
+#[cfg(test)]
+mod tests;

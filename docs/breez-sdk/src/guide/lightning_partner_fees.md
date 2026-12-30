@@ -15,6 +15,8 @@ Payments that move over Spark rather than Lightning carry no fee: a send to an i
 
 With [Turnkey](./turnkey.md), or an [external signer](./external_signer.md) whose {{#name supports_split_transfers}} returns false, Lightning sends carry no fee, since the fee is paid in the same transfer as the payment. Receives still carry it.
 
+Lightning sends from the payout wallet itself carry no fee either.
+
 ## Setting your fee
 
 In the partner portal, open **Settings**. The fee is set in the **Lightning Fee Settings** card.
