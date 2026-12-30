@@ -10,7 +10,7 @@ use spark::{
     services::TransferStatus,
     signer::{DefaultSigner, LeafSigningKey, SparkSignerAdapter},
     tree::{
-        TreeNodeStatus,
+        LeavesReservationId, TreeNodeStatus,
         tests::{create_test_node_with_parent, create_test_tree_node},
     },
 };
@@ -1155,4 +1155,78 @@ async fn an_unclaimed_transfer_that_fails_the_lookup_does_not_hide_the_claimed_o
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].id, claimed_id);
     assert_eq!(claimed[0].status, TransferStatus::Completed);
+}
+
+/// The background processor of a wallet that found a leftover swap at startup, and the
+/// id of that swap's reservation.
+async fn processor_with_leftover_swap(
+    store: &Arc<InMemoryTreeStore>,
+) -> (BackgroundProcessor, LeavesReservationId) {
+    let leaf = create_test_tree_node("leaf", 1_000);
+    store.add_leaves(std::slice::from_ref(&leaf)).await.unwrap();
+    let wallet = wallet_over(Arc::clone(store) as Arc<dyn TreeStore>).await;
+    let reservation = wallet
+        .tree_service
+        .reserve_leaves_by_ids(&[leaf.id], ReservationPurpose::Swap)
+        .await
+        .unwrap();
+    // The operators are unroutable, so the swap stays unresolved.
+    assert!(wallet.tree_service.resume_swaps().await.unresolved);
+
+    let processor = BackgroundProcessor::new(
+        wallet.operator_pool,
+        wallet.event_manager,
+        wallet.identity_public_key,
+        Duration::from_secs(1),
+        wallet.tree_service,
+        wallet.ssp_client,
+        wallet.transfer_service,
+        wallet.htlc_service,
+        wallet.leaf_optimizer,
+        false,
+        wallet.exit_state_changed_rx,
+        wallet.token_service,
+        wallet.config.token_outputs_optimization_options,
+        1,
+    );
+    (processor, reservation.id)
+}
+
+#[macros::async_test_all]
+async fn resuming_swaps_ends_once_none_is_left() {
+    let store = Arc::new(InMemoryTreeStore::new());
+    let (processor, reservation_id) = processor_with_leftover_swap(&store).await;
+    store
+        .finalize_reservation(&reservation_id, None)
+        .await
+        .unwrap();
+    let (_running, cancellation_token) = watch::channel(());
+
+    tokio::time::timeout(
+        RESUME_SWAPS_INTERVAL * 2,
+        processor.keep_resuming_swaps(cancellation_token),
+    )
+    .await
+    .expect("no leftover swap is left after the first attempt");
+}
+
+#[macros::async_test_all]
+async fn resuming_swaps_goes_on_while_one_is_left() {
+    let store = Arc::new(InMemoryTreeStore::new());
+    let (processor, _) = processor_with_leftover_swap(&store).await;
+    let (shutdown, cancellation_token) = watch::channel(());
+    let resuming = processor.keep_resuming_swaps(cancellation_token);
+    futures::pin_mut!(resuming);
+
+    assert!(
+        tokio::time::timeout(RESUME_SWAPS_INTERVAL * 2, &mut resuming)
+            .await
+            .is_err(),
+        "the leftover swap is still unresolved"
+    );
+
+    shutdown.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), resuming)
+        .await
+        .expect("a shutdown ends it");
 }

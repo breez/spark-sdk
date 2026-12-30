@@ -7,7 +7,7 @@ use tracing::{info, warn};
 use super::SynchronousTreeService;
 use crate::{
     services::{Swap, TransferId, TransferStatus},
-    tree::{LeavesReservationId, TreeNode, TreeService, TreeServiceError},
+    tree::{LeavesReservationId, ResumedSwaps, TreeNode, TreeService, TreeServiceError},
 };
 
 /// What to do about a swap reservation found by the first call.
@@ -61,24 +61,28 @@ impl SynchronousTreeService {
     /// Completes the swaps behind the swap reservations found by the first call,
     /// once the service provider took their leaves. A failure is logged and retried
     /// at the next call, for as long as the reservation is stored. A later
-    /// reservation belongs to a live swap and is never looked at. Returns whether a
-    /// swap's output was stored.
-    pub(super) async fn resume_leftover_swaps(&self) -> bool {
+    /// reservation belongs to a live swap and is never looked at.
+    pub(super) async fn resume_leftover_swaps(&self) -> ResumedSwaps {
+        let done = ResumedSwaps::default();
+        let look_again = ResumedSwaps {
+            unresolved: true,
+            ..done
+        };
         let Some(swap) = &self.swap_service else {
-            return false;
+            return done;
         };
         // Held for the whole pass, so an overlapping call returns.
         let Ok(mut leftover_swaps) = self.leftover_swaps.try_lock() else {
-            return false;
+            return look_again;
         };
         if leftover_swaps.as_ref().is_some_and(Vec::is_empty) {
-            return false;
+            return done;
         }
         let reservation_ids = match self.state.swap_reservation_ids().await {
             Ok(ids) => ids,
             Err(e) => {
                 warn!("Could not read the swap reservations: {e:?}");
-                return false;
+                return look_again;
             }
         };
         let swaps = match leftover_swaps.as_mut() {
@@ -89,7 +93,7 @@ impl SynchronousTreeService {
             None => leftover_swaps.insert(swap_transfer_ids(reservation_ids)),
         };
         if swaps.is_empty() {
-            return false;
+            return done;
         }
 
         let transfer_ids: Vec<TransferId> = swaps.iter().map(|(_, id)| id.clone()).collect();
@@ -97,13 +101,16 @@ impl SynchronousTreeService {
             Ok(statuses) => statuses,
             Err(e) => {
                 warn!("Could not look up the transfers of the leftover swaps: {e:?}");
-                return false;
+                return look_again;
             }
         };
 
         let (unresolved, output_stored) = self.settle_leftover_swaps(swap, swaps, &statuses).await;
         *swaps = unresolved;
-        output_stored
+        ResumedSwaps {
+            output_stored,
+            unresolved: !swaps.is_empty(),
+        }
     }
 
     /// Completes the swaps whose transfer completed, by the `statuses` looked up for

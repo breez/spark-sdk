@@ -10,6 +10,11 @@ use crate::tree::{
     tests::create_test_tree_node,
 };
 
+const LOOK_AGAIN: ResumedSwaps = ResumedSwaps {
+    output_stored: false,
+    unresolved: true,
+};
+
 #[test_all]
 fn leftover_swap_action_by_status() {
     use TransferStatus::{
@@ -79,7 +84,7 @@ async fn service_with_reservation(
 async fn resume_swaps_without_reservations_is_over() {
     let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
 
-    service.resume_swaps().await;
+    assert_eq!(service.resume_swaps().await, ResumedSwaps::default());
 
     assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
 }
@@ -88,7 +93,7 @@ async fn resume_swaps_without_reservations_is_over() {
 async fn resume_swaps_stays_open_when_the_lookup_fails() {
     let (service, id) = service_with_reservation(ReservationPurpose::Swap).await;
 
-    service.resume_swaps().await;
+    assert_eq!(service.resume_swaps().await, LOOK_AGAIN);
 
     let transfer_id = TransferId::from_str(&id).unwrap();
     assert_eq!(
@@ -134,7 +139,7 @@ async fn resume_swaps_drops_a_pair_whose_reservation_is_gone() {
     assert_eq!(listed.map(|swaps| swaps.len()), Some(1));
 
     service.state.finalize_reservation(&id, None).await.unwrap();
-    service.resume_swaps().await;
+    assert_eq!(service.resume_swaps().await, ResumedSwaps::default());
 
     assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
 }
@@ -144,10 +149,11 @@ async fn resume_swaps_is_not_run_twice() {
     let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
     let leftover_swaps = service.leftover_swaps.lock().await;
 
-    tokio::time::timeout(Duration::from_secs(1), service.resume_swaps())
+    let resumed = tokio::time::timeout(Duration::from_secs(1), service.resume_swaps())
         .await
         .unwrap();
 
+    assert_eq!(resumed, LOOK_AGAIN);
     assert_eq!(*leftover_swaps, None);
 }
 

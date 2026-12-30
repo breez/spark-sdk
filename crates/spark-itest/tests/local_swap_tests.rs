@@ -632,11 +632,11 @@ async fn assert_restart_completes_swap(
 
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
-        let output_stored = tree_service.resume_swaps().await;
+        let resumed = tree_service.resume_swaps().await;
         tree_service.refresh_leaves().await?;
         let pending = store.swap_reservation_ids().await?;
         if pending.is_empty() {
-            assert!(output_stored, "the completed swap was not reported");
+            assert!(resumed.output_stored, "the completed swap was not reported");
             break;
         }
         assert!(
@@ -809,8 +809,8 @@ async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
     let (leaf_to_swap, swap_service, transfer_id) =
         stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS).await?;
 
-    // The startup task resumes once, so the swap has to be claimable before the
-    // wallet starts.
+    // The swap has to be claimable before the wallet starts, so that the startup
+    // task's first look completes it.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         let status = swap_service
@@ -841,6 +841,34 @@ async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
             std::time::Instant::now() < deadline,
             "the wallet's startup never completed the swap of leaf {leaf_to_swap}: still \
              reserved {pending:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+
+    assert_swap_replaced(&store.get_leaves().await?, &leaf_to_swap, DEPOSIT_SATS);
+    Ok(())
+}
+
+/// The wallet starts while the swap is still on its way, so the startup task's first
+/// look has nothing to complete yet.
+#[tokio::test]
+#[test_log::test]
+async fn test_wallet_startup_keeps_resuming_a_swap_on_its_way() -> Result<()> {
+    const DEPOSIT_SATS: u64 = 3072;
+
+    let fixture = setup_swap_fixture().await?;
+    let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
+    let (leaf_to_swap, ..) = stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS).await?;
+
+    // No `sync` here: only the startup task may resume the swap.
+    let wallet = restarted_wallet(&fixture, store.clone()).await?;
+    wallet.start_background_processing().await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !store.swap_reservation_ids().await?.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the wallet's startup never completed the swap of leaf {leaf_to_swap}"
         );
         tokio::time::sleep(POLL).await;
     }

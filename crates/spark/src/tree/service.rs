@@ -9,8 +9,8 @@ use platform_utils::tokio::sync::broadcast;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::tree::{
-    LeafPedigree, LeafSelection, Leaves, ReservationPurpose, ReserveResult, SelectLeavesOptions,
-    TreeNodeStatus,
+    LeafPedigree, LeafSelection, Leaves, ReservationPurpose, ReserveResult, ResumedSwaps,
+    SelectLeavesOptions, TreeNodeStatus,
 };
 use crate::{
     Network,
@@ -379,7 +379,7 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
-    async fn resume_swaps(&self) -> bool {
+    async fn resume_swaps(&self) -> ResumedSwaps {
         self.resume_leftover_swaps().await
     }
 

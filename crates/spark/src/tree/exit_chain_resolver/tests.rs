@@ -3,7 +3,7 @@ use crate::services::LeafKeyTweak;
 use crate::tree::tests::create_test_node_with_parent;
 use crate::tree::{
     LeafSelection, Leaves, LeavesReservation, LeavesReservationId, ReservationPurpose,
-    SelectLeavesOptions, TargetAmounts, TreeNode, TreeNodeStatus,
+    ResumedSwaps, SelectLeavesOptions, TargetAmounts, TreeNode, TreeNodeStatus,
 };
 use macros::async_test_all;
 
@@ -172,7 +172,7 @@ impl TreeService for MockTreeService {
         unimplemented!("not exercised by ExitChainResolver")
     }
 
-    async fn resume_swaps(&self) -> bool {
+    async fn resume_swaps(&self) -> ResumedSwaps {
         unimplemented!("not exercised by ExitChainResolver")
     }
 

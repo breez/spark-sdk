@@ -148,6 +148,9 @@ const BACKOFF_MAX_DELAY_MS: u64 = 3000;
 /// Grace period before claiming orphaned counter-swap transfers.
 /// Generous to absorb clock skew between the server (`created_time`) and the local clock.
 const COUNTER_SWAP_CLAIM_GRACE_PERIOD_SECS: u64 = 300;
+/// How often, and how many times, startup resumes the leftover swaps after its first look.
+const RESUME_SWAPS_INTERVAL: Duration = Duration::from_secs(3);
+const RESUME_SWAPS_ATTEMPTS: u32 = 10;
 
 use super::{SparkWalletConfig, SparkWalletError, TokenOutputsOptimizationOptions};
 
@@ -1589,9 +1592,9 @@ impl SparkWallet {
     }
 
     pub async fn sync(&self) -> Result<(), SparkWalletError> {
-        let swap_completed = self.tree_service.resume_swaps().await;
+        let resumed = self.tree_service.resume_swaps().await;
         self.tree_service.refresh_leaves().await?;
-        if swap_completed {
+        if resumed.output_stored {
             self.on_leaves_changed();
         }
         self.token_output_service.refresh_tokens_outputs().await?;
@@ -3089,12 +3092,21 @@ impl BackgroundProcessor {
                 .await;
         });
 
-        let swap_completed = self.tree_service.resume_swaps().await;
+        let resumed = self.tree_service.resume_swaps().await;
         if let Err(e) = self.tree_service.refresh_leaves().await {
             error!("Error refreshing leaves on startup: {:?}", e);
         }
-        if swap_completed {
+        if resumed.output_stored {
             self.on_leaves_changed();
+        }
+        if resumed.unresolved {
+            let cloned_self = Arc::clone(self);
+            let cancellation_token_clone = cancellation_token.clone();
+            platform_utils::spawn(async move {
+                cloned_self
+                    .keep_resuming_swaps(cancellation_token_clone)
+                    .await;
+            });
         }
 
         if let Err(e) = self.token_service.refresh_tokens_outputs().await {
@@ -3116,6 +3128,25 @@ impl BackgroundProcessor {
         }
 
         self.process_events(event_stream).await;
+    }
+
+    /// Resumes the leftover swaps every few seconds until none is left. A swap
+    /// interrupted by a quick restart completes seconds later, which only the next
+    /// sync would notice. One that takes longer than these attempts is left to it.
+    async fn keep_resuming_swaps(&self, mut cancellation_token: watch::Receiver<()>) {
+        for _ in 0..RESUME_SWAPS_ATTEMPTS {
+            tokio::select! {
+                _ = cancellation_token.changed() => return,
+                () = tokio::time::sleep(RESUME_SWAPS_INTERVAL) => {}
+            }
+            let resumed = self.tree_service.resume_swaps().await;
+            if resumed.output_stored {
+                self.on_leaves_changed();
+            }
+            if !resumed.unresolved {
+                return;
+            }
+        }
     }
 
     async fn process_events(&self, mut event_stream: broadcast::Receiver<SparkEvent>) {
