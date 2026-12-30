@@ -278,12 +278,15 @@ fn database_dumps() -> Vec<(String, PathBuf)> {
 /// Restores into a data directory outside the base image's volume, so the data
 /// stays in the image's layers.
 fn database_dockerfile() -> String {
+    // The restore's server runs with `wal_recycle=off`: it would otherwise keep the
+    // WAL segments the restore filled as spares in the data directory, hundreds of
+    // megabytes that no test reads.
     let mut script = String::from(
         "set -eu; \\\n\
          mkdir -p \"$PGDATA\"; chown postgres:postgres \"$PGDATA\"; chmod 700 \"$PGDATA\"; \\\n\
          su-exec postgres initdb --username=postgres --auth=trust > /dev/null; \\\n\
          echo 'host all all all trust' >> \"$PGDATA/pg_hba.conf\"; \\\n\
-         su-exec postgres pg_ctl -w -o '-c fsync=off' start > /dev/null; \\\n",
+         su-exec postgres pg_ctl -w -o '-c fsync=off -c wal_recycle=off' start > /dev/null; \\\n",
     );
     for (database, dump) in database_dumps() {
         let file = dump
