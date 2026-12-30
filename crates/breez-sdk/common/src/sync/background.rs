@@ -91,6 +91,8 @@ pub struct SyncProcessor {
     /// Pushes the server refused because of the record itself, each with its local
     /// queue id. Not sent again in this run, since the answer would be the same.
     refused_pushes: Mutex<HashSet<(RecordId, u64)>>,
+    /// Set once the sync loop has to end.
+    stopping: watch::Sender<bool>,
 }
 
 impl SyncProcessor {
@@ -109,6 +111,7 @@ impl SyncProcessor {
             all_records_synced: AtomicBool::new(false),
             server_checked: AtomicBool::new(false),
             refused_pushes: Mutex::new(HashSet::new()),
+            stopping: watch::channel(false).0,
         }
     }
 
@@ -157,7 +160,9 @@ impl SyncProcessor {
     /// each of the two to the handler as soon as it is done, and any failure.
     async fn sync_step(&self, pull: bool) -> anyhow::Result<()> {
         let result = self.pull_and_push(pull).await;
-        if let Err(e) = &result {
+        if let Err(e) = &result
+            && !self.is_stopping()
+        {
             error!("Failed to sync once: {e}");
             self.new_record_handler.on_sync_failed().await;
         }
@@ -307,18 +312,38 @@ impl SyncProcessor {
         mut shutdown_receiver: watch::Receiver<()>,
         pull_trigger: watch::Receiver<()>,
     ) {
-        // A step dropped halfway leaves the same state as a crash, which the next
-        // start recovers from.
+        // The running step is not dropped: a JavaScript storage would go on with a write
+        // it already started, and could finish it after the wallet connected again.
+        let stop_on_shutdown = async {
+            let _ = shutdown_receiver.changed().await;
+            debug!("Shutdown signal received, stopping sync loop");
+            self.stopping.send_replace(true);
+        };
+        tokio::join!(
+            biased;
+            stop_on_shutdown,
+            self.sync_on_triggers(pull_trigger)
+        );
+    }
+
+    fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+
+    /// Runs a call to the server, and drops it with an error when the loop has to end.
+    async fn unless_stopping<T>(
+        &self,
+        call: impl Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        let mut stopping = self.stopping.subscribe();
         tokio::select! {
             biased;
-            _ = shutdown_receiver.changed() => {
-                debug!("Shutdown signal received, stopping sync loop");
-            }
-            () = self.sync_on_triggers(pull_trigger) => {}
+            _ = stopping.wait_for(|stopping| *stopping) => Err(anyhow::anyhow!("Sync is stopping")),
+            result = call => result,
         }
     }
 
-    /// Syncs at startup, then on every trigger. Never returns.
+    /// Syncs at startup, then on every trigger, until the loop has to end.
     async fn sync_on_triggers(&self, mut pull_trigger: watch::Receiver<()>) {
         // Goes before the startup step, so that a change queued during it is not missed.
         let mut push_trigger = self.push_sync_trigger.resubscribe();
@@ -330,17 +355,21 @@ impl SyncProcessor {
         // The startup step pulls whether or not the subscription delivers a notification.
         let mut pull = true;
         let mut retry_delay = INITIAL_BACKOFF;
+        let mut stopping = self.stopping.subscribe();
         loop {
             if self.sync_step(pull).await.is_err() {
                 self.schedule_backoff(&backoff_handle, &backoff_trigger_tx, retry_delay)
                     .await;
             }
-            (pull, retry_delay) = next_trigger(
-                &mut pull_trigger,
-                &mut push_trigger,
-                &mut backoff_trigger_rx,
-            )
-            .await;
+            (pull, retry_delay) = tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stopping| *stopping) => return,
+                trigger = next_trigger(
+                    &mut pull_trigger,
+                    &mut push_trigger,
+                    &mut backoff_trigger_rx,
+                ) => trigger,
+            };
         }
     }
 
@@ -548,7 +577,9 @@ impl SyncProcessor {
         );
         // Pushes the record to the remote server.
         // TODO: If the remote server already has this exact revision, check what happens. We should continue then for idempotency.
-        let reply = self.client.set_record(&record).await?;
+        let reply = self
+            .unless_stopping(self.client.set_record(&record))
+            .await?;
 
         // Decoded explicitly: the prost getter reads an unrecognized status as `Success`,
         // which would drop the change from the outgoing queue.
@@ -620,7 +651,9 @@ impl SyncProcessor {
     }
 
     async fn list_changes_page(&self, since_revision: u64) -> anyhow::Result<ChangesPage> {
-        let mut records = self.client.list_changes(since_revision).await?;
+        let mut records = self
+            .unless_stopping(self.client.list_changes(since_revision))
+            .await?;
         debug!(
             "real-time sync list_changes since {} yielded {} results.",
             since_revision,
@@ -695,6 +728,9 @@ impl SyncProcessor {
         };
 
         for incoming_record in incoming_records {
+            if self.is_stopping() {
+                anyhow::bail!("Sync is stopping");
+            }
             // TODO: Ensure the incoming change revision number is correct according to our assumptions. But also... allow replays.
             let incoming_revision = incoming_record.new_state.revision;
             let existing_revision = incoming_record
@@ -3293,6 +3329,7 @@ mod tests {
         ListenChanges,
         ListChanges,
         SetRecord,
+        Apply,
         Completed(Option<u32>, Option<u32>),
         Failed,
     }
@@ -3363,6 +3400,7 @@ mod tests {
     #[macros::async_trait]
     impl NewRecordHandler for FakePeers {
         async fn on_incoming_change(&self, _: IncomingChange) -> anyhow::Result<RecordOutcome> {
+            self.report(Call::Apply).await?;
             Ok(RecordOutcome::Completed)
         }
 
@@ -3429,6 +3467,23 @@ mod tests {
 
     impl RunningLoop {
         fn start(failing_call: Option<Call>, blocked_call: Option<Call>) -> Self {
+            let queue = Queue::default();
+            queue
+                .lock()
+                .unwrap()
+                .push(create_outgoing_change("test", "1", 1));
+            let storage = storage_with_queue(&queue);
+            Self {
+                queue,
+                ..Self::start_with(storage, failing_call, blocked_call)
+            }
+        }
+
+        fn start_with(
+            storage: MockSyncStorage,
+            failing_call: Option<Call>,
+            blocked_call: Option<Call>,
+        ) -> Self {
             let (calls_tx, calls) = mpsc::unbounded_channel();
             let gate = Arc::new(Semaphore::new(0));
             let peers = FakePeers {
@@ -3437,17 +3492,12 @@ mod tests {
                 blocked_call,
                 gate: Arc::clone(&gate),
             };
-            let queue = Queue::default();
-            queue
-                .lock()
-                .unwrap()
-                .push(create_outgoing_change("test", "1", 1));
             let (push_trigger, push_trigger_rx) = broadcast::channel(10);
             let processor = SyncProcessor::new(
                 create_signing_client(peers.clone(), MockSyncSigner::new()),
                 push_trigger_rx,
                 Arc::new(peers),
-                Arc::new(storage_with_queue(&queue)),
+                Arc::new(storage),
             );
             let (pull_trigger, pull_trigger_rx) = watch::channel(());
             let (shutdown, shutdown_rx) = watch::channel(());
@@ -3456,7 +3506,7 @@ mod tests {
                     async move { processor.sync_loop(shutdown_rx, pull_trigger_rx).await },
                 );
             Self {
-                queue,
+                queue: Queue::default(),
                 calls,
                 gate,
                 push_trigger,
@@ -3476,8 +3526,12 @@ mod tests {
         }
 
         /// Expects the loop to end soon, without further calls.
-        async fn shut_down(mut self) {
+        async fn shut_down(self) {
             self.shutdown.send(()).unwrap();
+            self.expect_end().await;
+        }
+
+        async fn expect_end(mut self) {
             tokio::time::timeout(Duration::from_secs(1), self.task)
                 .await
                 .expect("the sync loop is still running")
@@ -3614,14 +3668,46 @@ mod tests {
     }
 
     #[macros::async_test_all]
-    async fn shutdown_interrupts_a_pull_and_its_report() {
+    async fn shutdown_interrupts_a_pull() {
         let mut sync = RunningLoop::start(None, Some(Call::ListChanges));
         sync.expect_calls(&[Call::ListChanges]).await;
-        sync.shut_down().await;
 
-        let mut sync = RunningLoop::start(None, Some(PULLED));
-        sync.expect_calls(&[Call::ListChanges, PULLED]).await;
         sync.shut_down().await;
+    }
+
+    /// A write to a JavaScript storage goes on when the call that started it is dropped,
+    /// so it could land after the wallet connected again.
+    #[macros::async_test_all]
+    async fn shutdown_waits_for_a_running_write() {
+        let mut storage = MockSyncStorage::new();
+        storage.expect_get_last_revision().returning(|| Ok(0));
+        storage
+            .expect_get_pending_outgoing_changes()
+            .returning(|_| Ok(Vec::new()));
+        storage.expect_get_incoming_records().returning(|_| {
+            let incoming = |data_id| storage::IncomingChange {
+                new_state: create_record("test", data_id, 1),
+                old_state: None,
+            };
+            Ok(vec![incoming("1"), incoming("2")])
+        });
+        storage
+            .expect_update_record_from_incoming()
+            .times(1)
+            .returning(|_| Ok(()));
+        storage
+            .expect_delete_incoming_record()
+            .times(1)
+            .returning(|_| Ok(()));
+        let mut sync = RunningLoop::start_with(storage, None, Some(Call::Apply));
+        sync.expect_calls(&[Call::ListChanges, Call::Apply]).await;
+
+        sync.shutdown.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!sync.task.is_finished(), "the write is still running");
+
+        sync.gate.close();
+        sync.expect_end().await;
     }
 
     #[macros::async_test_all]
