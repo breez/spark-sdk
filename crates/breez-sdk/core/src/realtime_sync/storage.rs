@@ -404,12 +404,13 @@ impl SyncedRecordHandler {
         Ok(())
     }
 
-    async fn payment_as_json(&self, payment_id: &str) -> Option<Value> {
+    /// As text, because a JSON value cannot hold the 128-bit amounts of some tokens.
+    async fn payment_as_json(&self, payment_id: &str) -> Option<String> {
         let storage = Arc::clone(&self.storage);
         let payment = get_payment_with_conversion_details(payment_id.to_string(), storage)
             .await
             .ok()?;
-        serde_json::to_value(payment).ok()
+        serde_json::to_string(&payment).ok()
     }
 
     async fn store_payment_metadata(

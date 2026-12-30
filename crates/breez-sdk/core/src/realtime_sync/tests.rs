@@ -24,8 +24,8 @@ use tonic::{Status, Streaming};
 use super::{SyncedRecordHandler, SyncedStorage, storage::RecordType};
 use crate::{
     Contact, ConversionStatus, EventEmitter, EventListener, ListContactsRequest, LnurlPayInfo,
-    Payment, PaymentDetails, PaymentMetadata, PaymentMethod, PaymentStatus, PaymentType, SdkEvent,
-    Storage,
+    Payment, PaymentDetails, PaymentMetadata, PaymentMethod, PaymentStatus, PaymentTokenMetadata,
+    PaymentType, SdkEvent, Storage, TokenTransactionType,
     persist::{StoredCrossChainSwap, sqlite::SqliteStorage},
     sync_storage::{Record as StoredRecord, SyncStorageWrapper},
 };
@@ -1049,6 +1049,29 @@ fn payment(id: &str) -> Payment {
     }
 }
 
+/// A payment of a token whose supply only fits in 128 bits.
+fn token_payment(id: &str) -> Payment {
+    Payment {
+        method: PaymentMethod::Token,
+        details: Some(PaymentDetails::Token {
+            metadata: PaymentTokenMetadata {
+                identifier: "token".to_string(),
+                issuer_public_key: "issuer".to_string(),
+                name: "Token".to_string(),
+                ticker: "TKN".to_string(),
+                decimals: 18,
+                max_supply: u128::MAX,
+                is_freezable: false,
+            },
+            tx_hash: "hash".to_string(),
+            tx_type: TokenTransactionType::Transfer,
+            invoice_details: None,
+            conversion_info: None,
+        }),
+        ..payment(id)
+    }
+}
+
 fn conversion_metadata(status: ConversionStatus) -> PaymentMetadata {
     PaymentMetadata {
         conversion_status: Some(status),
@@ -1127,22 +1150,25 @@ async fn own_pushes_after_a_gap_are_not_announced() {
 #[tokio::test]
 async fn payment_updated_by_a_retry_is_announced() {
     let local: Arc<dyn Storage> = Arc::new(SqliteStorage::new(&new_dir()).unwrap());
-    local.apply_payment_update(payment("p")).await.unwrap();
     let (handler, updated) = announcing_handler(&local).await;
-    let record = || Record {
-        id: RecordId::new(RecordType::PaymentMetadata.to_string(), "p"),
+    let record = |id: &str| Record {
+        id: RecordId::new(RecordType::PaymentMetadata.to_string(), id),
         revision: 1,
         schema_version: RecordType::PaymentMetadata.schema_version(),
         data: serde_json::from_value(json!(conversion_metadata(ConversionStatus::Completed)))
             .unwrap(),
     };
 
-    for expected in [vec!["p"], vec![]] {
-        let retried = IncomingChange {
-            new_state: record(),
-            old_state: Some(record()),
-        };
-        let _ = handler.on_incoming_change(retried).await.unwrap();
-        assert_eq!(updated.take(), expected);
+    for payment in [payment("spark"), token_payment("token")] {
+        let id = payment.id.clone();
+        local.apply_payment_update(payment).await.unwrap();
+        for expected in [vec![id.as_str()], vec![]] {
+            let retried = IncomingChange {
+                new_state: record(&id),
+                old_state: Some(record(&id)),
+            };
+            let _ = handler.on_incoming_change(retried).await.unwrap();
+            assert_eq!(updated.take(), expected, "{id}");
+        }
     }
 }
