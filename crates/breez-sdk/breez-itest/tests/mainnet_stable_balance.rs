@@ -301,9 +301,8 @@ async fn test_stable_balance_auto_conversion() -> Result<()> {
     // Bob prepares WITHOUT explicit conversion options. The stable-balance
     // feature auto-populates a Token→BTC conversion because his sats (0)
     // are insufficient to cover the payment.
-    let prepare_spend = bob
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        bob.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
                 input: alice_invoice.clone(),
             },
@@ -312,7 +311,8 @@ async fn test_stable_balance_auto_conversion() -> Result<()> {
             conversion_options: None,
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare_spend = prepare_again().await?;
 
     let conversion_estimate = prepare_spend
         .conversion_estimate
@@ -330,14 +330,14 @@ async fn test_stable_balance_auto_conversion() -> Result<()> {
         "Auto-filled conversion should be Token→Bitcoin"
     );
 
-    let send_result = bob
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare_spend,
+    let send_result = send_repreparing(prepare_spend, prepare_again, |prepare_response| {
+        bob.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
 
     info!(
         "Bob sent invoice payment via stable balance: status={:?}",
@@ -613,11 +613,10 @@ async fn test_stable_balance_send_lightning_address() -> Result<()> {
         anyhow::bail!("Expected LightningAddress input, got {parsed:?}");
     };
 
-    let prepare = bob
-        .sdk
-        .prepare_lnurl_pay(PrepareLnurlPayRequest {
+    let prepare_again = || {
+        bob.sdk.prepare_lnurl_pay(PrepareLnurlPayRequest {
             amount: u128::from(send_sats),
-            pay_request: la_details.pay_request,
+            pay_request: la_details.pay_request.clone(),
             comment: Some("mainnet itest LN-address auto-fill conversion".to_string()),
             validate_success_action_url: None,
             // Auto-fill path: no explicit token_identifier / conversion_options.
@@ -626,7 +625,8 @@ async fn test_stable_balance_send_lightning_address() -> Result<()> {
             conversion_options: None,
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare = prepare_again().await?;
 
     let estimate = prepare.conversion_estimate.as_ref().expect(
         "conversion estimate should be auto-filled from stable balance when Bob has \
@@ -648,13 +648,13 @@ async fn test_stable_balance_send_lightning_address() -> Result<()> {
         "Auto-filled conversion type should be ToBitcoin"
     );
 
-    let resp = bob
-        .sdk
-        .lnurl_pay(LnurlPayRequest {
-            prepare_response: prepare,
+    let resp = send_repreparing(prepare, prepare_again, |prepare_response| {
+        bob.sdk.lnurl_pay(LnurlPayRequest {
+            prepare_response,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     info!(
         "Bob paid Alice's LN address (auto-filled Token→BTC): status={:?}, method={:?}",
         resp.payment.status, resp.payment.method

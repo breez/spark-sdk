@@ -85,11 +85,10 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
         .await?
         .payment_request;
 
-    let prepare = alice
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        alice.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
-                input: bob_spark_address,
+                input: bob_spark_address.clone(),
             },
             amount: Some(target_token_amount),
             token_identifier: Some(token_id.clone()),
@@ -100,7 +99,8 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare = prepare_again().await?;
 
     let conversion_estimate = prepare
         .conversion_estimate
@@ -124,14 +124,14 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
         ));
     }
 
-    let send = alice
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare,
+    let send = send_repreparing(prepare, prepare_again, |prepare_response| {
+        alice.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     info!(
         "Alice (server mode) sent Bitcoin→Token: status={:?}, method={:?}",
         send.payment.status, send.payment.method
@@ -264,11 +264,10 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
         .payment_request;
     info!("Alice's Lightning invoice: {alice_invoice}");
 
-    let prepare = bob
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        bob.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
-                input: alice_invoice,
+                input: alice_invoice.clone(),
             },
             amount: None,
             token_identifier: None,
@@ -281,7 +280,8 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare = prepare_again().await?;
     let estimate = prepare
         .conversion_estimate
         .as_ref()
@@ -291,14 +291,14 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
         prepare.amount, estimate.amount_in, estimate.amount_out, estimate.fee
     );
 
-    let send = bob
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare,
+    let send = send_repreparing(prepare, prepare_again, |prepare_response| {
+        bob.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     info!(
         "Bob (server mode) sent Token→Bitcoin: status={:?}, method={:?}",
         send.payment.status, send.payment.method

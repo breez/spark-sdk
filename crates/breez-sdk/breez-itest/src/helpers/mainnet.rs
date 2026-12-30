@@ -321,6 +321,34 @@ pub async fn estimate_tobtc_sats_out(
         .amount_out)
 }
 
+/// How many times a payment is prepared before a moving price fails the test.
+const MAX_PREPARES: usize = 3;
+
+/// Sends `prepared`, or prepares and sends again when the price has moved past
+/// the slippage tolerance since. The SDK refuses such a payment before it spends
+/// anything, and the amounts here are so small that a sat or two can do it.
+pub async fn send_repreparing<P, T, PrepareFut, SendFut>(
+    mut prepared: P,
+    prepare: impl Fn() -> PrepareFut,
+    send: impl Fn(P) -> SendFut,
+) -> Result<T>
+where
+    PrepareFut: Future<Output = Result<P, SdkError>>,
+    SendFut: Future<Output = Result<T, SdkError>>,
+{
+    for _ in 1..MAX_PREPARES {
+        match send(prepared).await {
+            // The SDK has no error variant for this, only the message.
+            Err(e) if e.to_string().contains("price moved") => {
+                warn!("Preparing the payment again: {e}");
+                prepared = prepare().await?;
+            }
+            result => return Ok(result?),
+        }
+    }
+    Ok(send(prepared).await?)
+}
+
 /// Pre-test snapshot of Alice + Bob balances + a one-shot pool rate + token
 /// display metadata. Captured by [`mainnet_test_setup`] and consumed by
 /// [`log_test_diff`] to produce a single end-of-test cost line with a
@@ -617,11 +645,10 @@ pub async fn ensure_wallet_has_tokens(
         })
         .await?
         .payment_request;
-    let topup_prepare = funder
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        funder.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
-                input: recipient_spark,
+                input: recipient_spark.clone(),
             },
             amount: Some(topup_amount),
             token_identifier: Some(token_id.to_string()),
@@ -632,7 +659,8 @@ pub async fn ensure_wallet_has_tokens(
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let topup_prepare = prepare_again().await?;
     let estimate = topup_prepare
         .conversion_estimate
         .as_ref()
@@ -654,14 +682,17 @@ pub async fn ensure_wallet_has_tokens(
         return Ok(false);
     }
 
-    funder
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: topup_prepare,
+    send_repreparing(topup_prepare, prepare_again, |prepare_response| {
+        funder.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     wait_for_token_balance_increase(&recipient.sdk, token_id, before, 120).await?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests;
