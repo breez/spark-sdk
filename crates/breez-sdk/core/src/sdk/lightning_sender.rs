@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use platform_utils::time::Duration;
 use platform_utils::tokio;
-use spark_wallet::{LightningSendAmounts, PayLightningInvoiceResult, SparkWallet, TransferId};
+use spark_wallet::{
+    LightningSendAmounts, LightningSendRoute, PayLightningInvoiceResult, SparkWallet, TransferId,
+};
 use tokio::select;
 use tokio::sync::{oneshot, watch};
 use tracing::{error, info, warn};
@@ -160,27 +162,24 @@ impl LightningSender {
             Some(transfer_id.clone()),
         ))
         .await?;
-        self.forget_pending_send(&transfer_id.to_string()).await;
-        self.payment_from_pay_result(payment_response, displayed_amount, completion_timeout_secs)
-            .await
+        self.payment_from_pay_result(
+            payment_response,
+            invoice,
+            displayed_amount,
+            completion_timeout_secs,
+        )
+        .await
     }
 
-    /// Finishes any send that committed leaves with the operators but was
-    /// interrupted before the SSP was asked to pay.
+    /// Finishes any send that committed leaves with the operators while the SSP
+    /// has no request to pay it: the send was interrupted first, or the request
+    /// failed.
     ///
     /// Each attempt is idempotent: the SSP keys the send request on the transfer
     /// id, so a resume that raced a successful send returns the same request
     /// rather than opening a second one.
     pub(crate) async fn resume_pending_sends(&self) {
-        let cache = ObjectCacheRepository::new(self.storage.clone());
-        let pending = match cache.fetch_pending_lightning_sends().await {
-            Ok(pending) => pending,
-            Err(e) => {
-                warn!("Failed to load pending lightning sends: {e:?}");
-                return;
-            }
-        };
-
+        let pending = self.pending_sends().await;
         if !pending.is_empty() {
             info!(
                 "Found {} pending lightning send(s) to resume",
@@ -188,45 +187,82 @@ impl LightningSender {
             );
         }
         for entry in pending {
-            let still_sending = { lock_in_flight(&self.in_flight).contains(&entry.transfer_id) };
-            if still_sending {
-                continue;
+            self.resume_pending_send(&entry).await;
+        }
+    }
+
+    /// The stored payment of a send repeated under its id, if there is one. One
+    /// still pending whose record shows the SSP has no request for it is resumed
+    /// first: with background tasks off, no sync would ask the SSP again.
+    pub(crate) async fn replayed_payment(&self, payment_id: &str) -> Option<Payment> {
+        let stored = self.storage.get_payment_by_id(payment_id.to_string());
+        let payment = stored.await.ok()?;
+        if payment.status != PaymentStatus::Pending {
+            return Some(payment);
+        }
+        let pending = self.pending_sends().await;
+        let Some(entry) = pending.iter().find(|p| p.transfer_id == payment_id) else {
+            return Some(payment);
+        };
+        self.resume_pending_send(entry).await;
+        let resumed = self.storage.get_payment_by_id(payment_id.to_string());
+        Some(resumed.await.unwrap_or(payment))
+    }
+
+    async fn pending_sends(&self) -> Vec<PendingLightningSend> {
+        let cache = ObjectCacheRepository::new(self.storage.clone());
+        match cache.fetch_pending_lightning_sends().await {
+            Ok(pending) => pending,
+            Err(e) => {
+                warn!("Failed to load pending lightning sends: {e:?}");
+                Vec::new()
             }
-            let Ok(transfer_id) = TransferId::from_str(&entry.transfer_id) else {
-                error!("Discarding pending lightning send with unparsable transfer id");
-                self.forget_pending_send(&entry.transfer_id).await;
-                continue;
-            };
-            match self
-                .spark_wallet
-                .resume_lightning_send(&transfer_id, &entry.invoice, entry.amount_sats)
-                .await
-            {
-                Ok(Some(payment_response)) => {
-                    info!("Resumed lightning send {}", entry.transfer_id);
-                    self.forget_pending_send(&entry.transfer_id).await;
-                    if let Err(e) = self
-                        .payment_from_pay_result(payment_response, entry.displayed_amount, 0)
-                        .await
-                    {
-                        error!("Failed to persist resumed lightning send: {e:?}");
-                    }
+        }
+    }
+
+    async fn resume_pending_send(&self, entry: &PendingLightningSend) {
+        let still_sending = { lock_in_flight(&self.in_flight).contains(&entry.transfer_id) };
+        if still_sending {
+            return;
+        }
+        let Ok(transfer_id) = TransferId::from_str(&entry.transfer_id) else {
+            error!("Discarding pending lightning send with unparsable transfer id");
+            self.forget_pending_send(&entry.transfer_id).await;
+            return;
+        };
+        match self
+            .spark_wallet
+            .resume_lightning_send(&transfer_id, &entry.invoice, entry.amount_sats)
+            .await
+        {
+            Ok(Some(payment_response)) => {
+                info!("Resumed lightning send {}", entry.transfer_id);
+                if let Err(e) = self
+                    .payment_from_pay_result(
+                        payment_response,
+                        &entry.invoice,
+                        entry.displayed_amount,
+                        0,
+                    )
+                    .await
+                {
+                    error!("Failed to persist resumed lightning send: {e:?}");
                 }
-                // Nothing left to pay: the transfer settled, was released, or was
-                // never a Lightning send in the first place.
-                Ok(None) => {
-                    info!(
-                        "Dropping pending lightning send {}: nothing left to pay",
-                        entry.transfer_id
-                    );
-                    self.forget_pending_send(&entry.transfer_id).await;
-                }
-                // Keep the entry so the next sync tries again.
-                Err(e) => warn!(
-                    "Failed to resume lightning send {}: {e:?}",
+            }
+            // Nothing left to pay: the transfer settled, was released, or was
+            // never a Lightning send in the first place.
+            Ok(None) => {
+                info!(
+                    "Dropping pending lightning send {}: nothing left to pay",
                     entry.transfer_id
-                ),
+                );
+                self.forget_pending_send(&entry.transfer_id).await;
             }
+            // Keep the entry so the next sync tries again.
+            Err(e) => warn!(
+                "Failed to resume lightning send {}: {e:?}",
+                entry.transfer_id
+            ),
         }
     }
 
@@ -249,14 +285,22 @@ impl LightningSender {
         .await;
     }
 
+    /// Builds and stores the payment of a send, and forgets the send's record
+    /// unless the request for the SSP to pay failed: that record is what makes
+    /// the next sync ask again.
     pub(crate) async fn payment_from_pay_result(
         &self,
         payment_response: PayLightningInvoiceResult,
+        invoice: &str,
         displayed_amount: u128,
         completion_timeout_secs: u64,
     ) -> Result<Payment, SdkError> {
-        let payment = match payment_response.lightning_payment {
-            Some(lightning_payment) => {
+        if !matches!(payment_response.route, LightningSendRoute::SspRequestFailed) {
+            self.forget_pending_send(&payment_response.transfer.id.to_string())
+                .await;
+        }
+        let payment = match payment_response.route {
+            LightningSendRoute::Ssp(lightning_payment) => {
                 let ssp_id = lightning_payment.id.clone();
                 let htlc_details = payment_response
                     .transfer
@@ -297,12 +341,20 @@ impl LightningSender {
                     .unwrap_or(payment)
                 }
             }
+            // Nothing to poll until the SSP has the request, so
+            // `completion_timeout_secs` is ignored and the send is returned
+            // in flight.
+            LightningSendRoute::SspRequestFailed => Payment::from_committed_lightning_send(
+                payment_response.transfer,
+                invoice,
+                displayed_amount,
+            )?,
             // Spark-routed Lightning sends complete synchronously inside
             // `pay_lightning_invoice` — there is no SSP-side state to poll,
             // so `completion_timeout_secs` is ignored for this branch and
             // the payment is returned with whatever status the transfer
             // already has.
-            None => payment_response.transfer.try_into()?,
+            LightningSendRoute::Spark => payment_response.transfer.try_into()?,
         };
         store_sent_payment(&self.storage, &payment).await;
         Ok(payment)
@@ -410,145 +462,17 @@ async fn forget_pending(cache: &ObjectCacheRepository, transfer_id: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn the_guard_unmarks_on_drop() {
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
-        {
-            let _guard = InFlightSend::mark(&in_flight, "a");
-            assert!(lock_in_flight(&in_flight).contains("a"));
-        }
-        assert!(!lock_in_flight(&in_flight).contains("a"));
-    }
-
-    /// The case that a paired release call got wrong: a `?` between marking the
-    /// send and starting it. A mark left behind would make every later resume
-    /// skip this transfer for the life of the process.
-    #[test]
-    fn the_guard_unmarks_when_the_send_never_starts() {
-        fn fails_before_sending(
-            in_flight: &Arc<StdMutex<HashSet<String>>>,
-        ) -> Result<(), &'static str> {
-            let _guard = InFlightSend::mark(in_flight, "a");
-            Err("prepared transfer was unusable")?;
-            unreachable!()
-        }
-
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
-        assert!(fails_before_sending(&in_flight).is_err());
-        assert!(!lock_in_flight(&in_flight).contains("a"));
-    }
-
-    #[test]
-    fn concurrent_sends_are_marked_independently() {
-        let in_flight = Arc::new(StdMutex::new(HashSet::new()));
-        let first = InFlightSend::mark(&in_flight, "a");
-        let _second = InFlightSend::mark(&in_flight, "b");
-
-        drop(first);
-
-        assert!(!lock_in_flight(&in_flight).contains("a"));
-        assert!(lock_in_flight(&in_flight).contains("b"));
-    }
-}
+/// Replays on an SDK whose operators and SSP are unreachable. The one resume
+/// outcome that shows offline is the drop of a record whose transfer id cannot
+/// be parsed, so that stands in for the SSP being asked.
+#[cfg(test)]
+#[cfg(all(feature = "sqlite", not(target_family = "wasm")))]
+mod replay_tests;
 
 /// The cache-backed half needs a real `Storage`, and the only one compiled into
 /// this crate is behind `sqlite`, which is off for wasm.
 #[cfg(test)]
 #[cfg(feature = "sqlite")]
-mod storage_tests {
-    use super::*;
-    use crate::persist::sqlite::SqliteStorage;
-
-    fn cache(name: &str) -> (ObjectCacheRepository, std::path::PathBuf) {
-        let mut dir = std::env::temp_dir();
-        dir.push(format!("breez-test-{name}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let storage = SqliteStorage::new(&dir).expect("Failed to create storage");
-        (
-            ObjectCacheRepository::new(Arc::new(storage) as Arc<dyn Storage>),
-            dir,
-        )
-    }
-
-    fn entry(transfer_id: &str, invoice: &str) -> PendingLightningSend {
-        PendingLightningSend {
-            transfer_id: transfer_id.to_string(),
-            invoice: invoice.to_string(),
-            amount_sats: Some(1_000),
-            displayed_amount: 1_000,
-        }
-    }
-
-    #[tokio::test]
-    async fn no_records_before_any_send() {
-        let (cache, _dir) = cache("no_records");
-        assert!(
-            cache
-                .fetch_pending_lightning_sends()
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    /// The failure path leaves the record in place: this is what lets a send that
-    /// never reached the SSP be resumed after a restart.
-    #[tokio::test]
-    async fn a_recorded_send_survives_until_forgotten() {
-        let (cache, _dir) = cache("survives");
-        record_pending(&cache, &entry("a", "lnbc-a")).await;
-
-        let pending = cache.fetch_pending_lightning_sends().await.unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].invoice, "lnbc-a");
-
-        forget_pending(&cache, "a").await;
-        assert!(
-            cache
-                .fetch_pending_lightning_sends()
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_sends_are_recorded_independently() {
-        let (cache, _dir) = cache("independent");
-        record_pending(&cache, &entry("a", "lnbc-a")).await;
-        record_pending(&cache, &entry("b", "lnbc-b")).await;
-
-        forget_pending(&cache, "a").await;
-
-        let pending = cache.fetch_pending_lightning_sends().await.unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].transfer_id, "b");
-    }
-
-    /// A retry reusing the caller's idempotency key sends under the same transfer
-    /// id. A duplicated record would be resumed twice.
-    #[tokio::test]
-    async fn re_recording_one_transfer_id_replaces_it() {
-        let (cache, _dir) = cache("replaces");
-        record_pending(&cache, &entry("a", "lnbc-first")).await;
-        record_pending(&cache, &entry("a", "lnbc-second")).await;
-
-        let pending = cache.fetch_pending_lightning_sends().await.unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].invoice, "lnbc-second");
-    }
-
-    #[tokio::test]
-    async fn forgetting_an_unknown_send_leaves_the_rest() {
-        let (cache, _dir) = cache("unknown");
-        record_pending(&cache, &entry("a", "lnbc-a")).await;
-        forget_pending(&cache, "does-not-exist").await;
-        assert_eq!(
-            cache.fetch_pending_lightning_sends().await.unwrap().len(),
-            1
-        );
-    }
-}
+mod storage_tests;

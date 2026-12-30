@@ -234,20 +234,20 @@ impl TokenOutputService for SynchronousTokenOutputService {
 impl SynchronousTokenOutputService {
     /// The first target that now asks for more than its token's balance, if any.
     /// Retrying cannot help once one token is short, since the reservation is
-    /// all-or-nothing.
+    /// all-or-nothing. A token the wallet holds no outputs of has no balance.
     async fn first_unaffordable_target(
         &self,
         targets: &[(String, ReservationTarget)],
     ) -> Result<Option<String>, TokenOutputServiceError> {
+        let balances = self.state.get_token_balances().await?;
         for (token_identifier, target) in targets {
             let ReservationTarget::MinTotalValue(amount) = target else {
                 continue;
             };
-            let balance = self
-                .state
-                .get_token_outputs(GetTokenOutputsFilter::Identifier(token_identifier))
-                .await?
-                .balance();
+            let balance = balances
+                .iter()
+                .find(|(metadata, _)| metadata.identifier == *token_identifier)
+                .map_or(0, |(_, balance)| *balance);
             if *amount > balance {
                 info!(
                     "Insufficient funds for token {token_identifier} after refresh: requested {amount}, balance {balance}"
@@ -289,3 +289,6 @@ impl SynchronousTokenOutputService {
         Ok(metadata)
     }
 }
+
+#[cfg(test)]
+mod tests;
