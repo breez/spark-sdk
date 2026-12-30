@@ -22,7 +22,7 @@ async fn seed_domain_with_api_key(pool: &Pool) {
 
 #[tokio::test]
 async fn list_domains_surfaces_api_keys() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     seed_domain_with_api_key(&pool).await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::list_domains_surfaces_api_keys(&db).await;
@@ -30,7 +30,7 @@ async fn list_domains_surfaces_api_keys() {
 
 #[tokio::test]
 async fn set_domain_jwt_round_trips() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     seed_domain_with_api_key(&pool).await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::set_domain_jwt_round_trips(&db).await;
@@ -38,7 +38,7 @@ async fn set_domain_jwt_round_trips() {
 
 #[tokio::test]
 async fn a_user_without_a_description_is_stored_without_one() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_user_without_a_description_is_stored_without_one(&db).await;
 }
@@ -47,7 +47,7 @@ async fn a_user_without_a_description_is_stored_without_one() {
 async fn list_domain_aliases_reports_names_under_a_domain() {
     use crate::repository::LnurlRepository;
 
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool.clone());
     assert!(db.list_domain_aliases().await.unwrap().is_empty());
 
@@ -68,7 +68,7 @@ async fn list_domain_aliases_reports_names_under_a_domain() {
 
 #[tokio::test]
 async fn the_database_refuses_an_alias_the_server_cannot_serve() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let client = pool.get().await.unwrap();
     client
         .batch_execute("INSERT INTO allowed_domains (domain) VALUES ('target.com'), ('Target.com')")
@@ -97,133 +97,133 @@ async fn the_database_refuses_an_alias_the_server_cannot_serve() {
 
 #[tokio::test]
 async fn metadata_names_the_address_an_invoice_was_requested_for() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::metadata_names_the_address_an_invoice_was_requested_for(&db).await;
 }
 
 #[tokio::test]
 async fn registering_taken_name_with_other_pubkey_is_rejected() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::registering_taken_name_with_other_pubkey_is_rejected(&db).await;
 }
 
 #[tokio::test]
 async fn deleting_a_name_the_pubkey_no_longer_holds_is_a_no_op() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::deleting_a_name_the_pubkey_no_longer_holds_is_a_no_op(&db).await;
 }
 
 #[tokio::test]
 async fn a_statement_is_claimable_once() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_statement_is_claimable_once(&db).await;
 }
 
 #[tokio::test]
 async fn a_transfer_runs_once() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_transfer_runs_once(&db).await;
 }
 
 #[tokio::test]
 async fn a_failed_transfer_stays_retryable() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_failed_transfer_stays_retryable(&db).await;
 }
 
 #[tokio::test]
 async fn pruning_removes_only_expired_claims() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::pruning_removes_only_expired_claims(&db).await;
 }
 
 #[tokio::test]
 async fn a_transfer_pair_is_spendable_once_across_domains() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_transfer_pair_is_spendable_once_across_domains(&db).await;
 }
 
 #[tokio::test]
 async fn a_released_name_is_held_for_the_pubkey_that_released_it() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_released_name_is_held_for_the_pubkey_that_released_it(&db).await;
 }
 
 #[tokio::test]
 async fn registering_another_name_holds_the_one_left_behind() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::registering_another_name_holds_the_one_left_behind(&db).await;
 }
 
 #[tokio::test]
 async fn registering_twice_at_once_holds_the_name_that_loses() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::registering_twice_at_once_holds_the_name_that_loses(&db).await;
 }
 
 #[tokio::test]
 async fn a_transfer_holds_the_name_the_target_gave_up() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_transfer_holds_the_name_the_target_gave_up(&db).await;
 }
 
 #[tokio::test]
 async fn the_registration_limit_bounds_name_changes() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::the_registration_limit_bounds_name_changes(&db).await;
 }
 
 #[tokio::test]
 async fn re_registering_the_held_name_is_not_counted() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::re_registering_the_held_name_is_not_counted(&db).await;
 }
 
 #[tokio::test]
 async fn registrations_outside_the_window_do_not_count() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::registrations_outside_the_window_do_not_count(&db).await;
 }
 
 #[tokio::test]
 async fn a_refused_registration_does_not_consume_quota() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_refused_registration_does_not_consume_quota(&db).await;
 }
 
 #[tokio::test]
 async fn reclaiming_a_reserved_name_consumes_quota() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::reclaiming_a_reserved_name_consumes_quota(&db).await;
 }
 
 #[tokio::test]
 async fn a_transfer_ignores_the_registration_limit() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::a_transfer_ignores_the_registration_limit(&db).await;
 }
 
 #[tokio::test]
 async fn pruning_removes_only_old_registrations() {
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool);
     shared_tests::pruning_removes_only_old_registrations(&db).await;
 }
@@ -235,7 +235,7 @@ async fn pruning_removes_only_old_registrations() {
 async fn a_lapsed_hold_lets_anyone_register_the_name() {
     use crate::repository::{LnurlRepository, NameStatus};
 
-    let (_pg, pool) = test_pool().await;
+    let pool = test_pool().await;
     let db = super::LnurlRepository::new(pool.clone());
     let domain = "lapsed.com";
 

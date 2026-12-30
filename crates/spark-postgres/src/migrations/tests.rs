@@ -1,25 +1,16 @@
 use super::*;
 use crate::config::PostgresStorageConfig;
 use crate::pool::create_pool;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
-use testcontainers_modules::postgres::Postgres;
+use test_databases::POSTGRES;
 
 /// End-to-end rename: tables, indexes, PK constraint, and migrations
 /// tracker all move from legacy to `brz_*` with seed data preserved.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_bootstrap_rename_upgrades_legacy_schema() {
-    let container: ContainerAsync<Postgres> = Postgres::default()
-        .start()
-        .await
-        .expect("Failed to start PostgreSQL container");
-    let host_port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("Failed to get host port");
-    let pool = create_pool(&PostgresStorageConfig::with_defaults(format!(
-        "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-    )))
+    let pool = create_pool(&PostgresStorageConfig::with_defaults(
+        POSTGRES.database().await,
+    ))
     .expect("Failed to create pool");
 
     // Pre-populate the schema as a pre-prefix deployment would have it:
@@ -134,17 +125,9 @@ async fn test_bootstrap_rename_upgrades_legacy_schema() {
 /// schema, e.g. a customer at an older migration version).
 #[tokio::test]
 async fn test_bootstrap_rename_tolerates_missing_objects() {
-    let container: ContainerAsync<Postgres> = Postgres::default()
-        .start()
-        .await
-        .expect("Failed to start PostgreSQL container");
-    let host_port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("Failed to get host port");
-    let pool = create_pool(&PostgresStorageConfig::with_defaults(format!(
-        "host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres"
-    )))
+    let pool = create_pool(&PostgresStorageConfig::with_defaults(
+        POSTGRES.database().await,
+    ))
     .expect("Failed to create pool");
 
     // Pre-populate ONLY the canary + the table: no index, no PK

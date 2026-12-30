@@ -6,7 +6,6 @@ use crate::static_deposit::repository::scenarios::quotes as scenarios;
 
 struct Fixture {
     store: PostgresInstantStaticDepositQuoteStore,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -14,7 +13,6 @@ impl Fixture {
         let database = TestDatabase::new().await;
         Self {
             store: PostgresInstantStaticDepositQuoteStore::new(Arc::clone(&database.pool)),
-            _database: database,
         }
     }
 }

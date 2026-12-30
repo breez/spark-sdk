@@ -62,7 +62,7 @@ async fn the_router_serves_addresses_on_allowed_domains_only() {
     use axum::http::{Method, StatusCode};
     use lnurl_models::{RegisterLnurlPayRequest, RegisterLnurlPayResponse, signed_message};
 
-    let (_pg, db) = test_db().await;
+    let db = test_db().await;
     let state = test_state(db).await;
     state
         .domains

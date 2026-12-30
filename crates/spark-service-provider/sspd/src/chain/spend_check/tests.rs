@@ -74,7 +74,6 @@ struct Fixture {
     pool: Arc<Pool>,
     tip: BlockHeader,
     queued: OutPoint,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -86,12 +85,7 @@ impl Fixture {
             height: 100,
         };
         let queued = OutPoint::new(Txid::from_byte_array([2; 32]), 0);
-        let fixture = Self {
-            pool,
-            tip,
-            queued,
-            _database: database,
-        };
+        let fixture = Self { pool, tip, queued };
         fixture
             .chain()
             .add_block(&fixture.tip, &[], &[])

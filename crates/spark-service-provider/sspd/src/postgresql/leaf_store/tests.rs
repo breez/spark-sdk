@@ -30,7 +30,6 @@ struct Fixture {
     store: Arc<PostgresLeafStore>,
     chain: Arc<ChainRepository>,
     pool: Arc<Pool>,
-    _database: TestDatabase,
 }
 
 fn alone(leaf: &TreeNode) -> LeafPedigree {
@@ -53,7 +52,6 @@ impl Fixture {
             )),
             chain,
             pool,
-            _database: database,
         }
     }
 

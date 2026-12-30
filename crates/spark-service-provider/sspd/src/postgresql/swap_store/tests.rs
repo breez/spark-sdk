@@ -9,7 +9,6 @@ use crate::postgresql::testing::TestDatabase;
 struct Fixture {
     store: SwapRepository,
     pool: Arc<Pool>,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -19,7 +18,6 @@ impl Fixture {
         Self {
             store: SwapRepository::new(Arc::clone(&pool)),
             pool,
-            _database: database,
         }
     }
 

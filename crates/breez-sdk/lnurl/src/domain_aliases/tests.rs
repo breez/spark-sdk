@@ -7,8 +7,6 @@ use lnurl_models::{
 };
 use serde_json::json;
 use spark_postgres::deadpool_postgres::Pool;
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 
 use super::*;
 use crate::postgresql::LnurlRepository as PostgresRepository;
@@ -424,13 +422,12 @@ struct ServerWithAliases {
     pool: Pool,
     state: crate::state::State<PostgresRepository>,
     server: TestServer,
-    _postgres: ContainerAsync<Postgres>,
 }
 
 /// The server's own router over a database that allows `tips.example` and
 /// `own.example`, with the aliases the server loads after `sql` ran.
 async fn server_with_aliases(sql: &str) -> ServerWithAliases {
-    let (postgres, pool) = test_pool().await;
+    let pool = test_pool().await;
     let client = pool.get().await.unwrap();
     client
         .batch_execute(
@@ -451,7 +448,6 @@ async fn server_with_aliases(sql: &str) -> ServerWithAliases {
         pool,
         state,
         server,
-        _postgres: postgres,
     }
 }
 

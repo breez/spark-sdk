@@ -17,7 +17,6 @@ type Spend = (OutPoint, Txid, u32);
 
 struct Fixture {
     chain: ChainRepository,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -25,7 +24,6 @@ impl Fixture {
         let database = TestDatabase::new().await;
         Self {
             chain: ChainRepository::new(Arc::clone(&database.pool), Network::Regtest),
-            _database: database,
         }
     }
 

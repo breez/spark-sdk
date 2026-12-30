@@ -1,16 +1,7 @@
 use super::*;
 use spark_wallet::tree_store_tests as shared_tests;
 use std::sync::Arc;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
-use testcontainers_modules::mysql::Mysql;
-
-/// Fixed 33-byte test identity. Tests run in their own ephemeral container,
-/// so a single shared identity is fine: the schema still gets exercised.
-pub(super) const TEST_IDENTITY: [u8; 33] = [
-    0x02, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-    0x20,
-];
+use test_databases::{MYSQL, unique_identity};
 
 fn has_add_foreign_key(migrations: &[Vec<Migration>], needle_name: &str) -> bool {
     migrations.iter().flatten().any(|migration| {
@@ -27,7 +18,7 @@ fn has_any_add_foreign_key(migrations: &[Vec<Migration>]) -> bool {
 
 #[test]
 fn enforced_foreign_key_mode_includes_tree_constraints() {
-    let migrations = MysqlTreeStore::migrations(&TEST_IDENTITY, MysqlForeignKeyMode::Enforced);
+    let migrations = MysqlTreeStore::migrations(&unique_identity(), MysqlForeignKeyMode::Enforced);
 
     assert!(has_add_foreign_key(
         &migrations,
@@ -41,7 +32,7 @@ fn enforced_foreign_key_mode_includes_tree_constraints() {
 
 #[test]
 fn disabled_foreign_key_mode_omits_tree_constraints() {
-    let migrations = MysqlTreeStore::migrations(&TEST_IDENTITY, MysqlForeignKeyMode::Disabled);
+    let migrations = MysqlTreeStore::migrations(&unique_identity(), MysqlForeignKeyMode::Disabled);
 
     assert!(!has_any_add_foreign_key(&migrations));
     assert!(migrations.iter().flatten().any(|migration| matches!(
@@ -53,12 +44,8 @@ fn disabled_foreign_key_mode_omits_tree_constraints() {
     )));
 }
 
-/// Helper struct that holds the container and store together.
-/// The container must be kept alive for the duration of the test.
 struct MysqlTreeStoreTestFixture {
     store: MysqlTreeStore,
-    #[allow(dead_code)]
-    container: ContainerAsync<Mysql>,
 }
 
 impl MysqlTreeStoreTestFixture {
@@ -67,27 +54,15 @@ impl MysqlTreeStoreTestFixture {
     }
 
     async fn new_with_foreign_key_mode(foreign_key_mode: MysqlForeignKeyMode) -> Self {
-        let container = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-
-        // testcontainers-modules' default Mysql exposes a database named `test` with user `root`
-        // and no password.
-        let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+        let connection_string = MYSQL.database().await;
 
         let mut config = MysqlStorageConfig::with_defaults(connection_string);
         config.foreign_key_mode = foreign_key_mode;
-        let store = MysqlTreeStore::from_config(config, &TEST_IDENTITY)
+        let store = MysqlTreeStore::from_config(config, &unique_identity())
             .await
             .expect("Failed to create MysqlTreeStore");
 
-        Self { store, container }
+        Self { store }
     }
 }
 
@@ -1369,53 +1344,38 @@ async fn test_high_concurrency_reserve_finalize() {
 
 // ==================== Multi-tenant isolation ====================
 
-/// A second 33-byte test identity (must differ from `TEST_IDENTITY`).
-const TEST_IDENTITY_B: [u8; 33] = [
-    0x03, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
-    0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
-    0xc0,
-];
-
 /// Two `MysqlTreeStore` instances with distinct identities sharing one
-/// connection pool / DB. The container must be kept alive for the test.
+/// connection pool / DB.
 struct TwoTenantTreeFixture {
     a: MysqlTreeStore,
     b: MysqlTreeStore,
-    #[allow(dead_code)]
-    container: ContainerAsync<Mysql>,
 }
 
 impl TwoTenantTreeFixture {
     async fn new() -> Self {
-        let container = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-
-        let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+        let connection_string = MYSQL.database().await;
 
         let config = MysqlStorageConfig::with_defaults(connection_string);
         let pool = create_pool(&config).expect("Failed to create pool");
 
         let a = MysqlTreeStore::from_pool(
             pool.clone(),
-            &TEST_IDENTITY,
+            &unique_identity(),
             true,
             MysqlForeignKeyMode::default(),
         )
         .await
         .expect("Failed to create tenant A");
-        let b =
-            MysqlTreeStore::from_pool(pool, &TEST_IDENTITY_B, true, MysqlForeignKeyMode::default())
-                .await
-                .expect("Failed to create tenant B");
+        let b = MysqlTreeStore::from_pool(
+            pool,
+            &unique_identity(),
+            true,
+            MysqlForeignKeyMode::default(),
+        )
+        .await
+        .expect("Failed to create tenant B");
 
-        Self { a, b, container }
+        Self { a, b }
     }
 }
 

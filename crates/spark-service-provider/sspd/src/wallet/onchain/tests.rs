@@ -13,7 +13,6 @@ struct Fixture {
     wallet: Arc<OnchainWallet<ChainRepository>>,
     chain: Arc<ChainRepository>,
     pool: Arc<Pool>,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -31,7 +30,6 @@ impl Fixture {
             wallet: Arc::new(wallet),
             chain,
             pool,
-            _database: database,
         }
     }
 
