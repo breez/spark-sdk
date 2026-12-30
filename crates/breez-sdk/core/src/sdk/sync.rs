@@ -308,11 +308,17 @@ impl BreezSdk {
         Ok(())
     }
 
-    /// Synchronizes wallet state to persistent storage, making sure we have the latest balances and payments.
+    /// Synchronizes wallet state to persistent storage, making sure we have the latest balances
+    /// and payments, as far as [`SparkSyncService::sync_payments`] reads them.
     pub(super) async fn sync_wallet_state_to_storage(&self) -> Result<(), SdkError> {
         let account_info = update_balances(self.spark_wallet.clone(), self.storage.clone()).await?;
         if let Some(rewards_delegator) = &self.rewards_delegator {
             rewards_delegator.set_token_balances(&account_info.token_balances);
+        }
+        if let Some(stable_balance) = &self.stable_balance
+            && account_info.pending_claims > 0
+        {
+            stable_balance.mark_claim_backlog();
         }
 
         let initial_sync_complete = *self.initial_synced_watcher.borrow();
@@ -322,7 +328,12 @@ impl BreezSdk {
             self.event_emitter.clone(),
         )
         .with_sync_interval_secs(self.config.sync_interval_secs);
-        sync_service.sync_payments(initial_sync_complete).await?;
+        sync_service
+            .sync_payments(
+                self.full_payment_sync_throttle.as_deref(),
+                initial_sync_complete,
+            )
+            .await?;
 
         Ok(())
     }
@@ -853,8 +864,13 @@ impl BreezSdk {
 impl BreezSdk {
     /// Synchronizes the wallet with the Spark network.
     ///
+    /// Incoming transfers are claimed in the background, and this waits for them
+    /// for up to 10 seconds: `pending_claims` tells how many are left. With
+    /// `background_tasks_enabled` off, it claims all of them before it returns.
+    ///
     /// Also collects the data a unilateral exit needs for any leaf still missing
-    /// it, and waits for that before returning. This happens regardless of
+    /// it, and waits for that before returning. With zero `pending_claims`, that
+    /// covers every transfer the sync found. This happens regardless of
     /// [`exit_chain_auto_fetch_enabled`](crate::Config::exit_chain_auto_fetch_enabled),
     /// which governs only the automatic collection: syncing is how to run one at
     /// a moment of your choosing with that turned off.
@@ -867,9 +883,12 @@ impl BreezSdk {
             .run_user_sync(self, super::SyncType::Full, true)
             .await?;
         let last_sync_error = self.last_sync_error.lock().await.clone();
-        let last_synced_at = ObjectCacheRepository::new(self.storage.clone())
-            .get_last_synced_at()
-            .await?;
+        let cache = ObjectCacheRepository::new(self.storage.clone());
+        let last_synced_at = cache.get_last_synced_at().await?;
+        let account_info = cache.fetch_account_info().await?.unwrap_or_default();
+        // Before the collection, so that zero means the collection covers every
+        // transfer found: it can miss one that is claimed while it runs.
+        let pending_claims = account_info.claims_missing(self.spark_wallet.pending_claims());
         // Whatever `exit_chain_auto_fetch_enabled` says: that flag governs the
         // automatic collection, and an explicit sync is the way to ask for one
         // with it turned off. Awaited rather than left to the background, so a
@@ -880,6 +899,7 @@ impl BreezSdk {
         Ok(SyncWalletResponse {
             last_sync_error,
             last_synced_at,
+            pending_claims,
         })
     }
 }

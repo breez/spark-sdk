@@ -234,6 +234,8 @@ async fn a_payment_received_during_a_delay_is_not_taken_per_receive() {
         queue: ConversionQueue::new(storage),
         synced_notify: Notify::new(),
         status_lock: Mutex::new(()),
+        last_batch_at: AtomicU64::new(0),
+        had_claim_backlog: AtomicBool::new(false),
     };
     let payment = Payment {
         id: "received".to_string(),
@@ -279,6 +281,8 @@ async fn an_unknown_label_leaves_the_queue_alone() {
         queue: ConversionQueue::new(storage),
         synced_notify: Notify::new(),
         status_lock: Mutex::new(()),
+        last_batch_at: AtomicU64::new(0),
+        had_claim_backlog: AtomicBool::new(false),
     };
 
     core.queue.push_per_receive("payment-1".to_string()).await;
@@ -312,6 +316,8 @@ async fn core_with(storage: Arc<dyn Storage>, converter: StubConverter) -> Arc<S
         queue: ConversionQueue::load(storage).await,
         synced_notify: Notify::new(),
         status_lock: Mutex::new(()),
+        last_batch_at: AtomicU64::new(0),
+        had_claim_backlog: AtomicBool::new(false),
     })
 }
 

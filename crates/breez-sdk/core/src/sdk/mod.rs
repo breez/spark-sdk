@@ -46,7 +46,7 @@ use crate::{
     TokenOptimizationConfig, error::SdkError, events::EventEmitter, lnurl::LnurlServerClient,
     logger, models::Config, models::SparkConfig, persist::Storage, rewards::RewardsDelegator,
     signer::lnurl_auth::LnurlAuthSignerAdapter, stable_balance::StableBalance,
-    token_conversion::TokenConverter,
+    sync::FullPaymentSyncThrottle, token_conversion::TokenConverter,
 };
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
@@ -126,6 +126,9 @@ pub struct BreezSdk {
     pub(crate) initial_synced_watcher: watch::Receiver<bool>,
     /// The latest wallet sync's failure, cleared when one succeeds.
     pub(crate) last_sync_error: Arc<Mutex<Option<SyncError>>>,
+    /// Unset in server mode: a sync claims every transfer itself there, and only
+    /// its own full payment sync stores them.
+    pub(crate) full_payment_sync_throttle: Option<Arc<FullPaymentSyncThrottle>>,
     /// Parses payment inputs over the SDK's own transports, so lightning-address
     /// and LNURL lookups honour the proxy and ride the redirect-validating
     /// LNURL client (their hosts are chosen by remote parties).

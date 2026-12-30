@@ -1,8 +1,12 @@
-use std::{str::FromStr, sync::Arc};
+use std::{collections::HashSet, str::FromStr, sync::Arc};
 
+use platform_utils::{
+    time::{Duration, Instant},
+    tokio::sync::Mutex,
+};
 use spark_wallet::{
     ListTokenTransactionsRequest, ListTransfersRequest, Order, PagingFilter, PublicKey,
-    SparkWallet, TokenInputs, TokenTransaction, TransferId,
+    SparkWallet, TokenInputs, TokenTransaction, TransferId, WalletTransfer,
 };
 use tracing::{debug, error, info, warn};
 
@@ -20,9 +24,48 @@ use crate::{
 
 const PAYMENT_SYNC_BATCH_SIZE: u64 = 50;
 
+/// How many payments one reconcile request names. The operators get the whole
+/// list of ids again with each page of the answer.
+const RECONCILE_BATCH_SIZE: usize = 100;
+
+/// How often a sync reads the whole payment list while more than a page of
+/// transfers is left to claim.
+const FULL_SYNC_INTERVAL_DURING_BACKLOG: Duration = Duration::from_secs(5 * 60);
+
 /// The longest the SDK leaves a pending payment to the offset-based sync before
-/// it re-fetches the payment.
+/// it re-fetches the payment, unless that sync just read it.
 const MAX_RECONCILE_AGE_SECS: u64 = 60;
+
+/// Limits how often a sync reads the whole payment list while transfers are
+/// claimed in the background. A full sync goes over every unclaimed transfer
+/// again, so with more than a page of them left it is too slow for every sync.
+#[derive(Default)]
+pub(crate) struct FullPaymentSyncThrottle {
+    /// When the last full sync ended. Unset until the first one since `connect`.
+    last_full_sync: Mutex<Option<Instant>>,
+}
+
+impl FullPaymentSyncThrottle {
+    async fn full_sync_is_due(&self, left_to_claim: u32) -> bool {
+        let since_last_full_sync = self
+            .last_full_sync
+            .lock()
+            .await
+            .map(|last_full_sync| last_full_sync.elapsed());
+        full_sync_is_due_after(left_to_claim, since_last_full_sync)
+    }
+
+    async fn record_full_sync(&self) {
+        *self.last_full_sync.lock().await = Some(Instant::now());
+    }
+}
+
+/// With at most a page of transfers left to claim, every sync is a full one. With
+/// more, the first sync since `connect` is, and then one every five minutes.
+fn full_sync_is_due_after(left_to_claim: u32, since_last_full_sync: Option<Duration>) -> bool {
+    u64::from(left_to_claim) <= PAYMENT_SYNC_BATCH_SIZE
+        || since_last_full_sync.is_none_or(|elapsed| elapsed >= FULL_SYNC_INTERVAL_DURING_BACKLOG)
+}
 
 pub(crate) struct SparkSyncService {
     spark_wallet: Arc<SparkWallet>,
@@ -46,19 +89,43 @@ impl SparkSyncService {
     }
 
     /// Re-fetches a pending payment once it is one sync interval old, at most a
-    /// minute: until then the SDK picks it up in its next offset-based sync.
+    /// minute: until then the SDK picks it up in its next offset-based sync. A
+    /// payment that sync just read is not fetched again.
     pub fn with_sync_interval_secs(mut self, sync_interval_secs: u32) -> Self {
         self.reconcile_age_secs = u64::from(sync_interval_secs).min(MAX_RECONCILE_AGE_SECS);
         self
     }
 
-    pub async fn sync_payments(&self, initial_sync_complete: bool) -> Result<(), SdkError> {
+    /// Brings the stored payments up to date. With a `full_sync_throttle`, all but
+    /// the newest payments and the token payments can lag behind while many
+    /// transfers are left to claim.
+    pub async fn sync_payments(
+        &self,
+        full_sync_throttle: Option<&FullPaymentSyncThrottle>,
+        initial_sync_complete: bool,
+    ) -> Result<(), SdkError> {
         let object_repository = ObjectCacheRepository::new(self.storage.clone());
-        self.sync_bitcoin_payments_to_storage(&object_repository, initial_sync_complete)
-            .await?;
+        let left_to_claim = self.spark_wallet.pending_claims();
+        let full_sync_is_due = match full_sync_throttle {
+            // Client mode: transfers are claimed in the background.
+            Some(throttle) => throttle.full_sync_is_due(left_to_claim).await,
+            // Server mode: the wallet sync has just claimed every transfer itself.
+            None => true,
+        };
+        if full_sync_is_due {
+            self.sync_bitcoin_payments_to_storage(&object_repository, initial_sync_complete)
+                .await?;
+            // Not reached by a full sync that failed, so the next sync tries it again.
+            if let Some(throttle) = full_sync_throttle {
+                throttle.record_full_sync().await;
+            }
+        } else {
+            debug!("Syncing only the newest payments, {left_to_claim} transfers are left to claim");
+            self.sync_newest_bitcoin_payments_to_storage(initial_sync_complete)
+                .await?;
+        }
         self.sync_token_payments_to_storage(&object_repository, initial_sync_complete)
-            .await?;
-        Ok(())
+            .await
     }
 
     async fn sync_bitcoin_payments_to_storage(
@@ -83,6 +150,7 @@ impl SparkSyncService {
         });
         info!("Syncing payments to storage, offset = {}", current_offset);
         let mut pending_payments: u64 = 0;
+        let mut read_as_pending = HashSet::new();
         while let Some(filter) = next_filter {
             // Get batch of transfers starting from current offset
             let transfers_response = self
@@ -100,29 +168,13 @@ impl SparkSyncService {
             );
             // Process transfers in this batch
             for transfer in &transfers_response.items {
-                // Create a payment record
-                let payment: Payment = transfer.clone().try_into()?;
-                // Apply any payment metadata for the payment
-                if let Err(e) = self.apply_payment_metadata(&payment).await {
-                    error!(
-                        "Failed to apply payment metadata for payment {}: {e:?}",
-                        payment.id
-                    );
-                }
-
-                // Emit events for new payment statuses after initial sync, or even before initial sync if the payment is pending
-                let should_emit = initial_sync_complete || payment.status == PaymentStatus::Pending;
-                record_payment_update(
-                    &self.storage,
-                    &self.event_emitter,
-                    payment.clone(),
-                    should_emit,
-                )
-                .await;
-                if payment.status == PaymentStatus::Pending {
+                let status = self
+                    .sync_transfer_to_storage(transfer, initial_sync_complete)
+                    .await?;
+                if status == PaymentStatus::Pending {
                     pending_payments = pending_payments.saturating_add(1);
+                    read_as_pending.insert(transfer.id.clone());
                 }
-                debug!("Synced payment: {payment:?}");
             }
 
             // Check if we have more transfers to fetch
@@ -146,18 +198,78 @@ impl SparkSyncService {
             next_filter = transfers_response.next;
         }
 
-        // Re-check all locally-stored pending payments to catch status transitions
+        // Re-check the other locally-stored pending payments to catch status transitions
         // that occurred before our current offset window (e.g. pending → failed).
-        self.reconcile_pending_payments(initial_sync_complete).await;
+        self.reconcile_pending_payments(&read_as_pending, initial_sync_complete)
+            .await;
 
         Ok(())
     }
 
-    /// Re-fetches all locally-stored pending payments from the server and updates
+    /// Stores the newest page of payments and leaves the saved offset alone. A payment
+    /// that was sent but whose response was lost is known only from the operators, and
+    /// an app looks for it after a sync before it pays again.
+    async fn sync_newest_bitcoin_payments_to_storage(
+        &self,
+        initial_sync_complete: bool,
+    ) -> Result<(), SdkError> {
+        let newest = self
+            .spark_wallet
+            .list_transfers(ListTransfersRequest {
+                paging: Some(PagingFilter {
+                    offset: 0,
+                    limit: PAYMENT_SYNC_BATCH_SIZE,
+                    order: Order::Descending,
+                }),
+                ..Default::default()
+            })
+            .await?;
+        for transfer in newest.items.iter().rev() {
+            self.sync_transfer_to_storage(transfer, initial_sync_complete)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Stores the payment of `transfer` and returns its status.
+    async fn sync_transfer_to_storage(
+        &self,
+        transfer: &WalletTransfer,
+        initial_sync_complete: bool,
+    ) -> Result<PaymentStatus, SdkError> {
+        // Create a payment record
+        let payment: Payment = transfer.clone().try_into()?;
+        // Apply any payment metadata for the payment
+        if let Err(e) = self.apply_payment_metadata(&payment).await {
+            error!(
+                "Failed to apply payment metadata for payment {}: {e:?}",
+                payment.id
+            );
+        }
+
+        // Emit events for new payment statuses after initial sync, or even before initial sync if the payment is pending
+        let should_emit = initial_sync_complete || payment.status == PaymentStatus::Pending;
+        record_payment_update(
+            &self.storage,
+            &self.event_emitter,
+            payment.clone(),
+            should_emit,
+        )
+        .await;
+        debug!("Synced payment: {payment:?}");
+        Ok(payment.status)
+    }
+
+    /// Re-fetches locally-stored pending payments from the server and updates
     /// any whose status has changed. This catches cases where a payment transitioned to
     /// failed/completed before the current sync offset window began.
-    /// Skips payments younger than the reconcile age to avoid unnecessary server load.
-    async fn reconcile_pending_payments(&self, initial_sync_complete: bool) {
+    /// Skips payments in `read_as_pending`, which this sync just read, and payments
+    /// younger than the reconcile age, to avoid unnecessary server load.
+    async fn reconcile_pending_payments(
+        &self,
+        read_as_pending: &HashSet<TransferId>,
+        initial_sync_complete: bool,
+    ) {
         let now = u64::from(breez_sdk_common::utils::now());
         let pending_payments = match self
             .storage
@@ -175,10 +287,7 @@ impl SparkSyncService {
             }
         };
 
-        let transfer_ids: Vec<TransferId> = pending_payments
-            .iter()
-            .filter_map(|p| TransferId::from_str(&p.id).ok())
-            .collect();
+        let transfer_ids = transfers_to_reconcile(&pending_payments, read_as_pending);
         if transfer_ids.is_empty() {
             return;
         }
@@ -187,46 +296,50 @@ impl SparkSyncService {
             "Reconciling {} locally-pending bitcoin payments against server",
             transfer_ids.len()
         );
-        let transfers_response = match self
-            .spark_wallet
-            .list_transfers(ListTransfersRequest {
-                transfer_ids,
-                ..Default::default()
-            })
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                error!("Failed to fetch pending payments for reconciliation: {e:?}");
-                return;
-            }
-        };
-
-        for transfer in &transfers_response.items {
-            let payment = match Payment::try_from(transfer.clone()) {
-                Ok(p) => p,
+        for batch in transfer_ids.chunks(RECONCILE_BATCH_SIZE) {
+            let transfers_response = match self
+                .spark_wallet
+                .list_transfers(ListTransfersRequest {
+                    transfer_ids: batch.to_vec(),
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(r) => r,
                 Err(e) => {
-                    error!("Failed to convert transfer to payment during reconciliation: {e:?}");
-                    continue;
+                    error!("Failed to fetch pending payments for reconciliation: {e:?}");
+                    return;
                 }
             };
 
-            if payment.status == PaymentStatus::Pending {
-                continue;
+            for transfer in &transfers_response.items {
+                let payment = match Payment::try_from(transfer.clone()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        error!(
+                            "Failed to convert transfer to payment during reconciliation: {e:?}"
+                        );
+                        continue;
+                    }
+                };
+
+                if payment.status == PaymentStatus::Pending {
+                    continue;
+                }
+
+                info!(
+                    "Reconciliation: payment {} status changed from Pending to {:?}",
+                    payment.id, payment.status
+                );
+
+                record_payment_update(
+                    &self.storage,
+                    &self.event_emitter,
+                    payment.clone(),
+                    initial_sync_complete,
+                )
+                .await;
             }
-
-            info!(
-                "Reconciliation: payment {} status changed from Pending to {:?}",
-                payment.id, payment.status
-            );
-
-            record_payment_update(
-                &self.storage,
-                &self.event_emitter,
-                payment.clone(),
-                initial_sync_complete,
-            )
-            .await;
         }
     }
 
@@ -508,6 +621,19 @@ impl SparkSyncService {
     }
 }
 
+/// The transfers of the stored pending payments, without those just read as
+/// pending. A token payment has no transfer.
+fn transfers_to_reconcile(
+    stored_pending: &[Payment],
+    read_as_pending: &HashSet<TransferId>,
+) -> Vec<TransferId> {
+    stored_pending
+        .iter()
+        .filter_map(|p| TransferId::from_str(&p.id).ok())
+        .filter(|id| !read_as_pending.contains(id))
+        .collect()
+}
+
 /// Why a token transaction was left out of a sync pass.
 enum TokenTxSkip {
     /// Mapping can never succeed, so sync may move past the transaction.
@@ -515,3 +641,6 @@ enum TokenTxSkip {
     /// Mapping may succeed later, so sync must not move past the transaction yet.
     Temporary(SdkError),
 }
+
+#[cfg(test)]
+mod tests;

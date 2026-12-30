@@ -95,7 +95,7 @@ An exit is built from each leaf's chain of pre-signed transactions. Holding that
 
 Set it to `false` when a collection behind every operation costs more than it is worth, on a busy wallet holding many leaves, or where bandwidth matters more than being able to recover funds without the operators. See [Treasury configuration](./treasury.md) for when that trade is worth making.
 
-The flag governs only the automatic collection. {{#name sync_wallet}} collects the missing data regardless of it and returns once that is done, so **with the automatic collection off, an explicit sync is what keeps the data current**. A leaf whose chain the operators will not complete stays un-exitable until a later attempt succeeds, so a successful sync means the collection ran, not that every leaf is now exitable.
+The flag governs only the automatic collection. {{#name sync_wallet}} collects the missing data regardless of it and returns once that is done, so **with the automatic collection off, an explicit sync is what keeps the data current**. A leaf whose chain the operators will not complete stays un-exitable until a later attempt succeeds, so a successful sync means the collection ran, not that every leaf is now exitable. Transfers still counted in {{#name pending_claims}} are not covered either, so sync again soon while it is above zero.
 
 ## Watchtower fee ladder
 

@@ -2100,6 +2100,14 @@ pub struct GetInfoResponse {
     /// When a sync last refreshed the balances, in seconds since the Unix
     /// epoch. Unset until a sync succeeds with this storage.
     pub last_synced_at: Option<u64>,
+    /// The number of incoming transfers found but not in the balance yet. Once it
+    /// is zero, the balance holds all of them. It can grow while the list of
+    /// transfers is being read. A transfer that fails to claim stays counted and
+    /// is tried again at the next sync. Transfers that arrived before `connect`
+    /// are counted once the SDK has looked for them. A payment that arrives while
+    /// the SDK is connected may be in neither the count nor the balance until the
+    /// next sync.
+    pub pending_claims: u32,
 }
 
 /// Why a sync could not refresh the balances. Each message is for logs, not
@@ -2182,6 +2190,12 @@ pub struct SyncWalletResponse {
     /// When a sync last refreshed the balances, in seconds since the Unix
     /// epoch. Unset until a sync succeeds with this storage.
     pub last_synced_at: Option<u64>,
+    /// The number of incoming transfers found but not in the balance yet. Once it
+    /// is zero, the balance holds all of them. It can grow while the list of
+    /// transfers is being read. A transfer that fails to claim stays counted and
+    /// is tried again at the next sync. A payment that arrives while the SDK is
+    /// connected may be in neither the count nor the balance until the next sync.
+    pub pending_claims: u32,
 }
 
 /// What a BOLT11 invoice carries as its description.

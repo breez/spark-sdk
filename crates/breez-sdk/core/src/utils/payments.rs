@@ -315,6 +315,9 @@ pub(crate) async fn update_balances(
 ) -> Result<CachedAccountInfo, SdkError> {
     let total_start = Instant::now();
 
+    // Before the balance: a claim adds to the balance first and then lowers the
+    // count, so this order never counts too few.
+    let pending_claims = spark_wallet.pending_claims();
     let t = Instant::now();
     let balance_sats = spark_wallet.get_balance().await?;
     let get_balance_dt = t.elapsed();
@@ -333,6 +336,7 @@ pub(crate) async fn update_balances(
     let account_info = CachedAccountInfo {
         balance_sats,
         token_balances,
+        pending_claims,
     };
     let t = Instant::now();
     object_repository.save_account_info(&account_info).await?;

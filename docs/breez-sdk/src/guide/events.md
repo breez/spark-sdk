@@ -6,7 +6,7 @@ The SDK emits several events to provide the application with an up-to-date state
 
 | Event | Payload | What it means and what to do |
 | --- | --- | --- |
-| {{#enum SdkEvent::Synced}} | none | The wallet finished syncing with the network. Refresh the balance and the payment list. See [getting the SDK info](get_info.md). |
+| {{#enum SdkEvent::Synced}} | none | The wallet finished syncing with the network. Refresh the balance and the payment list. The balance holds what has been claimed so far, and {{#name pending_claims}} in {{#name get_info}} says whether more is coming. See [getting the SDK info](get_info.md). |
 | {{#enum SdkEvent::PaymentSucceeded}} | {{#name Payment}} | A payment completed. The SDK refreshes its cached balance before emitting this, so {{#name get_info}} returns the new value. |
 | {{#enum SdkEvent::PaymentPending}} | {{#name Payment}} | A payment is in flight. The same payment is emitted again as succeeded or failed once it settles. |
 | {{#enum SdkEvent::PaymentFailed}} | {{#name Payment}} | A payment failed. Its {{#name details}} carry the method-specific context to show the user. |
@@ -24,6 +24,11 @@ A payment event can repeat with the same status. When the SDK cannot store a pay
 just sent, it still emits the event, and the sync that later stores the payment emits it
 again. Match payment events by the payment's {{#name id}} and treat a repeat as an update,
 so the user is not notified twice.
+
+Many transfers can wait to be claimed at once, for example after restoring a wallet. Most of
+them send a {{#enum SdkEvent::PaymentPending}} event and later a
+{{#enum SdkEvent::PaymentSucceeded}} event, and hundreds can arrive together. Group events
+that arrive close together in your UI instead of announcing each one.
 
 The fields of {{#name Payment}} are described in [listing payments](list_payments.md). For
 the order in which these events arrive during a receive, see

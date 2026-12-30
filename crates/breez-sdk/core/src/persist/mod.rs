@@ -1447,6 +1447,17 @@ pub(crate) struct CachedAccountInfo {
     pub(crate) balance_sats: u64,
     #[serde(default)]
     pub(crate) token_balances: HashMap<String, TokenBalance>,
+    /// How many transfers were left to claim when `balance_sats` was read.
+    #[serde(default)]
+    pub(crate) pending_claims: u32,
+}
+
+impl CachedAccountInfo {
+    /// How many transfers are missing from `balance_sats`, given how many are left
+    /// to claim now. One claimed since the balance was read is still missing.
+    pub(crate) fn claims_missing(&self, left_to_claim: u32) -> u32 {
+        self.pending_claims.max(left_to_claim)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]

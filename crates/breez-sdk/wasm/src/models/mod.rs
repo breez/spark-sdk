@@ -1247,6 +1247,7 @@ pub struct GetInfoResponse {
     pub recoverable_funds_sats: u64,
     pub last_sync_error: Option<SyncError>,
     pub last_synced_at: Option<u64>,
+    pub pending_claims: u32,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::SyncError)]
@@ -1291,6 +1292,7 @@ pub struct SyncWalletRequest {}
 pub struct SyncWalletResponse {
     pub last_sync_error: Option<SyncError>,
     pub last_synced_at: Option<u64>,
+    pub pending_claims: u32,
 }
 
 #[macros::extern_wasm_bindgen(breez_sdk_spark::Bolt11InvoiceDescription)]

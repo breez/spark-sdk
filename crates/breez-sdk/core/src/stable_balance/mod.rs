@@ -23,7 +23,8 @@
 //! │                                                                     │
 //! │  PaymentSucceeded ──┬─► Sent leg of a deferred task? ──► Wake       │
 //! │                     │                                               │
-//! │                     ├─► Sats receive ≥ min, no delay? ─► PerReceive │
+//! │                     ├─► Sats receive ≥ min, no delay, not older     │
+//! │                     │   than a batch amid a backlog? ──► PerReceive │
 //! │                     │                                               │
 //! │                     └─► Otherwise ──────────────────► AutoConvert   │
 //! │                                                                     │
@@ -157,7 +158,7 @@ mod conversions;
 mod queue;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use platform_utils::tokio;
 use spark_wallet::{SparkWallet, TransferId};
@@ -188,6 +189,10 @@ use crate::{
 
 /// TTL for cached effective values (1 hour)
 pub(super) const EFFECTIVE_VALUES_TTL_MS: u128 = 3_600_000;
+
+/// How far the operators' clock, which dates a payment, may be ahead of this
+/// device's, which dates a batch conversion.
+const CLOCK_SKEW_MARGIN_SECS: u64 = 300;
 
 /// Deterministic transfer ID for a per-receive conversion.
 /// Used for idempotency across instances.
@@ -276,6 +281,15 @@ pub(crate) struct StableBalanceCore {
     /// Held across each guarded status write, so one writer's check and write
     /// cannot interleave with another's.
     pub(super) status_lock: Mutex<()>,
+
+    /// When the last batch conversion read the balance it converts, in seconds
+    /// since the Unix epoch. Zero until one runs.
+    pub(super) last_batch_at: AtomicU64,
+
+    /// Set for the rest of the session once a sync saved a balance while
+    /// transfers were left to claim. From then on the balance can hold sats of
+    /// a payment that is not reported yet.
+    pub(super) had_claim_backlog: AtomicBool,
 }
 
 /// Event middleware that feeds the conversion queue from payment and sync
@@ -363,6 +377,8 @@ impl StableBalance {
             queue: ConversionQueue::load(storage).await,
             synced_notify: Notify::new(),
             status_lock: Mutex::new(()),
+            last_batch_at: AtomicU64::new(0),
+            had_claim_backlog: AtomicBool::new(false),
         });
 
         event_emitter
@@ -406,6 +422,11 @@ impl StableBalance {
         {
             self.core.queue.clear_backoff().await;
         }
+    }
+
+    /// Called when a sync read the balance while transfers were left to claim.
+    pub(crate) fn mark_claim_backlog(&self) {
+        self.core.had_claim_backlog.store(true, Ordering::Relaxed);
     }
 
     /// Acquires a payment guard that suppresses auto-convert while held.
@@ -731,6 +752,8 @@ impl StableBalanceCore {
     /// - Stable balance is active
     /// - Payment amount meets the minimum conversion threshold
     /// - No retry delay from a previous failure is running
+    /// - No batch conversion ran since the payment was made, in a session that
+    ///   had a claim backlog
     async fn should_trigger_per_receive(&self, payment: &Payment) -> bool {
         if payment.payment_type != PaymentType::Receive || payment.method == PaymentMethod::Token {
             return false;
@@ -747,6 +770,21 @@ impl StableBalanceCore {
         if self.queue.retry_delay().await.is_some() {
             debug!(
                 "Skipping per-receive for {}: conversions are delayed",
+                payment.id
+            );
+            return false;
+        }
+
+        // During a claim backlog a payment is reported long after its sats joined
+        // the balance, so a batch may have converted them already. Any sats that
+        // are left go to the next batch. The margin keeps a device clock that is
+        // behind from dating the batch before the payment.
+        let last_batch_at = self.last_batch_at.load(Ordering::Relaxed);
+        if self.had_claim_backlog.load(Ordering::Relaxed)
+            && payment.timestamp <= last_batch_at.saturating_add(CLOCK_SKEW_MARGIN_SECS)
+        {
+            debug!(
+                "Skipping per-receive for {}: a batch conversion ran since",
                 payment.id
             );
             return false;
