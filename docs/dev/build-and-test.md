@@ -106,7 +106,13 @@ A PR runs the CI workflow (`ci.yaml`) unless it changes only files that cannot f
 
 On main, CI and the CLI workflow (`cli-ci.yml`) run every 6 hours, not on every push. Those runs save the caches PRs restore, and always include the Postgres and MySQL itests, which a PR runs only when it changes the stores or has the `itest-sql` label.
 
-To run CI by hand, on main after a change to `Cargo.lock` or on a branch that has no PR, start all three workflows. CI alone does not lint, and Lint on main applies the rules for new code only to the newest commit.
+To run them sooner, such as after a change to `Cargo.lock`:
+
+```bash
+for w in ci.yaml cli-ci.yml; do gh workflow run "$w" --ref main; done
+```
+
+Leave Lint out there: it has run on the push, and one started by hand on main has no new code to compare, and cancels a run of the push that is still going. On a branch that has no PR, start it too, since CI does not lint and Lint on main applies the rules for new code only to the newest commit:
 
 ```bash
 for w in ci.yaml cli-ci.yml lint.yml; do gh workflow run "$w" --ref <branch>; done
