@@ -611,8 +611,11 @@ class CliRunsOnItsOwn(unittest.TestCase):
 
     def test_the_sync_gate_still_waits_for_it(self):
         ignored = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")["env"]["IGNORED_CHECKS"]
-        for lang in (e["lang"] for e in self.cli["jobs"]["check"]["strategy"]["matrix"]["include"]):
-            self.assertIsNone(re.match(ignored, lang))
+        names = [e["lang"] for e in self.cli["jobs"]["check"]["strategy"]["matrix"]["include"]]
+        names += [e["name"] for e in self.ci["jobs"]["flutter"]["strategy"]["matrix"]["include"]]
+        names += [self.ci["jobs"][job]["name"] for job in ("bindings-linux", "bindings-macos")]
+        for name in names:
+            self.assertIsNone(re.match(ignored, name))
 
     def test_the_sync_gate_does_not_take_a_sync_job_for_a_cli_check(self):
         # The gate compares a PR's checks with the base commit's by name, and the sync
@@ -621,6 +624,43 @@ class CliRunsOnItsOwn(unittest.TestCase):
         with open(os.path.join(ROOT, ".github/workflows/sync-cli.yml")) as f:
             sync = yaml.safe_load(f)["jobs"]["sync"]["name"]
         self.assertNotEqual(sync, self.cli["jobs"]["check"]["name"])
+
+
+class BindingsChecks(unittest.TestCase):
+    """The doc snippet and CLI checks of each language, which share jobs."""
+
+    def setUp(self):
+        import yaml
+        self.jobs = {}
+        for name in ("ci.yaml", "cli-ci.yml", "docs-ci.yml"):
+            with open(os.path.join(ROOT, ".github/workflows", name)) as f:
+                self.jobs.update(yaml.safe_load(f)["jobs"])
+
+    def commands(self):
+        """Every `run` of the three workflows, once per matrix entry that fills it in."""
+        for job in self.jobs.values():
+            entries = job.get("strategy", {}).get("matrix", {}).get("include", [{}])
+            for run in (s["run"] for s in job.get("steps", []) if "run" in s):
+                for entry in entries:
+                    yield re.sub(r"\$\{\{ matrix\.([\w-]+) \}\}", lambda m: str(entry.get(m[1], "")), run)
+
+    def test_every_language_keeps_both_checks(self):
+        ran = "\n".join(self.commands()) + "\n"
+        packages = re.findall(r'"([\w-]+)" => Ok\(DocSnippetsPackage', read(os.path.join(ROOT, "crates/xtask/src/docs.rs")))
+        clis = os.listdir(os.path.join(ROOT, "crates/breez-sdk/bindings/examples/cli/langs"))
+        self.assertEqual((len(packages), len(clis)), (9, 8))
+        missing = [f"snippets {p}" for p in packages if not re.search(rf"check-doc-snippets -p {p}\s", ran)]
+        missing += [f"cli {c}" for c in clis if not re.search(rf"\bcheck-{c}\s", ran)]
+        self.assertEqual(missing, [])
+
+    def test_a_failed_check_does_not_skip_the_next(self):
+        for name in ("bindings-linux", "bindings-macos", "flutter"):
+            steps = self.jobs[name]["steps"]
+            if name == "flutter":
+                steps = steps[[s.get("name") for s in steps].index("Flutter doc snippets"):]
+            else:
+                steps = steps[[s.get("id") for s in steps].index("library") + 1:]
+            self.assertEqual([s["name"] for s in steps if "!cancelled()" not in s.get("if", "")], [])
 
 
 MUTANTS = "mutants.yml"

@@ -7,10 +7,10 @@ plugins {
 apply(plugin = "kotlinx-atomicfu")
 
 // Skip Apple Kotlin/Native targets (iOS + macOS) when explicitly requested.
-// Used by the docs-snippets CI job, which only needs the JVM publication, and
+// Used by the docs-snippets check, which only needs the JVM publication, and
 // by the Android AAR smoke-test which runs on Ubuntu without a Konan macOS
-// toolchain. The cli-ci `kotlin-multiplatform-ios`, `kotlin-multiplatform-macos`
-// jobs and the release pipeline still build every Apple target.
+// toolchain. CI's `Bindings (macOS)` job and the release pipeline still build
+// every Apple target.
 val skipIosTargets = project.hasProperty("skipIosTargets")
 
 kotlin {
