@@ -1,0 +1,35 @@
+name: Report CI failures
+
+# Starts a Claude scheduled task when one of the workflows below fails, on main or on a
+# PR. The task looks up the failed runs itself, so the call carries no details. GitHub
+# runs this file from main only, whatever branch failed.
+on:
+  workflow_run:
+    workflows:
+      - Breez mainnet conversion tests
+      - CI
+      - CLI
+      - Mutants
+      - Publish docs
+      - Publish rustdocs
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    name: Start the task
+    if: >-
+      github.repository == 'breez/spark-sdk' &&
+      contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the task
+        env:
+          URL: ${{ secrets.CI_FAILURE_TASK_URL }}
+          TOKEN: ${{ secrets.CI_FAILURE_TASK_TOKEN }}
+        run: |
+          curl -sSf --retry 3 --max-time 30 -o /dev/null -X POST "$URL" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "anthropic-version: 2023-06-01"

@@ -685,3 +685,13 @@ class MutantsMutate(unittest.TestCase):
         for job, name in (("changed", "Mutate the changed functions"), ("all", "Mutate every function")):
             for cargo_exit, want in ((0, 0), (2, 0), (3, 0), (1, 1), (4, 4)):
                 self.assertEqual(self.status(job, name, cargo_exit), want, (job, cargo_exit))
+
+
+class ReportCiFailures(unittest.TestCase):
+    def test_every_watched_workflow_exists(self):
+        """GitHub ignores a name that no workflow has, so a rename would stop the reports."""
+        folder = os.path.join(ROOT, ".github", "workflows")
+        wf = yaml.safe_load(read(os.path.join(folder, "ci-failure.yml")))
+        watched = (wf.get("on") or wf[True])["workflow_run"]["workflows"]
+        names = {yaml.safe_load(read(os.path.join(folder, f)))["name"] for f in os.listdir(folder)}
+        self.assertEqual(set(watched) - names, set())
