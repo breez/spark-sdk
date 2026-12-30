@@ -63,7 +63,7 @@ fn merge_payment_metadata(local: &Record, remote: &Record) -> Record {
     for (field, value) in local.data.iter().filter(|(_, value)| !value.is_null()) {
         let local_wins = match merged.data.get(field) {
             None | Some(Value::Null) => true,
-            Some(server) => is_finished(field, value) && !is_finished(field, server),
+            Some(server) => status_rank(field, value) > status_rank(field, server),
         };
         if local_wins {
             merged.data.insert(field.clone(), value.clone());
@@ -72,18 +72,19 @@ fn merge_payment_metadata(local: &Record, remote: &Record) -> Record {
     merged
 }
 
-fn is_finished(field: &str, value: &Value) -> bool {
+/// Ranks a conversion status. `Completed` is on top: it records that the conversion ran,
+/// while a device can also store `Failed` because it stopped waiting.
+fn status_rank(field: &str, value: &Value) -> u8 {
     let status = match field {
         "conversion_info" => value.get("status"),
         "conversion_status" => Some(value),
         _ => None,
     };
-    matches!(
-        status.map(ConversionStatus::deserialize),
-        Some(Ok(ConversionStatus::Completed
-            | ConversionStatus::Failed
-            | ConversionStatus::Refunded))
-    )
+    match status.map(ConversionStatus::deserialize) {
+        Some(Ok(ConversionStatus::Completed)) => 2,
+        Some(Ok(ConversionStatus::Failed | ConversionStatus::Refunded)) => 1,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -293,6 +294,17 @@ mod tests {
         let local = conversion("Completed");
         let data = merged("PaymentMetadata", local.clone(), conversion("Pending"));
         assert_eq!(data, local);
+    }
+
+    #[test_all]
+    fn completed_conversion_beats_failed_and_refunded() {
+        let completed = conversion("Completed");
+        for other in ["Failed", "Refunded"] {
+            for (local, remote) in [("Completed", other), (other, "Completed")] {
+                let data = merged("PaymentMetadata", conversion(local), conversion(remote));
+                assert_eq!(data, completed, "local {local}, remote {remote}");
+            }
+        }
     }
 
     #[test_all]
