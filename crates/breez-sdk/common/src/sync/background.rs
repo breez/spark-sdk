@@ -128,19 +128,15 @@ impl SyncProcessor {
         // This goes first to ensure consistency.
         self.ensure_outgoing_record_committed().await?;
 
-        // Handle pending incoming records that were already fetched and stored locally.
-        // Errors are non-fatal: pull_sync_once_local will be retried on the next iteration
-        // of the sync loop, so transient failures self-heal. Before a reset they are
-        // fatal, because the reset deletes the records that were not applied.
-        if let Err(e) = self.pull_sync_once_local().await {
-            if server_changed {
-                return Err(e);
-            }
-            error!("Failed to process pending incoming records during real-time sync startup: {e}");
+        if server_changed {
+            return self.reset_sync_state().await;
         }
 
-        if server_changed {
-            self.reset_sync_state().await?;
+        // Handle pending incoming records that were already fetched and stored locally.
+        // Errors are non-fatal: pull_sync_once_local will be retried on the next iteration
+        // of the sync loop, so transient failures self-heal.
+        if let Err(e) = self.pull_sync_once_local().await {
+            error!("Failed to process pending incoming records during real-time sync startup: {e}");
         }
         Ok(())
     }
@@ -194,7 +190,10 @@ impl SyncProcessor {
         }
     }
 
+    /// Marks every synced record as not known to be on the server. Applies the stored
+    /// incoming records first, because the reset deletes those that were not applied.
     async fn reset_sync_state(&self) -> anyhow::Result<()> {
+        self.pull_sync_once_local().await?;
         self.storage.reset_sync_state().await?;
         self.merged_revisions.lock().await.clear();
         self.refused_pushes.lock().await.clear();

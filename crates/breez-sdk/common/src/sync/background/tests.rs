@@ -2273,6 +2273,82 @@ async fn server_is_checked_once() {
     assert_eq!(processor.pull_sync_once().await.unwrap(), Some(0));
 }
 
+/// Storage last synced at revision 5, whose server turns out to have no records.
+fn storage_of_a_wiped_server(sequence: &mut Sequence) -> MockSyncStorage {
+    let mut storage = MockSyncStorage::new();
+    storage.expect_get_last_revision().returning(|| Ok(5));
+    storage
+        .expect_get_sync_records()
+        .returning(|_| Ok(vec![create_contact(5, "synced")]));
+    storage
+        .expect_get_pending_outgoing_changes()
+        .returning(|_| Ok(Vec::new()));
+    storage
+        .expect_get_latest_outgoing_change()
+        .returning(|| Ok(None));
+    storage
+        .expect_get_incoming_records()
+        .times(1)
+        .in_sequence(sequence)
+        .returning(|_| Err(storage_error()));
+    storage
+}
+
+fn storage_error() -> storage::SyncStorageError {
+    storage::SyncStorageError::Implementation("disk error".to_string())
+}
+
+fn client_without_records() -> MockSyncerClient {
+    let mut client = MockSyncerClient::new();
+    client.expect_list_changes().returning(|_| {
+        Ok(ListChangesReply {
+            changes: Vec::new(),
+        })
+    });
+    client
+}
+
+/// The reset deletes the stored records that were not applied.
+#[macros::async_test_all]
+async fn stored_records_are_applied_before_a_wiped_server_causes_a_reset() {
+    let mut sequence = Sequence::new();
+    let mut storage = storage_of_a_wiped_server(&mut sequence);
+    storage
+        .expect_get_incoming_records()
+        .times(1)
+        .in_sequence(&mut sequence)
+        .returning(|_| {
+            Ok(vec![storage::IncomingChange {
+                new_state: create_record("test", "stored", 5),
+                old_state: None,
+            }])
+        });
+    storage
+        .expect_update_record_from_incoming()
+        .returning(|_| Ok(()));
+    let mut handler = MockNewRecordHandler::new();
+    handler
+        .expect_on_incoming_change()
+        .times(1)
+        .in_sequence(&mut sequence)
+        .returning(|_| Ok(RecordOutcome::Completed));
+    storage
+        .expect_delete_incoming_record()
+        .returning(|_| Ok(()));
+    storage
+        .expect_reset_sync_state()
+        .times(1)
+        .in_sequence(&mut sequence)
+        .returning(|| Ok(()));
+    storage
+        .expect_get_incoming_records()
+        .returning(|_| Ok(Vec::new()));
+    let processor = create_processor(storage, handler, client_without_records());
+
+    processor.pull_sync_once().await.unwrap_err();
+    processor.pull_sync_once().await.unwrap();
+}
+
 #[macros::async_test_all]
 async fn different_server_makes_earlier_merges_run_again() {
     let mut storage = storage_with_unmerged_record();
