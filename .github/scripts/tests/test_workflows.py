@@ -626,6 +626,32 @@ class CliRunsOnItsOwn(unittest.TestCase):
         self.assertNotEqual(sync, self.cli["jobs"]["check"]["name"])
 
 
+class SyncGate(unittest.TestCase):
+    """Whether the sync PR merges when a check fails both on it and on its base commit."""
+
+    def merges(self, on_pr, on_base):
+        url = "https://github.test/o/r/actions/runs/1/job/11"
+        gh_out = {"pr checks": json.dumps([{"name": "Bindings (Linux)", "bucket": "fail", "link": url}]),
+                  "check-runs": json.dumps({"id": 22, "name": "Bindings (Linux)", "status": "completed",
+                                            "conclusion": "failure"}),
+                  "actions/jobs/11": json.dumps(on_pr), "actions/jobs/22": json.dumps(on_base)}
+        gate = step("sync-cli.yml", "create-pr", "Auto-merge when CI passes")
+        env = {"PR_NUMBER": "7", "REPO": "o/r", "BASE_SHA": "b" * 40, "LANGS_DIR": "langs/",
+               "MAX_FIX_ATTEMPTS": "0", "IGNORED_CHECKS": gate["env"]["IGNORED_CHECKS"], "FIX_PROMPT": ""}
+        calls = []
+        code, _ = run_step("sleep() { :; }\n" + gate["run"], env, gh_out=gh_out, calls=calls)
+        self.assertEqual(code, 0)
+        return ["pr", "merge", "7", "--squash"] in calls
+
+    def test_a_failure_the_base_shares_does_not_block(self):
+        self.assertTrue(self.merges(["Python doc snippets"], ["Python doc snippets"]))
+        self.assertTrue(self.merges(["Python doc snippets"], ["Go CLI", "Python doc snippets"]))
+
+    def test_a_new_failure_in_a_check_the_base_fails_too_blocks(self):
+        self.assertFalse(self.merges(["Python doc snippets", "Go CLI"], ["Python doc snippets"]))
+        self.assertFalse(self.merges(["Go CLI"], ["Python doc snippets"]))
+
+
 class BindingsChecks(unittest.TestCase):
     """The doc snippet and CLI checks of each language, which share jobs."""
 
@@ -652,6 +678,15 @@ class BindingsChecks(unittest.TestCase):
         missing = [f"snippets {p}" for p in packages if not re.search(rf"check-doc-snippets -p {p}\s", ran)]
         missing += [f"cli {c}" for c in clis if not re.search(rf"\bcheck-{c}\s", ran)]
         self.assertEqual(missing, [])
+
+    def test_conditions_name_an_earlier_step(self):
+        # GitHub skips a step whose condition names a step that does not exist.
+        for job_id, job in self.jobs.items():
+            seen = set()
+            for s in job.get("steps", []):
+                for used in re.findall(r"steps\.([\w-]+)\.", str(s.get("if", ""))):
+                    self.assertIn(used, seen, (job_id, s.get("name")))
+                seen.add(s.get("id"))
 
     def test_one_job_saves_each_rust_cache(self):
         # The first job to finish saves a key, and the others then find it taken.
