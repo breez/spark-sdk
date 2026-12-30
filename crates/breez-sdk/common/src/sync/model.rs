@@ -146,6 +146,7 @@ impl OutgoingChange {
     }
 }
 
+#[derive(Clone)]
 pub struct IncomingChange {
     /// The incoming record from remote.
     pub new_state: Record,

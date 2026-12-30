@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use anyhow::{Result, bail};
@@ -225,6 +225,39 @@ impl NewRecordHandler for OldAppHandler {
 
     async fn on_sync_completed(&self, _: Option<u32>, _: Option<u32>) -> Result<()> {
         Ok(())
+    }
+
+    async fn on_sync_failed(&self) {}
+}
+
+/// Edits contact "edited" and deletes contact "deleted" while the first incoming
+/// record is being applied.
+struct UserEditsMeanwhile {
+    inner: SyncedRecordHandler,
+    synced_storage: Arc<OnceLock<Arc<dyn Storage>>>,
+}
+
+#[macros::async_trait]
+impl NewRecordHandler for UserEditsMeanwhile {
+    async fn on_incoming_change(&self, change: IncomingChange) -> Result<RecordOutcome> {
+        if change.new_state.revision == 1 && change.new_state.id == contact_id("first") {
+            let storage = self.synced_storage.get().unwrap();
+            storage.insert_contact(contact("edited", 40)).await?;
+            storage.delete_contact("deleted".to_string()).await?;
+        }
+        self.inner.on_incoming_change(change).await
+    }
+
+    async fn on_replay_outgoing_change(&self, change: OutgoingChange) -> Result<()> {
+        self.inner.on_replay_outgoing_change(change).await
+    }
+
+    fn merge_unsynced(&self, local: &Record, remote: &Record) -> Option<Record> {
+        self.inner.merge_unsynced(local, remote)
+    }
+
+    async fn on_sync_completed(&self, incoming: Option<u32>, outgoing: Option<u32>) -> Result<()> {
+        self.inner.on_sync_completed(incoming, outgoing).await
     }
 
     async fn on_sync_failed(&self) {}
@@ -614,6 +647,49 @@ async fn edit_during_a_move_wins() {
     assert_eq!(new_server.contact_updated_at("c"), Some(40));
     assert_eq!(a.contact_updated_at("c").await, Some(40));
     assert_eq!(b.contact_updated_at("c").await, Some(40));
+}
+
+#[tokio::test]
+async fn edits_while_records_are_applied_win() {
+    let ids = ["first", "edited", "deleted"];
+    let (dir_a, dir_b) = (new_dir(), new_dir());
+    for dir in [&dir_a, &dir_b] {
+        let device = Device::open(dir, &FakeSyncServer::new(), false).await;
+        for id in ids {
+            device.save_contact(id, 10).await;
+        }
+        device.sync().await.unwrap();
+    }
+    let new_server = FakeSyncServer::new();
+    for id in ids {
+        new_server.write_contact(id, 10);
+    }
+
+    let local: Arc<dyn Storage> = Arc::new(SqliteStorage::new(&dir_a).unwrap());
+    let synced_storage = Arc::new(OnceLock::new());
+    let handler = UserEditsMeanwhile {
+        inner: SyncedRecordHandler::new(
+            Arc::clone(&local),
+            Arc::new(EventEmitter::new(true)),
+            None,
+        ),
+        synced_storage: Arc::clone(&synced_storage),
+    };
+    let a = Device::open_with(local, Arc::new(handler), &new_server, true).await;
+    let _ = synced_storage.set(Arc::clone(a.storage()));
+    a.sync().await.unwrap();
+    let b = Device::open(&dir_b, &new_server, true).await;
+    b.sync().await.unwrap();
+
+    for (name, device) in [("a", &a), ("b", &b)] {
+        assert_eq!(device.contact_updated_at("first").await, Some(10), "{name}");
+        assert_eq!(
+            device.contact_updated_at("edited").await,
+            Some(40),
+            "{name}"
+        );
+        assert_eq!(device.contact_updated_at("deleted").await, None, "{name}");
+    }
 }
 
 #[tokio::test]

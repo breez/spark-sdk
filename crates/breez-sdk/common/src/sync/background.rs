@@ -31,6 +31,8 @@ const LIST_CHANGES_PAGE_SIZE: usize = 1_000;
 /// Wait before the first retry of a failed sync. Each further one waits 1.5 times longer.
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 
+type QueuedChanges = HashMap<RecordId, Vec<crate::sync::storage::RecordChange>>;
+
 #[allow(clippy::ref_option)]
 #[cfg_attr(test, mockall::automock)]
 #[macros::async_trait]
@@ -727,9 +729,10 @@ impl SyncProcessor {
             HashMap::new()
         };
 
+        let mut applied = Vec::new();
         for incoming_record in incoming_records {
             if self.is_stopping() {
-                anyhow::bail!("Sync is stopping");
+                break;
             }
             // TODO: Ensure the incoming change revision number is correct according to our assumptions. But also... allow replays.
             let incoming_revision = incoming_record.new_state.revision;
@@ -765,27 +768,18 @@ impl SyncProcessor {
                     .await?;
             }
 
-            // Overlay any pending outgoing fields so the handler sees the true combined state.
             merged_incoming.new_state = resolved;
-            if let Some(outgoing_changes) = outgoing_by_record.get(&incoming_record.new_state.id) {
-                for outgoing_change in outgoing_changes {
-                    for (k, v) in &outgoing_change.updated_fields {
-                        if let Ok(value) = serde_json::from_str(v) {
-                            merged_incoming.new_state.data.insert(k.clone(), value);
-                        }
-                    }
-                }
-            }
-
             debug!(
                 "Invoking relational database callback for incoming record {:?}, revision {}",
                 incoming_record.new_state.id, incoming_revision
             );
-            match self
-                .new_record_handler
-                .on_incoming_change(merged_incoming)
-                .await
-            {
+            let outcome = self
+                .apply_incoming(merged_incoming.clone(), &outgoing_by_record)
+                .await;
+            if matches!(outcome, Ok(RecordOutcome::Completed)) {
+                applied.push(merged_incoming);
+            }
+            match outcome {
                 Ok(RecordOutcome::Completed) if needs_push => {
                     // The incoming record stays: the push of the merged record goes on
                     // top of its revision.
@@ -825,7 +819,56 @@ impl SyncProcessor {
             incoming_errored,
             "Incoming real-time sync processing summary"
         );
+        self.reapply_changed_meanwhile(applied, outgoing_by_record)
+            .await?;
+        if self.is_stopping() {
+            anyhow::bail!("Sync is stopping");
+        }
         Ok(incoming_applied)
+    }
+
+    /// Hands an incoming record to the handler, with the fields of its queued changes
+    /// overlaid, so that the handler sees the true combined state.
+    async fn apply_incoming(
+        &self,
+        mut incoming: IncomingChange,
+        queued: &QueuedChanges,
+    ) -> anyhow::Result<RecordOutcome> {
+        for change in queued.get(&incoming.new_state.id).into_iter().flatten() {
+            for (k, v) in &change.updated_fields {
+                if let Ok(value) = serde_json::from_str(v) {
+                    incoming.new_state.data.insert(k.clone(), value);
+                }
+            }
+        }
+        self.new_record_handler.on_incoming_change(incoming).await
+    }
+
+    /// Applies records again that the user changed since `queued` was read. Applying them
+    /// may have overwritten the user's change in the wallet's tables.
+    async fn reapply_changed_meanwhile(
+        &self,
+        applied: Vec<IncomingChange>,
+        mut queued: QueuedChanges,
+    ) -> anyhow::Result<()> {
+        let mut is_settled = applied.is_empty();
+        while !is_settled {
+            is_settled = true;
+            let queued_now = self.pending_outgoing_by_record().await?;
+            for incoming in &applied {
+                let id = &incoming.new_state.id;
+                if last_queue_id(&queued_now, id) == last_queue_id(&queued, id) {
+                    continue;
+                }
+                is_settled = false;
+                debug!("Applying {id:?} again");
+                if let Err(e) = self.apply_incoming(incoming.clone(), &queued_now).await {
+                    error!("Failed to apply {id:?} again: {e}");
+                }
+            }
+            queued = queued_now;
+        }
+        Ok(())
     }
 
     /// The newest incoming record of each id, without those that already are merged
@@ -893,16 +936,12 @@ impl SyncProcessor {
         Some(server_copy.clone())
     }
 
-    /// Pending outgoing changes grouped by record, in queue order. When an incoming
-    /// record has some, their fields are overlaid onto the incoming data so the
-    /// handler sees the merged state.
-    async fn pending_outgoing_by_record(
-        &self,
-    ) -> anyhow::Result<HashMap<RecordId, Vec<crate::sync::storage::RecordChange>>> {
+    /// Pending outgoing changes grouped by record, in queue order.
+    async fn pending_outgoing_by_record(&self) -> anyhow::Result<QueuedChanges> {
         let mut pending = self.storage.get_pending_outgoing_changes(u32::MAX).await?;
         pending.sort_by_key(|outgoing| outgoing.change.local_revision);
 
-        let mut map: HashMap<RecordId, Vec<crate::sync::storage::RecordChange>> = HashMap::new();
+        let mut map = QueuedChanges::new();
         for outgoing in pending {
             map.entry(outgoing.change.id.clone())
                 .or_default()
@@ -910,6 +949,11 @@ impl SyncProcessor {
         }
         Ok(map)
     }
+}
+
+fn last_queue_id(queued: &QueuedChanges, id: &RecordId) -> Option<u64> {
+    let last_change = queued.get(id)?.last()?;
+    Some(last_change.local_revision)
 }
 
 fn is_invalid_argument(error: &anyhow::Error) -> bool {
