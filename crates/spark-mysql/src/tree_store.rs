@@ -432,6 +432,16 @@ impl TreeStore for MysqlTreeStore {
             .collect()
     }
 
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_err)?;
+        conn.exec(
+            "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND purpose = 'Swap'",
+            (self.identity.clone(),),
+        )
+        .await
+        .map_err(map_err)
+    }
+
     async fn get_exit_chains(
         &self,
         leaf_ids: &[TreeNodeId],

@@ -353,6 +353,18 @@ impl TreeStore for PostgresTreeStore {
             .collect()
     }
 
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        let client = self.pool.get().await.map_err(map_err)?;
+        let rows = client
+            .query(
+                "SELECT id FROM brz_tree_reservations WHERE user_id = $1 AND purpose = 'Swap'",
+                &[&self.identity],
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
     async fn get_exit_chains(
         &self,
         leaf_ids: &[TreeNodeId],

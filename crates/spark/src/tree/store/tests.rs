@@ -58,6 +58,21 @@ async fn test_leaves_missing_exit_chains() {
 }
 
 #[async_test_all]
+async fn test_swap_completion_reservation_ids() {
+    shared_tests::test_swap_completion_reservation_ids(&InMemoryTreeStore::new()).await;
+}
+
+#[async_test_all]
+async fn test_swap_completion_finalized_twice() {
+    shared_tests::test_swap_completion_finalized_twice(&InMemoryTreeStore::new()).await;
+}
+
+#[async_test_all]
+async fn test_swap_completion_finalized_after_cancel() {
+    shared_tests::test_swap_completion_finalized_after_cancel(&InMemoryTreeStore::new()).await;
+}
+
+#[async_test_all]
 async fn test_stored_chain_survives_refresh() {
     shared_tests::test_stored_chain_survives_refresh(&InMemoryTreeStore::new()).await;
 }

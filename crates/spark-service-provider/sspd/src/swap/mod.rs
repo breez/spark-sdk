@@ -39,6 +39,12 @@ pub trait SwapStore: Send + Sync {
         user_transfer_id: &str,
     ) -> Result<Option<SwapRecord>, String>;
 
+    /// An id that is no UUID matches nothing.
+    async fn get_by_user_transfer_ids(
+        &self,
+        user_transfer_ids: &[String],
+    ) -> Result<Vec<SwapRecord>, String>;
+
     async fn delete_swap(&self, swap_id: &str) -> Result<(), String>;
 
     async fn get_unclaimed_swaps(&self) -> Result<Vec<SwapRecord>, String>;
@@ -147,6 +153,21 @@ impl SwapService {
             claim_wakeup,
             largest_denomination,
         }
+    }
+
+    /// The stored swaps of `caller` among the transfers the users sent.
+    pub async fn swaps_for_transfers(
+        &self,
+        user_transfer_ids: &[TransferId],
+        caller: &PublicKey,
+    ) -> Result<Vec<SwapRecord>, SwapError> {
+        let ids: Vec<String> = user_transfer_ids.iter().map(ToString::to_string).collect();
+        let records = self
+            .swap_repo
+            .get_by_user_transfer_ids(&ids)
+            .await
+            .map_err(SwapError::Persistence)?;
+        Ok(swaps_of(records, caller))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -407,3 +428,14 @@ impl SwapService {
             .map_err(|e| SwapError::InvalidInput(format!("key resolver error: {e}")))
     }
 }
+
+fn swaps_of(records: Vec<SwapRecord>, caller: &PublicKey) -> Vec<SwapRecord> {
+    let caller = caller.serialize();
+    records
+        .into_iter()
+        .filter(|record| record.user_identity_public_key == caller)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

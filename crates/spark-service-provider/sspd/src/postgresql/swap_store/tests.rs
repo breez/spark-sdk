@@ -157,6 +157,25 @@ async fn a_swap_is_found_by_the_users_transfer_and_by_no_other() {
 }
 
 #[tokio::test]
+async fn swaps_are_found_by_the_users_transfers_that_have_one() {
+    let fixture = Fixture::new().await;
+    let (swap, _other) = (fixture.swap().await, fixture.swap().await);
+
+    let found = fixture
+        .store
+        .get_by_user_transfer_ids(&[
+            swap.user_transfer_id.to_string(),
+            TransferId::generate().to_string(),
+            "not-a-uuid".to_string(),
+        ])
+        .await
+        .unwrap();
+
+    let found: Vec<String> = found.iter().map(fields).collect();
+    assert_eq!(found, [fields(&swap)]);
+}
+
+#[tokio::test]
 async fn a_second_swap_for_the_same_user_transfer_is_not_stored() {
     let fixture = Fixture::new().await;
     let swap = fixture.swap().await;

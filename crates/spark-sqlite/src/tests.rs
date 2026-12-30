@@ -77,6 +77,9 @@ shared_tests!(
     test_store_ancestors_does_not_revive_spent_leaf,
     test_store_ancestors_for_absent_leaf,
     test_leaves_missing_exit_chains,
+    test_swap_completion_reservation_ids,
+    test_swap_completion_finalized_twice,
+    test_swap_completion_finalized_after_cancel,
     test_stored_chain_survives_refresh,
     test_reparented_leaf_needs_its_chain_again,
     // add / get leaves

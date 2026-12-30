@@ -234,7 +234,7 @@ fn leaf_ids_unions_every_bucket() {
 /// state changes to `exit_state_changed`. Its operator and SSP endpoints are
 /// unroutable, so a test that accidentally leaves local storage fails
 /// instead of reaching a real deployment.
-async fn service_over(
+pub(super) async fn service_over(
     store: Arc<dyn TreeStore>,
     exit_state_changed: Option<tokio::sync::watch::Sender<()>>,
 ) -> SynchronousTreeService {
@@ -346,7 +346,7 @@ async fn our_leaf_with_refund_sequence(
 }
 
 /// A leaf carrying a refund tx with `sequence`.
-fn leaf_with_refund_sequence(id: &str, sequence: u32) -> TreeNode {
+pub(super) fn leaf_with_refund_sequence(id: &str, sequence: u32) -> TreeNode {
     let mut leaf = create_test_node_with_parent(id, Some("root"), TreeNodeStatus::Available);
     set_refund_sequence(&mut leaf, sequence);
     leaf

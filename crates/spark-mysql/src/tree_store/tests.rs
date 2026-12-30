@@ -178,6 +178,24 @@ async fn test_leaves_missing_exit_chains() {
 }
 
 #[tokio::test]
+async fn test_swap_completion_reservation_ids() {
+    let fixture = MysqlTreeStoreTestFixture::new().await;
+    shared_tests::test_swap_completion_reservation_ids(&fixture.store).await;
+}
+
+#[tokio::test]
+async fn test_swap_completion_finalized_twice() {
+    let fixture = MysqlTreeStoreTestFixture::new().await;
+    shared_tests::test_swap_completion_finalized_twice(&fixture.store).await;
+}
+
+#[tokio::test]
+async fn test_swap_completion_finalized_after_cancel() {
+    let fixture = MysqlTreeStoreTestFixture::new().await;
+    shared_tests::test_swap_completion_finalized_after_cancel(&fixture.store).await;
+}
+
+#[tokio::test]
 async fn test_stored_chain_survives_refresh() {
     let fixture = MysqlTreeStoreTestFixture::new().await;
     shared_tests::test_stored_chain_survives_refresh(&fixture.store).await;

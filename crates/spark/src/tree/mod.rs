@@ -685,6 +685,9 @@ pub trait TreeStore: Send + Sync {
     /// Returns ids only, but costs one lookup per stored leaf.
     async fn leaves_missing_exit_chains(&self) -> Result<Vec<TreeNodeId>, TreeServiceError>;
 
+    /// Ids of the reservations made for a swap ([`ReservationPurpose::Swap`]).
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError>;
+
     /// Reconstructs the exit chains for many leaves at once, each as a
     /// [`LeafPedigree`] (the leaf plus its ancestors, nearest first), by walking
     /// `parent_node_id` up from each leaf. A leaf absent from the store is skipped,
@@ -925,6 +928,15 @@ pub enum LeafSelection {
     SwapNeeded(Vec<TreeNode>),
 }
 
+/// What one [`TreeService::resume_swaps`] did, and whether to call it again.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ResumedSwaps {
+    /// A swap's output was stored, so new leaves became available.
+    pub output_stored: bool,
+    /// A leftover swap may still be completed by a later call.
+    pub unresolved: bool,
+}
+
 #[macros::async_trait]
 pub trait TreeService: Send + Sync {
     /// Notifies each time leaves reach the pool, for the work that has to follow
@@ -1073,6 +1085,12 @@ pub trait TreeService: Send + Sync {
     /// # }
     /// ```
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError>;
+
+    /// Completes the swaps an earlier run left reserved, once the service provider
+    /// took their leaves. It looks only at the swap reservations stored when it first
+    /// ran, so the first call has to come before this run reserves leaves for a swap.
+    /// A failure is logged, and the next call looks at the swap again.
+    async fn resume_swaps(&self) -> ResumedSwaps;
 
     /// Inserts new leaves into the tree, each with the ancestors the caller
     /// already knows.

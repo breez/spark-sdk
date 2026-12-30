@@ -1,4 +1,4 @@
-use std::{str::FromStr, sync::Arc, time::Duration};
+use std::{collections::HashMap, str::FromStr, sync::Arc, time::Duration};
 
 use bitcoin::consensus::serialize;
 use bitcoin::hashes::Hash;
@@ -18,11 +18,17 @@ use crate::{
             transfer_filter::Participant,
         },
     },
-    services::{LeafKeyTweak, ServiceError, SigningResult, Transfer, TransferId, TransferService},
+    services::{
+        ClaimTransferConfig, LeafKeyTweak, ServiceError, SigningResult, Transfer, TransferId,
+        TransferService, TransferStatus,
+    },
     signer::{
         AggregateFrostRequest, FrostAdaptor, PrepareTransferRequest, PreparedTransfer, SparkSigner,
     },
-    ssp::{RequestSwapInput, ServiceProvider, ServiceProviderError, UserLeafInput},
+    ssp::{
+        RequestSwapInput, ServiceProvider, ServiceProviderError, SspTransfer, SspUserRequest,
+        UserLeafInput,
+    },
     tree::{TreeNode, TreeNodeId},
     utils::{backoff_delay_ms, frost::aggregate_frost, transactions::first_output},
 };
@@ -35,6 +41,27 @@ const SSP_REQUEST_SWAP_MAX_DELAY_MS: u64 = 3000;
 
 fn is_retryable_ssp_error(error: &ServiceProviderError) -> bool {
     matches!(error, ServiceProviderError::Network { .. })
+}
+
+/// The id of the swap's incoming transfer, as the service provider's answer names it
+/// for the swap whose outgoing transfer is `transfer_id`.
+fn incoming_transfer_id(transfers: &[SspTransfer], transfer_id: &TransferId) -> Option<String> {
+    let transfer = transfers.iter().find(|t| {
+        t.spark_id
+            .as_deref()
+            .and_then(|id| TransferId::from_str(id).ok())
+            .as_ref()
+            == Some(transfer_id)
+    })?;
+    match transfer.user_request.as_ref()? {
+        SspUserRequest::LeavesSwapRequest(request) => {
+            request.inbound_transfer.as_ref()?.spark_id.clone()
+        }
+        SspUserRequest::ClaimStaticDeposit(_)
+        | SspUserRequest::CoopExitRequest(_)
+        | SspUserRequest::LightningReceiveRequest(_)
+        | SspUserRequest::LightningSendRequest(_) => None,
+    }
 }
 
 pub struct Swap {
@@ -62,25 +89,42 @@ impl Swap {
         }
     }
 
+    /// The transfer id a reservation id stands for. `None` for one that is no UUID.
+    pub fn reservation_transfer_id(reservation_id: &str) -> Option<TransferId> {
+        TransferId::from_str(reservation_id).ok()
+    }
+
     /// Swaps the specified leaves for new leaves with the target amounts. Returns claimed leaves that should be inserted into the tree.
     /// If no target amounts are provided, the leaves will be swapped for an optimized set of leaves.
+    ///
+    /// `transfer_id` is the outgoing transfer's id, generated when `None`. Only a swap
+    /// under its reservation's id ([`Self::reservation_transfer_id`]) can be completed
+    /// after a restart.
     pub async fn swap_leaves(
         &self,
         leaves: &[LeafKeyTweak],
         maybe_target_amounts: Option<Vec<u64>>,
+        transfer_id: Option<TransferId>,
     ) -> Result<Vec<TreeNode>, ServiceError> {
-        let prepare_transfer = self.prepare_swap(leaves, maybe_target_amounts.clone())?;
+        let prepare_transfer =
+            self.prepare_swap(leaves, maybe_target_amounts.clone(), transfer_id)?;
         let transfer_id = prepare_transfer.transfer_id.clone();
         let prepared = self.spark_signer.prepare_transfer(prepare_transfer).await?;
         self.submit_swap(transfer_id, leaves, maybe_target_amounts, prepared)
             .await
     }
 
-    #[expect(clippy::needless_pass_by_value)]
+    /// Builds the outgoing transfer of a swap for signing, with a generated id when
+    /// `transfer_id` is `None`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "only read here, but taken as `start_swap` and `submit_swap` take it"
+    )]
     pub fn prepare_swap(
         &self,
         leaves: &[LeafKeyTweak],
         maybe_target_amounts: Option<Vec<u64>>,
+        transfer_id: Option<TransferId>,
     ) -> Result<PrepareTransferRequest, ServiceError> {
         debug!(
             "Starting swap for {} leaves, with target amounts: {:?}",
@@ -110,7 +154,7 @@ impl Swap {
             return Err(ServiceError::InsufficientFunds);
         }
 
-        let transfer_id = TransferId::generate();
+        let transfer_id = transfer_id.unwrap_or_else(TransferId::generate);
         let receiver_public_key = self.ssp_client.identity_public_key();
 
         Ok(self.transfer_service.build_transfer_approval_request(
@@ -120,7 +164,6 @@ impl Swap {
         ))
     }
 
-    #[expect(clippy::too_many_lines)]
     pub async fn submit_swap(
         &self,
         transfer_id: TransferId,
@@ -128,6 +171,39 @@ impl Swap {
         maybe_target_amounts: Option<Vec<u64>>,
         prepared: PreparedTransfer,
     ) -> Result<Vec<TreeNode>, ServiceError> {
+        let incoming_transfer_id = self
+            .start_swap(transfer_id, leaves, maybe_target_amounts, prepared)
+            .await?;
+        let transfer = self.find_swap_output(&incoming_transfer_id).await?;
+
+        let claimed_nodes = match self.transfer_service.claim_transfer(&transfer, None).await {
+            Ok(nodes) => nodes,
+            Err(e) => {
+                // The swap was already initiated, so the operators hold the original
+                // leaves. Return empty so the caller finalizes the reservation (marks
+                // old leaves as spent). The swap's incoming transfer will be picked up
+                // by claim_pending_transfers or refresh_leaves.
+                warn!("Failed to claim counter-swap transfer, returning empty: {e:?}");
+                vec![]
+            }
+        };
+
+        Ok(claimed_nodes)
+    }
+
+    /// Hands the leaves over and requests the swap from the service provider.
+    /// Returns the id of the swap's incoming transfer.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one sequence of signing and hand-over steps that share their values"
+    )]
+    pub async fn start_swap(
+        &self,
+        transfer_id: TransferId,
+        leaves: &[LeafKeyTweak],
+        maybe_target_amounts: Option<Vec<u64>>,
+        prepared: PreparedTransfer,
+    ) -> Result<String, ServiceError> {
         let leaf_sum: u64 = leaves.iter().map(|leaf| leaf.node.value).sum();
         let expiry_time =
             SystemTime::now()
@@ -342,12 +418,57 @@ impl Swap {
         };
 
         // TODO: Validate the amounts in swap_response match the leaf sum, and the target amounts are met.
-        let inbound_transfer_id = swap_response
+        swap_response
             .inbound_transfer
             .and_then(|t| t.spark_id)
             .ok_or(ServiceError::Generic(
                 "inbound transfer spark_id missing".to_string(),
-            ))?;
+            ))
+    }
+
+    /// Completes a started swap by the id of its outgoing transfer: asks the
+    /// service provider for the swap's incoming transfer and claims it, in one
+    /// attempt. Trying again is up to the caller.
+    pub async fn complete_swap(
+        &self,
+        transfer_id: &TransferId,
+    ) -> Result<Vec<TreeNode>, ServiceError> {
+        let transfers = self
+            .ssp_client
+            .get_transfers(vec![transfer_id.to_string()])
+            .await?;
+        let incoming_transfer_id =
+            incoming_transfer_id(&transfers, transfer_id).ok_or_else(|| {
+                ServiceError::Generic(format!(
+                    "service provider names no incoming transfer for swap {transfer_id}"
+                ))
+            })?;
+        let transfer = self.find_swap_output(&incoming_transfer_id).await?;
+        let one_attempt = ClaimTransferConfig {
+            max_retries: 1,
+            ..Default::default()
+        };
+        self.transfer_service
+            .claim_transfer(&transfer, Some(one_attempt))
+            .await
+    }
+
+    /// The status of each given transfer. One is absent when the operators do not
+    /// know it or its record could not be read.
+    pub async fn swap_transfer_statuses(
+        &self,
+        transfer_ids: &[TransferId],
+    ) -> Result<HashMap<TransferId, TransferStatus>, ServiceError> {
+        Ok(self
+            .transfer_service
+            .query_transfers_by_id(transfer_ids)
+            .await?
+            .into_iter()
+            .map(|t| (t.id, t.status))
+            .collect())
+    }
+
+    async fn find_swap_output(&self, incoming_transfer_id: &str) -> Result<Transfer, ServiceError> {
         let identity_public_key = self
             .spark_signer
             .get_identity_public_key()
@@ -360,7 +481,7 @@ impl Swap {
             .client
             .query_all_transfers(TransferFilter {
                 participant: Some(Participant::ReceiverIdentityPublicKey(identity_public_key)),
-                transfer_ids: vec![inbound_transfer_id],
+                transfer_ids: vec![incoming_transfer_id.to_string()],
                 network: self.network.to_proto_network() as i32,
                 ..Default::default()
             })
@@ -371,24 +492,9 @@ impl Swap {
             .into_iter()
             .next()
             .ok_or(ServiceError::Generic("transfer not found".to_string()))?;
-        let inbound_transfer = Transfer::try_from(inbound_transfer)?;
-
-        let claimed_nodes = match self
-            .transfer_service
-            .claim_transfer(&inbound_transfer, None)
-            .await
-        {
-            Ok(nodes) => nodes,
-            Err(e) => {
-                // The swap was already initiated — the SO has the original leaves.
-                // Return empty so the caller finalizes the reservation (marks old
-                // leaves as spent). The counter-swap output will be picked up by
-                // claim_pending_transfers or refresh_leaves.
-                warn!("Failed to claim counter-swap transfer, returning empty: {e:?}");
-                vec![]
-            }
-        };
-
-        Ok(claimed_nodes)
+        Transfer::try_from(inbound_transfer)
     }
 }
+
+#[cfg(test)]
+mod tests;

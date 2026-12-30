@@ -4,6 +4,7 @@ mod mutation;
 mod query;
 pub mod scalars;
 mod static_deposit;
+mod swap;
 pub mod types;
 
 use std::sync::{Arc, OnceLock};

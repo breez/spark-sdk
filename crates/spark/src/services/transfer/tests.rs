@@ -175,6 +175,22 @@ fn cancelled_claim_releases_its_lock() {
     assert_eq!(claim_locks.len(), 0, "a cancelled claim stranded its lock");
 }
 
+#[async_test_all]
+async fn no_transfer_ids_are_answered_without_a_request() {
+    let signer: Arc<dyn SparkSigner> = Arc::new(RecordingSparkSigner::new());
+    let service = TransferService::new(
+        Arc::clone(&signer),
+        Network::Regtest,
+        2,
+        unroutable_operator_pool(&signer).await,
+        None,
+        true,
+    );
+
+    // The operators are unroutable, so a request would be an error.
+    assert!(service.query_transfers_by_id(&[]).await.unwrap().is_empty());
+}
+
 /// With the fee ladder on, a claim signs an anchorless cpfp refund and a
 /// ladder of rungs spending it, each signed by the leaf key the refund pays.
 #[async_test_all]

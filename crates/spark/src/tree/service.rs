@@ -9,8 +9,8 @@ use platform_utils::tokio::sync::broadcast;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::tree::{
-    LeafPedigree, LeafSelection, Leaves, ReservationPurpose, ReserveResult, SelectLeavesOptions,
-    TreeNodeStatus,
+    LeafPedigree, LeafSelection, Leaves, ReservationPurpose, ReserveResult, ResumedSwaps,
+    SelectLeavesOptions, TreeNodeStatus,
 };
 use crate::{
     Network,
@@ -24,7 +24,7 @@ use crate::{
             },
         },
     },
-    services::{RenewalCandidate, Swap, TimelockManager},
+    services::{RenewalCandidate, Swap, TimelockManager, TransferId},
     signer::{LeafSigningKey, SparkSigner},
     tree::{
         LeavesReservation, LeavesReservationId, TargetAmounts, TreeNodeId, TreeService, TreeStore,
@@ -41,6 +41,8 @@ use super::{
     LeafKeyTweak, TreeNode, error::TreeServiceError, exit_chain_resolver::LEAVES_PER_FETCH,
 };
 
+mod swap_resume;
+
 pub struct SynchronousTreeService {
     identity_pubkey: PublicKey,
     network: Network,
@@ -52,6 +54,9 @@ pub struct SynchronousTreeService {
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
     swap_service: Option<Arc<Swap>>,
+    /// The swap reservations found by the first `resume_swaps` that are not resolved
+    /// yet. `None` until that first read succeeded.
+    leftover_swaps: tokio::sync::Mutex<Option<Vec<(LeavesReservationId, TransferId)>>>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
     /// exited with, replacing the data a unilateral exit is built from.
@@ -374,6 +379,10 @@ impl TreeService for SynchronousTreeService {
         }
     }
 
+    async fn resume_swaps(&self) -> ResumedSwaps {
+        self.resume_leftover_swaps().await
+    }
+
     #[expect(clippy::too_many_lines)]
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError> {
         // Capture the start time before any network calls from the store's clock.
@@ -621,6 +630,7 @@ impl SynchronousTreeService {
             timelock_manager,
             spark_signer,
             swap_service,
+            leftover_swaps: tokio::sync::Mutex::new(None),
             leaves_added: broadcast::channel(LEAVES_ADDED_CAPACITY).0,
             exit_state_changed,
             #[cfg(test)]
@@ -1267,7 +1277,11 @@ impl SynchronousTreeService {
                     "leaves cannot be swapped without a service provider to swap with".to_string(),
                 )
             })?
-            .swap_leaves(&self.leaves_to_send(leaves.to_vec()).await?, target_amounts)
+            .swap_leaves(
+                &self.leaves_to_send(leaves.to_vec()).await?,
+                target_amounts,
+                None,
+            )
             .await
             .map_err(Into::into)
     }

@@ -149,6 +149,24 @@ impl SwapStore for SwapRepository {
             .map_err(|e| e.to_string())
     }
 
+    async fn get_by_user_transfer_ids(
+        &self,
+        user_transfer_ids: &[String],
+    ) -> Result<Vec<SwapRecord>, String> {
+        let user_transfer_ids: Vec<Uuid> = user_transfer_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        let rows = query(
+            &self.pool.get().await.map_err(|e| e.to_string())?,
+            &format!("SELECT {SWAP_COLUMNS} FROM brz_ssp_swaps WHERE user_transfer_id = ANY($1)"),
+            &[&user_transfer_ids],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        swap_records(&rows)
+    }
+
     async fn delete_swap(&self, swap_id: &str) -> Result<(), String> {
         execute(
             &self.pool.get().await.map_err(|e| e.to_string())?,

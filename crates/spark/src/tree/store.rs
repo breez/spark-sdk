@@ -141,6 +141,9 @@ enum StoreCommand {
     LeavesMissingExitChains {
         response_tx: oneshot::Sender<Result<Vec<TreeNodeId>, TreeServiceError>>,
     },
+    SwapReservationIds {
+        response_tx: oneshot::Sender<Result<Vec<LeavesReservationId>, TreeServiceError>>,
+    },
     SetLeaves {
         leaves: Vec<TreeNode>,
         missing_operators_leaves: Vec<TreeNode>,
@@ -296,6 +299,13 @@ impl InMemoryTreeStore {
                 }
                 StoreCommand::LeavesMissingExitChains { response_tx } => {
                     let _ = response_tx.send(Ok(Self::process_leaves_missing_exit_chains(&state)));
+                }
+                StoreCommand::SwapReservationIds { response_tx } => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a caller that stopped waiting needs no answer"
+                    )]
+                    let _ = response_tx.send(Ok(Self::process_swap_reservation_ids(&state)));
                 }
                 StoreCommand::SetLeaves {
                     leaves,
@@ -523,6 +533,15 @@ impl InMemoryTreeStore {
                 .find(|s| &s.node.id == id)
                 .map(|s| s.node.clone())
         })
+    }
+
+    fn process_swap_reservation_ids(state: &LeavesState) -> Vec<LeavesReservationId> {
+        state
+            .leaves_reservations
+            .iter()
+            .filter(|(_, entry)| entry.purpose == ReservationPurpose::Swap)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Leaf ids whose stored chain cannot back an exit, by the same rule the SQL
@@ -1151,6 +1170,11 @@ impl TreeStore for InMemoryTreeStore {
 
     async fn leaves_missing_exit_chains(&self) -> Result<Vec<TreeNodeId>, TreeServiceError> {
         self.send_command(|tx| StoreCommand::LeavesMissingExitChains { response_tx: tx })
+            .await
+    }
+
+    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        self.send_command(|tx| StoreCommand::SwapReservationIds { response_tx: tx })
             .await
     }
 
