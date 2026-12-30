@@ -668,6 +668,12 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
     setCrossChainSwap: (swap: StoredCrossChainSwap) => Promise<void>;
     getCrossChainSwap: (provider: string, id: string) => Promise<StoredCrossChainSwap | null>;
     listActiveCrossChainSwaps: (provider: string) => Promise<StoredCrossChainSwap[]>;
+    /**
+     * Queue a local change, and return its queue id.
+     *
+     * Ids start at 1 and go up in queue order. 0 is never one, since it means
+     * "no queued change" to `syncCompleteOutgoingSync`.
+     */
     syncAddOutgoingChange: (record: UnversionedRecordChange) => Promise<number>;
     /**
      * Store a record the server accepted and drop its queued change.
@@ -692,7 +698,8 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
      * Mark every synced record as not yet known to the current sync server.
      *
      * The records keep their data. Their revisions and the cursor become 0.
-     * Incoming records that are not the stored version are dropped.
+     * Incoming records at the stored record's revision are kept, with revision 0.
+     * All others are deleted.
      * Implementations must do this atomically.
      */
     syncResetState: () => Promise<void>;

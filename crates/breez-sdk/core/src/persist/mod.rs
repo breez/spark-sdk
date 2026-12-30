@@ -759,6 +759,11 @@ pub trait Storage: Send + Sync {
     ) -> Result<Vec<StoredCrossChainSwap>, StorageError>;
 
     // Sync storage methods
+
+    /// Queue a local change, and return its queue id.
+    ///
+    /// Ids start at 1 and go up in queue order. 0 is never one, since it means
+    /// "no queued change" to `complete_outgoing_sync`.
     async fn add_outgoing_change(
         &self,
         record: UnversionedRecordChange,
@@ -805,7 +810,8 @@ pub trait Storage: Send + Sync {
     /// Mark every synced record as not yet known to the current sync server.
     ///
     /// The records keep their data. Their revisions and the cursor become 0.
-    /// Incoming records that are not the stored version are dropped.
+    /// Incoming records at the stored record's revision are kept, with revision 0.
+    /// All others are deleted.
     /// Implementations must do this atomically.
     async fn reset_sync_state(&self) -> Result<(), StorageError>;
 
