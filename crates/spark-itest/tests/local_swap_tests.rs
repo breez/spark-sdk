@@ -21,6 +21,8 @@ use spark_itest::{
 use spark_wallet::{
     RetryConfig, ServiceProviderConfig, SparkWallet, SparkWalletConfig, WalletBuilder, WalletEvent,
 };
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
 use tracing::info;
 
 /// How often a loop below looks again: a local cluster answers in milliseconds.
@@ -849,20 +851,50 @@ async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
     Ok(())
 }
 
+/// Forwards `client`, and every later connection to `gate`, to `upstream`.
+async fn open_gate(gate: TcpListener, mut client: TcpStream, upstream: String) -> Result<()> {
+    loop {
+        let mut server = TcpStream::connect(&upstream).await?;
+        platform_utils::spawn(async move { copy_bidirectional(&mut client, &mut server).await });
+        (client, _) = gate.accept().await?;
+    }
+}
+
 /// The wallet starts while the swap is still on its way, so the startup task's first
 /// look has nothing to complete yet.
 #[tokio::test]
 #[test_log::test]
 async fn test_wallet_startup_keeps_resuming_a_swap_on_its_way() -> Result<()> {
     const DEPOSIT_SATS: u64 = 3072;
+    /// Ample for the startup task's first look, which takes a fraction of a second.
+    const FIRST_LOOK: Duration = Duration::from_secs(2);
 
-    let fixture = setup_swap_fixture().await?;
+    let mut fixture = setup_swap_fixture().await?;
     let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
-    let (leaf_to_swap, ..) = stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS).await?;
 
-    // No `sync` here: only the startup task may resume the swap.
-    let wallet = restarted_wallet(&fixture, store.clone()).await?;
-    wallet.start_background_processing().await;
+    let gate = TcpListener::bind("127.0.0.1:0").await?;
+    let gated_url = format!("http://{}", gate.local_addr()?);
+    let daemon_url = std::mem::replace(&mut fixture.ssp_config.base_url, gated_url);
+    let daemon = daemon_url
+        .strip_prefix("http://")
+        .context("the daemon is not on plain HTTP")?
+        .to_string();
+
+    let start_wallet = async {
+        // The swap calls the daemon only once its leaves are handed over, and the
+        // daemon does not see the call before the gate opens.
+        let (call, _) = gate.accept().await?;
+        // No `sync` here: only the startup task may resume the swap.
+        let wallet = restarted_wallet(&fixture, store.clone()).await?;
+        wallet.start_background_processing().await;
+        tokio::time::sleep(FIRST_LOOK).await;
+        platform_utils::spawn(open_gate(gate, call, daemon));
+        Ok(wallet)
+    };
+    let ((leaf_to_swap, ..), _wallet) = tokio::try_join!(
+        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS),
+        start_wallet
+    )?;
 
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !store.swap_reservation_ids().await?.is_empty() {
