@@ -36,60 +36,24 @@ const TEARDOWN_MAX_SLIPPAGE_BPS: u32 = 500;
 /// sats via a send-all-with-conversion; otherwise return any residual sats.
 #[test_log::test(tokio::test)]
 async fn test_mainnet_teardown_drain_bob_to_alice() -> Result<()> {
-    // Build Bob with the stable token active so send-all-with-conversion engages
-    // the path that includes his existing sat balance in the same atomic drain.
-    // Teardown doesn't need Alice funded — she's the recipient.
-    let Some((mut alice, bob, token_id, snap)) = mainnet_test_setup(true, false).await? else {
+    let Some((mnemonic, api_key)) = mainnet_test_creds() else {
+        warn!("Skipping mainnet teardown: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it");
         return Ok(());
     };
+    // The active stable token makes the drain a send-all that also takes Bob's
+    // sats. The threshold keeps him from auto-converting those sats himself:
+    // the tokens would land after the drain has read his balance.
+    let bob_stable = mainnet_stable_balance_config(Some(u64::MAX));
+    let (mut alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, Some(bob_stable)).await?;
+    let token_id = mainnet_test_token_id();
+    let snap = snapshot_test_pair(&alice, &bob, &token_id).await?;
 
     // Reclaim anything stuck mid-conversion first.
     if let Err(e) = bob.sdk.refund_pending_conversions().await {
         warn!("refund_pending_conversions failed (continuing): {e:#}");
     }
 
-    // If Bob inherits sats above the stable-balance auto-conversion threshold from
-    // a prior test in this binary, his worker fires a FromBitcoin auto-conversion
-    // immediately on init. Wait for that to settle before our own ToBitcoin drain
-    // — otherwise the auto-converted tokens land *after* our drain completes and
-    // Bob ends up with fresh tokens instead of empty. (The SDK's payments lock
-    // serializes the two, but the worker wins the race to acquire it first.)
-    let auto_threshold_sats: u64 = bob
-        .sdk
-        .fetch_conversion_limits(FetchConversionLimitsRequest {
-            conversion_type: ConversionType::FromBitcoin,
-            token_identifier: Some(token_id.clone()),
-        })
-        .await?
-        .min_from_amount
-        .and_then(|m| u64::try_from(m).ok())
-        .unwrap_or(u64::MAX);
-
     bob.sdk.sync_wallet(SyncWalletRequest {}).await?;
-    let pre_info = bob
-        .sdk
-        .get_info(GetInfoRequest {
-            ensure_synced: Some(false),
-        })
-        .await?;
-    let pre_tokens = pre_info
-        .token_balances
-        .get(&token_id)
-        .map(|b| b.balance)
-        .unwrap_or(0);
-    if pre_info.balance_sats >= auto_threshold_sats {
-        info!(
-            "Teardown: Bob has {} sats ≥ auto-conversion threshold {auto_threshold_sats}; \
-             waiting for in-flight auto-conversion to settle...",
-            pre_info.balance_sats
-        );
-        if let Err(e) = wait_for_token_balance_increase(&bob.sdk, &token_id, pre_tokens, 180).await
-        {
-            warn!("Teardown: auto-conversion didn't complete in 180s ({e:#}); proceeding anyway");
-        }
-        bob.sdk.sync_wallet(SyncWalletRequest {}).await?;
-    }
-
     let bob_info = bob
         .sdk
         .get_info(GetInfoRequest {
