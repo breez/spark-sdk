@@ -39,10 +39,13 @@ async fn test_mainnet_teardown_drain_bob_to_alice() -> Result<()> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
         return skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset");
     };
-    // The active stable token makes the drain a send-all that also takes Bob's
-    // sats. The threshold keeps him from auto-converting those sats himself:
-    // the tokens would land after the drain has read his balance.
-    let bob_stable = mainnet_stable_balance_config(Some(u64::MAX));
+    // Bob must not convert sats himself: the tokens would land after the drain
+    // has read his balance. So he claims what he was sent with stable balance
+    // off, and the threshold keeps his balance in sats once it is on.
+    let bob_stable = StableBalanceConfig {
+        default_active_label: None,
+        ..mainnet_stable_balance_config(Some(u64::MAX))
+    };
     let (mut alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, Some(bob_stable)).await?;
     let token_id = mainnet_test_token_id();
     let snap = snapshot_test_pair(&alice, &bob, &token_id).await?;
@@ -53,6 +56,16 @@ async fn test_mainnet_teardown_drain_bob_to_alice() -> Result<()> {
     }
 
     bob.sdk.sync_wallet(SyncWalletRequest {}).await?;
+    // The active stable token makes the drain a send-all that also takes his sats.
+    bob.sdk
+        .update_user_settings(UpdateUserSettingsRequest {
+            spark_private_mode_enabled: None,
+            stable_balance_active_label: Some(StableBalanceActiveLabel::Set {
+                label: "USDB".to_string(),
+            }),
+            spark_master_identity_public_key: None,
+        })
+        .await?;
     let bob_info = bob
         .sdk
         .get_info(GetInfoRequest {
