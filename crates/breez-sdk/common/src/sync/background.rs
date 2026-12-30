@@ -125,8 +125,12 @@ impl SyncProcessor {
 
         // Handle pending incoming records that were already fetched and stored locally.
         // Errors are non-fatal: pull_sync_once_local will be retried on the next iteration
-        // of the sync loop, so transient failures self-heal.
+        // of the sync loop, so transient failures self-heal. Before a reset they are
+        // fatal, because the reset deletes the records that were not applied.
         if let Err(e) = self.pull_sync_once_local().await {
+            if server_changed {
+                return Err(e);
+            }
             error!("Failed to process pending incoming records during real-time sync startup: {e}");
         }
 
@@ -1906,6 +1910,29 @@ mod tests {
         );
 
         processor.prepare(true).await.unwrap();
+    }
+
+    /// The reset would delete the stored records that were not applied.
+    #[macros::async_test_all]
+    async fn test_prepare_does_not_reset_when_stored_records_cannot_be_read() {
+        let mut storage = MockSyncStorage::new();
+        storage
+            .expect_get_latest_outgoing_change()
+            .returning(|| Ok(None));
+        storage.expect_get_incoming_records().returning(|_| {
+            Err(storage::SyncStorageError::Implementation(
+                "disk error".to_string(),
+            ))
+        });
+        storage.expect_reset_sync_state().never();
+        let processor = create_processor(
+            storage,
+            MockNewRecordHandler::new(),
+            MockSyncerClient::new(),
+        );
+
+        processor.prepare(true).await.unwrap_err();
+        processor.prepare(false).await.unwrap();
     }
 
     #[macros::async_test_all]
