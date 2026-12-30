@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::time::Duration;
 
 use anyhow::Result;
 use tracing::info;
@@ -103,6 +104,10 @@ where
         "expected sessions table empty after clear; got {} row(s)",
         cleared.len()
     );
+
+    // The SSP's token holds the user and the second it was issued in, so a login
+    // in the same second as A's would get A's token again.
+    tokio::time::sleep(Duration::from_secs(1)).await;
 
     let instance_c = build_instance().await?;
     let sessions_c = read_sessions().await?;
