@@ -317,8 +317,9 @@ impl SyncProcessor {
         // The running step is not dropped: a JavaScript storage would go on with a write
         // it already started, and could finish it after the wallet connected again.
         let stop_on_shutdown = async {
-            let _ = shutdown_receiver.changed().await;
-            debug!("Shutdown signal received, stopping sync loop");
+            // A dropped sender counts as a shutdown too.
+            let signal = shutdown_receiver.changed().await;
+            debug!("Stopping sync loop, shutdown signal: {signal:?}");
             self.stopping.send_replace(true);
         };
         tokio::join!(
@@ -835,11 +836,10 @@ impl SyncProcessor {
         queued: &QueuedChanges,
     ) -> anyhow::Result<RecordOutcome> {
         for change in queued.get(&incoming.new_state.id).into_iter().flatten() {
-            for (k, v) in &change.updated_fields {
-                if let Ok(value) = serde_json::from_str(v) {
-                    incoming.new_state.data.insert(k.clone(), value);
-                }
-            }
+            let fields = change.updated_fields.iter();
+            incoming.new_state.data.extend(
+                fields.filter_map(|(k, v)| Some((k.clone(), serde_json::from_str(v).ok()?))),
+            );
         }
         self.new_record_handler.on_incoming_change(incoming).await
     }
