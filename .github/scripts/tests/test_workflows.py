@@ -659,8 +659,10 @@ class CiSkipsOnlyWhatItDoesNotRead(unittest.TestCase):
             self.assertFalse(self.skips(path if path.endswith(".yml") else path + "/action.yaml"), path)
 
     def test_it_never_skips_a_guide_page_the_sdk_tests_read(self):
-        pages = re.findall(r'"(?:\.\./)+(docs/[^"]+)"', read(os.path.join(ROOT, "crates/breez-sdk/core/src/error.rs")))
-        self.assertTrue(pages)
+        found = subprocess.run(["git", "grep", "-hoE", r'"(\.\./)+docs/[^"]+"', "--", "crates/*.rs"], cwd=ROOT,
+                               capture_output=True, check=True, text=True).stdout
+        pages = re.findall(r'(docs/[^"]+)"', found)
+        self.assertIn("docs/breez-sdk/src/guide/errors.md", pages)
         for page in pages:
             self.assertFalse(self.skips(page), page)
 

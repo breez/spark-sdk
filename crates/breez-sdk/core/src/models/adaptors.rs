@@ -308,6 +308,17 @@ impl From<SparkInvoiceDetails> for SparkInvoicePaymentDetails {
     }
 }
 
+/// A transfer's amount for this wallet: its share of an incoming transfer with
+/// several receivers, otherwise the whole transfer.
+pub(crate) fn own_amount_sat(transfer: &WalletTransfer) -> u64 {
+    match transfer.direction {
+        TransferDirection::Incoming => transfer
+            .own_share
+            .map_or(transfer.total_value_sat, |share| share.amount_sat),
+        TransferDirection::Outgoing => transfer.total_value_sat,
+    }
+}
+
 impl TryFrom<WalletTransfer> for Payment {
     type Error = SdkError;
     fn try_from(transfer: WalletTransfer) -> Result<Self, Self::Error> {
@@ -329,6 +340,12 @@ impl TryFrom<WalletTransfer> for Payment {
             TransferDirection::Outgoing => PaymentType::Send,
         };
         let mut status = payment_status_of_transfer(transfer.status, &transfer.direction);
+        // A share of a fee-bearing payment is received once claimed, though
+        // the transfer waits on every receiver claiming its own.
+        if status == PaymentStatus::Pending && transfer.own_share.is_some_and(|share| share.claimed)
+        {
+            status = PaymentStatus::Completed;
+        }
         let (fees_sat, mut amount_sat) = match transfer.clone().user_request {
             Some(user_request) => match user_request {
                 SspUserRequest::LightningSendRequest(r) => {
@@ -365,10 +382,15 @@ impl TryFrom<WalletTransfer> for Payment {
                         .saturating_sub(r.credit_amount.as_sats().unwrap_or(0));
                     (fee_sat, transfer.total_value_sat)
                 }
-                SspUserRequest::LeavesSwapRequest(_)
-                | SspUserRequest::LightningReceiveRequest(_) => (0, transfer.total_value_sat),
+                // A fee-bearing receive's total covers every receiver, and the
+                // part not reaching this wallet went to fees.
+                SspUserRequest::LightningReceiveRequest(_) => {
+                    let own = own_amount_sat(&transfer);
+                    (transfer.total_value_sat.saturating_sub(own), own)
+                }
+                SspUserRequest::LeavesSwapRequest(_) => (0, transfer.total_value_sat),
             },
-            None => (0, transfer.total_value_sat),
+            None => (0, own_amount_sat(&transfer)),
         };
 
         let details = match PaymentDetails::from_transfer(&transfer) {
@@ -386,7 +408,7 @@ impl TryFrom<WalletTransfer> for Payment {
                 {
                     status = PaymentStatus::Pending;
                 }
-                amount_sat = transfer.total_value_sat;
+                amount_sat = own_amount_sat(&transfer);
                 None
             }
             // Failing here would stop sync at this transfer on every pass. Recording it as
@@ -455,7 +477,7 @@ impl TryFrom<&WalletTransfer> for HtlcPayment {
                 TransferDirection::Incoming => PaymentType::Receive,
                 TransferDirection::Outgoing => PaymentType::Send,
             },
-            amount_sats: transfer.total_value_sat,
+            amount_sats: own_amount_sat(transfer),
             timestamp: match transfer.created_at.map(|t| t.duration_since(UNIX_EPOCH)) {
                 Some(Ok(duration)) => duration.as_secs(),
                 _ => 0,
@@ -526,6 +548,43 @@ impl Payment {
             details: Some(details),
             conversion_details: None,
         })
+    }
+}
+
+impl Payment {
+    /// A Lightning send whose leaves the operators hold, after the request for the
+    /// SSP to pay it failed. The transfer carries neither the invoice nor the
+    /// amount the receiver gets, so both come from the caller.
+    pub fn from_committed_lightning_send(
+        transfer: WalletTransfer,
+        invoice: &str,
+        amount_sat: u128,
+    ) -> Result<Self, SdkError> {
+        let htlc_details = transfer
+            .htlc_preimage_request
+            .clone()
+            .ok_or_else(|| {
+                SdkError::Generic("Missing HTLC details for Lightning send payment".to_string())
+            })?
+            .try_into()?;
+        let invoice_details = input::parse_invoice(invoice).ok_or(SdkError::Generic(
+            "Invalid invoice in Lightning send payment".to_string(),
+        ))?;
+        let mut payment = Payment::try_from(transfer)?;
+        // The transfer moves the amount and the fee together.
+        payment.fees = payment.amount.saturating_sub(amount_sat);
+        payment.amount = amount_sat;
+        payment.details = Some(PaymentDetails::Lightning {
+            description: invoice_details.description,
+            invoice: invoice.to_string(),
+            destination_pubkey: invoice_details.payee_pubkey,
+            htlc_details,
+            lnurl_pay_info: None,
+            lnurl_withdraw_info: None,
+            lnurl_receive_metadata: None,
+            conversion_info: None,
+        });
+        Ok(payment)
     }
 }
 
@@ -764,306 +823,4 @@ impl From<spark_wallet::WebhookEntry> for crate::Webhook {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::SendOnchainFeeQuote;
-    use chrono::Utc;
-    use macros::test_all;
-    use platform_utils::time::SystemTime;
-    use spark_wallet::{
-        BitcoinNetwork, CoopExitFeeQuote, CoopExitSpeedFeeQuote, CurrencyAmount, CurrencyUnit,
-        LightningSendRequest, LightningSendRequestStatus, PublicKey, SparkCoopExitRequestStatus,
-        SspTransfer, Transfer, TransferId,
-    };
-
-    #[cfg(feature = "browser-tests")]
-    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
-
-    #[test_all]
-    fn test_a_provider_quote_is_never_an_estimate() {
-        // What keeps a real quote distinguishable from a locally derived one.
-        // Marking it an estimate would give it an estimate's fee headroom and
-        // stop it being refreshed near expiry.
-        let speed = || CoopExitSpeedFeeQuote {
-            user_fee_sat: 750,
-            l1_broadcast_fee_sat: 960,
-        };
-        let quote: SendOnchainFeeQuote = CoopExitFeeQuote {
-            id: "SparkCoopExitFeeQuote:test".to_string(),
-            expires_at: 1_787_907_773,
-            speed_fast: speed(),
-            speed_medium: speed(),
-            speed_slow: speed(),
-        }
-        .into();
-
-        assert!(!quote.is_estimate);
-        assert_eq!(quote.id, "SparkCoopExitFeeQuote:test");
-        assert_eq!(quote.expires_at, 1_787_907_773);
-    }
-
-    fn pk(fill_byte: u8) -> PublicKey {
-        let mut bytes = [fill_byte; 33];
-        bytes[0] = 2;
-        PublicKey::from_slice(&bytes).unwrap()
-    }
-
-    /// A completed transfer created now, sent from `sender` to `receiver`.
-    fn transfer(sender: PublicKey, receiver: PublicKey, transfer_type: TransferType) -> Transfer {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        Transfer {
-            id: TransferId::generate(),
-            sender_identity_public_key: sender,
-            receiver_identity_public_key: receiver,
-            status: TransferStatus::Completed,
-            total_value: 1_010,
-            expiry_time: None,
-            leaves: Vec::new(),
-            created_time: Some(now),
-            updated_time: Some(now),
-            transfer_type,
-            spark_invoice: None,
-        }
-    }
-
-    #[test_all]
-    fn a_lightning_send_whose_details_fail_to_map_is_pending_with_its_amount() {
-        let (ours, ssp) = (pk(1), pk(2));
-        let request = LightningSendRequest {
-            id: "request".to_string(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            network: BitcoinNetwork::Regtest,
-            encoded_invoice: "not an invoice".to_string(),
-            fee: CurrencyAmount {
-                original_value: 10,
-                original_unit: CurrencyUnit::Satoshi,
-                preferred_currency_unit: CurrencyUnit::Satoshi,
-                preferred_currency_value_rounded: 10,
-            },
-            idempotency_key: "key".to_string(),
-            status: LightningSendRequestStatus::LightningPaymentSucceeded,
-            transfer: None,
-            lightning_send_payment_preimage: None,
-        };
-        let wallet_transfer = WalletTransfer::from_transfer(
-            transfer(ours, ssp, TransferType::PreimageSwap),
-            Some(SspTransfer {
-                total_amount: request.fee.clone(),
-                spark_id: None,
-                user_request: Some(SspUserRequest::LightningSendRequest(request)),
-            }),
-            None,
-            ours,
-            ssp,
-        );
-
-        let payment = Payment::try_from(wallet_transfer).unwrap();
-
-        assert!(payment.details.is_none());
-        assert_eq!(payment.method, PaymentMethod::Lightning);
-        assert_eq!(payment.payment_type, PaymentType::Send);
-        // Pending so reconciliation re-fetches it until its details map.
-        assert_eq!(payment.status, PaymentStatus::Pending);
-        assert_eq!(payment.amount, 1_000);
-        assert_eq!(payment.fees, 10);
-    }
-
-    #[test_all]
-    fn a_spark_transfer_with_an_invalid_invoice_is_a_pending_payment() {
-        let (ours, other, ssp) = (pk(1), pk(7), pk(2));
-        let mut raw = transfer(other, ours, TransferType::Transfer);
-        raw.spark_invoice = Some("not an invoice".to_string());
-        let wallet_transfer = WalletTransfer::from_transfer(raw, None, None, ours, ssp);
-
-        let payment = Payment::try_from(wallet_transfer).unwrap();
-
-        assert!(payment.details.is_none());
-        assert_eq!(payment.method, PaymentMethod::Spark);
-        assert_eq!(payment.payment_type, PaymentType::Receive);
-        assert_eq!(payment.status, PaymentStatus::Pending);
-        assert_eq!(payment.amount, 1_010);
-    }
-
-    #[test_all]
-    fn a_spark_htlc_with_an_unknown_preimage_status_is_pending_without_details() {
-        use bitcoin::hashes::{Hash, sha256};
-
-        let (ours, other, ssp) = (pk(1), pk(7), pk(2));
-        let preimage_request = PreimageRequest {
-            payment_hash: sha256::Hash::hash(b"preimage"),
-            status: PreimageRequestStatus::Unknown,
-            created_time: SystemTime::now(),
-            expiry_time: SystemTime::now(),
-            preimage: None,
-        };
-        let wallet_transfer = WalletTransfer::from_transfer(
-            transfer(other, ours, TransferType::PreimageSwap),
-            None,
-            Some(preimage_request),
-            ours,
-            ssp,
-        );
-
-        let payment = Payment::try_from(wallet_transfer).unwrap();
-
-        // No HTLC details, so an `htlc_status` filter can't list it as claimable.
-        assert!(payment.details.is_none());
-        assert_eq!(payment.method, PaymentMethod::Spark);
-        assert_eq!(payment.status, PaymentStatus::Pending);
-    }
-
-    #[test_all]
-    fn an_unknown_preimage_status_with_a_known_preimage_is_preimage_shared() {
-        use bitcoin::hashes::{Hash, sha256};
-
-        let preimage_request = PreimageRequest {
-            payment_hash: sha256::Hash::hash(b"preimage"),
-            status: PreimageRequestStatus::Unknown,
-            created_time: SystemTime::now(),
-            expiry_time: SystemTime::now(),
-            preimage: None,
-        };
-        let preimage = "00".repeat(32);
-
-        let details =
-            htlc_details_from_preimage_request(&preimage_request, Some(&preimage)).unwrap();
-
-        assert_eq!(details.status, SparkHtlcStatus::PreimageShared);
-        assert_eq!(details.preimage, Some(preimage));
-    }
-
-    fn coop_exit(withdrawal_address: &str, raw_coop_exit_transaction: &str) -> CoopExitRequest {
-        CoopExitRequest {
-            id: "request".to_string(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            network: BitcoinNetwork::Regtest,
-            fee: CurrencyAmount::default(),
-            withdrawal_address: withdrawal_address.to_string(),
-            l1_broadcast_fee: CurrencyAmount::default(),
-            exit_status: SparkCoopExitRequestStatus::Succeeded,
-            exit_expired_at: Utc::now(),
-            raw_connector_transaction: String::new(),
-            raw_coop_exit_transaction: raw_coop_exit_transaction.to_string(),
-            coop_exit_txid: "exit_txid".to_string(),
-            transfer: None,
-        }
-    }
-
-    fn regtest_address(key: PublicKey) -> Address {
-        Address::p2wpkh(
-            &bitcoin::CompressedPublicKey(key),
-            bitcoin::Network::Regtest,
-        )
-    }
-
-    fn exit_transaction_hex(addresses: &[&Address]) -> String {
-        let transaction = Transaction {
-            version: bitcoin::transaction::Version::TWO,
-            lock_time: bitcoin::absolute::LockTime::ZERO,
-            input: vec![bitcoin::TxIn::default()],
-            output: addresses
-                .iter()
-                .map(|address| bitcoin::TxOut {
-                    value: bitcoin::Amount::from_sat(1_000),
-                    script_pubkey: address.script_pubkey(),
-                })
-                .collect(),
-        };
-        bitcoin::consensus::encode::serialize_hex(&transaction)
-    }
-
-    #[test_all]
-    fn a_withdrawal_carries_its_address_and_the_index_of_its_payout_output() {
-        let (ours, ssp) = (pk(1), pk(2));
-        let address = regtest_address(pk(7));
-        let raw_transaction = exit_transaction_hex(&[&regtest_address(ssp), &address]);
-        let wallet_transfer = WalletTransfer::from_transfer(
-            transfer(ours, ssp, TransferType::CooperativeExit),
-            Some(SspTransfer {
-                total_amount: CurrencyAmount::default(),
-                spark_id: None,
-                user_request: Some(SspUserRequest::CoopExitRequest(coop_exit(
-                    &address.to_string(),
-                    &raw_transaction,
-                ))),
-            }),
-            None,
-            ours,
-            ssp,
-        );
-
-        let payment = Payment::try_from(wallet_transfer).unwrap();
-
-        let Some(PaymentDetails::Withdraw {
-            tx_id,
-            vout,
-            destination_address,
-        }) = payment.details
-        else {
-            panic!("expected withdraw details, got {:?}", payment.details);
-        };
-        assert_eq!(tx_id, "exit_txid");
-        assert_eq!(vout, 1);
-        assert_eq!(destination_address, address.to_string());
-    }
-
-    #[test_all]
-    fn a_withdrawal_without_a_payout_output_has_no_details() {
-        let (ours, ssp) = (pk(1), pk(2));
-        let address = regtest_address(pk(7));
-        let raw_transaction = exit_transaction_hex(&[&regtest_address(ssp)]);
-        let wallet_transfer = WalletTransfer::from_transfer(
-            transfer(ours, ssp, TransferType::CooperativeExit),
-            Some(SspTransfer {
-                total_amount: CurrencyAmount::default(),
-                spark_id: None,
-                user_request: Some(SspUserRequest::CoopExitRequest(coop_exit(
-                    &address.to_string(),
-                    &raw_transaction,
-                ))),
-            }),
-            None,
-            ours,
-            ssp,
-        );
-
-        let payment = Payment::try_from(wallet_transfer).unwrap();
-
-        assert_eq!(payment.method, PaymentMethod::Withdraw);
-        assert!(payment.details.is_none(), "{:?}", payment.details);
-    }
-
-    #[test_all]
-    fn no_output_index_without_an_output_to_the_withdrawal_address() {
-        let address = regtest_address(pk(7));
-        let raw_transaction = exit_transaction_hex(&[&regtest_address(pk(2))]);
-
-        let vout = withdrawal_vout(&coop_exit(&address.to_string(), &raw_transaction));
-
-        assert_eq!(vout, None);
-    }
-
-    #[test_all]
-    fn the_payout_to_a_silent_payment_address_is_output_zero() {
-        let address = SilentPaymentAddress::new(pk(1), pk(7), SparkNetwork::Regtest);
-        let raw_transaction = exit_transaction_hex(&[&regtest_address(pk(2))]);
-
-        let vout = withdrawal_vout(&coop_exit(&address.to_string(), &raw_transaction));
-
-        assert_eq!(vout, Some(0));
-    }
-
-    #[test_all]
-    fn no_output_index_when_the_exit_transaction_does_not_decode() {
-        let address = SilentPaymentAddress::new(pk(1), pk(7), SparkNetwork::Regtest);
-
-        let vout = withdrawal_vout(&coop_exit(&address.to_string(), "not a transaction"));
-
-        assert_eq!(vout, None);
-    }
-}
+mod tests;

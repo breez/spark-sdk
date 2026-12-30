@@ -146,9 +146,12 @@ def verify(e, text, repo):
 
 
 def placeable(repo, path):
-    """A file that exists, or a new one in a folder that exists."""
+    """A file that exists, or a new one in a folder that exists or that a module `foo.rs` gets for its own files."""
     full = inside(repo, path)
-    return bool(full) and (os.path.isfile(full) or os.path.isdir(os.path.dirname(full)))
+    if not full:
+        return False
+    folder = os.path.dirname(full)
+    return os.path.isfile(full) or os.path.isdir(folder) or os.path.isfile(folder + ".rs")
 
 
 def docs_only(t):

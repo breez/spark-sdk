@@ -31,9 +31,9 @@ const SHARED_SUITES: &[SharedSuite] = &[
     SharedSuite {
         tests: "crates/breez-sdk/core/src/persist/tests.rs",
         harnesses: &[
-            "crates/breez-sdk/core/src/persist/sqlite.rs",
-            "crates/breez-sdk/core/src/persist/postgres/storage.rs",
-            "crates/breez-sdk/core/src/persist/mysql/storage.rs",
+            "crates/breez-sdk/core/src/persist/sqlite/tests.rs",
+            "crates/breez-sdk/core/src/persist/postgres/storage/tests.rs",
+            "crates/breez-sdk/core/src/persist/mysql/storage/tests.rs",
             "crates/breez-sdk/wasm/src/persist/tests/web.rs",
             "crates/breez-sdk/wasm/src/persist/tests/node.rs",
             "crates/breez-sdk/wasm/src/persist/tests/postgres.rs",
@@ -43,10 +43,10 @@ const SHARED_SUITES: &[SharedSuite] = &[
     SharedSuite {
         tests: "crates/spark/src/tree/tests.rs",
         harnesses: &[
-            "crates/spark/src/tree/store.rs",
-            "crates/spark-sqlite/src/lib.rs",
-            "crates/spark-postgres/src/tree_store.rs",
-            "crates/spark-mysql/src/tree_store.rs",
+            "crates/spark/src/tree/store/tests.rs",
+            "crates/spark-sqlite/src/tests.rs",
+            "crates/spark-postgres/src/tree_store/tests.rs",
+            "crates/spark-mysql/src/tree_store/tests.rs",
             "crates/breez-sdk/wasm/src/tree_store/tests/web.rs",
             "crates/breez-sdk/wasm/src/tree_store/tests/node.rs",
             "crates/breez-sdk/wasm/src/tree_store/tests/postgres.rs",
@@ -57,8 +57,8 @@ const SHARED_SUITES: &[SharedSuite] = &[
         tests: "crates/spark/src/token/tests.rs",
         harnesses: &[
             "crates/spark/src/token/store/tests.rs",
-            "crates/spark-postgres/src/token_store.rs",
-            "crates/spark-mysql/src/token_store.rs",
+            "crates/spark-postgres/src/token_store/tests.rs",
+            "crates/spark-mysql/src/token_store/tests.rs",
             "crates/breez-sdk/wasm/src/token_store/tests/postgres.rs",
             "crates/breez-sdk/wasm/src/token_store/tests/mysql.rs",
         ],
@@ -66,9 +66,9 @@ const SHARED_SUITES: &[SharedSuite] = &[
     SharedSuite {
         tests: "crates/spark/src/session_store/tests.rs",
         harnesses: &[
-            "crates/spark/src/session_store/mod.rs",
-            "crates/spark-postgres/src/session_store.rs",
-            "crates/spark-mysql/src/session_store.rs",
+            "crates/spark/src/session_store/in_memory_tests.rs",
+            "crates/spark-postgres/src/session_store/tests.rs",
+            "crates/spark-mysql/src/session_store/tests.rs",
             "crates/breez-sdk/wasm/src/persist/tests/postgres.rs",
             "crates/breez-sdk/wasm/src/persist/tests/mysql.rs",
         ],
@@ -133,6 +133,7 @@ pub fn check_rules_cmd(base: &str, pr_text: Option<&Path>) -> Result<()> {
     let added = added_since(base)?;
     let mut failures = Vec::new();
     failures.extend(undeclared_source_files()?);
+    failures.extend(inline_test_modules()?);
     failures.extend(storage_test_parity()?);
     failures.extend(snippet_anchors()?);
     failures.extend(shipped_crates_msrv()?);
@@ -262,6 +263,46 @@ fn undeclared_source_files() -> Result<Vec<String>> {
             )
         })
         .collect())
+}
+
+/// Test modules written inside the file they test, where a diff shows changes to the
+/// tests and to the code as one.
+fn inline_test_modules() -> Result<Vec<String>> {
+    let listed = git(&[
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "*.rs",
+    ])?;
+    Ok(listed
+        .lines()
+        .filter(|file| !shipped::is_test_file(file))
+        .filter_map(|file| inline_test_module(file, &fs::read_to_string(file).ok()?))
+        .collect())
+}
+
+fn inline_test_module(file: &str, text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let first = *shipped::test_module_lines(&lines).first()?;
+    let name = Regex::new(r"\bmod\s+(\w+)")
+        .unwrap()
+        .captures(lines[first - 1])
+        .map_or("tests".to_string(), |c| c[1].to_string());
+    // The rules for shipped code skip a test file by its name.
+    let own_name = if shipped::is_test_file(&format!("{name}.rs")) {
+        name.clone()
+    } else {
+        format!("{name}_tests")
+    };
+    let own_file = secret_debug::child_dir(Path::new(file)).join(format!("{own_name}.rs"));
+    Some(format!(
+        "{file}:{first}: the test module `{name}` is written inside the file it tests.\n  \
+         Fix: leave `#[cfg(test)] mod {own_name};` here and move its body to {} \
+         (docs/dev/build-and-test.md).",
+        own_file.display()
+    ))
 }
 
 /// A file under `src` other than a crate root: `lib.rs`, `main.rs` or a binary.
@@ -579,19 +620,16 @@ fn shared_db_prefix(added: &BTreeMap<String, BTreeSet<usize>>) -> Result<Vec<Str
     let constraint = Regex::new(r#"(?i)(?:^|\bADD\s+|,\s*)CONSTRAINT\s+[`"]?(\w+)"#).unwrap();
     let mut failures = Vec::new();
     for (file, lines) in added {
-        if !SHARED_DB_SCHEMA_PREFIXES
+        let in_shared_db = SHARED_DB_SCHEMA_PREFIXES
             .iter()
-            .any(|p| file.starts_with(p))
-        {
+            .any(|p| file.starts_with(p));
+        if !in_shared_db || shipped::is_test_file(file) {
             continue;
         }
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
         for (n, line) in text.lines().enumerate().map(|(i, l)| (i + 1, l)) {
-            if file.ends_with(".rs") && line.trim_start().starts_with("#[cfg(test)]") {
-                break;
-            }
             if !lines.contains(&n) {
                 continue;
             }
@@ -718,142 +756,4 @@ fn listed(items: &[String]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn added_lines_follow_hunk_headers() {
-        let diff = "+++ b/a.rs\n@@ -1,0 +3,2 @@\n+x\n+y\n@@ -9 +12 @@\n+z\n+++ /dev/null\n";
-        let added = parse_added_lines(diff);
-        assert_eq!(added["a.rs"], BTreeSet::from([3, 4, 12]));
-        assert_eq!(added.len(), 1);
-    }
-
-    #[test]
-    fn deleted_hunks_add_no_lines() {
-        let added = parse_added_lines("+++ b/a.rs\n@@ -4,2 +3,0 @@\n");
-        assert!(added["a.rs"].is_empty());
-    }
-
-    #[test]
-    fn crate_roots_need_no_declaration() {
-        for root in [
-            "crates/a/src/lib.rs",
-            "crates/a/src/main.rs",
-            "crates/a/src/bin/tool.rs",
-            "crates/a/src/bin/tool/main.rs",
-            "crates/a/tests/suite.rs",
-            "crates/a/build.rs",
-        ] {
-            assert!(!needs_declaration(root), "{root}");
-        }
-        assert!(needs_declaration("crates/a/src/bin/tool/args.rs"));
-        assert!(needs_declaration("crates/a/src/x/y.rs"));
-    }
-
-    #[test]
-    fn mod_path_and_include_declare_files() {
-        let text = "mod a;\npub(crate) mod r#b;\n#[cfg_attr(wasm, path = \"c_wasm.rs\")]\nmod c;\n\
-                    include!(\"../gen/d.rs\");\n// mod e;\n";
-        let declared = files_declared_by("crates/x/src/m/mod.rs", text);
-        for file in [
-            "crates/x/src/m/a.rs",
-            "crates/x/src/m/b/mod.rs",
-            "crates/x/src/m/c.rs",
-            "crates/x/src/m/c_wasm.rs",
-            "crates/x/src/gen/d.rs",
-        ] {
-            assert!(declared.contains(&PathBuf::from(file)), "{file}");
-        }
-        assert!(!declared.contains(&PathBuf::from("crates/x/src/m/e.rs")));
-    }
-
-    #[test]
-    fn a_file_other_than_mod_rs_keeps_submodules_in_its_own_folder() {
-        let declared = files_declared_by("crates/x/src/m.rs", "mod a;\n");
-        assert!(declared.contains(&PathBuf::from("crates/x/src/m/a.rs")));
-    }
-
-    #[test]
-    fn dashes_fail_only_on_added_lines() {
-        let text = "a\nb \u{2014} c\nd \u{2013} e\n";
-        let failure = dashes_in_file("a.md", text, &BTreeSet::from([2])).unwrap();
-        assert!(failure.starts_with("a.md: an em-dash or en-dash on line 2."));
-        assert_eq!(dashes_in_file("a.md", text, &BTreeSet::from([1])), None);
-    }
-
-    #[test]
-    fn en_dashes_fail_too() {
-        let failure = dashes_in_file("a.rs", "3 \u{2013} 5\n", &BTreeSet::from([1]));
-        assert!(failure.is_some());
-    }
-
-    #[test]
-    fn a_long_list_of_lines_is_summarized() {
-        let text = "\u{2014}\n".repeat(12);
-        let failure = dashes_in_file("a.md", &text, &(1..=12).collect()).unwrap();
-        assert!(failure.contains("lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more."));
-    }
-
-    #[test]
-    fn pr_text_with_a_dash_fails() {
-        assert!(pr_text_dashes("Fix sync \u{2014} again").is_some());
-        assert_eq!(pr_text_dashes("Fix sync: again"), None);
-    }
-
-    #[test]
-    fn a_harness_runs_tests_by_path_or_in_a_list() {
-        let suite = "pub async fn test_a(s: &S) {}\npub async fn test_b(s: &S) {}\npub async fn helper() {}\n";
-        assert!(tests_not_run(suite, "shared::test_a(&s).await;\ntest_b,\n").is_empty());
-    }
-
-    #[test]
-    fn a_wrapper_without_the_call_does_not_run_the_test() {
-        let suite = "pub async fn test_a(s: &S) {}\n";
-        let harness = "async fn test_a() {\n    let s = store();\n}\n";
-        assert_eq!(tests_not_run(suite, harness), vec!["test_a".to_string()]);
-    }
-
-    #[test]
-    fn a_test_named_only_in_a_string_or_comment_is_not_run() {
-        let suite = "pub async fn test_a(s: &S) {}\n";
-        let harness = "async fn test_a() {\n    let s = store(\"test_a\"); // test_a\n}\n";
-        assert_eq!(tests_not_run(suite, harness), vec!["test_a".to_string()]);
-    }
-
-    #[test]
-    fn snippet_paths_follow_the_preprocessor() {
-        let source = include_str!("../../../docs/breez-sdk/snippets-processor/src/main.rs");
-        let start = source.find("fn get_language_paths").unwrap();
-        let body = &source[start..];
-        let body = &body[..body[3..].find("fn ").unwrap()];
-        let entry = Regex::new(r#"(?s)\("([^"]+)",\s*"[^"]+",\s*vec!\[(.*?)\]\)"#).unwrap();
-        let path = Regex::new(
-            r#"format!\("snippets/([^"]+)",\s*(capitalize_first\(file_base\)|file_base)\)"#,
-        )
-        .unwrap();
-        let read: Vec<(String, Vec<String>)> = entry
-            .captures_iter(body)
-            .map(|e| {
-                let paths = path
-                    .captures_iter(&e[2])
-                    .map(|p| {
-                        let name = if &p[2] == "file_base" {
-                            "buying_bitcoin"
-                        } else {
-                            "BuyingBitcoin"
-                        };
-                        format!("{SNIPPETS}{}", p[1].replace("{}", name))
-                    })
-                    .collect();
-                (e[1].to_string(), paths)
-            })
-            .collect();
-        let ours: Vec<(String, Vec<String>)> = snippet_paths("buying_bitcoin")
-            .into_iter()
-            .map(|(lang, paths)| (lang.to_string(), paths))
-            .collect();
-        assert_eq!(read.len(), 9);
-        assert_eq!(ours, read);
-    }
-}
+mod tests;
