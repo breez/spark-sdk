@@ -200,9 +200,11 @@ fn metadata_conflict_goes_to_the_server() {
 
 #[test_all]
 fn finished_conversion_beats_pending() {
-    let local = conversion("Completed");
-    let data = merged("PaymentMetadata", local.clone(), conversion("Pending"));
-    assert_eq!(data, local);
+    for status in ["Completed", "Failed", "Refunded"] {
+        let local = conversion(status);
+        let data = merged("PaymentMetadata", local.clone(), conversion("Pending"));
+        assert_eq!(data, local);
+    }
 }
 
 #[test_all]
