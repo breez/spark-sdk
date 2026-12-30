@@ -345,7 +345,7 @@ async fn test_push_sync_once_client_failure() {
     mock_client
         .expect_set_record()
         .times(1)
-        .returning(|_| Err(anyhow!("Network error")));
+        .returning(|_| Err(Status::unavailable("Network error").into()));
 
     let (_tx, rx) = broadcast::channel(10);
     let mock_handler = Arc::new(MockNewRecordHandler::new());
@@ -362,8 +362,8 @@ async fn test_push_sync_once_client_failure() {
     let result = sync_processor.push_sync_once(true).await;
 
     // Verify
-    assert!(result.is_err());
-    assert_eq!(result.unwrap_err().to_string(), "Network error");
+    let error = result.unwrap_err().downcast::<Status>().unwrap();
+    assert_eq!(error.message(), "Network error");
 }
 
 #[macros::async_test_all]
