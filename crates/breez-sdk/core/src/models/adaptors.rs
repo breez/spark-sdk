@@ -551,6 +551,43 @@ impl Payment {
     }
 }
 
+impl Payment {
+    /// A Lightning send whose leaves the operators hold, after the request for the
+    /// SSP to pay it failed. The transfer carries neither the invoice nor the
+    /// amount the receiver gets, so both come from the caller.
+    pub fn from_committed_lightning_send(
+        transfer: WalletTransfer,
+        invoice: &str,
+        amount_sat: u128,
+    ) -> Result<Self, SdkError> {
+        let htlc_details = transfer
+            .htlc_preimage_request
+            .clone()
+            .ok_or_else(|| {
+                SdkError::Generic("Missing HTLC details for Lightning send payment".to_string())
+            })?
+            .try_into()?;
+        let invoice_details = input::parse_invoice(invoice).ok_or(SdkError::Generic(
+            "Invalid invoice in Lightning send payment".to_string(),
+        ))?;
+        let mut payment = Payment::try_from(transfer)?;
+        // The transfer moves the amount and the fee together.
+        payment.fees = payment.amount.saturating_sub(amount_sat);
+        payment.amount = amount_sat;
+        payment.details = Some(PaymentDetails::Lightning {
+            description: invoice_details.description,
+            invoice: invoice.to_string(),
+            destination_pubkey: invoice_details.payee_pubkey,
+            htlc_details,
+            lnurl_pay_info: None,
+            lnurl_withdraw_info: None,
+            lnurl_receive_metadata: None,
+            conversion_info: None,
+        });
+        Ok(payment)
+    }
+}
+
 impl From<Network> for SparkNetwork {
     fn from(network: Network) -> Self {
         match network {

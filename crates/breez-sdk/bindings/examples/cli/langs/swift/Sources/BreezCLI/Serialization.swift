@@ -172,5 +172,8 @@ func serialize(_ value: Any?) -> String {
 
 /// Prints any SDK object as pretty JSON to stdout.
 func printValue(_ value: Any?) {
-    print(serialize(value))
+    // One write per document: `print` on a line-buffered stdout splits it into
+    // several, and an event on stderr could then land inside the JSON when both
+    // streams are merged.
+    FileHandle.standardOutput.write(Data((serialize(value) + "\n").utf8))
 }

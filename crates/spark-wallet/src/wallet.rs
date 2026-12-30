@@ -121,7 +121,9 @@ use crate::{
     MasterIdentityPublicKeyUpdate, PreimageRequest, QuerySparkInvoiceResult, TokenBalance,
     WalletEvent, WalletLeaves, WalletSettings, WithdrawInnerParams,
     event::EventManager,
-    model::{PayLightningInvoiceResult, WalletInfo, WalletLeaf, WalletTransfer},
+    model::{
+        LightningSendRoute, PayLightningInvoiceResult, WalletInfo, WalletLeaf, WalletTransfer,
+    },
     unilateral_exit::{
         CpfpChangeInput, EXITING_STATUSES, ExitLeafSelection, ExitStateExport, ExitStateImport,
         RefundOutput, UnilateralExitBuild,
@@ -718,7 +720,7 @@ impl SparkWallet {
                 transfer: self
                     .transfer(total_amount_sat, &receiver_spark_address, transfer_id)
                     .await?,
-                lightning_payment: None,
+                route: LightningSendRoute::Spark,
             });
         }
 
@@ -741,7 +743,7 @@ impl SparkWallet {
     }
 
     /// Asks the SSP to pay a send whose preimage swap is already committed with
-    /// the operators, for a send whose SSP request was never made.
+    /// the operators, for a send whose SSP request was never made or failed.
     ///
     /// Returns `None` when there is nothing left to pay. Safe to call more than
     /// once for the same transfer: the SSP keys the request on the transfer id.
@@ -768,8 +770,8 @@ impl SparkWallet {
         let payment_hash = lightning_payment.payment_hash;
         let lightning_send_payment = lightning_payment.lightning_send_payment;
         let preimage = lightning_send_payment
-            .payment_preimage
-            .as_deref()
+            .as_ref()
+            .and_then(|payment| payment.payment_preimage.as_deref())
             .map(Preimage::from_hex)
             .transpose()
             .map_err(SparkWalletError::ServiceError)?;
@@ -804,7 +806,10 @@ impl SparkWallet {
 
         Ok(PayLightningInvoiceResult {
             transfer: wallet_transfer,
-            lightning_payment: Some(lightning_send_payment),
+            route: lightning_send_payment.map_or(
+                LightningSendRoute::SspRequestFailed,
+                LightningSendRoute::Ssp,
+            ),
         })
     }
 
@@ -2648,15 +2653,16 @@ impl SparkWallet {
                 .try_select_leaves_with_optimization_retry(target_amounts)
                 .await;
 
-            match reserve_result {
+            let selection_error = match reserve_result {
                 Ok(r) => {
                     reservation = Some(r);
                     break;
                 }
                 Err(e) => {
                     error!("Failed to select leaves: {e:?}");
+                    e
                 }
-            }
+            };
 
             // Refresh leaves at most once per wallet instance from this code
             // path. The first failure may be the startup race (payment fires
@@ -2681,12 +2687,14 @@ impl SparkWallet {
                 })
                 .await;
 
-            // Check if we have enough funds after refresh
+            // Check if we have enough funds after refresh. A failed swap can
+            // leave its leaves locked, so a low balance alone is no shortfall:
+            // report what the selection failed with.
             if let Some(target_amounts) = target_amounts {
                 let available_balance = self.tree_service.get_available_balance().await?;
                 if available_balance < target_amounts.total_sats() {
                     info!("Not enough funds to select leaves after refresh");
-                    return Err(TreeServiceError::InsufficientFunds.into());
+                    return Err(selection_error);
                 }
             }
 

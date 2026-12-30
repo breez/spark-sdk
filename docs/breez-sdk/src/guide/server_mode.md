@@ -66,6 +66,8 @@ Call {{#name sync_wallet}} **only when an external event tells you the wallet st
 
 **Do not** call {{#name sync_wallet}} from user-facing request handlers (e.g. a `GET /balance` endpoint) as a precaution: it's a network round-trip to operators and is not needed if your webhooks are wired up. {{#name get_info}} reads from the local tree store directly and is the right primitive for read paths.
 
+A Lightning payment that {{#name send_payment}} returned as pending because the request to the Spark service provider failed is not retried in the background here. Repeat the send with the same idempotency key, or call {{#name sync_wallet}}: either makes the request again.
+
 The {{#enum SdkEvent::Synced}} event pattern documented in [Listening to events](events.md) is **not available** in this configuration: the SDK has no background subscriber to emit it. Treat {{#name sync_wallet}} as the synchronous primitive instead.
 
 {{#name sync_wallet}} is also what keeps [unilateral exit](recover_funds.md) possible here. The data that makes a leaf exitable without the Spark operators is normally collected by a background task, which does not exist in this configuration, so the sync collects it instead: any leaf still missing a chain is attempted before the sync returns. Every sync pays a scan of the stored leaves for this, plus a round trip to the operators on the syncs that find leaves needing one.

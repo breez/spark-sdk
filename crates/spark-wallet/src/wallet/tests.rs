@@ -11,7 +11,7 @@ use spark::{
     signer::{DefaultSigner, LeafSigningKey, SparkSignerAdapter},
     tree::{
         LeavesReservationId, TreeNodeStatus,
-        tests::{create_test_node_with_parent, create_test_tree_node},
+        tests::{create_test_leaf_held_under, create_test_node_with_parent, create_test_tree_node},
     },
 };
 
@@ -878,6 +878,72 @@ fn backoff_retryable_covers_rate_limit_and_leaf_unavailable() {
     assert!(!is_backoff_retryable_error(&terminal));
 }
 
+#[macros::async_test_all]
+async fn a_send_the_wallet_cannot_fund_fails_as_a_shortfall() {
+    let wallet = wallet_over(Arc::new(InMemoryTreeStore::new())).await;
+    let receiver = SparkAddress::new(test_public_key(9), Network::Regtest, None);
+
+    let result = wallet.transfer(1_000, &receiver, None).await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(SparkWalletError::InsufficientFunds {
+                token_identifier: None
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+/// The operators keep the leaf of a swap that failed halfway locked, so the
+/// balance no longer covers the send.
+#[macros::async_test_all]
+async fn a_send_whose_swap_failed_is_not_a_shortfall() {
+    let store = Arc::new(InMemoryTreeStore::new());
+    let wallet = wallet_over(Arc::clone(&store) as Arc<dyn TreeStore>).await;
+    let held_key = wallet
+        .spark_signer
+        .get_public_key_for_leaf(&"leaf".parse().unwrap())
+        .await
+        .unwrap();
+    let leaf = create_test_leaf_held_under("leaf", held_key);
+    let locked = TreeNode {
+        status: TreeNodeStatus::TransferLocked,
+        ..leaf.clone()
+    };
+    store.add_leaves(&[leaf]).await.unwrap();
+    let receiver = SparkAddress::new(test_public_key(9), Network::Regtest, None);
+
+    let lock_once_reserved = async {
+        while store
+            .get_leaves()
+            .await
+            .unwrap()
+            .reserved_for_payment
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        store.add_leaves(&[locked]).await.unwrap();
+    };
+    let (result, ()) =
+        future::join(wallet.transfer(3_000, &receiver, None), lock_once_reserved).await;
+
+    assert_eq!(store.get_available_balance().await.unwrap(), 0);
+    assert!(
+        matches!(
+            &result,
+            Err(SparkWalletError::TreeServiceError(
+                spark::tree::TreeServiceError::ServiceError(ServiceError::ServiceConnectionError(
+                    _
+                ))
+            ))
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn missing_entity_error_matches_error_info_reason() {
     let err = error_with_reason(tonic::Code::NotFound, MISSING_ENTITY_REASON);
@@ -1072,6 +1138,37 @@ fn claimable_transfers(count: usize) -> Vec<Transfer> {
             receivers: Vec::new(),
         })
         .collect()
+}
+
+/// From the preimage swap on the operators hold the leaves of a send, so the
+/// send keeps its transfer when the request for the SSP to pay failed.
+#[macros::async_test_all]
+async fn a_lightning_send_whose_ssp_request_failed_keeps_its_transfer() {
+    use bitcoin::hashes::{Hash as _, sha256};
+
+    let wallet = wallet_holding(&[]).await;
+    let transfer = Transfer {
+        status: TransferStatus::SenderKeyTweakPending,
+        transfer_type: TransferType::PreimageSwap,
+        ..claimable_transfers(1).remove(0)
+    };
+    let transfer_id = transfer.id.clone();
+
+    let result = wallet
+        .finalize_pay_lightning(PayLightningResult {
+            transfer,
+            lightning_send_payment: None,
+            payment_hash: sha256::Hash::hash(b"preimage"),
+        })
+        .unwrap();
+
+    assert!(matches!(result.route, LightningSendRoute::SspRequestFailed));
+    assert_eq!(result.transfer.id, transfer_id);
+    let preimage_request = result.transfer.htlc_preimage_request.unwrap();
+    assert_eq!(
+        preimage_request.status,
+        PreimageRequestStatus::WaitingForPreimage
+    );
 }
 
 /// What a lookup that finds no extra details returns for `transfers`.

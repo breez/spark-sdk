@@ -222,8 +222,20 @@ impl From<PreimageRequestWithTransfer> for PreimageRequest {
 pub struct PayLightningInvoiceResult {
     // The transfer associated with this lightinng payment.
     pub transfer: WalletTransfer,
-    // The optional ssp lightning payment if the payment was created with the ssp.
-    pub lightning_payment: Option<LightningSendPayment>,
+    pub route: LightningSendRoute,
+}
+
+/// How the invoice of a Lightning send is paid.
+#[derive(Debug)]
+pub enum LightningSendRoute {
+    /// By the transfer itself, sent to the invoice's Spark address.
+    Spark,
+    /// By the SSP over Lightning.
+    Ssp(LightningSendPayment),
+    /// By the SSP over Lightning, once a request for it to pay goes through:
+    /// this one failed after the operators locked the leaves for the send.
+    /// `SparkWallet::resume_lightning_send` asks again.
+    SspRequestFailed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -92,7 +92,7 @@ fn all_versions() -> Vec<i32> {
 /// would leave us running against a schema with no lnurl tables in it.
 #[tokio::test]
 async fn a_foreign_tracker_is_not_adopted() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     {
         let client = pool.get().await.unwrap();
         create_previous_tracker(&client).await;
@@ -115,7 +115,7 @@ async fn a_foreign_tracker_is_not_adopted() {
 /// ran.
 #[tokio::test]
 async fn a_shared_tracker_counts_only_our_versions() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     migrate_as_previous_runner(&pool, 6).await;
     {
         let client = pool.get().await.unwrap();
@@ -139,7 +139,7 @@ async fn a_shared_tracker_counts_only_our_versions() {
 /// instead.
 #[tokio::test]
 async fn a_gap_in_the_recorded_versions_is_refused() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     migrate_as_previous_runner(&pool, 6).await;
     // Entry 7 never ran, so entry 8 cannot legitimately be recorded.
     record_applied(&pool.get().await.unwrap(), 7, true).await;
@@ -230,7 +230,7 @@ async fn schema_fingerprint(pool: &Pool) -> Vec<String> {
 /// nothing, and the full list, where there is nothing left to apply.
 #[tokio::test]
 async fn every_partial_state_converges() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
 
     reset_schema(&pool).await;
     run(&pool).await.expect("migrate a fresh database");
@@ -268,7 +268,7 @@ async fn every_partial_state_converges() {
 /// there, and stays without one when no user matches.
 #[tokio::test]
 async fn existing_invoices_get_the_address_of_their_user() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     let before_addresses = migrations().len() - 1;
     spark_postgres::run_migrations(
         &pool,
@@ -325,7 +325,7 @@ async fn existing_invoices_get_the_address_of_their_user() {
 
 #[tokio::test]
 async fn fresh_database_applies_every_migration() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
 
     run(&pool).await.expect("migrate fresh database");
 
@@ -335,7 +335,7 @@ async fn fresh_database_applies_every_migration() {
 
 #[tokio::test]
 async fn fully_migrated_database_reruns_nothing() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     migrate_as_previous_runner(&pool, PREVIOUS_VERSIONS.len()).await;
 
     // Re-running migration 1 would fail: `users` already exists.
@@ -346,7 +346,7 @@ async fn fully_migrated_database_reruns_nothing() {
 
 #[tokio::test]
 async fn partially_migrated_database_applies_the_rest() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     migrate_as_previous_runner(&pool, 6).await;
     assert!(!table_exists(&pool, "domain_attribution").await);
 
@@ -358,7 +358,7 @@ async fn partially_migrated_database_applies_the_rest() {
 
 #[tokio::test]
 async fn adoption_is_idempotent() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     migrate_as_previous_runner(&pool, PREVIOUS_VERSIONS.len()).await;
 
     run(&pool).await.expect("first run");
@@ -372,7 +372,7 @@ async fn adoption_is_idempotent() {
 /// mark later ones as already applied and skip them forever.
 #[tokio::test]
 async fn adoption_is_bounded_by_the_known_versions() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     migrate_as_previous_runner(&pool, PREVIOUS_VERSIONS.len()).await;
     let client = pool.get().await.unwrap();
     for version in [20_270_101_i64, 20_270_202, 20_270_303] {
@@ -388,7 +388,7 @@ async fn adoption_is_bounded_by_the_known_versions() {
 /// database, so it has to be applied rather than adopted.
 #[tokio::test]
 async fn failed_migration_is_not_adopted() {
-    let (_pg, pool) = empty_test_pool().await;
+    let pool = empty_test_pool().await;
     migrate_as_previous_runner(&pool, 5).await;
     record_applied(&pool.get().await.unwrap(), 5, false).await;
 

@@ -885,7 +885,7 @@ async fn a_payer_is_sent_the_metadata_an_invoice_is_hashed_from() {
     use crate::test_support::{TestServer, test_db, test_state};
     use axum::http::Method;
 
-    let (_pg, db) = test_db().await;
+    let db = test_db().await;
     let user = User {
         domain: "tips.example".to_string(),
         pubkey: "02abc123".to_string(),
@@ -941,7 +941,7 @@ async fn an_address_without_a_description_shows_the_servers_default() {
     use crate::test_support::{TestServer, test_db, test_state};
     use axum::http::Method;
 
-    let (_pg, db) = test_db().await;
+    let db = test_db().await;
     let state = test_state(db.clone()).await;
     state
         .domains
@@ -1046,7 +1046,7 @@ async fn an_empty_description_stays_empty() {
     use crate::test_support::{TestServer, test_db, test_state};
     use axum::http::Method;
 
-    let (_pg, db) = test_db().await;
+    let db = test_db().await;
     let state = test_state(db.clone()).await;
     state
         .domains
@@ -2161,16 +2161,11 @@ const OWNERSHIP_MESSAGE: &str = "example-service-1234";
 
 /// A server for `tips.example`, where the user `name` is registered to the
 /// key of `transfer_key(1)`, and `cash.example` is an alias of it.
-async fn ownership_server(
-    name: &str,
-) -> (
-    testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
-    crate::test_support::TestServer,
-) {
+async fn ownership_server(name: &str) -> crate::test_support::TestServer {
     use crate::domain_aliases::Alias;
     use crate::test_support::{TestServer, test_db, test_state};
 
-    let (pg, db) = test_db().await;
+    let db = test_db().await;
     let user = User {
         domain: "tips.example".to_string(),
         pubkey: transfer_key(1).1.to_string(),
@@ -2191,7 +2186,7 @@ async fn ownership_server(
             refusal: None,
         },
     );
-    (pg, TestServer::start(crate::router(state)).await)
+    TestServer::start(crate::router(state)).await
 }
 
 async fn get(
@@ -2245,7 +2240,7 @@ async fn check_ownership(
 
 #[tokio::test]
 async fn the_owner_of_an_address_proves_it_with_a_signed_message() {
-    let (_pg, server) = ownership_server("alice").await;
+    let server = ownership_server("alice").await;
     let path = ownership_path(&server, "tips.example", "alice").await;
     let check = |signature: String| {
         let (server, path) = (&server, path.clone());
@@ -2287,7 +2282,7 @@ async fn the_owner_of_an_address_proves_it_with_a_signed_message() {
 /// alias, the origin it resolved the address on.
 #[tokio::test]
 async fn an_address_on_an_alias_is_proven_on_the_alias() {
-    let (_pg, server) = ownership_server("alice").await;
+    let server = ownership_server("alice").await;
     let path = ownership_path(&server, "cash.example", "alice").await;
     let (owner_secret, owner) = transfer_key(1);
     let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
@@ -2310,7 +2305,7 @@ async fn an_address_on_an_alias_is_proven_on_the_alias() {
 /// with the LUD-21 verify route.
 #[tokio::test]
 async fn the_user_named_verify_proves_ownership() {
-    let (_pg, server) = ownership_server("verify").await;
+    let server = ownership_server("verify").await;
     let path = ownership_path(&server, "tips.example", "verify").await;
     let (owner_secret, owner) = transfer_key(1);
     let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
@@ -2332,7 +2327,7 @@ async fn the_user_named_verify_proves_ownership() {
 /// An answer follows the address's current owner, so no cache may keep it.
 #[tokio::test]
 async fn ownership_answers_are_not_cached() {
-    let (_pg, server) = ownership_server("alice").await;
+    let server = ownership_server("alice").await;
     let (owner_secret, _) = transfer_key(1);
     let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
 

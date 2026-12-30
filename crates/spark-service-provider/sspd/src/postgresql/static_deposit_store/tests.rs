@@ -6,7 +6,6 @@ use crate::static_deposit::repository::scenarios::claims as scenarios;
 
 struct Fixture {
     store: PostgresStaticDepositClaimStore,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -14,7 +13,6 @@ impl Fixture {
         let database = TestDatabase::new().await;
         Self {
             store: PostgresStaticDepositClaimStore::new(Arc::clone(&database.pool)),
-            _database: database,
         }
     }
 }

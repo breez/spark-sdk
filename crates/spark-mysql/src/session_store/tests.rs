@@ -1,10 +1,8 @@
 use super::*;
 use spark_wallet::session_store_tests as shared_tests;
-use testcontainers::{ContainerAsync, runners::AsyncRunner};
-use testcontainers_modules::mysql::Mysql;
+use test_databases::MYSQL;
 
-/// Fixed 33-byte test identity. Tests run in their own ephemeral container,
-/// so a single shared identity is fine: the schema still gets exercised.
+/// Fixed 33-byte test identity. Each test has its own database, so they can share it.
 const TEST_IDENTITY: [u8; 33] = [
     0x02, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
@@ -13,23 +11,11 @@ const TEST_IDENTITY: [u8; 33] = [
 
 struct MysqlSessionStoreTestFixture {
     store: MysqlSessionStore,
-    #[allow(dead_code)]
-    container: ContainerAsync<Mysql>,
 }
 
 impl MysqlSessionStoreTestFixture {
     async fn new() -> Self {
-        let container = Mysql::default()
-            .start()
-            .await
-            .expect("Failed to start MySQL container");
-
-        let host_port = container
-            .get_host_port_ipv4(3306)
-            .await
-            .expect("Failed to get host port");
-
-        let connection_string = format!("mysql://root@127.0.0.1:{host_port}/test");
+        let connection_string = MYSQL.database().await;
 
         let store = MysqlSessionStore::from_config(
             MysqlStorageConfig::with_defaults(connection_string),
@@ -38,7 +24,7 @@ impl MysqlSessionStoreTestFixture {
         .await
         .expect("Failed to create MysqlSessionStore");
 
-        Self { store, container }
+        Self { store }
     }
 }
 

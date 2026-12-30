@@ -175,6 +175,7 @@ members = [
   "crates/spark-postgres",
   "crates/spark-sqlite",
   "crates/spark-wallet",
+  "crates/test-databases",
   "crates/xtask",
   "crates/internal",
   "crates/nip65-publisher",
@@ -321,6 +322,7 @@ spark-primitives = "=0.2.0"
 spark-wallet = { path = "crates/spark-wallet", default-features = false, features = ["tokens"] }
 syn = "2.0.105"
 test-log = { version = "0.2.18", default-features = false }
+test-databases = { path = "crates/test-databases" }
 testcontainers = { version = "0.24.0", features = ["http_wait"] }
 testcontainers-modules = "0.12.1"
 testdir = "0.9.3"

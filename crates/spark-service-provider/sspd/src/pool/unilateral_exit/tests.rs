@@ -248,7 +248,6 @@ struct Stored {
     unilateral_exit_store: PostgresUnilateralExitStore,
     chain: ChainRepository,
     pool: Arc<deadpool_postgres::Pool>,
-    _database: crate::postgresql::testing::TestDatabase,
 }
 
 impl Stored {
@@ -259,7 +258,6 @@ impl Stored {
             unilateral_exit_store: PostgresUnilateralExitStore::new(Arc::clone(&pool)),
             chain: ChainRepository::new(Arc::clone(&pool), bitcoin::Network::Regtest),
             pool,
-            _database: database,
         }
     }
 
