@@ -734,6 +734,14 @@ class SyncGate(unittest.TestCase):
                 "compare/base...sha1": {"status": status},
                 "runs/1/jobs": self.jobs(Test="failure")}), want, status)
 
+    def test_an_outdated_run_of_one_workflow_does_not_hide_the_others(self):
+        self.assertEqual(self.main_jobs({
+            "ci.yaml/runs": self.runs((1, "schedule", "failure")), "cli-ci.yml/runs": self.runs(),
+            "lint.yml/runs": self.runs((3, "push", "failure")),
+            "compare/base...sha1": {"status": "behind"}, "compare/base...sha3": {"status": "ahead"},
+            "runs/1/jobs": self.jobs(Test="failure"), "runs/3/jobs": self.jobs(Lint="failure")}),
+            [("Lint", "failure")])
+
     def test_a_workflow_with_no_finished_run_on_main_adds_nothing(self):
         self.assertEqual(self.main_jobs({f"{w}/runs": self.runs() for w in ("ci.yaml", "cli-ci.yml", "lint.yml")}), [])
 
