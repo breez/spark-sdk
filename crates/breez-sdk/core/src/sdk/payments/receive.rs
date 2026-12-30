@@ -19,6 +19,7 @@ use crate::{
         Bolt11InvoiceDescription, ReceivePaymentMethod, ReceivePaymentRequest,
         ReceivePaymentResponse,
     },
+    persist::ObjectCacheRepository,
 };
 
 use super::super::{BreezSdk, helpers::get_deposit_address};
@@ -440,7 +441,13 @@ pub(super) async fn receive_bolt11_invoice_inner(
         )
     };
     let invoice_description = resolve_invoice_description(description)?;
-    Ok(sdk
+    let amount_to_keep = hodl_amount_to_keep(
+        &invoice_preimage,
+        amount_sats,
+        receiver_identity_public_key,
+        sdk.spark_wallet.get_identity_public_key(),
+    );
+    let receive = sdk
         .spark_wallet
         .create_lightning_invoice(
             amount_sats.unwrap_or_default(),
@@ -450,7 +457,32 @@ pub(super) async fn receive_bolt11_invoice_inner(
             expiry_secs,
             include_spark_address,
         )
-        .await?)
+        .await?;
+    if let Some((payment_hash, amount_sats)) = amount_to_keep {
+        ObjectCacheRepository::new(sdk.storage.clone())
+            .save_hodl_invoice_amount(&payment_hash, amount_sats)
+            .await?;
+    }
+    Ok(receive)
+}
+
+/// The payment hash and amount to check a later claim against.
+/// Another wallet's invoice is left out: only the receiver claims, from its own storage.
+fn hodl_amount_to_keep(
+    invoice_preimage: &InvoicePreimage,
+    amount_sats: Option<u64>,
+    receiver: Option<PublicKey>,
+    own: PublicKey,
+) -> Option<(sha256::Hash, u64)> {
+    let InvoicePreimage::Hodl(payment_hash) = invoice_preimage else {
+        return None;
+    };
+    if receiver.is_some_and(|receiver| receiver != own) {
+        return None;
+    }
+    amount_sats
+        .filter(|amount| *amount > 0)
+        .map(|amount| (*payment_hash, amount))
 }
 
 fn resolve_invoice_description(
@@ -470,72 +502,4 @@ fn resolve_invoice_description(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use macros::test_all;
-
-    #[cfg(feature = "browser-tests")]
-    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
-
-    const HASH_ERROR: &str = "Invalid description hash: expected 32 hex-encoded bytes";
-
-    fn hash(hash: String) -> Bolt11InvoiceDescription {
-        Bolt11InvoiceDescription::Hash { hash }
-    }
-
-    fn assert_invalid_hash(hex: String) {
-        let result = resolve_invoice_description(hash(hex));
-        assert!(matches!(result, Err(SdkError::InvalidInput(msg)) if msg == HASH_ERROR));
-    }
-
-    #[test_all]
-    fn resolve_description_uses_memo() {
-        let memo = Bolt11InvoiceDescription::Memo {
-            memo: "coffee".to_string(),
-        };
-        let d = resolve_invoice_description(memo).unwrap();
-        assert!(matches!(d, InvoiceDescription::Memo(m) if m == "coffee"));
-    }
-
-    #[test_all]
-    fn resolve_description_uses_hash() {
-        let d = resolve_invoice_description(hash("ab".repeat(32))).unwrap();
-        assert!(matches!(d, InvoiceDescription::DescriptionHash(b) if b == [0xab; 32]));
-    }
-
-    #[test_all]
-    fn resolve_description_accepts_uppercase_hash() {
-        let d = resolve_invoice_description(hash("AB".repeat(32))).unwrap();
-        assert!(matches!(d, InvoiceDescription::DescriptionHash(b) if b == [0xab; 32]));
-    }
-
-    #[test_all]
-    fn resolve_description_rejects_short_hash() {
-        assert_invalid_hash("ab".repeat(31));
-    }
-
-    #[test_all]
-    fn resolve_description_rejects_long_hash() {
-        assert_invalid_hash("ab".repeat(33));
-    }
-
-    #[test_all]
-    fn resolve_description_rejects_odd_length_hash() {
-        assert_invalid_hash(format!("{}a", "ab".repeat(32)));
-    }
-
-    #[test_all]
-    fn resolve_description_rejects_non_hex_hash() {
-        assert_invalid_hash("zz".repeat(32));
-    }
-
-    #[test_all]
-    fn resolve_description_rejects_prefixed_hash() {
-        assert_invalid_hash(format!("0x{}", "ab".repeat(32)));
-    }
-
-    #[test_all]
-    fn resolve_description_rejects_hash_with_whitespace() {
-        assert_invalid_hash(format!("{}\n", "ab".repeat(32)));
-    }
-}
+mod tests;

@@ -223,7 +223,10 @@ jobs:
       - name: Run the review
         id: review
         if: steps.since.outputs.same != 'true'
-        uses: anthropics/claude-code-action@v1
+        # A commit on the action's main branch: its last release, v1.0.298, installs a
+        # Claude Code that does not know Opus 5.6 and caps its responses at 32K tokens
+        # instead of 128K. Go back to @v1 once a release installs 2.1.354 or later.
+        uses: anthropics/claude-code-action@d5bb3f4e60fb9de377ffdd760488cd5aaa44232a
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Without this the action gets a token of the Claude app that can write to the
@@ -242,7 +245,7 @@ jobs:
             subagent in the foreground (never run_in_background) and wait for all the
             passes to return. Do not end your turn until review.md is written.
           claude_args: >-
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --allowedTools "Agent,Skill,Read,Grep,Glob,Edit(./review.md),Edit(./findings.json),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git merge-base:*),Bash(git rev-parse:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
             --disallowedTools "Bash(git push:*)"
         env:

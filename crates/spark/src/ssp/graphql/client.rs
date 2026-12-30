@@ -33,6 +33,11 @@ use crate::ssp::{
 };
 use crate::utils::backoff_delay_ms;
 
+/// The most ids one `Transfers` request carries: the SSP refuses a long list, and
+/// a wallet that claims a large backlog looks up thousands of transfers at once.
+/// Its limit is not known. 50 is the size of a payment sync page, which it accepts.
+const TRANSFERS_PER_REQUEST: usize = 50;
+
 pub(crate) async fn post_graphql_query<Q: GraphQLQuery, T>(
     client: &dyn HttpClient,
     url: &str,
@@ -520,13 +525,19 @@ impl GraphQLClient {
         &self,
         transfer_spark_ids: Vec<String>,
     ) -> GraphQLResult<Vec<SspTransfer>> {
-        let vars = transfers::Variables { transfer_spark_ids };
-        let response = self.post_query::<queries::Transfers, _>(vars).await?;
-        Ok(response
-            .transfers
-            .into_iter()
-            .map(SspTransfer::from)
-            .collect())
+        let mut transfers = Vec::with_capacity(transfer_spark_ids.len());
+        // An empty list still sends one request: a sync with nothing new logs in to
+        // the SSP through it, and reports a lost connection.
+        let empty_batch = transfer_spark_ids.is_empty().then_some([].as_slice());
+        let batches = transfer_spark_ids.chunks(TRANSFERS_PER_REQUEST);
+        for ids in batches.chain(empty_batch) {
+            let vars = transfers::Variables {
+                transfer_spark_ids: ids.to_vec(),
+            };
+            let response = self.post_query::<queries::Transfers, _>(vars).await?;
+            transfers.extend(response.transfers.into_iter().map(SspTransfer::from));
+        }
+        Ok(transfers)
     }
 
     /// Register a wallet webhook with the SSP
@@ -586,288 +597,4 @@ impl GraphQLClient {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use macros::async_test_all;
-    use platform_utils::HttpError;
-
-    use super::*;
-    use crate::header_provider::HeaderProviderError;
-
-    /// Empty-list response for the `WalletWebhooks` query — used as a stand-in
-    /// for "any successful GraphQL response" in the retry tests.
-    const VALID_WEBHOOKS_RESPONSE: &str = r#"{"data":{"wallet_webhooks":{"webhooks":[]}}}"#;
-
-    #[derive(Default)]
-    struct MockHttpInner {
-        responses: Mutex<VecDeque<(u16, String)>>,
-        post_calls: AtomicUsize,
-    }
-
-    #[derive(Clone, Default)]
-    struct MockHttpClient(Arc<MockHttpInner>);
-
-    impl MockHttpClient {
-        fn with_responses(responses: Vec<(u16, &str)>) -> Self {
-            Self(Arc::new(MockHttpInner {
-                responses: Mutex::new(
-                    responses
-                        .into_iter()
-                        .map(|(s, b)| (s, b.to_string()))
-                        .collect(),
-                ),
-                post_calls: AtomicUsize::new(0),
-            }))
-        }
-
-        fn post_calls(&self) -> usize {
-            self.0.post_calls.load(Ordering::SeqCst)
-        }
-    }
-
-    #[macros::async_trait]
-    #[allow(clippy::unimplemented, reason = "methods these tests never call")]
-    impl HttpClient for MockHttpClient {
-        async fn get(
-            &self,
-            _url: String,
-            _headers: Option<HashMap<String, String>>,
-        ) -> Result<platform_utils::HttpResponse, HttpError> {
-            unimplemented!("get not used in these tests")
-        }
-
-        async fn post(
-            &self,
-            _url: String,
-            _headers: Option<HashMap<String, String>>,
-            _body: Option<String>,
-        ) -> Result<platform_utils::HttpResponse, HttpError> {
-            self.0.post_calls.fetch_add(1, Ordering::SeqCst);
-            let (status, body) = self
-                .0
-                .responses
-                .lock()
-                .unwrap()
-                .pop_front()
-                .ok_or_else(|| HttpError::Other("mock: no more scripted responses".to_string()))?;
-            Ok(platform_utils::HttpResponse {
-                status,
-                body,
-                headers: std::collections::HashMap::new(),
-            })
-        }
-
-        async fn delete(
-            &self,
-            _url: String,
-            _headers: Option<HashMap<String, String>>,
-            _body: Option<String>,
-        ) -> Result<platform_utils::HttpResponse, HttpError> {
-            unimplemented!("delete not used in these tests")
-        }
-    }
-
-    /// Static header provider that returns a fixed Bearer header — stand-in
-    /// for the real challenge-response auth provider in retry tests.
-    struct StaticHeaderProvider;
-
-    #[macros::async_trait]
-    impl HeaderProvider for StaticHeaderProvider {
-        async fn headers(&self) -> Result<HashMap<String, String>, HeaderProviderError> {
-            Ok(HashMap::from([(
-                "Authorization".to_string(),
-                "Bearer test-token".to_string(),
-            )]))
-        }
-    }
-
-    /// Header provider that counts `headers` vs `headers_refresh` calls and
-    /// returns a distinct token from each, so a test can assert the 401 retry
-    /// path force-refreshes rather than re-reading the cached headers.
-    #[derive(Default)]
-    struct CountingHeaderProvider {
-        headers_calls: AtomicUsize,
-        refresh_calls: AtomicUsize,
-    }
-
-    #[macros::async_trait]
-    impl HeaderProvider for CountingHeaderProvider {
-        async fn headers(&self) -> Result<HashMap<String, String>, HeaderProviderError> {
-            self.headers_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(HashMap::from([(
-                "Authorization".to_string(),
-                "Bearer stale".to_string(),
-            )]))
-        }
-
-        async fn headers_refresh(&self) -> Result<HashMap<String, String>, HeaderProviderError> {
-            self.refresh_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(HashMap::from([(
-                "Authorization".to_string(),
-                "Bearer fresh".to_string(),
-            )]))
-        }
-    }
-
-    /// Build a `GraphQLClient` wired up with the mock HTTP client and a
-    /// static header provider so `post_query` never triggers an
-    /// authentication round-trip.
-    fn build_test_client(http: MockHttpClient, retry_config: RetryConfig) -> GraphQLClient {
-        GraphQLClient {
-            client: Arc::new(http),
-            base_url: "http://test.invalid".to_string(),
-            schema_endpoint: "graphql".to_string(),
-            retry_config,
-            header_provider: Arc::new(StaticHeaderProvider),
-        }
-    }
-
-    /// Fast retry config that keeps tests snappy.
-    fn fast_retry(max_retries: u32) -> RetryConfig {
-        RetryConfig {
-            max_retries,
-            base_delay_ms: 1,
-            max_delay_ms: 5,
-        }
-    }
-
-    #[async_test_all]
-    async fn post_query_succeeds_after_5xx_retries() {
-        let http = MockHttpClient::with_responses(vec![
-            (503, "<html>Bad Gateway</html>"),
-            (502, ""),
-            (200, VALID_WEBHOOKS_RESPONSE),
-        ]);
-        let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2));
-
-        let result = client.list_wallet_webhooks().await;
-        assert!(result.is_ok(), "expected success, got {result:?}");
-        assert_eq!(handle.post_calls(), 3);
-    }
-
-    #[async_test_all]
-    async fn post_query_exhausts_5xx_retries() {
-        let max_retries = 2;
-        let attempts = (max_retries as usize) + 1;
-        let http = MockHttpClient::with_responses(
-            std::iter::repeat_n((500, "internal error"), attempts).collect(),
-        );
-        let handle = http.clone();
-        let client = build_test_client(http, fast_retry(max_retries));
-
-        let err = client.list_wallet_webhooks().await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                GraphQLError::Network {
-                    code: Some(500),
-                    ..
-                }
-            ),
-            "expected Network 500 after exhausting retries, got {err:?}"
-        );
-        assert_eq!(handle.post_calls(), attempts);
-    }
-
-    #[async_test_all]
-    async fn post_query_does_not_retry_on_4xx() {
-        let http = MockHttpClient::with_responses(vec![(400, "bad request")]);
-        let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2));
-
-        let err = client.list_wallet_webhooks().await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                GraphQLError::Network {
-                    code: Some(400),
-                    ..
-                }
-            ),
-            "expected Network 400, got {err:?}"
-        );
-        assert_eq!(handle.post_calls(), 1);
-    }
-
-    #[async_test_all]
-    async fn post_query_retries_once_on_401() {
-        let http = MockHttpClient::with_responses(vec![
-            (401, "unauthorized"),
-            (200, VALID_WEBHOOKS_RESPONSE),
-        ]);
-        let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2));
-
-        let result = client.list_wallet_webhooks().await;
-        assert!(result.is_ok(), "expected success, got {result:?}");
-        assert_eq!(handle.post_calls(), 2);
-    }
-
-    #[async_test_all]
-    async fn post_query_force_refreshes_headers_on_401() {
-        let http = MockHttpClient::with_responses(vec![
-            (401, "unauthorized"),
-            (200, VALID_WEBHOOKS_RESPONSE),
-        ]);
-        let provider = Arc::new(CountingHeaderProvider::default());
-        let client = GraphQLClient {
-            client: Arc::new(http),
-            base_url: "http://test.invalid".to_string(),
-            schema_endpoint: "graphql".to_string(),
-            retry_config: fast_retry(2),
-            header_provider: provider.clone(),
-        };
-
-        let result = client.list_wallet_webhooks().await;
-        assert!(result.is_ok(), "expected success, got {result:?}");
-        // First attempt reads the (stale) cached headers; the 401 retry
-        // force-refreshes exactly once to re-mint the token.
-        assert_eq!(provider.headers_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.refresh_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[async_test_all]
-    async fn post_query_does_not_retry_401_twice() {
-        let http =
-            MockHttpClient::with_responses(vec![(401, "unauthorized"), (401, "unauthorized")]);
-        let handle = http.clone();
-        let client = build_test_client(http, fast_retry(2));
-
-        let err = client.list_wallet_webhooks().await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                GraphQLError::Network {
-                    code: Some(401),
-                    ..
-                }
-            ),
-            "expected Network 401, got {err:?}"
-        );
-        assert_eq!(handle.post_calls(), 2);
-    }
-
-    #[async_test_all]
-    async fn post_query_respects_max_retries_zero() {
-        let http = MockHttpClient::with_responses(vec![(500, "boom")]);
-        let handle = http.clone();
-        let client = build_test_client(http, fast_retry(0));
-
-        let err = client.list_wallet_webhooks().await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                GraphQLError::Network {
-                    code: Some(500),
-                    ..
-                }
-            ),
-            "expected Network 500 with no retries, got {err:?}"
-        );
-        assert_eq!(handle.post_calls(), 1);
-    }
-}
+mod tests;

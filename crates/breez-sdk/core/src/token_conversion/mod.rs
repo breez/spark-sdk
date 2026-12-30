@@ -39,7 +39,13 @@ pub(crate) trait TokenConverter: Send + Sync {
     /// * `purpose` - The purpose of the conversion
     /// * `token_identifier` - Optional token identifier for `FromBitcoin` conversions
     /// * `amount` - Either the minimum output amount or exact input amount
+    /// * `approved_amount_in` - The input the caller approved, which the input
+    ///   derived at execution may exceed by no more than the slippage tolerance
     /// * `transfer_id` - Optional transfer ID for idempotency
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a conversion's terms, its purpose and the input approved for it"
+    )]
     async fn convert(
         &self,
         event_emitter: Arc<EventEmitter>,
@@ -47,6 +53,7 @@ pub(crate) trait TokenConverter: Send + Sync {
         purpose: &ConversionPurpose,
         token_identifier: Option<&String>,
         amount: ConversionAmount,
+        approved_amount_in: Option<u128>,
         transfer_id: Option<TransferId>,
     ) -> Result<TokenConversionResponse, ConversionError>;
 

@@ -83,6 +83,9 @@ pub struct WalletTransfer {
     pub receiver_id: PublicKey,
     pub status: TransferStatus,
     pub total_value_sat: u64,
+    /// This wallet's part of a transfer with several receivers, such as a
+    /// payment that also pays out fees. `None` when this wallet gets it all.
+    pub own_share: Option<TransferShare>,
     pub expiry_time: Option<SystemTime>,
     pub leaves: Vec<WalletTransferLeaf>,
     pub created_at: Option<SystemTime>,
@@ -117,12 +120,20 @@ impl WalletTransfer {
         };
         let is_ssp_transfer = value.receiver_identity_public_key == ssp_public_key
             || value.sender_identity_public_key == ssp_public_key;
+        let own_share = value
+            .receiver(&our_public_key)
+            .filter(|r| r.amount_sats < value.total_value)
+            .map(|r| TransferShare {
+                amount_sat: r.amount_sats,
+                claimed: r.completed,
+            });
         WalletTransfer {
             id: value.id,
             sender_id: value.sender_identity_public_key,
             receiver_id: value.receiver_identity_public_key,
             status: value.status,
             total_value_sat: value.total_value,
+            own_share,
             expiry_time: value
                 .expiry_time
                 .and_then(|t| UNIX_EPOCH.checked_add(Duration::from_secs(t))),
@@ -153,6 +164,9 @@ impl WalletTransfer {
     pub(crate) fn claimed(mut self) -> Self {
         self.status = TransferStatus::Completed;
         self.raw.status = TransferStatus::Completed;
+        if let Some(share) = &mut self.own_share {
+            share.claimed = true;
+        }
         self
     }
 
@@ -173,6 +187,14 @@ impl WalletTransfer {
 
         Ok(transfer)
     }
+}
+
+/// A receiver's part of a transfer with several receivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferShare {
+    pub amount_sat: u64,
+    /// Whether this receiver has claimed its part, whatever the others did.
+    pub claimed: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -200,8 +222,20 @@ impl From<PreimageRequestWithTransfer> for PreimageRequest {
 pub struct PayLightningInvoiceResult {
     // The transfer associated with this lightinng payment.
     pub transfer: WalletTransfer,
-    // The optional ssp lightning payment if the payment was created with the ssp.
-    pub lightning_payment: Option<LightningSendPayment>,
+    pub route: LightningSendRoute,
+}
+
+/// How the invoice of a Lightning send is paid.
+#[derive(Debug)]
+pub enum LightningSendRoute {
+    /// By the transfer itself, sent to the invoice's Spark address.
+    Spark,
+    /// By the SSP over Lightning.
+    Ssp(LightningSendPayment),
+    /// By the SSP over Lightning, once a request for it to pay goes through:
+    /// this one failed after the operators locked the leaves for the send.
+    /// `SparkWallet::resume_lightning_send` asks again.
+    SspRequestFailed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -486,3 +520,6 @@ pub(crate) struct WithdrawInnerParams<'a> {
     pub fee_quote_id: String,
     pub transfer_id: Option<TransferId>,
 }
+
+#[cfg(test)]
+mod tests;

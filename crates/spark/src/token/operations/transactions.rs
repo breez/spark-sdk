@@ -1,15 +1,16 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use bitcoin::secp256k1::PublicKey;
 use platform_utils::time::{SystemTime, UNIX_EPOCH};
 use prost::Message as _;
+use tonic_types::StatusExt;
 use tracing::{error, info, warn};
 
 use crate::{
     address::SparkAddress,
     operator::rpc::{
         OperatorRpcError,
-        spark_token::{BroadcastTransactionRequest, CommitStatus},
+        spark_token::{BroadcastTransactionRequest, BroadcastTransactionResponse, CommitStatus},
     },
     services::{
         ReceiverTokenOutput, ServiceError, TokenInputs, TokenOutputToSpend, TokenTransaction,
@@ -25,7 +26,13 @@ use crate::{
 };
 
 const MAX_TRANSFER_TOKEN_TOO_MANY_OUTPUTS_RETRY_ATTEMPTS: usize = 3;
-const MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS: usize = 3;
+
+/// The pause before each resend of a broadcast that the operators were too busy for.
+const BROADCAST_RESEND_DELAYS: [Duration; 2] =
+    [Duration::from_millis(100), Duration::from_millis(500)];
+
+/// The reason operators give for `Aborted` when they were briefly busy.
+const LOCK_CONFLICT: &str = "LOCK_CONFLICT";
 
 /// Sums the requested amount per token id into one reservation target each,
 /// ordered by token id so the targets are deterministic.
@@ -67,10 +74,21 @@ fn most_common_token(inputs: &[TokenOutputWithPrevOut]) -> Option<String> {
         .map(|(token_id, _)| token_id.to_string())
 }
 
-/// Checks if an error indicates a transaction was preempted because token outputs
-/// were already spent.
-fn is_transaction_preempted_error(error: &OperatorRpcError) -> bool {
+/// Whether the coordinator answered Aborted, which does not prove that the transaction
+/// did not commit.
+fn is_aborted_error(error: &OperatorRpcError) -> bool {
     matches!(error, OperatorRpcError::Connection(status) if status.code() == tonic::Code::Aborted)
+}
+
+/// Whether the operators were too busy for a request, so that the same one can still go
+/// through. The coordinator puts a prefix on a reason that comes from another operator, as in
+/// `FAILED_WITH_EXTERNAL_COORDINATOR:LOCK_CONFLICT`.
+fn is_lock_conflict(error: &OperatorRpcError) -> bool {
+    matches!(error, OperatorRpcError::Connection(status)
+        if status.code() == tonic::Code::Aborted
+            && status
+                .get_details_error_info()
+                .is_some_and(|info| info.reason.rsplit(':').next() == Some(LOCK_CONFLICT)))
 }
 
 /// Build the list of `TransferTokenOutput` entries that consolidation should send
@@ -358,7 +376,6 @@ impl TokenService {
         let identity_public_key = self.spark_signer.get_identity_public_key().await?;
 
         let mut attempt = 0;
-        let mut preempted_attempt = 0;
         let (token_transaction, reservation) = loop {
             if attempt >= MAX_TRANSFER_TOKEN_TOO_MANY_OUTPUTS_RETRY_ATTEMPTS {
                 return Err(ServiceError::NeededTooManyOutputs);
@@ -380,12 +397,27 @@ impl TokenService {
 
             let result = with_reserved_token_outputs(
                 self.token_output_service.as_ref(),
-                self.transfer_tokens_inner(
-                    identity_public_key,
-                    inputs,
-                    receiver_outputs.clone(),
-                    execute_before_unix_micros,
-                ),
+                async {
+                    let result = self
+                        .transfer_tokens_inner(
+                            identity_public_key,
+                            inputs,
+                            receiver_outputs.clone(),
+                            execute_before_unix_micros,
+                        )
+                        .await;
+                    // Refreshed while the inputs are still reserved, so that no other send
+                    // picks one that a competing transaction spent.
+                    if let Err(ServiceError::ServiceConnectionError(e)) = &result
+                        && is_aborted_error(e)
+                    {
+                        warn!("Token transfer aborted, refreshing token outputs");
+                        if let Err(refresh_error) = self.refresh_tokens_outputs().await {
+                            warn!("Failed to refresh token outputs: {refresh_error:?}");
+                        }
+                    }
+                    result
+                },
                 &reservation,
             )
             .await;
@@ -404,17 +436,8 @@ impl TokenService {
                     }
                     attempt = attempt.saturating_add(1);
                 }
-                Err(ServiceError::ServiceConnectionError(ref e))
-                    if is_transaction_preempted_error(e)
-                        && preempted_attempt < MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS - 1 =>
-                {
-                    preempted_attempt = preempted_attempt.saturating_add(1);
-                    warn!(
-                        "Token transfer preempted (attempt {preempted_attempt}/{}), refreshing token outputs and retrying",
-                        MAX_TOKEN_PREEMPTED_RETRY_ATTEMPTS
-                    );
-                    self.refresh_tokens_outputs().await?;
-                }
+                // Aborted is not retried with a new transaction: it does not prove that the
+                // signed one did not commit, so a second one could pay the recipients twice.
                 Err(e) => return Err(e),
             }
         };
@@ -585,6 +608,26 @@ impl TokenService {
         })
     }
 
+    /// Broadcasts a signed transfer, and sends the same request again while the operators
+    /// abort it over contention. It cannot pay twice: the operators recognize a transaction
+    /// they already have, and its inputs can only be spent once.
+    async fn broadcast_with_resend(
+        &self,
+        request: BroadcastTransactionRequest,
+    ) -> Result<BroadcastTransactionResponse, OperatorRpcError> {
+        let client = &self.operator_pool.get_coordinator().client;
+        for delay in BROADCAST_RESEND_DELAYS {
+            match client.broadcast_transaction(request.clone()).await {
+                Err(e) if is_lock_conflict(&e) => {
+                    warn!("Token broadcast aborted, sending it again in {delay:?}: {e}");
+                    platform_utils::tokio::time::sleep(delay).await;
+                }
+                result => return result,
+            }
+        }
+        client.broadcast_transaction(request).await
+    }
+
     #[expect(clippy::too_many_lines)]
     async fn broadcast_token_transfer(
         &self,
@@ -646,12 +689,7 @@ impl TokenService {
                 ))
             })?;
 
-        let broadcast_response = self
-            .operator_pool
-            .get_coordinator()
-            .client
-            .broadcast_transaction(broadcast_req)
-            .await?;
+        let broadcast_response = self.broadcast_with_resend(broadcast_req).await?;
 
         // Broadcast succeeded, so the reserved inputs are spent. Errors must not propagate past
         // here: with_reserved_token_outputs cancels the reservation on Err, wrongly returning the
@@ -1069,308 +1107,4 @@ fn validate_create_token_params(
 }
 
 #[cfg(test)]
-mod tests {
-    use bitcoin::secp256k1::PublicKey;
-    use macros::test_all;
-
-    use super::{
-        ReservationTarget, TransferTokenOutput, build_consolidation_outputs, most_common_token,
-        reservation_targets, validate_create_token_params,
-    };
-    use crate::{Network, address::SparkAddress};
-
-    #[cfg(feature = "browser-tests")]
-    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
-
-    #[test_all]
-    fn test_validate_create_token_params_valid() {
-        // Valid parameters
-        assert!(validate_create_token_params("Bitcoin", "BTC", 8, None).is_ok());
-        assert!(validate_create_token_params("ABC", "ABC", 0, None).is_ok());
-        assert!(validate_create_token_params("12345678901234567890", "ABCDEF", 255, None).is_ok());
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_name_too_short() {
-        let result = validate_create_token_params("AB", "BTC", 8, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Token name must be between 3 and 20 bytes")
-        );
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_name_too_long() {
-        let result = validate_create_token_params("123456789012345678901", "BTC", 8, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Token name must be between 3 and 20 bytes")
-        );
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_ticker_too_short() {
-        let result = validate_create_token_params("Bitcoin", "AB", 8, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Token ticker must be between 3 and 6 bytes")
-        );
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_ticker_too_long() {
-        let result = validate_create_token_params("Bitcoin", "ABCDEFG", 8, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Token ticker must be between 3 and 6 bytes")
-        );
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_decimals_too_large() {
-        let result = validate_create_token_params("Bitcoin", "BTC", 256, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Decimals must be an between 0 and 255")
-        );
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_name_not_nfc() {
-        // Using a string that is not NFC normalized (combining characters)
-        // "é" as e + combining acute accent (U+0065 U+0301) instead of composed form (U+00E9)
-        let non_nfc_name = "Caf\u{0065}\u{0301}";
-        let result = validate_create_token_params(non_nfc_name, "BTC", 8, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Token name must be NFC-normalised UTF-8")
-        );
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_ticker_not_nfc() {
-        // Using a string that is not NFC normalized
-        let non_nfc_ticker = "BT\u{0065}\u{0301}";
-        let result = validate_create_token_params("Bitcoin", non_nfc_ticker, 8, None);
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Token ticker must be NFC-normalised UTF-8")
-        );
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_edge_cases() {
-        // Minimum valid values
-        assert!(validate_create_token_params("ABC", "ABC", 0, None).is_ok());
-
-        // Maximum valid values
-        assert!(validate_create_token_params("12345678901234567890", "ABCDEF", 255, None).is_ok());
-
-        // Exactly at boundaries
-        assert!(validate_create_token_params("123", "ABC", 0, None).is_ok());
-        assert!(validate_create_token_params("12345678901234567890", "ABC", 0, None).is_ok());
-        assert!(validate_create_token_params("Bitcoin", "ABC", 0, None).is_ok());
-        assert!(validate_create_token_params("Bitcoin", "ABCDEF", 0, None).is_ok());
-    }
-
-    #[test_all]
-    fn test_validate_create_token_params_extra_metadata() {
-        let max = vec![0_u8; super::MAX_TOKEN_EXTRA_METADATA_BYTES];
-        assert!(validate_create_token_params("Bitcoin", "BTC", 8, Some(&max)).is_ok());
-
-        let too_long = vec![0_u8; super::MAX_TOKEN_EXTRA_METADATA_BYTES + 1];
-        assert!(validate_create_token_params("Bitcoin", "BTC", 8, Some(&too_long)).is_err());
-    }
-
-    fn test_receiver_address() -> SparkAddress {
-        const TEST_PUBKEY_BYTES: [u8; 33] = [
-            3, 141, 37, 201, 160, 148, 226, 93, 184, 201, 131, 47, 222, 91, 55, 171, 38, 95, 13,
-            248, 175, 190, 44, 132, 189, 75, 131, 204, 215, 82, 93, 167, 177,
-        ];
-        SparkAddress {
-            identity_public_key: PublicKey::from_slice(&TEST_PUBKEY_BYTES).unwrap(),
-            network: Network::Mainnet,
-            spark_invoice_fields: None,
-        }
-    }
-
-    const TEST_TOKEN_ID: &str = "btkn1xgrvjwey5ngcagvap2dzzvsy4uk8ua9x69k82dwvt5e7ef9drm9qztux87";
-    const TEST_TOKEN_ID_B: &str =
-        "btkn1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
-
-    fn transfer_output(token_id: &str, amount: u128) -> TransferTokenOutput {
-        TransferTokenOutput {
-            token_id: token_id.to_string(),
-            amount,
-            receiver_address: test_receiver_address(),
-            spark_invoice: None,
-        }
-    }
-
-    fn input_of(token_id: &str, amount: u128, vout: u32) -> crate::token::TokenOutputWithPrevOut {
-        crate::token::TokenOutputWithPrevOut {
-            output: crate::token::TokenOutput {
-                owner_public_key: test_receiver_address().identity_public_key,
-                revocation_commitment: "commitment".to_string(),
-                withdraw_bond_sats: 1,
-                withdraw_relative_block_locktime: 1,
-                token_public_key: None,
-                token_identifier: token_id.to_string(),
-                token_amount: amount,
-            },
-            prev_tx_hash: format!("hash-{vout}"),
-            prev_tx_vout: vout,
-        }
-    }
-
-    fn target_amount(targets: &[(String, ReservationTarget)], token_id: &str) -> Option<u128> {
-        targets
-            .iter()
-            .find(|(id, _)| id == token_id)
-            .map(|(_, t)| match t {
-                ReservationTarget::MinTotalValue(amount) => *amount,
-                ReservationTarget::MaxOutputCount(count) => *count as u128,
-            })
-    }
-
-    #[test_all]
-    fn test_reservation_targets_sums_per_token() {
-        let targets = reservation_targets(&[
-            transfer_output(TEST_TOKEN_ID, 10),
-            transfer_output(TEST_TOKEN_ID_B, 5),
-            transfer_output(TEST_TOKEN_ID, 7),
-        ])
-        .unwrap();
-        assert_eq!(targets.len(), 2);
-        assert_eq!(target_amount(&targets, TEST_TOKEN_ID), Some(17));
-        assert_eq!(target_amount(&targets, TEST_TOKEN_ID_B), Some(5));
-    }
-
-    #[test_all]
-    fn test_reservation_targets_rejects_empty() {
-        assert!(reservation_targets(&[]).is_err());
-    }
-
-    #[test_all]
-    fn test_reservation_targets_detects_overflow() {
-        assert!(
-            reservation_targets(&[
-                transfer_output(TEST_TOKEN_ID, u128::MAX),
-                transfer_output(TEST_TOKEN_ID, 1),
-            ])
-            .is_err()
-        );
-    }
-
-    #[test_all]
-    fn test_most_common_token_picks_largest_contributor() {
-        let inputs = vec![
-            input_of(TEST_TOKEN_ID_B, 1, 0),
-            input_of(TEST_TOKEN_ID, 1, 1),
-            input_of(TEST_TOKEN_ID, 1, 2),
-        ];
-        assert_eq!(most_common_token(&inputs).as_deref(), Some(TEST_TOKEN_ID));
-        assert_eq!(most_common_token(&[]), None);
-    }
-
-    #[test_all]
-    fn test_build_consolidation_outputs_target_zero_returns_single_output() {
-        let receiver = test_receiver_address();
-        let outputs = build_consolidation_outputs(TEST_TOKEN_ID, 100, 0, &receiver);
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].amount, 100);
-        assert_eq!(outputs[0].token_id, TEST_TOKEN_ID);
-        assert_eq!(outputs[0].receiver_address, receiver);
-        assert!(outputs[0].spark_invoice.is_none());
-    }
-
-    #[test_all]
-    fn test_build_consolidation_outputs_target_one_returns_single_output() {
-        let receiver = test_receiver_address();
-        let outputs = build_consolidation_outputs(TEST_TOKEN_ID, 100, 1, &receiver);
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].amount, 100);
-    }
-
-    #[test_all]
-    fn test_build_consolidation_outputs_amount_less_than_target_falls_back() {
-        let receiver = test_receiver_address();
-        // amount=3, target=5: cannot split into 5 non-zero outputs, fall back to one.
-        let outputs = build_consolidation_outputs(TEST_TOKEN_ID, 3, 5, &receiver);
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].amount, 3);
-    }
-
-    #[test_all]
-    fn test_build_consolidation_outputs_amount_equal_to_target_splits_into_ones() {
-        let receiver = test_receiver_address();
-        // amount=5, target=5: per_output=1, emit 4 outputs of 1; change of 1 is
-        // added by the transfer builder, yielding 5 outputs total.
-        let outputs = build_consolidation_outputs(TEST_TOKEN_ID, 5, 5, &receiver);
-        assert_eq!(outputs.len(), 4);
-        for out in &outputs {
-            assert_eq!(out.amount, 1);
-        }
-    }
-
-    #[test_all]
-    fn test_build_consolidation_outputs_even_split() {
-        let receiver = test_receiver_address();
-        // amount=1000, target=4: per_output=250, emit 3 explicit outputs of 250;
-        // change of 250 lands as the 4th output.
-        let outputs = build_consolidation_outputs(TEST_TOKEN_ID, 1000, 4, &receiver);
-        assert_eq!(outputs.len(), 3);
-        for out in &outputs {
-            assert_eq!(out.amount, 250);
-            assert_eq!(out.token_id, TEST_TOKEN_ID);
-            assert_eq!(out.receiver_address, receiver);
-        }
-    }
-
-    #[test_all]
-    fn test_build_consolidation_outputs_uneven_split_remainder_goes_to_change() {
-        let receiver = test_receiver_address();
-        // amount=1003, target=4: per_output=250, emit 3 explicit outputs of 250.
-        // Change = 1003 - 750 = 253 will be added by the transfer builder.
-        let outputs = build_consolidation_outputs(TEST_TOKEN_ID, 1003, 4, &receiver);
-        assert_eq!(outputs.len(), 3);
-        let explicit_total: u128 = outputs.iter().map(|o| o.amount).sum();
-        assert_eq!(explicit_total, 750);
-        for out in &outputs {
-            assert_eq!(out.amount, 250);
-        }
-    }
-
-    #[test_all]
-    fn test_build_consolidation_outputs_large_u128_amount() {
-        let receiver = test_receiver_address();
-        // Sanity-check that the math does not overflow at the u128 ceiling.
-        let outputs = build_consolidation_outputs(TEST_TOKEN_ID, u128::MAX, 10, &receiver);
-        assert_eq!(outputs.len(), 9);
-        let per_output = u128::MAX / 10;
-        for out in &outputs {
-            assert_eq!(out.amount, per_output);
-        }
-    }
-}
+mod tests;

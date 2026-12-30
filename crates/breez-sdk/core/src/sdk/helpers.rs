@@ -131,6 +131,46 @@ pub(crate) fn process_success_action(
     Ok(Some(SuccessActionProcessed::Aes { result }))
 }
 
+/// Decrypts the success action of an LNURL send that a sync found, so a
+/// recovered payment shows the same message as one that returned normally.
+///
+/// The LNURL info of a send is saved before sending, without the processed
+/// success action, because decrypting an AES action needs the preimage. When
+/// the send returns, it fills that in itself. When the send was lost to a
+/// network error, the payment only reaches storage through a sync, and this
+/// fills it in from the saved raw action instead.
+pub(crate) async fn fill_lnurl_success_action(
+    storage: &Arc<dyn Storage>,
+    payment_id: &str,
+) -> Result<(), SdkError> {
+    let payment = storage.get_payment_by_id(payment_id.to_string()).await?;
+    let Some(PaymentDetails::Lightning {
+        lnurl_pay_info: Some(info),
+        ..
+    }) = &payment.details
+    else {
+        return Ok(());
+    };
+    if info.processed_success_action.is_some() {
+        return Ok(());
+    }
+    let raw = info.raw_success_action.clone().map(Into::into);
+    let Some(processed) = process_success_action(&payment, raw.as_ref())? else {
+        return Ok(());
+    };
+    let metadata = crate::PaymentMetadata {
+        lnurl_pay_info: Some(crate::LnurlPayInfo {
+            processed_success_action: Some(processed.into()),
+            ..info.clone()
+        }),
+        ..Default::default()
+    };
+    storage
+        .insert_payment_metadata(payment_id.to_string(), metadata)
+        .await?;
+    Ok(())
+}
+
 // OID 2.5.4.3 = commonName
 const OID_COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
 
@@ -247,51 +287,4 @@ async fn watch_deposit_address(storage: &Arc<dyn Storage>, address: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use macros::test_all;
-
-    use super::{partner_id, partner_id_from_serial};
-
-    #[cfg(feature = "browser-tests")]
-    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
-
-    /// Self-signed, serial 17749916839830091 (`0x3f0f749007e24b`).
-    const TEST_CERT: &str = "MIIBdDCCARmgAwIBAgIHPw90kAfiSzAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxUZXN0IFBhcnRuZXIwHhcNMjYwOTI5MTExMTIxWhcNMzYwOTI2MTExMTIxWjAXMRUwEwYDVQQDDAxUZXN0IFBhcnRuZXIwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR3fCMa/dUTWirY4lWDghTBHNpTGwBIGb5mADnkaW6rkFOoSL5a/b9Ezo5QX2n8E8At37Bj/g5btO399N7f3I91o1AwTjAdBgNVHQ4EFgQUSERuHJQdsI/QHAY8EKEBaSeotZYwHwYDVR0jBBgwFoAUSERuHJQdsI/QHAY8EKEBaSeotZYwDAYDVR0TAQH/BAIwADAKBggqhkjOPQQDAgNJADBGAiEAhkEIcH7ZkK9RL/dX+ux9yKQk+YintD8fsQ2lmqhg+JUCIQCHajjJoy+771zOTtJSVjs15z+mA4l5E1p5PeOgYBXl8g==";
-
-    /// Vectors shared with the partner portal's derivation tests, which
-    /// prefix them with `breez_` for the Orchestra affiliate id.
-    #[test_all]
-    fn partner_id_matches_the_portal_vectors() {
-        let max_serial = [[0x7f].as_slice(), &[0xff; 19]].concat();
-        let cases: [(&[u8], &str); 4] = [
-            (&[0x01], "1"),
-            (&[0x00, 0xff], "ff"),
-            (
-                &[0x3f, 0x0f, 0x74, 0x90, 0x07, 0xe2, 0x4b],
-                "3f0f749007e24b",
-            ),
-            (&max_serial, "7fffffffffffffffffffffffffffffffffffffff"),
-        ];
-        for (serial, expected) in cases {
-            assert_eq!(partner_id_from_serial(serial).as_deref(), Some(expected));
-        }
-    }
-
-    #[test_all]
-    fn partner_id_is_none_for_a_serial_of_zero_or_below() {
-        for serial in [&[][..], &[0x00], &[0x00, 0x00], &[0x80], &[0xff, 0x01]] {
-            assert_eq!(partner_id_from_serial(serial), None, "{serial:?}");
-        }
-    }
-
-    #[test_all]
-    fn partner_id_is_derived_from_the_api_key_certificate() {
-        assert_eq!(partner_id(TEST_CERT).as_deref(), Some("3f0f749007e24b"));
-    }
-
-    #[test_all]
-    fn partner_id_is_none_for_an_undecodable_key() {
-        assert_eq!(partner_id("not base64!"), None);
-        assert_eq!(partner_id("aGVsbG8="), None);
-    }
-}
+mod tests;

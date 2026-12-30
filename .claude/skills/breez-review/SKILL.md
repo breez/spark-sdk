@@ -68,6 +68,11 @@ the intent catch code that does something else.
    wording and the best fix. Drop findings on files under `docs/planning/`: they hold
    the change's spec and plan, which the passes may read as context. Drop a problem
    the change did not introduce or make worse: it is not this review's, however real.
+   Before keeping a finding, follow its failure case through the base's code
+   (`git show <base>:<path>`). When the case fails the same way there, keep the finding
+   only when the PR description (the commit messages, when there is no PR) says the
+   change fixes or handles that case: then the change does not do what it says. Drop it
+   otherwise, on new lines too: a new path to the same failure does not make it new.
    Read the code behind every Blocking and Should-fix finding and drop what does not
    hold. Do not run a separate verifier per finding.
    When the change is a PR, only now read `existing-comments.json`, and do not give it to
@@ -85,7 +90,8 @@ the intent catch code that does something else.
    - **Blocking:** can lose or strand funds, corrupt or strand state, or break an
      integrator's build or behaviour.
    - **Should-fix:** real, but the PR can merge without it. A missed mutant that
-     matters is Should-fix.
+     matters is Should-fix. So is a test module written inside the file it tests
+     (`docs/dev/build-and-test.md`).
    - **Nit:** wording, naming, comment or doc style, small cleanups. A broken
      `CLAUDE.md` comment or doc rule is a Nit, never Blocking.
 

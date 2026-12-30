@@ -181,7 +181,10 @@ jobs:
       - name: Run Claude
         id: claude
         if: steps.collect.outputs.run == 'true'
-        uses: anthropics/claude-code-action@v1
+        # A commit on the action's main branch: its last release, v1.0.298, installs a
+        # Claude Code that does not know Opus 5.6 and caps its responses at 32K tokens
+        # instead of 128K. Go back to @v1 once a release installs 2.1.354 or later.
+        uses: anthropics/claude-code-action@d5bb3f4e60fb9de377ffdd760488cd5aaa44232a
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Without this the action gets a token of the Claude app that can write to the
@@ -194,7 +197,7 @@ jobs:
             This is a non-interactive run: it ends when you end your turn. Run any subagent
             in the foreground and do not end your turn until the results file is written.
           claude_args: >-
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --allowedTools "${{ steps.mode.outputs.mode == 'fix' && env.FIX_TOOLS || env.VERIFY_TOOLS }}"
         env:
           CLAUDE_CODE_EFFORT_LEVEL: xhigh

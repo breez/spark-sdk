@@ -298,6 +298,10 @@ func readlineWithDefault(_ prompt: String, defaultValue: String) -> String {
 
 // MARK: - Main
 
+// Piped stdout is block-buffered by default, which would hold back a finished
+// command's output from whatever is driving the REPL.
+setvbuf(stdout, nil, _IOLBF, 0)
+
 let opts = parseCliFlags()
 let resolvedDir = expandPath(opts.dataDir)
 

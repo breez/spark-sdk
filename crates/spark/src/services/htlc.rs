@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use bitcoin::hashes::Hash as _;
@@ -20,6 +21,12 @@ use crate::{
     signer::SparkSigner,
     utils::paging::{PagingFilter, PagingResult, pager},
 };
+
+/// The most transfer ids `query_htlc` sends in one request when it reads every
+/// match: the operators refuse more than 1,000, and a wallet that claims a large
+/// backlog looks up thousands of Lightning transfers at once. 50 is what a page
+/// of the payment sync sends, and its answers fit in one page.
+const TRANSFER_IDS_PER_REQUEST: usize = 50;
 
 pub struct HtlcService {
     operator_pool: Arc<OperatorPool>,
@@ -267,6 +274,8 @@ impl HtlcService {
         })
     }
 
+    /// The preimage requests that match `filter`: one page of them, or every one
+    /// without `paging`, which asks for the filter's transfer ids in batches.
     pub async fn query_htlc(
         &self,
         filter: QueryHtlcFilter,
@@ -275,15 +284,41 @@ impl HtlcService {
         let transactions = match paging {
             Some(paging) => self.query_htlc_inner(filter, paging).await?,
             None => {
-                pager(
-                    |p| self.query_htlc_inner(filter.clone(), p),
-                    PagingFilter::default(),
-                )
+                query_in_batches(filter, |filter| {
+                    pager(
+                        move |p| self.query_htlc_inner(filter.clone(), p),
+                        PagingFilter::default(),
+                    )
+                })
                 .await?
             }
         };
         Ok(transactions)
     }
+}
+
+/// Runs `query` once for each batch of the filter's transfer ids, with the rest
+/// of the filter unchanged, and returns what the batches found, in order.
+async fn query_in_batches<T, Q, F>(
+    mut filter: QueryHtlcFilter,
+    query: Q,
+) -> Result<PagingResult<T>, ServiceError>
+where
+    Q: Fn(QueryHtlcFilter) -> F,
+    F: Future<Output = Result<PagingResult<T>, ServiceError>>,
+{
+    let transfer_ids = std::mem::take(&mut filter.transfer_ids);
+    // A filter that names no transfer is still one query: it matches on its other fields.
+    let no_ids = transfer_ids.is_empty().then_some([].as_slice());
+    let mut found = Vec::new();
+    for batch in transfer_ids.chunks(TRANSFER_IDS_PER_REQUEST).chain(no_ids) {
+        let filter = QueryHtlcFilter {
+            transfer_ids: batch.to_vec(),
+            ..filter.clone()
+        };
+        found.extend(query(filter).await?.items);
+    }
+    Ok(PagingResult::complete(found))
 }
 
 fn decode_payment_hashes(payment_hashes: &[String]) -> Result<Vec<Vec<u8>>, ServiceError> {
@@ -294,32 +329,4 @@ fn decode_payment_hashes(payment_hashes: &[String]) -> Result<Vec<Vec<u8>>, Serv
 }
 
 #[cfg(test)]
-mod tests {
-    use super::decode_payment_hashes;
-    use crate::services::ServiceError;
-
-    #[test]
-    fn decodes_hex_payment_hashes() {
-        let hash = "a".repeat(64);
-        assert_eq!(
-            decode_payment_hashes(std::slice::from_ref(&hash)).unwrap(),
-            vec![hex::decode(&hash).unwrap()]
-        );
-    }
-
-    #[test]
-    fn rejects_a_non_hex_payment_hash() {
-        assert!(matches!(
-            decode_payment_hashes(&["zz".to_string()]),
-            Err(ServiceError::InvalidPaymentHash(h)) if h == "zz"
-        ));
-    }
-
-    #[test]
-    fn rejects_an_odd_length_payment_hash() {
-        assert!(matches!(
-            decode_payment_hashes(&["abc".to_string()]),
-            Err(ServiceError::InvalidPaymentHash(_))
-        ));
-    }
-}
+mod tests;

@@ -34,7 +34,7 @@ To do so, when preparing to send a payment, set the conversion options. The conv
 
 <div class="warning">
 <h4>Developer note</h4>
-When the price moves past the maximum slippage, Flashnet refunds the conversion automatically. The maximum slippage must be at least 10 bps (0.1%), the default.
+When the price moves past the maximum slippage during the conversion, Flashnet refunds the conversion automatically. If it moves past it between preparing and sending, the send fails before anything is spent: prepare the payment again. The maximum slippage must be at least 10 bps (0.1%), the default.
 </div>
 
 <div class="warning">
@@ -54,7 +54,7 @@ To do so, when preparing to send a payment, set the conversion options. The conv
 
 <div class="warning">
 <h4>Developer note</h4>
-When the price moves past the maximum slippage, Flashnet refunds the conversion automatically. The maximum slippage must be at least 10 bps (0.1%), the default.
+When the price moves past the maximum slippage during the conversion, Flashnet refunds the conversion automatically. If it moves past it between preparing and sending, a send of an amount in sats, or a USDC/USDT send with fees on top, can fail before anything is spent: prepare the payment again. The maximum slippage must be at least 10 bps (0.1%), the default.
 </div>
 
 <div class="warning">

@@ -160,6 +160,7 @@ async fn test_01_lightning_hodl_success(
         .claim_htlc_payment(ClaimHtlcPaymentRequest {
             preimage: preimage.clone(),
             transfer_id: Some(alice_pending_payment.id.clone()),
+            min_amount_sats: None,
         })
         .await?;
 
