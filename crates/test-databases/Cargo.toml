@@ -1,0 +1,17 @@
+[package]
+name = "test-databases"
+version.workspace = true
+edition = "2024"
+publish = false
+
+[features]
+mysql = ["dep:mysql_async", "testcontainers-modules/mysql"]
+postgres = ["dep:tokio-postgres", "testcontainers-modules/postgres"]
+
+[dependencies]
+mysql_async = { workspace = true, optional = true }
+testcontainers.workspace = true
+testcontainers-modules.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-postgres = { workspace = true, optional = true }
+uuid.workspace = true

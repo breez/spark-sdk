@@ -27,7 +27,7 @@ DATABASE_TESTS = {
 }
 # A change here can break anything, so it gets every check.
 EVERYTHING = re.compile(r"(^|/)(Cargo\.(toml|lock)|build\.rs)$|\.(proto|sql)$"
-                        r"|^crates/(macros|utils|platform-utils)/")
+                        r"|^crates/(macros|utils|platform-utils|test-databases)/")
 # `browser-tests` is for wasm, which is not built here, and the workspace builds `uniffi`.
 FEATURE = re.compile(r'feature\s*=\s*"(?!browser-tests"|uniffi")')
 WORKSPACE = "--workspace --exclude breez-sdk-spark-wasm"

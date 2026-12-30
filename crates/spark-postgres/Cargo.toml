@@ -33,5 +33,4 @@ webpki-roots.workspace = true
 [dev-dependencies]
 rcgen.workspace = true
 spark-postgres = { workspace = true, features = ["test-utils"] }
-testcontainers.workspace = true
-testcontainers-modules = { workspace = true, features = ["postgres"] }
+test-databases = { workspace = true, features = ["postgres"] }

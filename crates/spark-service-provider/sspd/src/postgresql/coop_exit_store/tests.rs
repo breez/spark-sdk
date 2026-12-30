@@ -10,7 +10,6 @@ type Spend = (String, i32, String);
 struct Fixture {
     store: PostgresCoopExitStore,
     pool: Arc<Pool>,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -20,7 +19,6 @@ impl Fixture {
         Self {
             store: PostgresCoopExitStore::new(Arc::clone(&pool)),
             pool,
-            _database: database,
         }
     }
 

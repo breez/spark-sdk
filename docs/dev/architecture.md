@@ -38,6 +38,7 @@ so a new crate needs a row.
 | `spark-itest-images` | tool | `crates/spark-itest-images` | The itest images' tags and the state snapshot, for xtask and `spark-itest` |
 | `ssp-cli` | tool | `crates/spark-service-provider/ssp-cli` | A command line for the gRPC services of `sspd` |
 | `sspd` | tool | `crates/spark-service-provider/sspd` | A Spark service provider for the itests and the local regtest |
+| `test-databases` | tool | `crates/test-databases` | The MySQL and Postgres servers that the unit tests of a binary share |
 | `uniffi-bindgen` | tool | `crates/breez-sdk/uniffi-bindgen` | Generates the UniFFI language bindings |
 | `xtask` | tool | `crates/xtask` | The build automation behind every `make` target |
 

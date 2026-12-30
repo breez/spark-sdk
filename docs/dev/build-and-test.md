@@ -35,7 +35,7 @@ make build-wasm         # Build for WASM target
 
 ```bash
 make cargo-test         # Run Rust unit tests
-make cargo-test NEXTEST=1  # Same, test binaries in parallel through cargo-nextest, as CI runs them
+make cargo-test NEXTEST=1  # Same, test binaries in parallel through cargo-nextest
 cargo xtask test --no-docker  # Unit tests without Docker: tests that need a container are counted as left out
 make wasm-test          # Run WASM tests (browser + Node.js)
 make itest              # Integration tests (requires Docker)
@@ -69,6 +69,13 @@ Run a single test:
 ```bash
 cargo test <test_name> -p <package>
 ```
+
+The tests of a binary that need MySQL or Postgres share one server, which
+`crates/test-databases` starts in a container, and each test gets a database of its
+own. The `docker` command removes the container when the tests end, so it has to
+reach the same Docker as the tests: set `DOCKER_HOST` where the two differ. With
+`NEXTEST=1` each test is its own process and starts its own server, so run the
+database tests with plain `make cargo-test`.
 
 Through cargo test, `cargo xtask test` ends with one summary line, and fails when
 no test ran. Core's tests build with the features its dev-dependency on itself

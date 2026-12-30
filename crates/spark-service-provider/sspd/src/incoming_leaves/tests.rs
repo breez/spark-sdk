@@ -485,7 +485,6 @@ struct Fixture {
     coordinator: Arc<Coordinator>,
     bitcoind: Arc<Bitcoind>,
     pool: Arc<Pool>,
-    _database: TestDatabase,
 }
 
 impl Fixture {
@@ -527,7 +526,6 @@ impl Fixture {
             coordinator,
             bitcoind,
             pool,
-            _database: database,
         }
     }
 

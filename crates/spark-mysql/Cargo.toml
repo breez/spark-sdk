@@ -27,6 +27,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 spark-mysql = { workspace = true, features = ["test-utils"] }
-testcontainers.workspace = true
-testcontainers-modules = { workspace = true, features = ["mysql"] }
+test-databases = { workspace = true, features = ["mysql"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

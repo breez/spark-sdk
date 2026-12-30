@@ -5,8 +5,7 @@ use crate::persist::{
 };
 use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
 use spark_wallet::SessionStoreError;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+use test_databases::POSTGRES;
 
 /// Two distinct 33-byte tenant identities sharing one pool / database.
 const TENANT_A: [u8; 33] = [
@@ -74,16 +73,7 @@ async fn assert_all_stores_usable(stores: &ResolvedStores) {
 /// are provisioned over the same pool.
 #[tokio::test]
 async fn test_create_stores_migrates_once_for_all_tenants() {
-    let container = Postgres::default()
-        .start()
-        .await
-        .expect("Failed to start PostgreSQL container");
-    let host_port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("Failed to get host port");
-    let connection_string =
-        format!("host=127.0.0.1 port={host_port} user=postgres password=postgres dbname=postgres");
+    let connection_string = POSTGRES.database().await;
     let pool = create_pool(&PostgresStorageConfig::with_defaults(connection_string))
         .expect("Failed to create pool");
 

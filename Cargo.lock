@@ -1664,8 +1664,7 @@ dependencies = [
  "spark-postgres",
  "spark-sqlite",
  "spark-wallet",
- "testcontainers",
- "testcontainers-modules",
+ "test-databases",
  "thiserror 2.0.18",
  "tokio",
  "tokio-socks",
@@ -4512,8 +4511,7 @@ dependencies = [
  "spark",
  "spark-postgres",
  "spark-wallet",
- "testcontainers",
- "testcontainers-modules",
+ "test-databases",
  "thiserror 2.0.18",
  "tokio",
  "tower-http",
@@ -7302,8 +7300,7 @@ dependencies = [
  "serde_json",
  "spark-mysql",
  "spark-wallet",
- "testcontainers",
- "testcontainers-modules",
+ "test-databases",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -7327,8 +7324,7 @@ dependencies = [
  "serde_json",
  "spark-postgres",
  "spark-wallet",
- "testcontainers",
- "testcontainers-modules",
+ "test-databases",
  "thiserror 2.0.18",
  "tokio",
  "tokio-postgres",
@@ -7450,8 +7446,8 @@ dependencies = [
  "serde_json",
  "serde_with",
  "spark",
+ "test-databases",
  "testcontainers",
- "testcontainers-modules",
  "thiserror 2.0.18",
  "tokio",
  "tokio-postgres",
@@ -7695,6 +7691,18 @@ name = "termtree"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
+
+[[package]]
+name = "test-databases"
+version = "0.1.0"
+dependencies = [
+ "mysql_async",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+ "tokio-postgres",
+ "uuid",
+]
 
 [[package]]
 name = "test-log"

@@ -17,48 +17,32 @@ use spark_postgres::{PostgresStorageConfig, create_pool};
 use spark_wallet::{
     DefaultSigner, Network, SparkSigner, SparkSignerAdapter, SparkWallet, SparkWalletConfig,
 };
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+use test_databases::POSTGRES;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::postgresql::LnurlRepository;
 use crate::state::State;
 
-/// A pool over a throwaway postgres, migrated and empty of rows. The container
-/// is returned with it and stops as soon as it is dropped, so a test has to
-/// hold on to it for as long as it uses the pool.
-pub async fn test_pool() -> (ContainerAsync<Postgres>, Pool) {
-    let (container, pool) = empty_test_pool().await;
+/// A pool over a throwaway database, migrated and empty of rows.
+pub async fn test_pool() -> Pool {
+    let pool = empty_test_pool().await;
     crate::postgresql::run_migrations(&pool)
         .await
         .expect("run migrations");
-    (container, pool)
+    pool
 }
 
-/// A pool over a throwaway postgres with no schema applied.
-pub async fn empty_test_pool() -> (ContainerAsync<Postgres>, Pool) {
-    let container = Postgres::default()
-        .start()
-        .await
-        .expect("start postgres container");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("get container port");
-
-    let pool = create_pool(&PostgresStorageConfig::with_defaults(format!(
-        "host=127.0.0.1 port={port} user=postgres password=postgres dbname=postgres"
-    )))
-    .expect("create test pool");
-
-    (container, pool)
+/// A pool over a throwaway database with no schema applied.
+pub async fn empty_test_pool() -> Pool {
+    create_pool(&PostgresStorageConfig::with_defaults(
+        POSTGRES.database().await,
+    ))
+    .expect("create test pool")
 }
 
 /// A repository over a pool from [`test_pool`].
-pub async fn test_db() -> (ContainerAsync<Postgres>, crate::postgresql::LnurlRepository) {
-    let (container, pool) = test_pool().await;
-    (container, crate::postgresql::LnurlRepository::new(pool))
+pub async fn test_db() -> crate::postgresql::LnurlRepository {
+    crate::postgresql::LnurlRepository::new(test_pool().await)
 }
 
 /// The state of a regtest server over `db`. Building it connects to nothing,
