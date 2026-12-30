@@ -669,9 +669,20 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
     getCrossChainSwap: (provider: string, id: string) => Promise<StoredCrossChainSwap | null>;
     listActiveCrossChainSwaps: (provider: string) => Promise<StoredCrossChainSwap[]>;
     syncAddOutgoingChange: (record: UnversionedRecordChange) => Promise<number>;
+    /**
+     * Store a record the server accepted and drop its queued change.
+     *
+     * `localRevision` is the id of the queued change, or 0 when there is none.
+     * The cursor moves to `record.revision` only when that is the next one, so
+     * it never skips a revision another device wrote.
+     */
     syncCompleteOutgoingSync: (record: Record, localRevision: bigint) => Promise<void>;
     syncGetPendingOutgoingChanges: (limit: number) => Promise<OutgoingChange[]>;
     syncGetLastRevision: () => Promise<number>;
+    /**
+     * Insert incoming records from remote sync, and raise the cursor to the
+     * highest of their revisions in the same transaction.
+     */
     syncInsertIncomingRecords: (records: Record[]) => Promise<void>;
     syncDeleteIncomingRecord: (record: Record) => Promise<void>;
     syncGetIncomingRecords: (limit: number) => Promise<IncomingChange[]>;
@@ -685,6 +696,7 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
      * Implementations must do this atomically.
      */
     syncResetState: () => Promise<void>;
+    /** Get the synced records whose revision is exactly `revision`. */
     syncGetRecords: (revision: bigint) => Promise<Record[]>;
 }"#;
 
