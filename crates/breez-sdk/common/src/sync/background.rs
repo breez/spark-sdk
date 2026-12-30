@@ -334,11 +334,7 @@ impl SyncProcessor {
             debug!("Stopping sync loop, shutdown signal: {signal:?}");
             self.stopping.send_replace(true);
         };
-        tokio::join!(
-            biased;
-            stop_on_shutdown,
-            self.sync_on_triggers(pull_trigger)
-        );
+        tokio::join!(stop_on_shutdown, self.sync_on_triggers(pull_trigger));
     }
 
     fn is_stopping(&self) -> bool {
