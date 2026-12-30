@@ -26,7 +26,10 @@ use crate::{
         StoredCrossChainSwap, parse_cached_lightning_address,
     },
     sync_storage::{IncomingChange, OutgoingChange, Record, UnversionedRecordChange},
-    utils::{payments::emit_payment_metadata_updated, time::now_secs},
+    utils::{
+        payments::{emit_payment_metadata_updated, get_payment_with_conversion_details},
+        time::now_secs,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -321,13 +324,7 @@ impl SyncedRecordHandler {
         }
 
         match record_type {
-            RecordType::PaymentMetadata => {
-                self.handle_payment_metadata_update(
-                    change.new_state.data,
-                    change.new_state.id.data_id,
-                )
-                .await
-            }
+            RecordType::PaymentMetadata => self.handle_incoming_payment_metadata(change).await,
             RecordType::Contact => {
                 self.handle_contact_change(change.new_state.data, change.new_state.id.data_id)
                     .await
@@ -363,11 +360,8 @@ impl SyncedRecordHandler {
 
         match record_type {
             RecordType::PaymentMetadata => {
-                self.handle_payment_metadata_update(
-                    change.change.updated_fields,
-                    change.change.id.data_id,
-                )
-                .await
+                self.store_payment_metadata(change.change.updated_fields, change.change.id.data_id)
+                    .await
             }
             RecordType::Contact => {
                 self.handle_contact_change(change.change.updated_fields, change.change.id.data_id)
@@ -381,7 +375,44 @@ impl SyncedRecordHandler {
         }
     }
 
-    async fn handle_payment_metadata_update(
+    /// Stores the metadata, and announces the payment unless nothing changed: a move
+    /// brings back every record this device already has.
+    async fn handle_incoming_payment_metadata(
+        &self,
+        change: CommonIncomingChange,
+    ) -> anyhow::Result<()> {
+        let payment_id = change.new_state.id.data_id;
+        let is_announced = self.initial_pull_done.load(Ordering::Relaxed);
+        let is_known_data = change
+            .old_state
+            .is_some_and(|old_state| old_state.data == change.new_state.data);
+
+        // Known data may still be new to the payment, when storing it failed before.
+        let payment_before = if is_announced && is_known_data {
+            self.payment_as_json(&payment_id).await
+        } else {
+            None
+        };
+        self.store_payment_metadata(change.new_state.data, payment_id.clone())
+            .await?;
+        if !is_announced
+            || (is_known_data && payment_before == self.payment_as_json(&payment_id).await)
+        {
+            return Ok(());
+        }
+        emit_payment_metadata_updated(&self.storage, &self.event_emitter, &payment_id).await;
+        Ok(())
+    }
+
+    async fn payment_as_json(&self, payment_id: &str) -> Option<Value> {
+        let storage = Arc::clone(&self.storage);
+        let payment = get_payment_with_conversion_details(payment_id.to_string(), storage)
+            .await
+            .ok()?;
+        serde_json::to_value(payment).ok()
+    }
+
+    async fn store_payment_metadata(
         &self,
         updated_fields: HashMap<String, Value>,
         data_id: String,
@@ -393,11 +424,8 @@ impl SyncedRecordHandler {
         .map_err(|e| StorageError::Serialization(e.to_string()))?;
 
         self.storage
-            .insert_payment_metadata(data_id.clone(), metadata)
+            .insert_payment_metadata(data_id, metadata)
             .await?;
-        if self.initial_pull_done.load(Ordering::Relaxed) {
-            emit_payment_metadata_updated(&self.storage, &self.event_emitter, &data_id).await;
-        }
         Ok(())
     }
 

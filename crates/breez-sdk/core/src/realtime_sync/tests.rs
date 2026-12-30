@@ -23,7 +23,9 @@ use tonic::{Status, Streaming};
 
 use super::{SyncedRecordHandler, SyncedStorage, storage::RecordType};
 use crate::{
-    Contact, EventEmitter, ListContactsRequest, LnurlPayInfo, PaymentMetadata, Storage,
+    Contact, ConversionStatus, EventEmitter, EventListener, ListContactsRequest, LnurlPayInfo,
+    Payment, PaymentDetails, PaymentMetadata, PaymentMethod, PaymentStatus, PaymentType, SdkEvent,
+    Storage,
     persist::{StoredCrossChainSwap, sqlite::SqliteStorage},
     sync_storage::{Record as StoredRecord, SyncStorageWrapper},
 };
@@ -1017,4 +1019,120 @@ async fn record_the_new_server_refuses_does_not_stop_a_move() {
     assert_eq!(new_server.contact_updated_at("c"), Some(10));
     assert_eq!(new_server.contact_updated_at("queued"), Some(10));
     assert_eq!(new_server.contact_updated_at("large"), None);
+}
+
+fn payment(id: &str) -> Payment {
+    Payment {
+        id: id.to_string(),
+        payment_type: PaymentType::Send,
+        status: PaymentStatus::Completed,
+        amount: 1_000,
+        fees: 0,
+        timestamp: 1,
+        method: PaymentMethod::Spark,
+        details: Some(PaymentDetails::Spark {
+            invoice_details: None,
+            htlc_details: None,
+            conversion_info: None,
+        }),
+        conversion_details: None,
+    }
+}
+
+fn conversion_metadata(status: ConversionStatus) -> PaymentMetadata {
+    PaymentMetadata {
+        conversion_status: Some(status),
+        ..Default::default()
+    }
+}
+
+/// Collects the ids of the payments announced as updated.
+#[derive(Clone, Default)]
+struct UpdatedPayments(Arc<Mutex<Vec<String>>>);
+
+impl UpdatedPayments {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+#[macros::async_trait]
+impl EventListener for UpdatedPayments {
+    async fn on_event(&self, event: SdkEvent) {
+        if let SdkEvent::PaymentMetadataUpdated { payment } = event {
+            self.0.lock().unwrap().push(payment.id);
+        }
+    }
+}
+
+/// A handler on `local` that finished its first pull, so that it announces updates.
+async fn announcing_handler(local: &Arc<dyn Storage>) -> (SyncedRecordHandler, UpdatedPayments) {
+    let updated = UpdatedPayments::default();
+    let emitter = Arc::new(EventEmitter::new(true));
+    emitter
+        .add_external_listener(Box::new(updated.clone()))
+        .await;
+    let handler = SyncedRecordHandler::new(Arc::clone(local), emitter, None);
+    handler.on_sync_completed(Some(0), None).await.unwrap();
+    (handler, updated)
+}
+
+#[tokio::test]
+async fn own_pushes_after_a_gap_are_not_announced() {
+    let server = FakeSyncServer::new();
+    let local: Arc<dyn Storage> = Arc::new(SqliteStorage::new(&new_dir()).unwrap());
+    let (handler, updated) = announcing_handler(&local).await;
+    let a = Device::open_with(local, Arc::new(handler), &server, false).await;
+    for id in ["p1", "p2"] {
+        a.storage().apply_payment_update(payment(id)).await.unwrap();
+        a.storage()
+            .insert_payment_metadata(
+                id.to_string(),
+                conversion_metadata(ConversionStatus::Pending),
+            )
+            .await
+            .unwrap();
+    }
+    server.write_before_next_push(&contact_id("other"), &contact_data("other", 10));
+    a.sync().await.unwrap();
+    a.sync().await.unwrap();
+    assert_eq!(a.contact_updated_at("other").await, Some(10));
+    assert_eq!(updated.take(), Vec::<String>::new());
+
+    let b = Device::open(&new_dir(), &server, false).await;
+    b.sync().await.unwrap();
+    b.storage()
+        .insert_payment_metadata(
+            "p1".to_string(),
+            conversion_metadata(ConversionStatus::Completed),
+        )
+        .await
+        .unwrap();
+    b.sync().await.unwrap();
+    a.sync().await.unwrap();
+    assert_eq!(updated.take(), ["p1"]);
+}
+
+/// The record is stored before the wallet's tables, so a retry finds it unchanged.
+#[tokio::test]
+async fn payment_updated_by_a_retry_is_announced() {
+    let local: Arc<dyn Storage> = Arc::new(SqliteStorage::new(&new_dir()).unwrap());
+    local.apply_payment_update(payment("p")).await.unwrap();
+    let (handler, updated) = announcing_handler(&local).await;
+    let record = || Record {
+        id: RecordId::new(RecordType::PaymentMetadata.to_string(), "p"),
+        revision: 1,
+        schema_version: RecordType::PaymentMetadata.schema_version(),
+        data: serde_json::from_value(json!(conversion_metadata(ConversionStatus::Completed)))
+            .unwrap(),
+    };
+
+    for expected in [vec!["p"], vec![]] {
+        let retried = IncomingChange {
+            new_state: record(),
+            old_state: Some(record()),
+        };
+        let _ = handler.on_incoming_change(retried).await.unwrap();
+        assert_eq!(updated.take(), expected);
+    }
 }
