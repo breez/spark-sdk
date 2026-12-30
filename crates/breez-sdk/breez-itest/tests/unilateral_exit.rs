@@ -4976,6 +4976,13 @@ async fn transfer_until_renewed(sdk: &LocalSdk, partner: &LocalSdk) -> Result<()
         };
         let address = to.spark_wallet.get_spark_address()?;
         let mut events = to.spark_wallet.subscribe_events();
+        // Both wallets of `from` renew a leaf that arrives due, and the one the
+        // operators refuse keeps its old copy. The transfer asks again and gets
+        // the renewed leaf, but only once the operators have stored their answer
+        // to the other wallet, which can take most of a second.
+        if held_refund_timelock(from).await? <= Some(RENEWAL_TIMELOCK) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         let balance = from.spark_wallet.get_balance().await?;
         from.spark_wallet.transfer(balance, &address, None).await?;
         wait_for_event(&mut events, 30, "TransferClaimed", |event| match &event {
@@ -5153,5 +5160,8 @@ async fn single_leaf_id(sdk: &LocalSdk) -> Result<spark_wallet::TreeNodeId> {
         other => anyhow::bail!("expected one available leaf, got {}", other.len()),
     }
 }
+
+/// The refund timelock at which a wallet renews a leaf.
+const RENEWAL_TIMELOCK: u32 = 100;
 
 const MAX_TRANSFERS_PER_RENEWAL: usize = 60;
