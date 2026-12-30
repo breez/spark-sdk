@@ -1,9 +1,9 @@
 //! Mainnet teardown (env-gated).
 //!
 //! Drains the deterministic "Bob" wallet back to the test account ("Alice"),
-//! converting any tokens to **sats** as they are sent so Alice stays
-//! sats-denominated and fundable for future runs. This doubles as a real test of
-//! sending a full token balance through a token→sats conversion.
+//! converting any tokens to **sats** via a send-all-with-conversion so Alice
+//! stays sats-denominated and fundable for future runs. This doubles as a real
+//! test of the send-all token→sats conversion path.
 //!
 //! Run **last** in CI (as an `if: always()` step) so funds are recovered even
 //! when the conversion tests fail. Because Bob is deterministic, funds left by a
@@ -32,15 +32,20 @@ use tracing::{info, warn};
 /// more than price here.
 const TEARDOWN_MAX_SLIPPAGE_BPS: u32 = 500;
 
-/// Drain Bob back to Alice: first his tokens, converted to sats, then his sats.
+/// Drain Bob back to Alice. If Bob holds tokens, convert them (and any sats) to
+/// sats via a send-all-with-conversion; otherwise return any residual sats.
 #[test_log::test(tokio::test)]
 async fn test_mainnet_teardown_drain_bob_to_alice() -> Result<()> {
-    // Bob has no stable balance here: its worker would convert his sats to tokens
-    // while they are being drained, and the tokens would land after the drain.
-    // Alice needn't be funded, since she's the recipient.
-    let Some((mut alice, bob, token_id, snap)) = mainnet_test_setup(false, false).await? else {
-        return Ok(());
+    let Some((mnemonic, api_key)) = mainnet_test_creds() else {
+        return skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset");
     };
+    // The active stable token makes the drain a send-all that also takes Bob's
+    // sats. The threshold keeps him from auto-converting those sats himself:
+    // the tokens would land after the drain has read his balance.
+    let bob_stable = mainnet_stable_balance_config(Some(u64::MAX));
+    let (mut alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, Some(bob_stable)).await?;
+    let token_id = mainnet_test_token_id();
+    let snap = snapshot_test_pair(&alice, &bob, &token_id).await?;
 
     // Reclaim anything stuck mid-conversion first.
     if let Err(e) = bob.sdk.refund_pending_conversions().await {
@@ -71,7 +76,11 @@ async fn test_mainnet_teardown_drain_bob_to_alice() -> Result<()> {
         .payment_request;
 
     if bob_token_balance > 0 {
-        info!("Teardown: draining {bob_token_balance} tokens to Alice via token→sats conversion");
+        // Send-all-with-conversion: converts ALL of Bob's tokens to sats and
+        // includes his existing sat balance, sending everything to Alice.
+        info!(
+            "Teardown: draining {bob_token_balance} tokens (+{bob_sats} sats) to Alice via token→sats conversion"
+        );
         let prepare = bob
             .sdk
             .prepare_send_payment(PrepareSendPaymentRequest {
@@ -91,10 +100,11 @@ async fn test_mainnet_teardown_drain_bob_to_alice() -> Result<()> {
             })
             .await?;
 
+        // Also a test of the send-all token→sats conversion.
         let estimate = prepare
             .conversion_estimate
             .as_ref()
-            .expect("Drain conversion should produce an estimate");
+            .expect("Send-all conversion should produce an estimate");
         assert!(
             matches!(
                 estimate.options.conversion_type,
@@ -129,8 +139,9 @@ async fn test_mainnet_teardown_drain_bob_to_alice() -> Result<()> {
         wait_for_payment_succeeded_event(&mut alice.events, PaymentType::Receive, 120).await?;
     }
 
-    // Drain Bob's sats. Runs before the final assertion so a partially-drained
-    // Bob is still cleaned up.
+    // Drain any remaining sats. Unconditional: covers the tokenless case and
+    // any residual after the token drain. Runs before the final assertions so a
+    // partially-drained Bob is still cleaned up.
     bob.sdk.sync_wallet(SyncWalletRequest {}).await?;
     let remaining_sats = bob
         .sdk

@@ -120,33 +120,33 @@ pub async fn build_mainnet_sdk_from_mnemonic(
     })
 }
 
+/// Stable balance held in the test token. Without `threshold_sats`, the SDK
+/// auto-converts from the pool's minimum. Slippage is the SDK's default.
+pub fn mainnet_stable_balance_config(threshold_sats: Option<u64>) -> StableBalanceConfig {
+    StableBalanceConfig {
+        tokens: vec![StableBalanceToken {
+            label: "USDB".to_string(),
+            token_identifier: mainnet_test_token_id(),
+        }],
+        default_active_label: Some("USDB".to_string()),
+        threshold_sats,
+        max_slippage_bps: None,
+    }
+}
+
 /// Build the two mainnet test wallets.
 ///
 /// - **Alice** = the env mnemonic (the pre-funded test account, the funder).
 /// - **Bob** = deterministically derived from Alice's mnemonic via a fixed
 ///   passphrase (recoverable, swept back to Alice on teardown).
 ///
-/// When `stable_balance` is true, **Bob** (the receiver) is configured with a
-/// USDB stable-balance config; `threshold_sats`/`max_slippage_bps` are left
-/// `None` so the SDK applies the pool-derived minimum and default slippage.
+/// `bob_stable` is **Bob**'s (the receiver's) stable-balance config, usually
+/// from [`mainnet_stable_balance_config`].
 pub async fn mainnet_alice_bob(
     mnemonic: &str,
     api_key: &str,
-    stable_balance: bool,
+    bob_stable: Option<StableBalanceConfig>,
 ) -> Result<(SdkInstance, SdkInstance)> {
-    let bob_stable = stable_balance.then(|| {
-        let token_id = mainnet_test_token_id();
-        StableBalanceConfig {
-            tokens: vec![StableBalanceToken {
-                label: "USDB".to_string(),
-                token_identifier: token_id,
-            }],
-            default_active_label: Some("USDB".to_string()),
-            threshold_sats: None,
-            max_slippage_bps: None,
-        }
-    });
-
     let alice_dir = tempfile::Builder::new()
         .prefix("breez-sdk-mainnet-alice")
         .tempdir()?;
@@ -430,7 +430,8 @@ pub async fn snapshot_test_pair(
 /// Pair with [`log_test_diff`] at the end of the test body to emit a single
 /// per-test cost line covering both wallets + combined totals.
 ///
-/// - `stable_balance_on_bob` — third arg to [`mainnet_alice_bob`].
+/// - `stable_balance_on_bob`: gives Bob [`mainnet_stable_balance_config`] with
+///   the pool's minimum as its threshold.
 /// - `require_alice_funded` — when true, also syncs Alice and returns `None`
 ///   if her sat balance is zero.
 pub async fn mainnet_test_setup(
@@ -441,7 +442,8 @@ pub async fn mainnet_test_setup(
         skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset")?;
         return Ok(None);
     };
-    let (alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, stable_balance_on_bob).await?;
+    let bob_stable = stable_balance_on_bob.then(|| mainnet_stable_balance_config(None));
+    let (alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, bob_stable).await?;
 
     let token_id = mainnet_test_token_id();
     let snapshot = snapshot_test_pair(&alice, &bob, &token_id).await?;
