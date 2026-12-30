@@ -2,7 +2,7 @@
 //! in-memory server that follows the real revision rules.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
@@ -232,20 +232,25 @@ impl NewRecordHandler for OldAppHandler {
     async fn on_sync_failed(&self) {}
 }
 
-/// Edits contact "edited" and deletes contact "deleted" while the first incoming
-/// record is being applied.
+/// Edits contact "edited" and deletes contact "deleted", each right before its
+/// incoming record is first written to the wallet's tables.
 struct UserEditsMeanwhile {
     inner: SyncedRecordHandler,
+    changed_ids: Mutex<HashSet<String>>,
     synced_storage: Arc<OnceLock<Arc<dyn Storage>>>,
 }
 
 #[macros::async_trait]
 impl NewRecordHandler for UserEditsMeanwhile {
     async fn on_incoming_change(&self, change: IncomingChange) -> Result<RecordOutcome> {
-        if change.new_state.revision == 1 && change.new_state.id == contact_id("first") {
+        let id = change.new_state.id.data_id.clone();
+        if self.changed_ids.lock().unwrap().insert(id.clone()) {
             let storage = self.synced_storage.get().unwrap();
-            storage.insert_contact(contact("edited", 40)).await?;
-            storage.delete_contact("deleted".to_string()).await?;
+            match id.as_str() {
+                "edited" => storage.insert_contact(contact("edited", 40)).await?,
+                "deleted" => storage.delete_contact(id).await?,
+                _ => {}
+            }
         }
         self.inner.on_incoming_change(change).await
     }
@@ -653,7 +658,7 @@ async fn edit_during_a_move_wins() {
 
 #[tokio::test]
 async fn edits_while_records_are_applied_win() {
-    let ids = ["first", "edited", "deleted"];
+    let ids = ["unchanged", "edited", "deleted"];
     let (dir_a, dir_b) = (new_dir(), new_dir());
     for dir in [&dir_a, &dir_b] {
         let device = Device::open(dir, &FakeSyncServer::new(), false).await;
@@ -675,6 +680,7 @@ async fn edits_while_records_are_applied_win() {
             Arc::new(EventEmitter::new(true)),
             None,
         ),
+        changed_ids: Mutex::default(),
         synced_storage: Arc::clone(&synced_storage),
     };
     let a = Device::open_with(local, Arc::new(handler), &new_server, true).await;
@@ -684,7 +690,11 @@ async fn edits_while_records_are_applied_win() {
     b.sync().await.unwrap();
 
     for (name, device) in [("a", &a), ("b", &b)] {
-        assert_eq!(device.contact_updated_at("first").await, Some(10), "{name}");
+        assert_eq!(
+            device.contact_updated_at("unchanged").await,
+            Some(10),
+            "{name}"
+        );
         assert_eq!(
             device.contact_updated_at("edited").await,
             Some(40),

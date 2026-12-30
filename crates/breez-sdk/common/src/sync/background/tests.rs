@@ -2412,6 +2412,54 @@ async fn edited_record_is_kept_until_the_edit_is_applied() {
     assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
 }
 
+/// Only a failed sync is retried soon.
+#[macros::async_test_all]
+async fn failure_to_apply_an_edit_fails_the_sync() {
+    let mut storage = MockSyncStorage::new();
+    storage.expect_get_incoming_records().returning(|_| {
+        Ok(vec![storage::IncomingChange {
+            new_state: create_contact(5, "incoming"),
+            old_state: None,
+        }])
+    });
+    storage
+        .expect_update_record_from_incoming()
+        .returning(|_| Ok(()));
+    expect_newest_change(&mut storage, Some(1));
+    let mut sequence = Sequence::new();
+    for changes in [
+        vec![],
+        vec![create_outgoing_change_with_fields(
+            "Contact",
+            "c1",
+            1,
+            HashMap::new(),
+        )],
+    ] {
+        storage
+            .expect_get_pending_outgoing_changes()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(move |_| Ok(changes.clone()));
+    }
+    storage.expect_delete_incoming_record().never();
+    let mut handler = MockNewRecordHandler::new();
+    let mut handler_calls = Sequence::new();
+    handler
+        .expect_on_incoming_change()
+        .times(1)
+        .in_sequence(&mut handler_calls)
+        .returning(|_| Ok(RecordOutcome::Completed));
+    handler
+        .expect_on_incoming_change()
+        .times(1)
+        .in_sequence(&mut handler_calls)
+        .returning(|_| Err(anyhow!("disk error")));
+    let processor = create_processor(storage, handler, MockSyncerClient::new());
+
+    processor.pull_sync_once_local().await.unwrap_err();
+}
+
 #[macros::async_test_all]
 async fn different_server_makes_earlier_merges_run_again() {
     let mut storage = storage_with_unmerged_record();

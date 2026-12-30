@@ -835,13 +835,14 @@ impl SyncProcessor {
     /// overlaid, so that the handler sees the true combined state. Does so again when the
     /// user changed the record meanwhile: applying it may have overwritten that change in
     /// the wallet's tables. Updates `queued` when the queue grew. The inner result is the
-    /// handler's.
+    /// handler's for the first time. A later failure fails the sync, which retries it soon.
     async fn apply_incoming(
         &self,
         incoming: IncomingChange,
         queued: &mut QueuedChanges,
     ) -> anyhow::Result<anyhow::Result<RecordOutcome>> {
         let id = incoming.new_state.id.clone();
+        let mut is_applied = false;
         loop {
             let mut combined = incoming.clone();
             for change in queued.by_record.get(&id).into_iter().flatten() {
@@ -852,8 +853,13 @@ impl SyncProcessor {
             }
             let outcome = self.new_record_handler.on_incoming_change(combined).await;
             if outcome.is_err() {
-                return Ok(outcome);
+                return if is_applied {
+                    outcome.map(Ok)
+                } else {
+                    Ok(outcome)
+                };
             }
+            is_applied = true;
 
             let newest_change = self.storage.get_latest_outgoing_change().await?;
             if newest_change.map(|newest| newest.change.local_revision) == queued.last_queue_id {
