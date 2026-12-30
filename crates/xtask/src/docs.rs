@@ -539,7 +539,8 @@ fn check_doc_snippets_react_native_cmd(skip_binding_gen: bool) -> Result<()> {
         if !status.success() {
             anyhow::bail!("Failed to build the bindings library for React Native");
         }
-        let library = workspace_root.join("target/debug").join(format!(
+        let debug_dir = crate::workspace_metadata()?.target_directory.join("debug");
+        let library = debug_dir.join(format!(
             "{}breez_sdk_spark_bindings{}",
             env::consts::DLL_PREFIX,
             env::consts::DLL_SUFFIX
