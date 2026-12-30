@@ -1,7 +1,8 @@
 //! Lightspark's dev environment, where the SSP prices payments with partner fees.
 //!
 //! Its endpoints are bundled, and its credentials are read from the environment
-//! so they stay out of the repository. A test that finds no partner key skips:
+//! so they stay out of the repository. A test skips when `DEV_PARTNER_KEY` is unset
+//! and fails when it is set without the rest:
 //!
 //! | Variable | Holds |
 //! |---|---|
@@ -10,7 +11,7 @@
 //! | `DEV_SPARK_CONFIG` | optional, path to a `SparkConfig` JSON to use instead of the bundled dev operators and SSP |
 //! | `DEV_CHAIN_SERVICE_URL`, `DEV_FAUCET_URL` | optional, to override the dev mempool API and faucet |
 //! | `DEV_PARTNER_ISSUER`, `DEV_PARTNER_AFFILIATE` | the token's `iss` and `sub` (dev fixture values by default) |
-//! | `DEV_AFFILIATE_MNEMONIC`, `DEV_PARTNER_MNEMONIC` | optional, the fee payout wallets, to check their shares |
+//! | `DEV_AFFILIATE_MNEMONIC`, `DEV_PARTNER_MNEMONIC` | the fee payout wallets, to check each records its share |
 //! | `DEV_FUNDING_MNEMONIC` | optional, a funded wallet tests are paid from instead of the rate-limited faucet |
 
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use breez_sdk_spark::{
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use p256::pkcs8::DecodePrivateKey;
 use rand::RngCore;
-use tokio::sync::mpsc;
+use tokio::sync::{OnceCell, mpsc};
 use tracing::{info, warn};
 
 use crate::helpers::regtest::apply_storage;
@@ -44,8 +45,8 @@ pub struct DevEnv {
     partner_key: SigningKey,
     issuer: String,
     affiliate: String,
-    pub affiliate_mnemonic: Option<String>,
-    pub partner_mnemonic: Option<String>,
+    payout_mnemonics: [String; 2],
+    payout_wallets: OnceCell<Vec<SdkInstance>>,
     funding_mnemonic: Option<String>,
 }
 
@@ -64,19 +65,22 @@ pub struct DevWalletOptions {
 }
 
 impl DevEnv {
-    /// The dev environment from the variables above. `None`, logged, when any
-    /// required one is unset, so a test can skip.
+    /// The dev environment from the variables above. `None`, logged, when no
+    /// partner key is set, so a test can skip.
+    ///
+    /// # Panics
+    ///
+    /// With a partner key but the rest missing or invalid: skipping would pass a
+    /// test that checked nothing.
     pub fn from_env() -> Option<Self> {
-        match Self::load() {
-            Ok(env) => Some(env),
-            Err(e) => {
-                warn!("Skipping a dev environment test: {e:#}");
-                None
-            }
-        }
+        let Ok(key_path) = std::env::var("DEV_PARTNER_KEY") else {
+            warn!("Skipping a dev environment test: DEV_PARTNER_KEY is not set");
+            return None;
+        };
+        Some(Self::load(&key_path).unwrap_or_else(|e| panic!("invalid dev environment: {e:#}")))
     }
 
-    fn load() -> Result<Self> {
+    fn load(key_path: &str) -> Result<Self> {
         let var = |name: &str| std::env::var(name).with_context(|| format!("{name} is not set"));
         let spark_config: SparkConfig = match std::env::var("DEV_SPARK_CONFIG") {
             Ok(path) => serde_json::from_slice(
@@ -85,9 +89,8 @@ impl DevEnv {
             .with_context(|| format!("parsing {path}"))?,
             Err(_) => serde_json::from_str(DEV_SPARK_CONFIG)?,
         };
-        let key_path = var("DEV_PARTNER_KEY")?;
         let key_file =
-            std::fs::read_to_string(&key_path).with_context(|| format!("reading {key_path}"))?;
+            std::fs::read_to_string(key_path).with_context(|| format!("reading {key_path}"))?;
         let pem = pem_block(&key_file).context("no PKCS#8 private key in DEV_PARTNER_KEY")?;
         Ok(Self {
             chain_service_url: std::env::var("DEV_CHAIN_SERVICE_URL")
@@ -107,8 +110,8 @@ impl DevEnv {
                 .unwrap_or_else(|_| "breez.dev.test".to_string()),
             affiliate: std::env::var("DEV_PARTNER_AFFILIATE")
                 .unwrap_or_else(|_| "breez.affiliate.dev.test".to_string()),
-            affiliate_mnemonic: std::env::var("DEV_AFFILIATE_MNEMONIC").ok(),
-            partner_mnemonic: std::env::var("DEV_PARTNER_MNEMONIC").ok(),
+            payout_mnemonics: [var("DEV_AFFILIATE_MNEMONIC")?, var("DEV_PARTNER_MNEMONIC")?],
+            payout_wallets: OnceCell::new(),
             funding_mnemonic: std::env::var("DEV_FUNDING_MNEMONIC").ok(),
         })
     }
@@ -199,6 +202,23 @@ impl DevEnv {
             faucet: self.faucet.clone(),
             turnkey_guard: None,
         })
+    }
+
+    /// The wallets partner fees are paid to. Every dev run shares them, so their
+    /// history is long and a first sync slow: they are opened once.
+    pub async fn payout_wallets(&self) -> Result<&[SdkInstance]> {
+        let wallets = self.payout_wallets.get_or_try_init(|| async {
+            let mut wallets = Vec::new();
+            for mnemonic in &self.payout_mnemonics {
+                let options = DevWalletOptions {
+                    mnemonic: Some(mnemonic.clone()),
+                    ..Default::default()
+                };
+                wallets.push(self.wallet(options).await?);
+            }
+            anyhow::Ok(wallets)
+        });
+        Ok(wallets.await?)
     }
 
     /// Funds `wallet` with `amount_sats` over Spark, from the funding wallet if

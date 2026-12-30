@@ -121,21 +121,12 @@ fn fixed_fee(fee: &ReceiveFee) -> u64 {
     }
 }
 
-/// Checks the fee payout wallets each recorded their share of `payment_id`, when
-/// their mnemonics are configured, and that together they got less than the fee.
+/// Checks the fee payout wallets each recorded their share of `payment_id`, and
+/// that together they got less than the fee.
 async fn check_fee_shares(dev: &DevEnv, payment_id: &str, fee_sats: u64) -> Result<()> {
     let mut shares = 0u64;
-    for mnemonic in [&dev.affiliate_mnemonic, &dev.partner_mnemonic]
-        .into_iter()
-        .flatten()
-    {
-        let payout = dev
-            .wallet(DevWalletOptions {
-                mnemonic: Some(mnemonic.clone()),
-                ..Default::default()
-            })
-            .await?;
-        let share = settled(&payout, payment_id).await?;
+    for payout in dev.payout_wallets().await? {
+        let share = settled(payout, payment_id).await?;
         assert_eq!(share.payment_type, PaymentType::Receive);
         assert_eq!(share.method, PaymentMethod::Spark);
         assert_eq!(share.fees, 0);
