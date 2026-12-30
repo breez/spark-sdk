@@ -651,3 +651,91 @@ fn an_already_claimed_deposit_is_not_a_claim_failure() {
     ));
     assert!(!is_already_claimed_error("insufficient funds"));
 }
+
+// ---- store_early_claim_status ----
+
+#[cfg(all(feature = "sqlite", not(target_family = "wasm")))]
+mod early_claim_status {
+    use bitcoin::{
+        Amount, ScriptBuf, Transaction, TxOut, absolute::LockTime, transaction::Version,
+    };
+
+    use crate::{
+        InstantClaimStatus,
+        sdk::{BreezSdk, test_sdk::offline_sdk_in},
+        utils::utxo_fetcher::DetailedUtxo,
+    };
+
+    async fn offline_sdk() -> BreezSdk {
+        let dir = std::env::temp_dir().join(format!(
+            "breez-sdk-test-early-claim-{}",
+            uuid::Uuid::new_v4()
+        ));
+        offline_sdk_in(dir.to_string_lossy().into_owned()).await
+    }
+
+    fn deposit() -> DetailedUtxo {
+        let tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: ScriptBuf::new(),
+            }],
+        };
+        DetailedUtxo {
+            txid: tx.compute_txid(),
+            tx,
+            vout: 0,
+            value: 50_000,
+        }
+    }
+
+    fn submitted() -> InstantClaimStatus {
+        InstantClaimStatus::Submitted {
+            claim_id: "claim".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_submitted_claim_is_recorded_after_a_sync_removed_the_deposit() {
+        let sdk = offline_sdk().await;
+        let deposit = deposit();
+        let txid = deposit.txid.to_string();
+        sdk.storage
+            .add_deposit(txid.clone(), 0, deposit.value, false)
+            .await
+            .unwrap();
+        sdk.storage.delete_deposit(txid.clone(), 0).await.unwrap();
+
+        sdk.store_early_claim_status(&deposit, submitted())
+            .await
+            .unwrap();
+
+        let stored = sdk.stored_deposit(&txid, 0).await.unwrap().unwrap();
+        assert_eq!(stored.instant_claim_status, Some(submitted()));
+        assert_eq!(stored.amount_sats, deposit.value);
+        sdk.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_deposit_that_matured_during_the_claim_stays_mature() {
+        let sdk = offline_sdk().await;
+        let deposit = deposit();
+        let txid = deposit.txid.to_string();
+        sdk.storage
+            .add_deposit(txid.clone(), 0, deposit.value, true)
+            .await
+            .unwrap();
+
+        sdk.store_early_claim_status(&deposit, submitted())
+            .await
+            .unwrap();
+
+        let stored = sdk.stored_deposit(&txid, 0).await.unwrap().unwrap();
+        assert!(stored.is_mature);
+        assert_eq!(stored.instant_claim_status, Some(submitted()));
+        sdk.disconnect().await.unwrap();
+    }
+}
