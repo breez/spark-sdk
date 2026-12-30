@@ -1936,14 +1936,16 @@ async fn refused_change_is_sent_once() {
 async fn refused_change_is_not_skipped_without_a_pull() {
     let mut client = MockSyncerClient::new();
     refuse_record(&mut client, "a", 2);
+    let mut handler = MockNewRecordHandler::new();
+    handler.expect_on_sync_failed().times(2).returning(|| ());
     let processor = checked(create_processor(
         storage_with_changes_to_two_records(vec![]),
-        MockNewRecordHandler::new(),
+        handler,
         client,
     ));
 
     for _ in 0..2 {
-        processor.push_sync_once(false).await.unwrap_err();
+        processor.sync_step(false).await.unwrap_err();
     }
 }
 
