@@ -275,8 +275,15 @@ fn database_dumps() -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Restores into a data directory outside the base image's volume, so the data
-/// stays in the image's layers.
+/// Where the snapshot's databases live in [`DATABASE_IMAGE`]: outside the base
+/// image's volume, where a build keeps nothing.
+const DATABASE_DATADIR: &str = "/var/lib/postgresql/snapshot";
+
+/// Declares the data directory a volume once it is restored, so every container
+/// gets a copy outside the image's layers. On overlayfs the first open of a
+/// layer's file for writing copies it up, and a backend that waits for another
+/// backend's copy is interrupted by any signal: Postgres then fails the query
+/// with "could not open file ...: Interrupted system call".
 fn database_dockerfile() -> String {
     // The restore's server runs with `wal_recycle=off`: it would otherwise keep the
     // WAL segments the restore filled as spares in the data directory, hundreds of
@@ -302,8 +309,9 @@ fn database_dockerfile() -> String {
     script.push_str("su-exec postgres pg_ctl -w -m fast stop > /dev/null\n");
     format!(
         "FROM {POSTGRES_IMAGE}:{POSTGRES_VERSION}\n\
-         ENV PGDATA=/var/lib/postgresql/snapshot\n\
-         RUN --mount=type=bind,target={MOUNT_PATH} {script}"
+         ENV PGDATA={DATABASE_DATADIR}\n\
+         RUN --mount=type=bind,target={MOUNT_PATH} {script}\
+         VOLUME {DATABASE_DATADIR}\n"
     )
 }
 

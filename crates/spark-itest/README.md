@@ -78,3 +78,5 @@ SPARK_ITEST_VERBOSE=1 RUST_LOG=spark_wallet=trace,spark=trace cargo test -- --no
 ```
 
 This will show all container logs and test output, which is useful for diagnosing issues.
+
+A run that is killed, or one started with `TESTCONTAINERS_COMMAND=keep`, leaves its containers behind. Remove them with `docker rm --force --volumes`: the database container keeps the snapshot's data in an anonymous volume, which a plain `docker rm` leaves on disk.
