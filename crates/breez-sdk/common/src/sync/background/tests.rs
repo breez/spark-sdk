@@ -64,6 +64,12 @@ fn create_outgoing_change(
     }
 }
 
+fn expect_newest_change(storage: &mut MockSyncStorage, queue_id: Option<u64>) {
+    storage
+        .expect_get_latest_outgoing_change()
+        .returning(move || Ok(queue_id.map(|id| create_outgoing_change("test", "newest", id))));
+}
+
 // Helper to create a SigningClient with mocks
 fn create_signing_client(
     client: impl SyncerClient + 'static,
@@ -524,6 +530,7 @@ async fn test_pull_sync_once_with_changes() {
 async fn test_pull_sync_once_local_with_incoming_changes() {
     // Setup
     let mut mock_storage = MockSyncStorage::new();
+    expect_newest_change(&mut mock_storage, None);
 
     // Create test records
     let incoming_record = crate::sync::storage::IncomingChange {
@@ -625,6 +632,7 @@ async fn test_pull_sync_once_local_handler_error() {
 async fn test_pull_sync_once_local_deferred_record_kept_for_retry() {
     // Setup
     let mut mock_storage = MockSyncStorage::new();
+    expect_newest_change(&mut mock_storage, None);
 
     // Existing revision equals incoming revision: record was already persisted in sync_state,
     // and should only be retried in the relational handler.
@@ -778,6 +786,7 @@ async fn test_sync_step_skips_outgoing_when_pull_fails() {
 async fn test_upgrade_recovery_flow_defers_then_advances_cursor_then_applies() {
     // Phase 1: old client defers incompatible record and keeps it in incoming storage.
     let mut old_storage = MockSyncStorage::new();
+    expect_newest_change(&mut old_storage, None);
     let initial_incoming = crate::sync::storage::IncomingChange {
         new_state: create_record_with_schema("FutureType", "abc", 6, "2.0.0"),
         old_state: None,
@@ -876,6 +885,7 @@ async fn test_upgrade_recovery_flow_defers_then_advances_cursor_then_applies() {
 
     // Phase 2: upgraded client can now apply and remove previously deferred row.
     let mut upgraded_storage = MockSyncStorage::new();
+    expect_newest_change(&mut upgraded_storage, None);
     let deferred_for_upgrade = crate::sync::storage::IncomingChange {
         new_state: create_record_with_schema("FutureType", "abc", 6, "2.0.0"),
         old_state: Some(create_record_with_schema("FutureType", "abc", 6, "2.0.0")),
@@ -1457,6 +1467,7 @@ fn create_record_with_data(
 #[macros::async_test_all]
 async fn test_pull_merge_no_pending_outgoing_sees_raw_incoming() {
     let mut mock_storage = MockSyncStorage::new();
+    expect_newest_change(&mut mock_storage, None);
 
     let mut data = HashMap::new();
     data.insert("name".to_string(), "\"Alice\"".to_string());
@@ -1507,6 +1518,7 @@ async fn test_pull_merge_no_pending_outgoing_sees_raw_incoming() {
 #[macros::async_test_all]
 async fn test_pull_merge_one_pending_outgoing_overlays_fields() {
     let mut mock_storage = MockSyncStorage::new();
+    expect_newest_change(&mut mock_storage, Some(1));
 
     let mut incoming_data = HashMap::new();
     incoming_data.insert("name".to_string(), "\"Alice\"".to_string());
@@ -1564,6 +1576,7 @@ async fn test_pull_merge_one_pending_outgoing_overlays_fields() {
 #[macros::async_test_all]
 async fn test_pull_merge_multiple_pending_outgoing_applied_in_order() {
     let mut mock_storage = MockSyncStorage::new();
+    expect_newest_change(&mut mock_storage, Some(2));
 
     let mut incoming_data = HashMap::new();
     incoming_data.insert("name".to_string(), "\"Alice\"".to_string());
@@ -1628,6 +1641,7 @@ async fn test_pull_merge_multiple_pending_outgoing_applied_in_order() {
 #[macros::async_test_all]
 async fn test_pull_merge_different_record_id_no_merge() {
     let mut mock_storage = MockSyncStorage::new();
+    expect_newest_change(&mut mock_storage, Some(1));
 
     let mut incoming_data = HashMap::new();
     incoming_data.insert("name".to_string(), "\"Alice\"".to_string());
@@ -1691,6 +1705,7 @@ fn create_contact(revision: u64, name: &str) -> storage::Record {
 /// revision 7 waiting to be merged with it, and no queued changes.
 fn storage_with_unmerged_record() -> MockSyncStorage {
     let mut storage = MockSyncStorage::new();
+    expect_newest_change(&mut storage, None);
     storage.expect_get_incoming_records().returning(|_| {
         Ok(vec![storage::IncomingChange {
             new_state: create_contact(7, "Server"),
@@ -1803,6 +1818,7 @@ async fn unreadable_server_copy_waits_for_an_upgrade() {
 #[macros::async_test_all]
 async fn deferred_record_is_pushed_only_once_applied() {
     let mut storage = MockSyncStorage::new();
+    expect_newest_change(&mut storage, None);
     let mut sequence = Sequence::new();
     for incoming_count in [1, 1, 1, 0] {
         storage
@@ -1960,6 +1976,7 @@ async fn outdated_incoming_row_is_dropped() {
 #[macros::async_test_all]
 async fn only_the_newest_incoming_revision_is_applied() {
     let mut storage = MockSyncStorage::new();
+    expect_newest_change(&mut storage, None);
     storage.expect_get_incoming_records().returning(|_| {
         Ok([6, 7]
             .map(|revision| storage::IncomingChange {
@@ -2022,6 +2039,7 @@ async fn local_win_is_stored_before_the_wallet_tables() {
 /// a newer server copy at revision 7.
 fn storage_with_kept_record() -> MockSyncStorage {
     let mut storage = MockSyncStorage::new();
+    expect_newest_change(&mut storage, None);
     storage.expect_get_incoming_records().returning(|_| {
         Ok([create_contact(0, "Local"), create_contact(7, "Server")]
             .map(|new_state| storage::IncomingChange {
@@ -2283,9 +2301,7 @@ fn storage_of_a_wiped_server(sequence: &mut Sequence) -> MockSyncStorage {
     storage
         .expect_get_pending_outgoing_changes()
         .returning(|_| Ok(Vec::new()));
-    storage
-        .expect_get_latest_outgoing_change()
-        .returning(|| Ok(None));
+    expect_newest_change(&mut storage, None);
     storage
         .expect_get_incoming_records()
         .times(1)
@@ -2347,6 +2363,53 @@ async fn stored_records_are_applied_before_a_wiped_server_causes_a_reset() {
 
     processor.pull_sync_once().await.unwrap_err();
     processor.pull_sync_once().await.unwrap();
+}
+
+/// Applying the record may have overwritten the edit in the wallet's tables.
+#[macros::async_test_all]
+async fn edited_record_is_kept_until_the_edit_is_applied() {
+    let mut storage = MockSyncStorage::new();
+    storage.expect_get_incoming_records().returning(|_| {
+        Ok(vec![storage::IncomingChange {
+            new_state: create_contact(5, "incoming"),
+            old_state: None,
+        }])
+    });
+    storage
+        .expect_update_record_from_incoming()
+        .returning(|_| Ok(()));
+    let edit =
+        || create_outgoing_change_with_fields("Contact", "c1", 1, create_contact(0, "edit").data);
+    expect_newest_change(&mut storage, Some(1));
+    let mut sequence = Sequence::new();
+    let mut handler = MockNewRecordHandler::new();
+    let mut expect_read_and_apply = |result: Option<Vec<storage::OutgoingChange>>, name| {
+        storage
+            .expect_get_pending_outgoing_changes()
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(move |_| result.clone().ok_or_else(storage_error));
+        if let Some(name) = name {
+            handler
+                .expect_on_incoming_change()
+                .times(1)
+                .in_sequence(&mut sequence)
+                .withf(move |change| change.new_state.data["name"] == name)
+                .returning(|_| Ok(RecordOutcome::Completed));
+        }
+    };
+    expect_read_and_apply(Some(Vec::new()), Some("incoming"));
+    expect_read_and_apply(None, None);
+    expect_read_and_apply(Some(vec![edit()]), Some("edit"));
+    storage
+        .expect_delete_incoming_record()
+        .times(1)
+        .in_sequence(&mut sequence)
+        .returning(|_| Ok(()));
+    let processor = create_processor(storage, handler, MockSyncerClient::new());
+
+    processor.pull_sync_once_local().await.unwrap_err();
+    assert_eq!(processor.pull_sync_once_local().await.unwrap(), 1);
 }
 
 #[macros::async_test_all]
@@ -2748,6 +2811,7 @@ async fn shutdown_interrupts_a_pull() {
 #[macros::async_test_all]
 async fn shutdown_waits_for_a_running_write() {
     let mut storage = MockSyncStorage::new();
+    expect_newest_change(&mut storage, None);
     storage.expect_get_last_revision().returning(|| Ok(0));
     storage
         .expect_get_pending_outgoing_changes()
