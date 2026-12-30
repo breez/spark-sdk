@@ -645,6 +645,8 @@ jobs:
             minimum: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Setup build environment
         uses: ./.github/actions/setup-build
@@ -721,7 +723,7 @@ jobs:
         run: cargo xtask check-doc-snippets -p flutter --skip-build
 
       - name: Setup Node.js
-        if: ${{ !cancelled() && runner.os == 'Linux' && !matrix.minimum }}
+        if: ${{ !cancelled() && !matrix.minimum }}
         uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -736,13 +738,25 @@ jobs:
           flutter precache --ios
           ./scripts/check-ios-cocoapods.sh
 
-      # The one job that builds the Rust library for iOS on a pull request.
+      # The one job that builds the Rust library for iOS. The React Native release
+      # builds it through ubrn, which takes about 3 minutes to install and compile, so
+      # a pull request does that only when it changes what ubrn reads, or this file.
       - name: Rust library for iOS
         if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
         run: |
           rustup target add aarch64-apple-ios-sim
-          cargo build -p breez-sdk-spark-bindings --no-default-features --features mobile \
-            --target aarch64-apple-ios-sim
+          if [ "$IS_PR" = true ] && git diff --quiet HEAD^1 HEAD -- packages/react-native \
+              crates/breez-sdk/bindings/Cargo.toml .github/workflows/ci.yaml; then
+            cargo build -p breez-sdk-spark-bindings --no-default-features --features mobile \
+              --target aarch64-apple-ios-sim
+          else
+            cd packages/react-native
+            yarn --mode=skip-build
+            npx patch-package
+            yarn ubrn build ios --config ubrn.config.yaml --targets aarch64-apple-ios-sim
+          fi
 
   # The checks that generate bindings from the host's release library: the doc
   # snippets and the language CLIs. As jobs of their own, each spent most of its
