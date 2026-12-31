@@ -32,6 +32,8 @@ const JWT_BREEZSERVER_URL: &str = "https://nd1.breez.technology:443";
 /// How long a token fetched on demand stands before another demand fetches
 /// again, so callers refreshing together share one fetch.
 const JWT_ON_DEMAND_MIN_INTERVAL_SECS: u64 = 30;
+/// Bound on a fetch made on demand, which a payment waits for.
+const JWT_ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
 struct Jwt {
@@ -160,19 +162,28 @@ impl HeaderProvider for BreezJwtHeaderProvider {
     /// rejected. A failed fetch keeps the old one: the background task keeps
     /// retrying.
     async fn renew(&self) -> Result<(), HeaderProviderError> {
-        let mut last_fetch = self.inner.last_on_demand_fetch.lock().await;
-        let now = u64::from(now());
-        let recent =
-            last_fetch.is_some_and(|at| now.saturating_sub(at) < JWT_ON_DEMAND_MIN_INTERVAL_SECS);
-        if !recent {
-            match fetch_new_jwt(&self.inner.api_key, &self.inner.http_client).await {
-                Ok(token) => store_token(&self.inner, token).await,
-                Err(err) => warn!("Could not refresh JWT on demand: {err}"),
-            }
-            *last_fetch = Some(now);
-        }
+        renew_within(&self.inner, JWT_ON_DEMAND_TIMEOUT).await;
         Ok(())
     }
+}
+
+/// Fetches a token on demand, giving up after `timeout`, unless an earlier
+/// demand did so recently.
+async fn renew_within(inner: &Inner, timeout: Duration) {
+    let mut last_fetch = inner.last_on_demand_fetch.lock().await;
+    let recent = last_fetch
+        .is_some_and(|at| u64::from(now()).saturating_sub(at) < JWT_ON_DEMAND_MIN_INTERVAL_SECS);
+    if recent {
+        return;
+    }
+    let fetch = fetch_new_jwt(&inner.api_key, &inner.http_client);
+    match tokio::time::timeout(timeout, fetch).await {
+        Ok(Ok(token)) => store_token(inner, token).await,
+        Ok(Err(err)) => warn!("Could not refresh JWT on demand: {err}"),
+        Err(_) => warn!("Could not refresh JWT on demand: no answer in {timeout:?}"),
+    }
+    // Timed from the end, so the callers that waited for this fetch share it.
+    *last_fetch = Some(u64::from(now()));
 }
 
 async fn load_cached_token(inner: &Inner) -> bool {
