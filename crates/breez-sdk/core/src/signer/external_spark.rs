@@ -54,7 +54,8 @@ pub trait ExternalSparkSigner: Send + Sync {
     /// Whether `prepare_transfer` can send the leaves of one transfer to
     /// different receivers, honouring each leaf's `receiver_public_key`. A
     /// signer that cannot is never asked to: its Lightning sends carry no
-    /// partner fee. Defaults to false.
+    /// partner fee. Only a Rust or JavaScript signer may leave it out, which
+    /// means false. The SDK reads it once, when it is built.
     fn supports_split_transfers(&self) -> bool {
         false
     }

@@ -47,7 +47,7 @@ The default implementations of the two interfaces, [DefaultExternalSigner](https
 
 A {{#name prepare_transfer}} request names the receiver of each of its leaves in the leaf's {{#name receiver_public_key}}. When every leaf goes to one receiver, the request's own {{#name receiver_public_key}} names it too. It is empty when the transfer splits its leaves across receivers, so a signer that reads the receiver from the request must read it from each leaf to sign those.
 
-{{#name supports_split_transfers}} says whether {{#name prepare_transfer}} sends each leaf to the receiver its own {{#name receiver_public_key}} names, so that one transfer pays several receivers. A Lightning send that carries a partner fee needs this, since the fee is paid to its own receivers in the same transfer. It defaults to false, and your signer's Lightning sends then carry no partner fee. Return true once {{#name prepare_transfer}} honors each leaf's receiver.
+{{#name supports_split_transfers}} says whether {{#name prepare_transfer}} sends each leaf to the receiver its own {{#name receiver_public_key}} names, so that one transfer pays several receivers. A Lightning send that carries a partner fee needs this, since the fee is paid to its own receivers in the same transfer. Return true once {{#name prepare_transfer}} honors each leaf's receiver. While it returns false, your signer's Lightning sends carry no partner fee. Only signers in Rust and JavaScript may leave it out, which means false: in every other language your signer must implement it.
 
 <div class="warning">
 <h4>Developer note</h4>
