@@ -30,7 +30,7 @@
 use anyhow::Result;
 use breez_sdk_itest::*;
 use breez_sdk_spark::*;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Bitcoin → Token conversion send in server mode. Alice (server) sends with
 /// explicit `FromBitcoin` to Bob's (server) Spark address; we poll Bob's token
@@ -39,8 +39,7 @@ use tracing::{info, warn};
 #[test_log::test(tokio::test)]
 async fn test_server_mode_bitcoin_to_token() -> Result<()> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
-        warn!("Skipping mainnet test: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it");
-        return Ok(());
+        return skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset");
     };
     let (alice, bob) = mainnet_alice_bob_server_mode(&mnemonic, &api_key).await?;
 
@@ -53,8 +52,7 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
         .await?
         .balance_sats;
     if alice_balance == 0 {
-        warn!("Skipping mainnet test: test account (Alice) has 0 sats");
-        return Ok(());
+        return skip_mainnet_test("test account (Alice) has 0 sats");
     }
 
     info!("=== Starting test_server_mode_bitcoin_to_token ===");
@@ -87,11 +85,10 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
         .await?
         .payment_request;
 
-    let prepare = alice
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        alice.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
-                input: bob_spark_address,
+                input: bob_spark_address.clone(),
             },
             amount: Some(target_token_amount),
             token_identifier: Some(token_id.clone()),
@@ -102,7 +99,8 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare = prepare_again().await?;
 
     let conversion_estimate = prepare
         .conversion_estimate
@@ -120,21 +118,20 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
         .amount_in
         .saturating_add(conversion_estimate.fee);
     if u128::from(alice_balance) < cost {
-        warn!(
-            "Skipping test_server_mode_bitcoin_to_token: Alice balance {alice_balance} sats \
+        return skip_mainnet_test(format!(
+            "Alice balance {alice_balance} sats \
              < cost ~{cost} sats"
-        );
-        return Ok(());
+        ));
     }
 
-    let send = alice
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare,
+    let send = send_repreparing(prepare, prepare_again, |prepare_response| {
+        alice.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     info!(
         "Alice (server mode) sent Bitcoin→Token: status={:?}, method={:?}",
         send.payment.status, send.payment.method
@@ -197,8 +194,7 @@ async fn test_server_mode_bitcoin_to_token() -> Result<()> {
 #[test_log::test(tokio::test)]
 async fn test_server_mode_token_to_bitcoin() -> Result<()> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
-        warn!("Skipping mainnet test: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it");
-        return Ok(());
+        return skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset");
     };
     let (alice, bob) = mainnet_alice_bob_server_mode(&mnemonic, &api_key).await?;
 
@@ -218,12 +214,11 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
         .map(|b| b.balance)
         .unwrap_or(0);
     if bob_token_balance == 0 {
-        warn!(
-            "Skipping test_server_mode_token_to_bitcoin: Bob has no USDB to send \
+        return skip_mainnet_test(
+            "Bob has no USDB to send \
              (test_server_mode_bitcoin_to_token must run first to seed him, \
-             or a prior run must have left tokens)"
+             or a prior run must have left tokens)",
         );
-        return Ok(());
     }
     info!("Bob's token balance: {bob_token_balance}");
 
@@ -269,11 +264,10 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
         .payment_request;
     info!("Alice's Lightning invoice: {alice_invoice}");
 
-    let prepare = bob
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        bob.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
-                input: alice_invoice,
+                input: alice_invoice.clone(),
             },
             amount: None,
             token_identifier: None,
@@ -286,7 +280,8 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare = prepare_again().await?;
     let estimate = prepare
         .conversion_estimate
         .as_ref()
@@ -296,14 +291,14 @@ async fn test_server_mode_token_to_bitcoin() -> Result<()> {
         prepare.amount, estimate.amount_in, estimate.amount_out, estimate.fee
     );
 
-    let send = bob
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare,
+    let send = send_repreparing(prepare, prepare_again, |prepare_response| {
+        bob.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     info!(
         "Bob (server mode) sent Token→Bitcoin: status={:?}, method={:?}",
         send.payment.status, send.payment.method

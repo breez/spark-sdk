@@ -44,6 +44,17 @@ pub fn mainnet_test_creds() -> Option<(String, String)> {
     Some((mnemonic, api_key))
 }
 
+/// Ends a mainnet test that can't run, for lack of credentials, funds or a route.
+///
+/// Logs `reason` and returns `Ok`, or fails the test when `MAINNET_TEST_REQUIRED`
+/// is `true`. The nightly run sets it, since cargo hides a passing test's log.
+pub fn skip_mainnet_test(reason: impl std::fmt::Display) -> Result<()> {
+    let required = std::env::var("MAINNET_TEST_REQUIRED").is_ok_and(|v| v.trim() == "true");
+    anyhow::ensure!(!required, "Mainnet test could not run: {reason}");
+    warn!("Skipping mainnet test: {reason}");
+    Ok(())
+}
+
 /// Token identifier used by the mainnet conversion tests. Defaults to USDB
 /// ([`crate::fixtures::USDB_MAINNET_TOKEN_ID`]); override with `MAINNET_TEST_TOKEN_ID`.
 pub fn mainnet_test_token_id() -> String {
@@ -109,33 +120,33 @@ pub async fn build_mainnet_sdk_from_mnemonic(
     })
 }
 
+/// Stable balance held in the test token. Without `threshold_sats`, the SDK
+/// auto-converts from the pool's minimum. Slippage is the SDK's default.
+pub fn mainnet_stable_balance_config(threshold_sats: Option<u64>) -> StableBalanceConfig {
+    StableBalanceConfig {
+        tokens: vec![StableBalanceToken {
+            label: "USDB".to_string(),
+            token_identifier: mainnet_test_token_id(),
+        }],
+        default_active_label: Some("USDB".to_string()),
+        threshold_sats,
+        max_slippage_bps: None,
+    }
+}
+
 /// Build the two mainnet test wallets.
 ///
 /// - **Alice** = the env mnemonic (the pre-funded test account, the funder).
 /// - **Bob** = deterministically derived from Alice's mnemonic via a fixed
 ///   passphrase (recoverable, swept back to Alice on teardown).
 ///
-/// When `stable_balance` is true, **Bob** (the receiver) is configured with a
-/// USDB stable-balance config; `threshold_sats`/`max_slippage_bps` are left
-/// `None` so the SDK applies the pool-derived minimum and default slippage.
+/// `bob_stable` is **Bob**'s (the receiver's) stable-balance config, usually
+/// from [`mainnet_stable_balance_config`].
 pub async fn mainnet_alice_bob(
     mnemonic: &str,
     api_key: &str,
-    stable_balance: bool,
+    bob_stable: Option<StableBalanceConfig>,
 ) -> Result<(SdkInstance, SdkInstance)> {
-    let bob_stable = stable_balance.then(|| {
-        let token_id = mainnet_test_token_id();
-        StableBalanceConfig {
-            tokens: vec![StableBalanceToken {
-                label: "USDB".to_string(),
-                token_identifier: token_id,
-            }],
-            default_active_label: Some("USDB".to_string()),
-            threshold_sats: None,
-            max_slippage_bps: None,
-        }
-    });
-
     let alice_dir = tempfile::Builder::new()
         .prefix("breez-sdk-mainnet-alice")
         .tempdir()?;
@@ -310,6 +321,34 @@ pub async fn estimate_tobtc_sats_out(
         .amount_out)
 }
 
+/// How many times a payment is prepared before a moving price fails the test.
+const MAX_PREPARES: usize = 3;
+
+/// Sends `prepared`, or prepares and sends again when the price has moved past
+/// the slippage tolerance since. The SDK refuses such a payment before it spends
+/// anything, and the amounts here are so small that a sat or two can do it.
+pub async fn send_repreparing<P, T, PrepareFut, SendFut>(
+    mut prepared: P,
+    prepare: impl Fn() -> PrepareFut,
+    send: impl Fn(P) -> SendFut,
+) -> Result<T>
+where
+    PrepareFut: Future<Output = Result<P, SdkError>>,
+    SendFut: Future<Output = Result<T, SdkError>>,
+{
+    for _ in 1..MAX_PREPARES {
+        match send(prepared).await {
+            // The SDK has no error variant for this, only the message.
+            Err(e) if e.to_string().contains("price moved") => {
+                warn!("Preparing the payment again: {e}");
+                prepared = prepare().await?;
+            }
+            result => return Ok(result?),
+        }
+    }
+    Ok(send(prepared).await?)
+}
+
 /// Pre-test snapshot of Alice + Bob balances + a one-shot pool rate + token
 /// display metadata. Captured by [`mainnet_test_setup`] and consumed by
 /// [`log_test_diff`] to produce a single end-of-test cost line with a
@@ -419,7 +458,8 @@ pub async fn snapshot_test_pair(
 /// Pair with [`log_test_diff`] at the end of the test body to emit a single
 /// per-test cost line covering both wallets + combined totals.
 ///
-/// - `stable_balance_on_bob` — third arg to [`mainnet_alice_bob`].
+/// - `stable_balance_on_bob`: gives Bob [`mainnet_stable_balance_config`] with
+///   the pool's minimum as its threshold.
 /// - `require_alice_funded` — when true, also syncs Alice and returns `None`
 ///   if her sat balance is zero.
 pub async fn mainnet_test_setup(
@@ -427,16 +467,17 @@ pub async fn mainnet_test_setup(
     require_alice_funded: bool,
 ) -> Result<Option<(SdkInstance, SdkInstance, String, MainnetTestSnapshot)>> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
-        warn!("Skipping mainnet test: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it");
+        skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset")?;
         return Ok(None);
     };
-    let (alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, stable_balance_on_bob).await?;
+    let bob_stable = stable_balance_on_bob.then(|| mainnet_stable_balance_config(None));
+    let (alice, bob) = mainnet_alice_bob(&mnemonic, &api_key, bob_stable).await?;
 
     let token_id = mainnet_test_token_id();
     let snapshot = snapshot_test_pair(&alice, &bob, &token_id).await?;
 
     if require_alice_funded && snapshot.alice_sats == 0 {
-        warn!("Skipping mainnet test: test account (Alice) has 0 sats");
+        skip_mainnet_test("test account (Alice) has 0 sats")?;
         return Ok(None);
     }
 
@@ -455,9 +496,7 @@ pub async fn mainnet_test_setup(
 /// ([`crate::mainnet_evm_recipient`]) from the same seed.
 pub async fn mainnet_cross_chain_setup() -> Result<Option<(SdkInstance, String, String)>> {
     let Some((mnemonic, api_key)) = mainnet_test_creds() else {
-        warn!(
-            "Skipping mainnet cross-chain test: set MAINNET_TEST_MNEMONIC and BREEZ_API_KEY to run it"
-        );
+        skip_mainnet_test("MAINNET_TEST_MNEMONIC or BREEZ_API_KEY is unset")?;
         return Ok(None);
     };
 
@@ -485,7 +524,7 @@ pub async fn mainnet_cross_chain_setup() -> Result<Option<(SdkInstance, String, 
         .await?
         .balance_sats;
     if alice_sats == 0 {
-        warn!("Skipping mainnet cross-chain test: test account (Alice) has 0 sats");
+        skip_mainnet_test("test account (Alice) has 0 sats")?;
         return Ok(None);
     }
 
@@ -606,11 +645,10 @@ pub async fn ensure_wallet_has_tokens(
         })
         .await?
         .payment_request;
-    let topup_prepare = funder
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        funder.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
-                input: recipient_spark,
+                input: recipient_spark.clone(),
             },
             amount: Some(topup_amount),
             token_identifier: Some(token_id.to_string()),
@@ -621,7 +659,8 @@ pub async fn ensure_wallet_has_tokens(
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let topup_prepare = prepare_again().await?;
     let estimate = topup_prepare
         .conversion_estimate
         .as_ref()
@@ -643,14 +682,17 @@ pub async fn ensure_wallet_has_tokens(
         return Ok(false);
     }
 
-    funder
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: topup_prepare,
+    send_repreparing(topup_prepare, prepare_again, |prepare_response| {
+        funder.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     wait_for_token_balance_increase(&recipient.sdk, token_id, before, 120).await?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests;

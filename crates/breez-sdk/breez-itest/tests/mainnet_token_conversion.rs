@@ -30,7 +30,7 @@
 use anyhow::Result;
 use breez_sdk_itest::*;
 use breez_sdk_spark::*;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Test token conversions in both directions:
 /// - Part A: Bitcoin → Token (Alice pays Bob's Spark address with token conversion)
@@ -78,9 +78,8 @@ async fn test_token_conversion_success() -> Result<()> {
 
     // Alice prepares and sends payment with token conversion (Bitcoin → Token).
     // Slippage/timeout inherit the SDK defaults.
-    let prepare_btc_to_token = alice
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        alice.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
                 input: bob_spark_address.clone(),
             },
@@ -93,7 +92,8 @@ async fn test_token_conversion_success() -> Result<()> {
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare_btc_to_token = prepare_again().await?;
     let conversion_estimate = prepare_btc_to_token
         .conversion_estimate
         .as_ref()
@@ -115,19 +115,19 @@ async fn test_token_conversion_success() -> Result<()> {
         .await?
         .balance_sats;
     if u128::from(alice_balance) < part_a_cost {
-        warn!(
-            "Skipping test_token_conversion_success: Alice balance {alice_balance} sats \
+        return skip_mainnet_test(format!(
+            "Alice balance {alice_balance} sats \
                      < Part A cost ~{part_a_cost} sats"
-        );
-        return Ok(());
+        ));
     }
 
-    let send_btc_to_token = alice
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare_btc_to_token,
-            options: None,
-            idempotency_key: None,
+    let send_btc_to_token =
+        send_repreparing(prepare_btc_to_token, prepare_again, |prepare_response| {
+            alice.sdk.send_payment(SendPaymentRequest {
+                prepare_response,
+                options: None,
+                idempotency_key: None,
+            })
         })
         .await?;
 
@@ -274,9 +274,8 @@ async fn test_token_conversion_success() -> Result<()> {
     info!("Alice's Lightning invoice: {alice_invoice}");
 
     // Bob prepares payment using his tokens (Token → Bitcoin conversion)
-    let prepare_token_to_btc = bob
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
+    let prepare_again = || {
+        bob.sdk.prepare_send_payment(PrepareSendPaymentRequest {
             payment_request: PaymentRequest::Input {
                 input: alice_invoice.clone(),
             },
@@ -291,7 +290,8 @@ async fn test_token_conversion_success() -> Result<()> {
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare_token_to_btc = prepare_again().await?;
 
     let conversion_estimate = prepare_token_to_btc
         .conversion_estimate
@@ -302,12 +302,13 @@ async fn test_token_conversion_success() -> Result<()> {
         prepare_token_to_btc.amount, conversion_estimate.amount_out, conversion_estimate.fee
     );
 
-    let send_token_to_btc = bob
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare_token_to_btc,
-            options: None,
-            idempotency_key: None,
+    let send_token_to_btc =
+        send_repreparing(prepare_token_to_btc, prepare_again, |prepare_response| {
+            bob.sdk.send_payment(SendPaymentRequest {
+                prepare_response,
+                options: None,
+                idempotency_key: None,
+            })
         })
         .await?;
 
@@ -503,8 +504,7 @@ async fn test_token_conversion_failure() -> Result<()> {
         .await?
         .balance_sats;
     if alice_balance == 0 {
-        warn!("Skipping Part B: Alice has 0 sats, insufficient-funds path is trivial");
-        return Ok(());
+        return skip_mainnet_test("Alice has 0 sats, insufficient-funds path is trivial");
     }
     info!("Alice balance: {alice_balance} sats");
 
@@ -651,10 +651,11 @@ async fn test_token_conversion_spark_invoice_success() -> Result<()> {
     // Alice pays the invoice with an explicit Bitcoin→Token conversion: the
     // amount + token_identifier come from the invoice, conversion options
     // attach the BTC funding source.
-    let prepare = alice
-        .sdk
-        .prepare_send_payment(PrepareSendPaymentRequest {
-            payment_request: PaymentRequest::Input { input: bob_invoice },
+    let prepare_again = || {
+        alice.sdk.prepare_send_payment(PrepareSendPaymentRequest {
+            payment_request: PaymentRequest::Input {
+                input: bob_invoice.clone(),
+            },
             amount: None,
             token_identifier: None,
             conversion_options: Some(ConversionOptions {
@@ -664,7 +665,8 @@ async fn test_token_conversion_spark_invoice_success() -> Result<()> {
             }),
             fee_policy: None,
         })
-        .await?;
+    };
+    let prepare = prepare_again().await?;
 
     let conversion_estimate = prepare
         .conversion_estimate
@@ -689,21 +691,20 @@ async fn test_token_conversion_spark_invoice_success() -> Result<()> {
         .await?
         .balance_sats;
     if u128::from(alice_balance) < cost {
-        warn!(
-            "Skipping test_token_conversion_spark_invoice_success: Alice balance {alice_balance} \
+        return skip_mainnet_test(format!(
+            "Alice balance {alice_balance} \
              sats < cost ~{cost} sats"
-        );
-        return Ok(());
+        ));
     }
 
-    let send_result = alice
-        .sdk
-        .send_payment(SendPaymentRequest {
-            prepare_response: prepare,
+    let send_result = send_repreparing(prepare, prepare_again, |prepare_response| {
+        alice.sdk.send_payment(SendPaymentRequest {
+            prepare_response,
             options: None,
             idempotency_key: None,
         })
-        .await?;
+    })
+    .await?;
     info!(
         "Alice sent spark-invoice payment via FromBitcoin conversion: status={:?}, method={:?}",
         send_result.payment.status, send_result.payment.method
