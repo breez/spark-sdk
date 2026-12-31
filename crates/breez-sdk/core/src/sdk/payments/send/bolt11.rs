@@ -85,13 +85,15 @@ pub(super) async fn send(
         bolt11_route_fee(prefer_spark, spark_transfer_fee_sats, lightning_fee_sats);
 
     let is_fees_included = request.prepare_response.fee_policy == FeePolicy::FeesIncluded;
-    // A quote prices the Lightning route only.
-    let fee_quote = fee_quote.filter(|_| !is_spark_route);
+    // Looked up under the quote on either route: an earlier send of this prepare
+    // response may have gone over the other one.
     let (transfer_id, _claim) =
         match retried_send(sdk, request, fee_quote, completion_timeout_secs).await? {
             ControlFlow::Break(payment) => return Ok(SendPaymentResponse { payment: *payment }),
             ControlFlow::Continue(send) => send,
         };
+    // A quote prices the Lightning route only.
+    let fee_quote = fee_quote.filter(|_| !is_spark_route);
     if let Some(quote) = send_quote(
         sdk,
         invoice_details,
@@ -690,3 +692,6 @@ pub(in crate::sdk::payments) async fn convert_token(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "sqlite", not(target_family = "wasm")))]
+mod resend_tests;

@@ -2,6 +2,8 @@ pub(in crate::sdk) mod batch;
 pub(super) mod bitcoin_address;
 pub(in crate::sdk) mod bolt11;
 pub(in crate::sdk::payments) mod cross_chain;
+#[cfg(all(test, feature = "sqlite", not(target_family = "wasm")))]
+pub(in crate::sdk) mod quoted_send_fixtures;
 pub(super) mod spark_address;
 pub(super) mod spark_invoice;
 

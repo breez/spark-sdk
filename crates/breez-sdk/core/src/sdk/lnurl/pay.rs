@@ -412,10 +412,12 @@ pub(super) async fn send(
 
     // The LNURL metadata is saved under the payment id before sending, so that
     // a payment found by sync after a lost response still shows it.
-    let quote_transfer_id = match &request.prepare_response.fee_quote {
-        Some(fee_quote) if !is_spark_route => Some(send::bolt11::quote_transfer_id(fee_quote)?),
-        _ => None,
-    };
+    let quote_transfer_id = request
+        .prepare_response
+        .fee_quote
+        .as_ref()
+        .map(send::bolt11::quote_transfer_id)
+        .transpose()?;
     let (metadata_payment_id, idempotency_key) =
         metadata_payment_id(request.idempotency_key, quote_transfer_id, has_conversion)?;
 
@@ -536,9 +538,9 @@ pub(super) async fn send(
 
 /// The id an LNURL send's payment will have, to save its metadata under before
 /// sending, and the idempotency key to send with. The id is the caller's key,
-/// or for an unkeyed quoted Lightning send the transfer its quote fixes, which
-/// keeps it unkeyed so a retry finds it, else a generated key. Sends with a
-/// conversion can't take an idempotency key, so they save it after.
+/// or for an unkeyed quoted send the transfer its quote fixes, which keeps it
+/// unkeyed so a retry finds it, else a generated key. Sends with a conversion
+/// can't take an idempotency key, so they save it after.
 fn metadata_payment_id(
     idempotency_key: Option<String>,
     quote_transfer_id: Option<TransferId>,
