@@ -14,7 +14,9 @@ use crate::{
     },
     sdk::{
         BreezSdk, InFlightSend, PendingLightningSend, Resumption, issued_quote,
-        payments::{send_fee_quote, send_quote_amount},
+        payments::{
+            send_fee_quote, send_quote_amount, validation::validate_bolt11_invoice_not_expired,
+        },
     },
     signer::{ExternalPrepareTransferRequest, ExternalPreparedTransfer, ExternalSignedQuote},
     token_conversion::{ConversionAmount, TokenConversionResponse},
@@ -92,6 +94,9 @@ pub(super) async fn send(
             ControlFlow::Break(payment) => return Ok(SendPaymentResponse { payment: *payment }),
             ControlFlow::Continue(send) => send,
         };
+    // `orchestrate_send` skips this for a send on record, and one that never
+    // committed its leaves starts anew here.
+    validate_bolt11_invoice_not_expired(invoice_details)?;
     // A quote prices the Lightning route only.
     let fee_quote = fee_quote.filter(|_| !is_spark_route);
     if let Some(quote) = send_quote(
