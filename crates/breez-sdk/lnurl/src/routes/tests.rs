@@ -1961,6 +1961,45 @@ fn a_username_cannot_produce_the_unregister_prefix() {
     assert!(validate_username("unregister:alice").is_err());
 }
 
+#[test]
+fn a_username_may_hold_the_lud16_characters() {
+    for name in ["alice", "0", "a-b", "a_b", "a.b", "a.b.c", "_a-"] {
+        assert!(validate_username(name).is_ok(), "{name} was refused");
+    }
+}
+
+#[test]
+fn a_username_cannot_hold_a_tag() {
+    for name in ["alice+shop", "+shop", "+"] {
+        assert!(validate_username(name).is_err(), "{name} was accepted");
+    }
+}
+
+#[test]
+fn a_username_cannot_hold_characters_outside_lud16() {
+    let names = [
+        "a?b", "a#b", "a/b", "a%b", "a&b", "a=b", "a!b", "a$b", "a'b", "a*b", "a^b", "a`b", "a{b",
+        "a|b", "a}b", "a~b", "a b", "a@b", "a\nb", "Alice", "\u{e9}",
+    ];
+    for name in names {
+        assert!(validate_username(name).is_err(), "{name:?} was accepted");
+    }
+}
+
+#[test]
+fn a_username_cannot_start_end_or_repeat_a_dot() {
+    for name in [".a", "a.", "a..b", "."] {
+        assert!(validate_username(name).is_err(), "{name} was accepted");
+    }
+}
+
+#[test]
+fn a_username_needs_a_letter_or_digit() {
+    for name in ["_", "-", "__", "-_-", "-.-"] {
+        assert!(validate_username(name).is_err(), "{name} was accepted");
+    }
+}
+
 // -- Zap request validation ------------------------------------------------
 
 fn zap_request(tags: Vec<nostr::Tag>, keys: &nostr::Keys) -> Event {
@@ -2134,6 +2173,7 @@ fn lnurl_tag_matches_only_the_address_being_paid() {
         "https://example.com/.well-known/lnurlp/alice",
         "https://example.com/lnurlp/alice",
         "https://example.com/lnurlp/alice/",
+        "https://example.com/.well-known/lnurlp/alice+shop",
         "lnurlp://example.com/lnurlp/alice",
         "https://EXAMPLE.com/lnurlp/Alice",
     ] {
@@ -2155,13 +2195,40 @@ fn lnurl_tag_matches_only_the_address_being_paid() {
     }
 }
 
+// -- Address lookup --------------------------------------------------------
+
+#[tokio::test]
+async fn a_payer_resolves_a_tagged_address_to_its_user() {
+    let server = server_with_user("alice").await;
+    let untagged = get(&server, "tips.example", "/.well-known/lnurlp/alice", &[]).await;
+
+    for path in [
+        "/.well-known/lnurlp/alice+shop",
+        "/.well-known/lnurlp/alice%2Bshop",
+        "/lnurlp/alice+shop",
+    ] {
+        let tagged = get(&server, "tips.example", path, &[]).await;
+        assert_eq!(tagged, untagged, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_payer_resolves_a_stored_name_without_a_letter_or_digit() {
+    let server = server_with_user("-_-").await;
+    let response = get(&server, "tips.example", "/.well-known/lnurlp/-_-", &[]).await;
+    assert_eq!(
+        response["callback"],
+        "https://tips.example/lnurlp/-_-/invoice"
+    );
+}
+
 // -- Ownership -------------------------------------------------------------
 
 const OWNERSHIP_MESSAGE: &str = "example-service-1234";
 
 /// A server for `tips.example`, where the user `name` is registered to the
 /// key of `transfer_key(1)`, and `cash.example` is an alias of it.
-async fn ownership_server(name: &str) -> crate::test_support::TestServer {
+async fn server_with_user(name: &str) -> crate::test_support::TestServer {
     use crate::domain_aliases::Alias;
     use crate::test_support::{TestServer, test_db, test_state};
 
@@ -2240,7 +2307,7 @@ async fn check_ownership(
 
 #[tokio::test]
 async fn the_owner_of_an_address_proves_it_with_a_signed_message() {
-    let server = ownership_server("alice").await;
+    let server = server_with_user("alice").await;
     let path = ownership_path(&server, "tips.example", "alice").await;
     let check = |signature: String| {
         let (server, path) = (&server, path.clone());
@@ -2282,7 +2349,7 @@ async fn the_owner_of_an_address_proves_it_with_a_signed_message() {
 /// alias, the origin it resolved the address on.
 #[tokio::test]
 async fn an_address_on_an_alias_is_proven_on_the_alias() {
-    let server = ownership_server("alice").await;
+    let server = server_with_user("alice").await;
     let path = ownership_path(&server, "cash.example", "alice").await;
     let (owner_secret, owner) = transfer_key(1);
     let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
@@ -2305,7 +2372,7 @@ async fn an_address_on_an_alias_is_proven_on_the_alias() {
 /// with the LUD-21 verify route.
 #[tokio::test]
 async fn the_user_named_verify_proves_ownership() {
-    let server = ownership_server("verify").await;
+    let server = server_with_user("verify").await;
     let path = ownership_path(&server, "tips.example", "verify").await;
     let (owner_secret, owner) = transfer_key(1);
     let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
@@ -2327,7 +2394,7 @@ async fn the_user_named_verify_proves_ownership() {
 /// An answer follows the address's current owner, so no cache may keep it.
 #[tokio::test]
 async fn ownership_answers_are_not_cached() {
-    let server = ownership_server("alice").await;
+    let server = server_with_user("alice").await;
     let (owner_secret, _) = transfer_key(1);
     let signature = hex::encode(sign(&owner_secret, OWNERSHIP_MESSAGE).serialize_der());
 

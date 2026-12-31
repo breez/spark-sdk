@@ -1,9 +1,7 @@
-/// Username validation: alphanumeric plus a limited set of special characters,
-/// with dots allowed (but not leading, trailing, or consecutive). This is the
-/// unquoted local-part from RFC 5322 without the quoted-string alternative that
-/// would allow control characters.
-pub const USERNAME_VALIDATION_REGEX: &str =
-    "^[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*$";
+/// A username has only characters LUD-16 allows, and no dot at the start, at the
+/// end or next to another dot. `+` is left out because it starts a tag:
+/// `alice+shop` is the user `alice`. Only a lowercased name matches.
+pub const USERNAME_VALIDATION_REGEX: &str = "^[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*$";
 
 pub struct User {
     pub domain: String,

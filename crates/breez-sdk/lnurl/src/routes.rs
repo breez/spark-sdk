@@ -629,7 +629,7 @@ where
             return Err((StatusCode::NOT_FOUND, Json(Value::String(String::new()))));
         }
 
-        let username = sanitize_username(&identifier);
+        let username = sanitize_username(strip_lud16_tag(&identifier));
         let user = state
             .db
             .get_user_by_name(&sanitize_domain(&state, &host).await?, &username)
@@ -1357,11 +1357,18 @@ fn lnurl_targets_address(lnurl: &str, domain: &str, username: &str) -> bool {
         .unwrap_or(lnurl)
         .trim_end_matches('/')
         .to_lowercase();
+    let rest = strip_lud16_tag(&rest);
 
     let domain = domain.to_lowercase();
     let username = sanitize_username(username);
     rest == format!("{domain}/.well-known/lnurlp/{username}")
         || rest == format!("{domain}/lnurlp/{username}")
+}
+
+fn strip_lud16_tag(username_or_url: &str) -> &str {
+    username_or_url
+        .split_once('+')
+        .map_or(username_or_url, |(untagged, _)| untagged)
 }
 
 fn validate_username(username: &str) -> Result<(), (StatusCode, Json<Value>)> {
@@ -1385,6 +1392,15 @@ fn validate_username(username: &str) -> Result<(), (StatusCode, Json<Value>)> {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(Value::String("invalid username".into())),
+        ));
+    }
+
+    // This covers `_`, the name of a domain's default address in LUD-16: its
+    // user would receive payments meant for the domain's owner.
+    if !username.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(Value::String("username has no letter or digit".into())),
         ));
     }
 

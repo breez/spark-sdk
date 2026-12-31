@@ -14,6 +14,10 @@ Configure your domain in the SDK by passing the {{#name lnurl_domain}} parameter
 
 {{#tabs lightning_address:config-lightning-address}}
 
+## Username format
+
+A username has at most 64 characters: `a-z`, `0-9`, `-`, `_` and `.`. It contains at least one letter or digit. It can't start or end with a dot, or contain two dots in a row.
+
 <h2 id="managing-lightning-address">
     <a class="header" href="#managing-lightning-address">Managing Lightning addresses</a>
 </h2>
