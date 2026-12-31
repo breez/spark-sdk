@@ -776,3 +776,10 @@ class MutantsMutate(unittest.TestCase):
         for job, name in (("changed", "Mutate the changed functions"), ("all", "Mutate every function")):
             for cargo_exit, want in ((0, 0), (2, 0), (3, 0), (1, 1), (4, 4)):
                 self.assertEqual(self.status(job, name, cargo_exit), want, (job, cargo_exit))
+
+
+class CiConcurrency(unittest.TestCase):
+    def test_a_run_on_main_is_never_cut_short(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yaml"), encoding="utf-8") as f:
+            concurrency = yaml.safe_load(f)["concurrency"]
+        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")

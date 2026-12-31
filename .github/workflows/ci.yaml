@@ -16,8 +16,8 @@ run-name: ${{ inputs.triggered_by != '' && format('CI triggered by {0}', inputs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   # A run on main is never cut short, or main has no verdict while merges keep
-  # coming: a newer push waits for it, and only a run still waiting gives way.
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  # coming: a newer run waits for it, and only a run still waiting gives way.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Where new code starts for the line rules and the lints that hold new code only.
 # A PR's merge commit or a push has it as its first parent. A dispatched run checks
