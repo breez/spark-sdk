@@ -58,6 +58,30 @@ fn commits_in_time(expires_at: u64, now: u64) -> bool {
     expires_at > now.saturating_add(QUOTE_COMMIT_MARGIN_SECS)
 }
 
+/// What a send quote spends, and how much of it reaches the payee.
+#[derive(Clone, Copy)]
+struct QuotedSats {
+    amount: u64,
+    total: u64,
+}
+
+impl QuotedSats {
+    /// Whether this quote may stand in for the `prepared` one the user
+    /// approved: it spends no more, and pays the payee no less.
+    fn honors(self, prepared: Self) -> bool {
+        self.total <= prepared.total && self.amount >= prepared.amount
+    }
+}
+
+impl From<&QuotedLightningSend> for QuotedSats {
+    fn from(quote: &QuotedLightningSend) -> Self {
+        Self {
+            amount: quote.amount_sats,
+            total: quote.total_sats,
+        }
+    }
+}
+
 /// The wait after a failed resume, doubled on each further failure.
 const RESUME_BACKOFF_SECS: u64 = 30;
 const RESUME_BACKOFF_MAX_SECS: u64 = 15 * 60;
@@ -294,7 +318,7 @@ impl LightningSender {
                 Some(transfer_id.unwrap_or(&prepared.transfer_id)),
             )
             .await?;
-        if quote.amount_sats < prepared.amount_sats || quote.total_sats > prepared.total_sats {
+        if !QuotedSats::from(&quote).honors(QuotedSats::from(&prepared)) {
             return Err(SdkError::fees_changed());
         }
         Ok(quote)

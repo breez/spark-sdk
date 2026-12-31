@@ -51,3 +51,28 @@ fn a_claimed_send_cannot_be_claimed_again_until_released() {
     drop(claim);
     assert!(InFlightSend::claim(&in_flight, "a").is_some());
 }
+
+#[test]
+fn a_new_quote_stands_in_for_the_prepared_one_unless_it_costs_more_or_pays_less() {
+    let prepared = QuotedSats {
+        amount: 1_000,
+        total: 1_030,
+    };
+    // (case, amount, total, expected)
+    let cases = [
+        ("the same terms", 1_000, 1_030, true),
+        ("a lower fee", 1_000, 1_029, true),
+        ("a lower fee left to the payee", 1_001, 1_030, true),
+        ("a higher total", 1_000, 1_031, false),
+        ("less for the payee", 999, 1_030, false),
+        ("a lower total that pays the payee less", 999, 1_029, false),
+        ("more for the payee at a higher total", 1_001, 1_031, false),
+    ];
+    for (case, amount, total, expected) in cases {
+        assert_eq!(
+            QuotedSats { amount, total }.honors(prepared),
+            expected,
+            "{case}"
+        );
+    }
+}
