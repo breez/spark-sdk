@@ -112,13 +112,17 @@ impl BreezSdk {
                 detailed_utxo.vout,
             ));
         }
-        let row_exists = self
-            .store_max_claim_fee(&detailed_utxo, ceiling.stored, is_mature, stored.is_some())
-            .await?;
+        self.store_max_claim_fee(
+            &detailed_utxo,
+            ceiling.stored.clone(),
+            is_mature,
+            stored.is_some(),
+        )
+        .await?;
         // Immature deposits take the early path, bounded by the same ceiling.
         if !is_mature {
             return self
-                .instant_claim_deposit(&detailed_utxo, max_fee, confirmations, row_exists)
+                .instant_claim_deposit(&detailed_utxo, max_fee, ceiling.stored, confirmations)
                 .await;
         }
 
@@ -384,15 +388,13 @@ impl BreezSdk {
     /// `update_deposit` is a no-op on a deposit with no row, which a manual claim
     /// can reach before the syncer has inserted one, so a ceiling to store inserts
     /// the row first.
-    ///
-    /// Returns whether the deposit has a row once this is done.
     async fn store_max_claim_fee(
         &self,
         detailed_utxo: &DetailedUtxo,
         max_fee: Option<MaxFee>,
         is_mature: bool,
         row_exists: bool,
-    ) -> Result<bool, SdkError> {
+    ) -> Result<(), SdkError> {
         let txid = detailed_utxo.txid.to_string();
         if let Some(max_fee) = &max_fee {
             info!(
@@ -408,8 +410,7 @@ impl BreezSdk {
                 detailed_utxo.vout
             );
         }
-        let inserted = max_fee.is_some() && !row_exists;
-        if inserted {
+        if max_fee.is_some() && !row_exists {
             self.storage
                 .add_deposit(
                     txid.clone(),
@@ -426,7 +427,7 @@ impl BreezSdk {
                 UpdateDepositPayload::MaxClaimFee { max_fee },
             )
             .await?;
-        Ok(row_exists || inserted)
+        Ok(())
     }
 
     /// Looks up the transfer produced by a static deposit claim, retrying
@@ -731,8 +732,8 @@ impl BreezSdk {
         &self,
         detailed_utxo: &DetailedUtxo,
         max_fee: Option<MaxFee>,
+        standing_max_fee: Option<MaxFee>,
         confirmations: u32,
-        row_exists: bool,
     ) -> Result<ClaimDepositResponse, SdkError> {
         let fee_market = FeeMarket::new(self.chain_service.as_ref());
         let resolved_max_fee = self.resolve_max_claim_fee(max_fee, &fee_market).await?;
@@ -748,30 +749,12 @@ impl BreezSdk {
             }
         };
 
-        // Persist the resolved status. A manual claim can run before the background
-        // sync has inserted the deposit row, in which case update_deposit would be a
-        // no-op and the marker (which stops the sync from re-submitting or
-        // normal-claiming a still-in-flight deposit) would be lost, so insert the row
-        // first when missing. reconcile_deposits removes it once the claim settles.
-        if !row_exists {
-            self.storage
-                .add_deposit(
-                    detailed_utxo.txid.to_string(),
-                    detailed_utxo.vout,
-                    detailed_utxo.value,
-                    false,
-                )
-                .await?;
-        }
-        self.storage
-            .update_deposit(
-                detailed_utxo.txid.to_string(),
-                detailed_utxo.vout,
-                UpdateDepositPayload::InstantClaim {
-                    status: outcome.status(confirmations),
-                },
-            )
-            .await?;
+        self.store_early_claim_status(
+            detailed_utxo,
+            standing_max_fee,
+            outcome.status(confirmations),
+        )
+        .await?;
 
         match &outcome {
             InstantClaimOutcome::Submitted(claim_id) => info!(
@@ -783,6 +766,49 @@ impl BreezSdk {
             }
         }
         Ok(instant_claim_response(&outcome))
+    }
+
+    /// Records how an early claim ended. The status is what stops a sync pass from
+    /// claiming the deposit again, and `update_deposit` is a no-op on a deposit
+    /// with no row. A pass deletes the row of a deposit it does not see yet, even
+    /// while the claim runs, so the row is looked up here and not before the claim.
+    /// A row added back also gets `standing_max_fee`, the ceiling the deleted row
+    /// held, which later automatic attempts are bound by.
+    async fn store_early_claim_status(
+        &self,
+        detailed_utxo: &DetailedUtxo,
+        standing_max_fee: Option<MaxFee>,
+        status: InstantClaimStatus,
+    ) -> Result<(), SdkError> {
+        let txid = detailed_utxo.txid.to_string();
+        if self
+            .stored_deposit(&txid, detailed_utxo.vout)
+            .await?
+            .is_none()
+        {
+            self.storage
+                .add_deposit(txid.clone(), detailed_utxo.vout, detailed_utxo.value, false)
+                .await?;
+            if standing_max_fee.is_some() {
+                self.storage
+                    .update_deposit(
+                        txid.clone(),
+                        detailed_utxo.vout,
+                        UpdateDepositPayload::MaxClaimFee {
+                            max_fee: standing_max_fee,
+                        },
+                    )
+                    .await?;
+            }
+        }
+        self.storage
+            .update_deposit(
+                txid,
+                detailed_utxo.vout,
+                UpdateDepositPayload::InstantClaim { status },
+            )
+            .await?;
+        Ok(())
     }
 
     /// Attempts an instant static deposit claim for `detailed_utxo`, ahead of
