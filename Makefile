@@ -264,12 +264,14 @@ breez-itest-mysql-tree-store:
 # Mainnet conversion tests (token_conversion + stable_balance). Selects only
 # those test binaries and runs single-threaded, since they share the one
 # env-funded test wallet. They skip automatically unless MAINNET_TEST_MNEMONIC
-# and BREEZ_API_KEY are set, so this is a no-op without those secrets.
+# and BREEZ_API_KEY are set, so this is a no-op without those secrets. Every
+# suite runs even when an earlier one fails.
 breez-itest-mainnet:
-	cargo xtask test --package breez-sdk-itest --test mainnet_token_conversion -- --test-threads=1
-	cargo xtask test --package breez-sdk-itest --test mainnet_stable_balance -- --test-threads=1
-	cargo xtask test --package breez-sdk-itest --test mainnet_server_mode_conversion -- --test-threads=1
-	cargo xtask test --package breez-sdk-itest --test mainnet_cross_chain -- --test-threads=1
+	@status=0; \
+	for suite in token_conversion stable_balance server_mode_conversion cross_chain; do \
+		cargo xtask test --package breez-sdk-itest --test mainnet_$$suite -- --test-threads=1 || status=1; \
+	done; \
+	exit $$status
 
 # Mainnet teardown: drains the deterministic Bob wallet back to the test account,
 # converting tokens to sats. Run last (e.g. as an always() CI step) so funds are
