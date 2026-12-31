@@ -1194,8 +1194,9 @@ fn signed_send_quote(manifest: &[u8]) -> Value {
     send_quote_response(manifest, &signature, INVOICE_MSATS)
 }
 
-fn feeless_send_manifest(sender: PublicKey) -> Vec<u8> {
-    let mut feeless = TransferManifest::decode(send_manifest(sender, 600).as_slice()).unwrap();
+fn feeless_send_manifest(sender: PublicKey, expires_in_secs: i64) -> Vec<u8> {
+    let manifest = send_manifest(sender, expires_in_secs);
+    let mut feeless = TransferManifest::decode(manifest.as_slice()).unwrap();
     feeless.edges.truncate(1);
     feeless.fees.clear();
     feeless.encode_to_vec()
@@ -1243,6 +1244,18 @@ async fn a_send_quote_paying_the_sender_is_refused_as_such() {
     );
 }
 
+/// Its send goes on unquoted, so a clock running ahead of the SSP's must not
+/// fail it.
+#[async_test_all]
+async fn an_expired_send_quote_without_a_partner_fee_is_returned() {
+    let (_, result) = fetched_send_quote(|op, me| match op {
+        "LightningSendQuote" => signed_send_quote(&feeless_send_manifest(me, -1)),
+        other => panic!("unexpected {other}"),
+    })
+    .await;
+    assert!(!result.unwrap().carries_partner_fee());
+}
+
 #[async_test_all]
 async fn a_send_quote_the_ssp_cannot_issue_fails() {
     let (operations, result) = fetched_send_quote(|op, _| match op {
@@ -1260,7 +1273,7 @@ async fn a_send_quote_the_ssp_cannot_issue_fails() {
 async fn an_unregistered_affiliate_gets_a_send_quote_without_a_partner_fee() {
     let (operations, result) = fetched_send_quote(|op, me| match op {
         "LightningSendQuote" => with_send_status(
-            signed_send_quote(&feeless_send_manifest(me)),
+            signed_send_quote(&feeless_send_manifest(me, 600)),
             "UNKNOWN_AFFILIATE",
         ),
         other => panic!("unexpected {other}"),

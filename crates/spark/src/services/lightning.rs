@@ -940,7 +940,9 @@ impl LightningService {
     }
 
     /// Asks the SSP for a fee quote on paying `invoice` for `amount`, committing
-    /// `transfer_id` when set, and checks it.
+    /// `transfer_id` when set, and checks it. A quote without a partner fee is
+    /// returned even if expired: its send goes on unquoted, so a device clock
+    /// ahead of the SSP's must not fail it.
     pub async fn fetch_lightning_send_quote(
         &self,
         invoice: &str,
@@ -977,7 +979,9 @@ impl LightningService {
         if transfer_id.is_some_and(|id| *id != quoted.transfer_id) {
             return Err(QuoteError::invalid("the quote commits another transfer").into());
         }
-        quoted.check_unexpired()?;
+        if quoted.carries_partner_fee() {
+            quoted.check_unexpired()?;
+        }
         Ok(quoted)
     }
 
