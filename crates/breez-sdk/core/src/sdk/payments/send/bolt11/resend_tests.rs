@@ -6,6 +6,10 @@ use super::super::{
 use super::*;
 use crate::persist::ObjectCacheRepository;
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test cannot go on without the records"
+)]
 async fn recorded_ids(sdk: &BreezSdk) -> Vec<String> {
     ObjectCacheRepository::new(sdk.storage.clone())
         .fetch_pending_lightning_sends()
@@ -33,13 +37,12 @@ async fn a_resend_over_spark_resumes_the_pending_lightning_send() {
 
 fn expired_request() -> SendPaymentRequest {
     let mut request = quoted_request(false);
-    let SendPaymentMethod::Bolt11Invoice {
+    if let SendPaymentMethod::Bolt11Invoice {
         invoice_details, ..
     } = &mut request.prepare_response.payment_method
-    else {
-        panic!("expected a bolt11 send");
-    };
-    invoice_details.timestamp = 1_700_000_000;
+    {
+        invoice_details.timestamp = 1_700_000_000;
+    }
     request
 }
 

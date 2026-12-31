@@ -125,6 +125,9 @@ struct HydrateState {
     default: Backoff,
 }
 
+/// When a key was last renewed on demand, in Unix seconds.
+type LastRenewal = Arc<Mutex<Option<u64>>>;
+
 /// Shared partner-JWT cache. A background task keeps a token warm for every
 /// domain with its own api key (persisted, so restarts start warm) and one for
 /// the default key (the catch-all served to domains without their own key).
@@ -143,7 +146,7 @@ pub struct JwtCache {
     /// When each key was last renewed on demand: a domain's own key by its
     /// name, the default key by `None`. Each has its own lock, so a slow renewal
     /// holds up no other key.
-    last_renewals: Mutex<HashMap<Option<String>, Arc<Mutex<Option<u64>>>>>,
+    last_renewals: Mutex<HashMap<Option<String>, LastRenewal>>,
 }
 
 impl JwtCache {
