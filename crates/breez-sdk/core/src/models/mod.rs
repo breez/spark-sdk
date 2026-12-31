@@ -2354,7 +2354,7 @@ impl fmt::Debug for ReceivePaymentMethod {
 
 /// A fee quote the Lightning service provider signed for paying a specific
 /// invoice. It is single-use and short-lived: a send after it expires is quoted
-/// again on the same terms, and fails if the fees changed.
+/// again on the same terms, and fails if the fees went up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LightningFeeQuote {

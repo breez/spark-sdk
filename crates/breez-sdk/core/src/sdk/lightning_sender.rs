@@ -263,8 +263,8 @@ impl LightningSender {
     /// key, always takes a new one: the prepared quote commits a transfer id the
     /// SSP chose. Otherwise a new quote keeps the prepared transfer id, so a
     /// second send of the same prepare response still finds the first. A new
-    /// quote must price the payment exactly as prepared, a cheaper one
-    /// included, since the prepare response the user approved is binding.
+    /// quote may not spend more than the prepare response the user approved, nor
+    /// pay the payee less.
     pub(crate) async fn committable_send_quote(
         &self,
         invoice: &str,
@@ -294,7 +294,7 @@ impl LightningSender {
                 Some(transfer_id.unwrap_or(&prepared.transfer_id)),
             )
             .await?;
-        if quote.amount_sats != prepared.amount_sats || quote.total_sats != prepared.total_sats {
+        if quote.amount_sats < prepared.amount_sats || quote.total_sats > prepared.total_sats {
             return Err(SdkError::fees_changed());
         }
         Ok(quote)

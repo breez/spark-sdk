@@ -53,4 +53,4 @@ Once you set a fee, Lightning receives cost your users a fee as well as sends. S
 
 ## When a fee quote expires
 
-Each fee is priced in a quote that lasts a few minutes. If it expires before the payment is sent, the SDK quotes it again on the same terms. If the new quote prices the payment differently, the send fails with [FeesChanged](./errors.md#fees-changed): prepare it again and show the new fee. With [client signing](./client_signing.md), the user has to approve the payment before its quote expires, or publishing fails with [QuoteExpired](./errors.md#quote-expired).
+Each fee is priced in a quote that lasts a few minutes. If it expires before the payment is sent, the SDK quotes it again on the same terms. If the new quote costs more or pays the recipient less, the send fails with [FeesChanged](./errors.md#fees-changed): prepare it again and show the new fee. With [client signing](./client_signing.md), the user has to approve the payment before its quote expires, or publishing fails with [QuoteExpired](./errors.md#quote-expired).
