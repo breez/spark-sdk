@@ -1,6 +1,7 @@
 use std::ops::ControlFlow;
 use std::str::FromStr;
 
+use breez_sdk_common::input::parse_invoice;
 use spark_wallet::{QuotedLightningSend, SendQuoteAmount, TransferId};
 use tracing::info;
 use utils::amount::msat_to_sat_ceil;
@@ -213,6 +214,10 @@ pub(super) async fn send_signed(
         amount_sat
     };
 
+    // An overpayment of the invoice's own amount is a fee, as a sync records it.
+    let invoice_msat = parse_invoice(bolt11).and_then(|details| details.amount_msat);
+    let displayed_amount = capped_at_invoice_amount(invoice_msat, u128::from(amount_to_send));
+
     let transfer_id = prepare_transfer.transfer_id()?;
     let _in_flight = sdk
         .lightning_sender
@@ -220,7 +225,7 @@ pub(super) async fn send_signed(
             transfer_id: transfer_id.to_string(),
             invoice: bolt11.to_string(),
             amount_sats: Some(amount_to_send),
-            displayed_amount: u128::from(amount_to_send),
+            displayed_amount,
             fee_quote: None,
         })
         .await;
@@ -239,7 +244,7 @@ pub(super) async fn send_signed(
         .payment_from_pay_result(
             result,
             bolt11,
-            u128::from(amount_to_send),
+            displayed_amount,
             completion_timeout_secs.unwrap_or(0).into(),
         )
         .await?;
@@ -444,11 +449,14 @@ fn displayed_send_amount(
     } else {
         amount
     };
-    invoice_details
-        .amount_msat
+    capped_at_invoice_amount(invoice_details.amount_msat, displayed)
+}
+
+fn capped_at_invoice_amount(invoice_msat: Option<u64>, amount: u128) -> u128 {
+    invoice_msat
         .filter(|msat| *msat > 0)
-        .map_or(displayed, |msat| {
-            displayed.min(u128::from(msat_to_sat_ceil(msat)))
+        .map_or(amount, |msat| {
+            amount.min(u128::from(msat_to_sat_ceil(msat)))
         })
 }
 
@@ -714,3 +722,6 @@ mod tests;
 
 #[cfg(all(test, feature = "sqlite", not(target_family = "wasm")))]
 mod resend_tests;
+
+#[cfg(all(test, feature = "sqlite", not(target_family = "wasm")))]
+mod send_signed_tests;
