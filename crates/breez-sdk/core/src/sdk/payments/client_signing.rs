@@ -279,6 +279,9 @@ pub(in crate::sdk) async fn build_quoted_lightning_package(
     amount: spark_wallet::SendQuoteAmount,
     completion_timeout_secs: Option<u32>,
 ) -> Result<UnsignedTransferPackage, SdkError> {
+    // The package keeps the quote's transfer id, so publishing it after the
+    // payment failed would return that payment and pay nothing.
+    send::bolt11::quoted_payment(sdk, fee_quote).await?;
     let bolt11 = &invoice_details.invoice.bolt11;
     let quote = sdk
         .lightning_sender
@@ -537,3 +540,6 @@ pub(in crate::sdk) async fn publish_signed_pull_package(
 
 #[cfg(test)]
 mod pull_package_tests;
+
+#[cfg(all(test, feature = "sqlite", not(target_family = "wasm")))]
+mod quoted_package_tests;

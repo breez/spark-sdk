@@ -344,7 +344,7 @@ pub(in crate::sdk) enum PriorSend {
 }
 
 /// Finds what an earlier send of this unkeyed quoted prepare response left. A
-/// failed payment is refused, since its quote is spent.
+/// failed payment is refused, as by [`quoted_payment`].
 pub(in crate::sdk) async fn prior_send(
     sdk: &BreezSdk,
     request: &SendPaymentRequest,
@@ -362,15 +362,29 @@ pub(in crate::sdk) async fn prior_send(
     else {
         return Ok(None);
     };
-    let transfer_id = quote_transfer_id(fee_quote)?;
-    if sdk.lightning_sender.is_pending(&transfer_id).await? {
+    if sdk
+        .lightning_sender
+        .is_pending(&quote_transfer_id(fee_quote)?)
+        .await?
+    {
         return Ok(Some(PriorSend::Pending));
     }
+    let recorded = quoted_payment(sdk, fee_quote).await?;
+    Ok(recorded.map(|payment| PriorSend::Recorded(Box::new(payment))))
+}
+
+/// The payment stored under the transfer `fee_quote` fixes, if there is one. A
+/// failed one is refused, since its quote is spent.
+pub(in crate::sdk) async fn quoted_payment(
+    sdk: &BreezSdk,
+    fee_quote: &LightningFeeQuote,
+) -> Result<Option<Payment>, SdkError> {
+    let transfer_id = quote_transfer_id(fee_quote)?;
     match sdk.storage.get_payment_by_id(transfer_id.to_string()).await {
         Ok(payment) if payment.status == PaymentStatus::Failed => Err(SdkError::InvalidInput(
             "This prepare response's payment failed: prepare the payment again".to_string(),
         )),
-        Ok(payment) => Ok(Some(PriorSend::Recorded(Box::new(payment)))),
+        Ok(payment) => Ok(Some(payment)),
         Err(_) => Ok(None),
     }
 }
