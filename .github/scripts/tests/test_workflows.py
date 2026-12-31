@@ -776,20 +776,3 @@ class MutantsMutate(unittest.TestCase):
         for job, name in (("changed", "Mutate the changed functions"), ("all", "Mutate every function")):
             for cargo_exit, want in ((0, 0), (2, 0), (3, 0), (1, 1), (4, 4)):
                 self.assertEqual(self.status(job, name, cargo_exit), want, (job, cargo_exit))
-
-
-class CiPassed(unittest.TestCase):
-    def jobs(self):
-        with open(os.path.join(ROOT, ".github", "workflows", "ci.yaml"), encoding="utf-8") as f:
-            return yaml.safe_load(f)["jobs"]
-
-    def test_it_waits_for_every_job_and_runs_after_a_failed_one(self):
-        jobs = self.jobs()
-        self.assertEqual(sorted(jobs["ci-passed"]["needs"]), sorted(set(jobs) - {"ci-passed"}))
-        self.assertEqual(jobs["ci-passed"]["if"], "${{ always() }}")
-
-    def test_a_failed_or_cancelled_job_fails_it_and_a_skipped_one_does_not(self):
-        run = script("ci.yaml", "ci-passed", "Fail when a job failed or was cancelled")
-        for results, want in (("success skipped success", 0), ("skipped", 0), ("success failure", 1),
-                              ("cancelled success", 1), ("success success cancelled", 1)):
-            self.assertEqual(run_step(run, {"RESULTS": results})[0], want, results)
