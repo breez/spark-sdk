@@ -141,8 +141,9 @@ pub struct JwtCache {
     /// Serve the default token as every domain's own.
     fixed: bool,
     /// When each key was last renewed on demand: a domain's own key by its
-    /// name, the default key by `None`.
-    last_renewal: Mutex<HashMap<Option<String>, u64>>,
+    /// name, the default key by `None`. Each has its own lock, so a slow renewal
+    /// holds up no other key.
+    last_renewals: Mutex<HashMap<Option<String>, Arc<Mutex<Option<u64>>>>>,
 }
 
 impl JwtCache {
@@ -161,7 +162,7 @@ impl JwtCache {
             http: build_http_client(),
             jwt_url: JWT_URL.to_string(),
             fixed: false,
-            last_renewal: Mutex::default(),
+            last_renewals: Mutex::default(),
         });
         cache.load_persisted().await;
         let hydrator = Arc::clone(&cache);
@@ -187,7 +188,7 @@ impl JwtCache {
             http: build_http_client(),
             jwt_url: JWT_URL.to_string(),
             fixed: true,
-            last_renewal: Mutex::default(),
+            last_renewals: Mutex::default(),
         }))
     }
 
@@ -388,18 +389,18 @@ impl JwtCache {
         let Some(api_key) = api_key else {
             return;
         };
-        // Held across the fetch, so renewals asked for meanwhile wait for its
-        // token rather than go on with the rejected one.
-        let mut last_renewal = self.last_renewal.lock().await;
-        let key = domain.map(str::to_string);
+        let last_renewal = {
+            let mut last_renewals = self.last_renewals.lock().await;
+            Arc::clone(last_renewals.entry(domain.map(str::to_string)).or_default())
+        };
+        // Held across the fetch, so renewals of this key asked for meanwhile
+        // wait for its token rather than go on with the rejected one.
+        let mut last_renewal = last_renewal.lock().await;
         let now = now_secs();
-        if last_renewal
-            .get(&key)
-            .is_some_and(|&at| now.saturating_sub(at) < RENEW_MIN_INTERVAL_SECS)
-        {
+        if last_renewal.is_some_and(|at| now.saturating_sub(at) < RENEW_MIN_INTERVAL_SECS) {
             return;
         }
-        last_renewal.insert(key, now);
+        *last_renewal = Some(now);
         match self.fetch(&api_key).await {
             Ok(token) => self.install(domain, token).await,
             Err(e) => {

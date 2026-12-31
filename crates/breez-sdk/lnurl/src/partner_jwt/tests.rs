@@ -41,7 +41,7 @@ fn test_cache_with_store(
         jwt_url: "http://127.0.0.1:1/api/jwt".to_string(),
         http: reqwest::Client::new(),
         fixed: false,
-        last_renewal: tokio::sync::Mutex::default(),
+        last_renewals: tokio::sync::Mutex::default(),
     })
 }
 
@@ -264,7 +264,7 @@ async fn hydrate_fetches_caches_serves_and_persists() {
         http: reqwest::Client::new(),
         jwt_url: format!("http://{addr}/api/jwt"),
         fixed: false,
-        last_renewal: tokio::sync::Mutex::default(),
+        last_renewals: tokio::sync::Mutex::default(),
     });
 
     cache.hydrate_once(&mut HydrateState::default()).await;
@@ -321,6 +321,49 @@ async fn a_rejected_token_is_renewed_once_for_renewals_close_together() {
         1,
         "the renewed token is persisted"
     );
+}
+
+#[tokio::test]
+async fn a_slow_renewal_does_not_hold_up_other_domains() {
+    use axum::{Json, Router, http::HeaderMap, routing::get};
+
+    let token = make_jwt(now_secs() + 3600);
+    let response_token = token.clone();
+    let slow_fetch = Arc::new(tokio::sync::Notify::new());
+    let slow_fetch_started = Arc::clone(&slow_fetch);
+    let app = Router::new().route(
+        "/api/jwt",
+        get(move |headers: HeaderMap| {
+            let (token, slow_fetch) = (response_token.clone(), Arc::clone(&slow_fetch));
+            async move {
+                if headers["authorization"] == "Bearer key-slow" {
+                    slow_fetch.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Json(serde_json::json!({ "token": token }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let domains = [("slow.com", Some("key-slow")), ("a.com", Some("key-a"))];
+    let cache = Arc::new(JwtCache {
+        jwt_url: format!("http://{addr}/api/jwt"),
+        ..Arc::into_inner(test_cache(&domains, None)).unwrap()
+    });
+    let slow = cache.own_provider_for("slow.com".to_string());
+    let slow_renewal = tokio::spawn(async move { slow.renew().await });
+    slow_fetch_started.notified().await;
+
+    let own = cache.own_provider_for("a.com".to_string());
+    tokio::time::timeout(Duration::from_secs(5), own.renew())
+        .await
+        .expect("renewed while the other domain's fetch hangs")
+        .unwrap();
+
+    assert_eq!(served(&cache, "a.com").await, Some(token));
+    slow_renewal.abort();
 }
 
 #[tokio::test]
