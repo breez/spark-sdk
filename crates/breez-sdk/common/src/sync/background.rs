@@ -995,6 +995,9 @@ async fn next_trigger(
     push_trigger: &mut broadcast::Receiver<RecordId>,
     backoff_trigger_rx: &mut mpsc::Receiver<Duration>,
 ) -> (bool, Duration) {
+    // A closed channel is always ready. Polling it again and again would block a WASM
+    // build, where nothing makes the task yield.
+    let mut push_closed = false;
     loop {
         tokio::select! {
             _ = pull_trigger.changed() => {
@@ -1009,7 +1012,7 @@ async fn next_trigger(
                 }
                 return (true, last_backoff.mul_f32(1.5));
             }
-            result = push_trigger.recv() => match result {
+            result = push_trigger.recv(), if !push_closed => match result {
                 Ok(record_id) => {
                     debug!("Received sync trigger for record id {:?}", record_id);
                     let pull = pull_trigger.has_changed().unwrap_or(false);
@@ -1017,6 +1020,7 @@ async fn next_trigger(
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     debug!("Push sync trigger channel closed");
+                    push_closed = true;
                 }
                 Err(broadcast::error::RecvError::Lagged(count)) => {
                     warn!("Lagged {} messages in push sync trigger channel", count);

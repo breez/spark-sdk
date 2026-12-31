@@ -2809,6 +2809,21 @@ async fn pending_notification_is_pulled_whichever_trigger_wins() {
     }
 }
 
+/// Only a WASM build can fail this, by hanging: elsewhere tokio makes a task
+/// yield that keeps polling a closed channel.
+#[macros::async_test_all]
+async fn shutdown_is_seen_after_the_push_trigger_closed() {
+    let mut sync = RunningLoop::start(None, None);
+    sync.expect_calls(&[Call::ListChanges, PULLED, Call::SetRecord, PUSHED])
+        .await;
+
+    sync.push_trigger = broadcast::channel(1).0;
+    // Lets the loop see the closed channel before the shutdown.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    sync.shut_down().await;
+}
+
 #[macros::async_test_all]
 async fn backoff_timer_ends_with_its_handle() {
     let processor = create_processor(
