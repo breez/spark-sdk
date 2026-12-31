@@ -6,6 +6,7 @@ use bech32::{
 };
 use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
 use macros::async_test_all;
+use rstest::rstest;
 use serde_json::json;
 use spark_wallet::{Network, SilentPaymentAddress};
 
@@ -13,7 +14,7 @@ use crate::input::error::Bip21Error;
 use crate::input::parser::InputParser;
 use crate::input::{
     Bip21Details, Bip21Extra, BitcoinAddressDetails, ExternalInputParser, InputType,
-    MAX_INPUT_LENGTH, MAX_PAYMENT_METHODS, ParseError,
+    MAX_INPUT_LENGTH, MAX_PAYMENT_METHODS, ParseError, validate_lightning_address_format,
 };
 use crate::network::BitcoinNetwork;
 use crate::test_utils::mock_dns_resolver::MockDnsResolver;
@@ -1253,6 +1254,68 @@ async fn test_lightning_address_with_prefix() {
     assert!(result.is_ok());
 }
 
+#[rstest]
+#[case::empty_user("@example.com")]
+#[case::dot_user(".@example.com")]
+#[case::dot_dot_user("..@example.com")]
+#[case::only_dots_user("...@example.com")]
+#[case::path("user@example.com/path")]
+#[case::query("user@example.com?x=1")]
+#[case::fragment("user@example.com#frag")]
+#[case::double_at("user@@example.com")]
+#[case::user_name_in_domain("user@a:b@example.com")]
+#[case::second_host("alice@trusted.com@attacker.com")]
+#[case::backslash("user@example.com\\path")]
+#[case::tab("user@exa\tmple.com")]
+#[case::trailing_space("user@example.com ")]
+#[case::space_in_user("user @example.com")]
+#[case::port_too_large("user@example.com:99999")]
+#[case::signed_port("user@example.com:+80")]
+#[case::empty_host("user@")]
+#[case::empty_host_with_port("user@:8080")]
+#[test_attr(macros::test_all)]
+fn test_lightning_address_format_rejects(#[case] input: &str) {
+    assert!(!validate_lightning_address_format(input));
+}
+
+#[rstest]
+#[case::plain("user@example.com")]
+#[case::upper_case("User@Example.COM")]
+#[case::tag("user+tag@example.com")]
+#[case::non_ascii_user("üser@example.com")]
+#[case::punctuation("user.name_1-2@example.com")]
+#[case::port("user@example.com:8080")]
+#[case::localhost_port("user@localhost:8080")]
+#[case::loopback_port("user@127.0.0.1:8080")]
+#[case::onion("user@abc.onion")]
+#[case::non_ascii_domain("user@bücher.de")]
+#[case::ipv4("user@1.2.3.4")]
+#[case::ipv6("user@[::1]")]
+#[case::ipv6_port("user@[::1]:8080")]
+#[test_attr(macros::test_all)]
+fn test_lightning_address_format_accepts(#[case] input: &str) {
+    assert!(validate_lightning_address_format(input));
+}
+
+#[async_test_all]
+async fn test_lightning_address_format_tag_lookup() {
+    let mock_dns_resolver = MockDnsResolver::new();
+    let mock_rest_client = MockRestClient::new();
+    mock_lnurl_pay_endpoint(&mock_rest_client, None);
+
+    let input_parser = InputParser::new(mock_dns_resolver, mock_rest_client, None);
+    let result = input_parser.parse("user+tag@domain.net").await;
+
+    let Ok(InputType::LightningAddress(details)) = result else {
+        panic!("expected a lightning address, got {result:?}");
+    };
+    assert_eq!(details.address, "user+tag@domain.net");
+    assert_eq!(
+        details.pay_request.address.as_deref(),
+        Some("user+tag@domain.net")
+    );
+}
+
 #[async_test_all]
 async fn test_cash_app_cashtag() {
     let mock_dns_resolver = MockDnsResolver::new();
@@ -1483,6 +1546,29 @@ async fn test_external_parsing_lnurlp_first_response() {
     } else {
         panic!("Expected LnUrlPay, got {input_type:?}");
     }
+}
+
+#[async_test_all]
+async fn test_external_parsing_lightning_address_with_newline() {
+    let mock_dns_resolver = MockDnsResolver::new();
+    let mock_rest_client = MockRestClient::new();
+    mock_external_parser(&mock_rest_client, "user@domain.net\n".to_string(), 200);
+    mock_lnurl_pay_endpoint(&mock_rest_client, None);
+
+    let parsers = vec![ExternalInputParser {
+        provider_id: "id".to_string(),
+        input_regex: "(.*)(provider.domain)(.*)".to_string(),
+        parser_url: "http://127.0.0.1:8080/<input>".to_string(),
+    }];
+
+    let result = InputParser::new(mock_dns_resolver, mock_rest_client, Some(parsers))
+        .parse("123provider.domain32/1")
+        .await;
+
+    let Ok(InputType::LightningAddress(details)) = result else {
+        panic!("expected a lightning address, got {result:?}");
+    };
+    assert_eq!(details.address, "user@domain.net");
 }
 
 #[async_test_all]
