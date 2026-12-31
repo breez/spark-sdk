@@ -360,142 +360,52 @@ async fn test_get_does_not_retry_body_errors() {
     assert_eq!(*transport.attempts.lock().unwrap(), 1);
 }
 
-/// Answers each request with the next scripted status (and its
-/// `Retry-After`, if any), then with 200 once the script runs out.
-struct ScriptedStatuses {
-    script: Mutex<Vec<(u16, Option<&'static str>)>>,
-    attempts: Mutex<usize>,
-    response: String,
-}
-
-impl ScriptedStatuses {
-    fn answer(&self) -> HttpResponse {
-        {
-            let mut attempts = self.attempts.lock().unwrap();
-            *attempts = attempts.saturating_add(1);
-        }
-        let mut script = self.script.lock().unwrap();
-        let (status, retry_after) = if script.is_empty() {
-            (200, None)
-        } else {
-            script.remove(0)
-        };
-        let headers = retry_after
-            .map(|value| ("retry-after".to_string(), value.to_string()))
-            .into_iter()
-            .collect();
-        HttpResponse {
-            status,
-            body: self.response.clone(),
-            headers,
-        }
+/// A service that gets `responses`, one per request it sends.
+fn mocked_service(responses: Vec<MockResponse>) -> RestClientChainService {
+    let mock = MockRestClient::new();
+    for response in responses {
+        mock.add_response(response);
     }
-}
-
-#[macros::async_trait]
-impl HttpClient for ScriptedStatuses {
-    async fn get(
-        &self,
-        _url: String,
-        _headers: Option<HashMap<String, String>>,
-    ) -> Result<HttpResponse, HttpError> {
-        Ok(self.answer())
-    }
-
-    async fn post(
-        &self,
-        _url: String,
-        _headers: Option<HashMap<String, String>>,
-        _body: Option<String>,
-    ) -> Result<HttpResponse, HttpError> {
-        Ok(self.answer())
-    }
-
-    async fn delete(
-        &self,
-        _url: String,
-        _headers: Option<HashMap<String, String>>,
-        _body: Option<String>,
-    ) -> Result<HttpResponse, HttpError> {
-        Ok(self.answer())
-    }
-}
-
-fn scripted_service(
-    script: Vec<(u16, Option<&'static str>)>,
-    response: &str,
-) -> (RestClientChainService, Arc<ScriptedStatuses>) {
-    let transport = Arc::new(ScriptedStatuses {
-        script: Mutex::new(script),
-        attempts: Mutex::new(0),
-        response: response.to_string(),
-    });
-    let service = RestClientChainService::new(
+    RestClientChainService::new(
         "http://localhost:8080".to_string(),
         Network::Mainnet,
         3,
-        transport.clone(),
+        Arc::new(mock),
         None,
         ChainApiType::Esplora,
-    );
-    (service, transport)
+    )
 }
 
-/// The SDK does not retry a read that the service answers with 429.
-#[async_test_all]
-async fn test_get_does_not_retry_a_429() {
-    let (service, transport) = scripted_service(vec![(429, Some("120"))], TX_STATUS_RESPONSE);
-
-    let result = service.get_transaction_status("aaaa".to_string()).await;
-
-    assert!(matches!(
-        result,
-        Err(ChainServiceError::ServiceConnectivity(_))
-    ));
-    assert_eq!(*transport.attempts.lock().unwrap(), 1);
+fn mock_429(retry_after: &str) -> MockResponse {
+    MockResponse::new(429, String::new()).with_header("retry-after", retry_after)
 }
 
-/// The rate limit covers the service, not the one request: every other
-/// read fails without a request until it clears.
-#[async_test_all]
-async fn test_a_429_holds_off_every_read_until_retry_after() {
-    let (service, transport) = scripted_service(vec![(429, Some("120"))], TX_STATUS_RESPONSE);
+fn mock_200(body: &str) -> MockResponse {
+    MockResponse::new(200, body.to_string())
+}
 
-    let _ = service.get_transaction_status("aaaa".to_string()).await;
-    let tip = service.tip_height().await;
-    let hex = service.get_transaction_hex("aaaa".to_string()).await;
+/// A retry, or a request sent before the rate limit clears, would get the 200.
+#[async_test_all]
+async fn test_a_429_holds_off_every_read() {
+    let service = mocked_service(vec![mock_429("120"), mock_200("100")]);
+
+    let rejected = service.get_transaction_hex("aaaa".to_string()).await;
+    let held_off = service.tip_height().await;
 
     assert!(matches!(
-        tip,
+        rejected,
         Err(ChainServiceError::ServiceConnectivity(_))
     ));
     assert!(matches!(
-        hex,
+        held_off,
         Err(ChainServiceError::ServiceConnectivity(_))
     ));
-    assert_eq!(*transport.attempts.lock().unwrap(), 1);
 }
 
+/// A retry, or a request sent before the rate limit clears, would get the 200.
 #[async_test_all]
-async fn test_reads_resume_once_retry_after_has_passed() {
-    let (service, transport) = scripted_service(vec![(429, Some("1"))], TX_STATUS_RESPONSE);
-
-    let _ = service.get_transaction_status("aaaa".to_string()).await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let status = service
-        .get_transaction_status("aaaa".to_string())
-        .await
-        .unwrap();
-
-    assert!(status.confirmed);
-    assert_eq!(*transport.attempts.lock().unwrap(), 2);
-}
-
-/// The SDK does not retry a broadcast that the service answers with 429, and
-/// sends no other one until the rate limit clears.
-#[async_test_all]
-async fn test_broadcast_does_not_retry_a_429() {
-    let (service, transport) = scripted_service(vec![(429, Some("120"))], "aaaa");
+async fn test_a_429_holds_off_every_broadcast() {
+    let service = mocked_service(vec![mock_429("120"), mock_200("aaaa")]);
 
     let rejected = service.broadcast_transaction("00".to_string()).await;
     let held_off = service.broadcast_transaction("00".to_string()).await;
@@ -508,68 +418,63 @@ async fn test_broadcast_does_not_retry_a_429() {
         held_off,
         Err(ChainServiceError::ServiceConnectivity(_))
     ));
-    assert_eq!(*transport.attempts.lock().unwrap(), 1);
+}
+
+#[async_test_all]
+async fn test_reads_resume_once_retry_after_has_passed() {
+    let service = mocked_service(vec![mock_429("1"), mock_200("100")]);
+
+    let rejected = service.tip_height().await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    assert!(rejected.is_err());
+    assert_eq!(service.tip_height().await.unwrap(), 100);
 }
 
 /// Other retryable statuses keep their backoff retries.
 #[async_test_all]
 async fn test_get_still_retries_a_503() {
-    let (service, transport) = scripted_service(vec![(503, None)], TX_STATUS_RESPONSE);
+    let service = mocked_service(vec![MockResponse::new(503, String::new()), mock_200("100")]);
 
-    let status = service
-        .get_transaction_status("aaaa".to_string())
-        .await
-        .unwrap();
-
-    assert!(status.confirmed);
-    assert_eq!(*transport.attempts.lock().unwrap(), 2);
+    assert_eq!(service.tip_height().await.unwrap(), 100);
 }
 
-fn retry_after_header(value: &str) -> HashMap<String, String> {
-    std::iter::once(("retry-after".to_string(), value.to_string())).collect()
+fn response_429(retry_after: Option<&str>) -> HttpResponse {
+    HttpResponse {
+        status: 429,
+        body: String::new(),
+        headers: retry_after
+            .map(|value| ("retry-after".to_string(), value.to_string()))
+            .into_iter()
+            .collect(),
+    }
 }
 
 #[test]
-fn retry_after_reads_delta_seconds_only() {
+fn rate_limit_delay_is_bounded() {
     assert_eq!(
-        retry_after(&retry_after_header(" 120 ")),
-        Some(Duration::from_secs(120))
+        rate_limit_delay(&response_429(Some("120"))),
+        Duration::from_secs(120)
     );
     assert_eq!(
-        retry_after(&retry_after_header("Wed, 21 Oct 2026 07:28:00 GMT")),
-        None
+        rate_limit_delay(&response_429(Some("999999"))),
+        MAX_RATE_LIMIT_DELAY
     );
-    assert_eq!(retry_after(&HashMap::new()), None);
+    assert_eq!(
+        rate_limit_delay(&response_429(None)),
+        DEFAULT_RATE_LIMIT_DELAY
+    );
 }
 
-/// A huge `Retry-After` is capped, and a missing one falls back to the
-/// default rather than disabling the hold-off.
-#[async_test_all]
-async fn test_rate_limit_hold_off_is_bounded() {
-    let (service, _) = scripted_service(vec![], TX_STATUS_RESPONSE);
-
-    service
-        .inner
-        .record_rate_limit(&retry_after_header("999999"));
-    let capped = service.inner.rate_limit_remaining().unwrap();
-    assert!(capped <= MAX_RATE_LIMIT_DELAY);
-    assert!(capped > MAX_RATE_LIMIT_DELAY.saturating_sub(Duration::from_secs(5)));
-
-    let (service, _) = scripted_service(vec![], TX_STATUS_RESPONSE);
-    service.inner.record_rate_limit(&HashMap::new());
-    let default = service.inner.rate_limit_remaining().unwrap();
-    assert!(default <= DEFAULT_RATE_LIMIT_DELAY);
-    assert!(default > DEFAULT_RATE_LIMIT_DELAY.saturating_sub(Duration::from_secs(5)));
-}
-
-/// A shorter `Retry-After` on a later 429 does not cut an earlier, longer
-/// hold-off short.
+/// Parallel requests can each get a 429, with a different `Retry-After`.
 #[async_test_all]
 async fn test_a_later_429_never_shortens_the_hold_off() {
-    let (service, _) = scripted_service(vec![], TX_STATUS_RESPONSE);
+    let service = mocked_service(vec![]);
 
-    service.inner.record_rate_limit(&retry_after_header("300"));
-    service.inner.record_rate_limit(&retry_after_header("1"));
+    service.inner.record_rate_limit(&response_429(Some("300")));
+    let until = *service.inner.rate_limited_until.lock().unwrap();
+    service.inner.record_rate_limit(&response_429(Some("1")));
 
-    assert!(service.inner.rate_limit_remaining().unwrap() > Duration::from_secs(250));
+    assert!(until.is_some());
+    assert_eq!(*service.inner.rate_limited_until.lock().unwrap(), until);
 }

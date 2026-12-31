@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -137,6 +138,13 @@ impl HttpResponse {
             .map(String::as_str)
     }
 
+    /// The delay a `Retry-After` header asks for, in its delta-seconds form.
+    /// The HTTP-date form is not parsed and gives `None`, like a missing header.
+    pub fn retry_after(&self) -> Option<Duration> {
+        let secs = self.header("retry-after")?.trim().parse().ok()?;
+        Some(Duration::from_secs(secs))
+    }
+
     /// Parse the response body as JSON.
     pub fn json<T>(&self) -> Result<T, HttpError>
     where
@@ -253,3 +261,6 @@ pub fn create_http_client_with_redirect_filter(
         filter,
     )?))
 }
+
+#[cfg(test)]
+mod tests;
