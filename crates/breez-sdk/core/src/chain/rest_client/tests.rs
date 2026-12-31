@@ -441,8 +441,7 @@ fn scripted_service(
     (service, transport)
 }
 
-/// Asking again within the window only extends the rate limit, so a 429
-/// fails the read at once.
+/// The SDK does not retry a read that the service answers with 429.
 #[async_test_all]
 async fn test_get_does_not_retry_a_429() {
     let (service, transport) = scripted_service(vec![(429, Some("120"))], TX_STATUS_RESPONSE);
@@ -492,36 +491,23 @@ async fn test_reads_resume_once_retry_after_has_passed() {
     assert_eq!(*transport.attempts.lock().unwrap(), 2);
 }
 
-/// A broadcast is not repeated by a later sync, so it waits out a rate
-/// limit that ends within its time budget.
+/// The SDK does not retry a broadcast that the service answers with 429, and
+/// sends no other one until the rate limit clears.
 #[async_test_all]
-async fn test_broadcast_waits_out_a_short_retry_after() {
-    let (service, transport) = scripted_service(vec![(429, Some("1"))], "aaaa");
-    let started = Instant::now();
+async fn test_broadcast_does_not_retry_a_429() {
+    let (service, transport) = scripted_service(vec![(429, Some("120"))], "aaaa");
 
-    service
-        .broadcast_transaction("00".to_string())
-        .await
-        .unwrap();
-
-    assert!(started.elapsed() >= Duration::from_secs(1));
-    assert_eq!(*transport.attempts.lock().unwrap(), 2);
-}
-
-/// Waiting for a rate limit that outlasts the time budget would only end in
-/// a timeout, so the broadcast fails at once.
-#[async_test_all]
-async fn test_broadcast_fails_fast_when_retry_after_outlasts_the_budget() {
-    let (service, transport) = scripted_service(vec![(429, Some("3600"))], "aaaa");
-    let started = Instant::now();
-
-    let result = service.broadcast_transaction("00".to_string()).await;
+    let rejected = service.broadcast_transaction("00".to_string()).await;
+    let held_off = service.broadcast_transaction("00".to_string()).await;
 
     assert!(matches!(
-        result,
+        rejected,
         Err(ChainServiceError::ServiceConnectivity(_))
     ));
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(matches!(
+        held_off,
+        Err(ChainServiceError::ServiceConnectivity(_))
+    ));
     assert_eq!(*transport.attempts.lock().unwrap(), 1);
 }
 

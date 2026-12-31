@@ -21,8 +21,7 @@ use super::BitcoinChainService;
 
 const TOO_MANY_REQUESTS: u16 = 429;
 
-pub const RETRYABLE_ERROR_CODES: [u16; 3] = [
-    429, // TOO_MANY_REQUESTS
+pub const RETRYABLE_ERROR_CODES: [u16; 2] = [
     500, // INTERNAL_SERVER_ERROR
     503, // SERVICE_UNAVAILABLE
 ];
@@ -41,16 +40,6 @@ const DEFAULT_RATE_LIMIT_DELAY: Duration = Duration::from_secs(10);
 /// server cannot cut the SDK off from its chain service for hours.
 #[allow(clippy::duration_suboptimal_units)]
 const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(600);
-
-/// What a request does while the chain service is rate limiting the SDK.
-#[derive(Clone, Copy)]
-enum OnRateLimit {
-    /// Fail at once. For reads, which the SDK repeats on its next sync anyway.
-    FailFast,
-    /// Wait for the rate limit to clear and try again, if that fits in the
-    /// call's time budget. For broadcasts, which nothing repeats for the caller.
-    Wait,
-}
 
 #[derive(Serialize, Deserialize, Clone)]
 struct TxInfo {
@@ -293,36 +282,19 @@ impl RestClientChainServiceInner {
         }
     }
 
-    /// Lets a request through once the service is not rate limiting the SDK.
-    /// `FailFast` requests fail while it is, without a request; `Wait` ones
-    /// sleep it out unless it lasts past `deadline`.
-    async fn pass_rate_limit(
-        &self,
-        on_rate_limit: OnRateLimit,
-        deadline: Option<Instant>,
-    ) -> Result<(), ChainServiceError> {
+    /// Fails while the service is rate limiting the SDK.
+    fn check_rate_limit(&self) -> Result<(), ChainServiceError> {
         let Some(remaining) = self.rate_limit_remaining() else {
             return Ok(());
         };
-        let fits_budget = deadline.is_some_and(|deadline| {
-            Instant::now()
-                .checked_add(remaining)
-                .is_some_and(|ready| ready < deadline)
-        });
-        match on_rate_limit {
-            OnRateLimit::Wait if fits_budget => {
-                tokio::time::sleep(remaining).await;
-                Ok(())
-            }
-            _ => Err(HttpError::Status {
-                status: TOO_MANY_REQUESTS,
-                body: format!(
-                    "rate limited by the chain service for another {}s",
-                    remaining.as_secs().saturating_add(1)
-                ),
-            }
-            .into()),
+        Err(HttpError::Status {
+            status: TOO_MANY_REQUESTS,
+            body: format!(
+                "rate limited by the chain service for another {}s",
+                remaining.as_secs().saturating_add(1)
+            ),
         }
+        .into())
     }
 
     async fn get_with_retry(
@@ -342,7 +314,7 @@ impl RestClientChainServiceInner {
         let mut attempts = 0;
 
         loop {
-            self.pass_rate_limit(OnRateLimit::FailFast, None).await?;
+            self.check_rate_limit()?;
             let mut headers = HashMap::new();
             if let Some(basic_auth) = &self.basic_auth {
                 add_basic_auth_header(&mut headers, &basic_auth.username, &basic_auth.password);
@@ -364,10 +336,7 @@ impl RestClientChainServiceInner {
                 headers,
             } = response;
             if status == TOO_MANY_REQUESTS {
-                // Asking again before the limit clears only extends it, and the
-                // read is repeated on the next sync.
                 self.record_rate_limit(&headers);
-                return Err(HttpError::Status { status, body }.into());
             }
             if is_status_retryable(status) && self.backoff(&mut attempts, &mut delay).await {
                 continue;
@@ -397,10 +366,9 @@ impl RestClientChainServiceInner {
 
         let mut delay = BASE_BACKOFF_MILLIS;
         let mut attempts = 0;
-        let deadline = Instant::now().checked_add(self.total_timeout);
 
         loop {
-            self.pass_rate_limit(OnRateLimit::Wait, deadline).await?;
+            self.check_rate_limit()?;
             let mut headers: HashMap<String, String> = HashMap::new();
             add_content_type_header(&mut headers, ContentType::TextPlain);
             if let Some(basic_auth) = &self.basic_auth {
@@ -427,14 +395,7 @@ impl RestClientChainServiceInner {
                 headers,
             } = response;
             if status == TOO_MANY_REQUESTS {
-                // The next pass through the loop waits the limit out, or fails
-                // if it outlasts the time budget.
                 self.record_rate_limit(&headers);
-                if attempts < self.max_retries {
-                    attempts = attempts.saturating_add(1);
-                    continue;
-                }
-                return Err(HttpError::Status { status, body }.into());
             }
             if is_status_retryable(status) && self.backoff(&mut attempts, &mut delay).await {
                 continue;
