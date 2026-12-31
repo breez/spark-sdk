@@ -3,8 +3,9 @@ name: Docs
 on:
   workflow_call:
 
-# These jobs only need a library to generate bindings from and to build
-# against, so cargo builds it here without the release profile's LTO.
+# The snippets of the other languages run in the `Bindings` and `Flutter` jobs of
+# ci.yaml, which build the library they need. These jobs only need a library to
+# build against, so cargo builds it here without the release profile's LTO.
 env:
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
@@ -17,31 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Rust is the source of truth, kept on top.
           - platform: rust
             runner: ubuntu-latest
-          # Other bindings alphabetically.
-          - platform: csharp
-            runner: ubuntu-latest
-            dotnet-version: "8.0.x"
-          - platform: flutter
-            runner: ubuntu-latest
-            flutter: true
-          - platform: golang
-            runner: ubuntu-latest
-          - platform: kotlin-multiplatform
-            runner: ubuntu-latest
-            java-version: "17"
-            gradle: true
-          - platform: python
-            runner: ubuntu-latest
-            python-version: "3.12"
-          - platform: react-native
-            runner: macos-latest
-            node-version: "24"
-            ios-targets: true
-          - platform: swift
-            runner: macos-latest
           - platform: wasm
             runner: ubuntu-latest
             node-version: "24"
@@ -52,68 +30,15 @@ jobs:
         uses: ./.github/actions/setup-build
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          # `Bindings (Linux)` shares this cache and is the one to save it: these jobs
+          # finish first, without the release library it needs from the cache.
+          rust-cache-save: 'false'
 
       - name: Setup Node.js
         if: matrix.node-version
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-
-      - name: Setup Flutter
-        if: matrix.flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          channel: stable
-          flutter-version: 3.50.1
-
-      - name: Setup just
-        if: matrix.flutter
-        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
-
-      - name: Install uniffi_bindgen_dart
-        if: matrix.flutter
-        uses: ./.github/actions/install-uniffi-bindgen-dart
-
-      - name: Setup Python
-        if: matrix.python-version
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Setup Java
-        if: matrix.java-version
-        uses: actions/setup-java@v4
-        with:
-          distribution: "zulu"
-          java-version: ${{ matrix.java-version }}
-
-      - name: Setup Gradle
-        if: matrix.gradle
-        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
-
-      - name: Retry Gradle downloads for longer
-        if: matrix.gradle
-        uses: ./.github/actions/gradle-retries
-
-      - name: Cache gobley-uniffi-bindgen
-        if: matrix.gradle
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/gobley-uniffi-bindgen
-          # Bump the suffix when the gobley pin in
-          # crates/breez-sdk/bindings/Makefile changes.
-          key: gobley-uniffi-bindgen-9d658a6750f44d690e4143e609ba3dd65df432e8-${{ runner.os }}
-
-      # The react-native check builds its bindings from the simulator target only.
-      - name: Install Rust targets (iOS)
-        if: matrix.ios-targets
-        run: rustup target add aarch64-apple-ios-sim
-
-      - name: Setup .NET
-        if: matrix.dotnet-version
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ matrix.dotnet-version }}
 
       - name: Check doc snippets
         run: cargo xtask check-doc-snippets -p ${{ matrix.platform }}

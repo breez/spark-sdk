@@ -577,12 +577,12 @@ jobs:
       # wait-and-merge lives here. Integration test checks never gate the
       # merge: they run against live faucets and Docker and are flaky.
       #
-      # A check that also fails on the base commit is pre-existing and does
-      # not block the merge. Any other failure gets a Claude fix pass that may
+      # A check that also fails on the base commit, in the same steps, is
+      # pre-existing and does not block the merge. Any other failure gets a Claude fix pass that may
       # edit only the language CLIs. CI reruns on each pushed fix, up to
       # MAX_FIX_ATTEMPTS, and the PR merges once CI passes. A fix pass starts
       # on the first new failure, since a full CI round can take hours when
-      # runners are queued. A PR-caused failure in a check that already fails
+      # runners are queued. A PR-caused failure in a step that already fails
       # on main reads as pre-existing.
       - name: Auto-merge when CI passes
         if: steps.apply.outputs.has_changes == 'true' && steps.apply.outputs.all_clean == 'true'
@@ -597,17 +597,43 @@ jobs:
           IGNORED_CHECKS: '^(Integration test|Deployed regtest tests|Breez integration tests|Rust CLI binding tests|WASM binding tests)'
           FIX_PROMPT: |
             The CI checks whose failed-step logs are in ci-logs/ fail on this
-            PR but not on its base commit, so the language CLI changes under
+            PR in steps that pass on its base commit, so the language CLI changes under
             crates/breez-sdk/bindings/examples/cli/langs/ likely caused them.
             Fix the cause with the smallest change, editing only files under
             that directory, and follow the CLI Modification Policy in
             CLAUDE.md. Do not commit. If the failure is unrelated to those
             files, change nothing.
         run: |
-          # Prints the base commit's check runs as [{name, status, conclusion}].
+          # Prints the base commit's check runs as [{id, name, status, conclusion}].
           base_runs() {
             gh api --paginate "repos/$REPO/commits/$BASE_SHA/check-runs?per_page=100" \
-              --jq '.check_runs[] | {name, status, conclusion}' | jq -cs '.'
+              --jq '.check_runs[] | {id, name, status, conclusion}' | jq -cs '.'
+          }
+
+          # Prints the names of the steps that failed in an Actions job.
+          failed_steps() {
+            gh api "repos/$REPO/actions/jobs/$1" --jq '[.steps[] | select(.conclusion == "failure") | .name]'
+          }
+
+          # Prints the checks in FAILING that failed on the base commit too, but not
+          # in the same steps. A job can hold several checks, so one may be new.
+          new_in_shared_checks() {
+            local check ids id mine theirs steps new=''
+            while read -r check; do
+              ids=$(echo "$check" | jq -r --argjson runs "$RUNS" '.name as $n | [$runs[] | select(.name == $n)]
+                | select(all(.status == "completed")) | .[]
+                | select(.conclusion == "failure" or .conclusion == "timed_out") | .id')
+              [ -n "$ids" ] || continue
+              mine=$(failed_steps "$(echo "$check" | jq -r '.link | sub(".*/job/"; "")')") || return 1
+              theirs='[]'
+              for id in $ids; do
+                steps=$(failed_steps "$id") || return 1
+                theirs=$(jq -cn --argjson a "$theirs" --argjson b "$steps" '$a + $b') || return 1
+              done
+              new+=$(echo "$check" | jq -c --argjson mine "$mine" --argjson theirs "$theirs" \
+                'select($mine - $theirs != [])') || return 1
+            done < <(echo "$FAILING" | jq -c '.[] | select(.link | test("/job/[0-9]+$"))')
+            echo "$new" | jq -cs '.'
           }
 
           # Polls until the PR has a verdict, setting FAILING and NEW (failures
@@ -630,6 +656,8 @@ jobs:
                   | select([$runs[] | select(.name == $n)] as $b
                       | ($b | any(.conclusion == "failure" or .conclusion == "timed_out") | not)
                         and ($b | all(.status == "completed")))]')
+                [ "$NEW" != "[]" ] && return 0
+                if ! NEW=$(new_in_shared_checks); then sleep 30; continue; fi
                 [ "$NEW" != "[]" ] && return 0
                 UNDECIDED=$(echo "$FAILING" | jq --argjson runs "$RUNS" '[.[] | .name as $n
                   | select($runs | any(.name == $n and .status != "completed"))] | length')

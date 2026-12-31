@@ -23,6 +23,8 @@ concurrency:
 env:
   NEW_CODE_BASE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || 'HEAD^1' }}
   NEW_CODE_DEPTH: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+  # The gobley commit `crates/breez-sdk/bindings/Makefile` pins, for the cache key.
+  GOBLEY_REF: 9d658a6750f44d690e4143e609ba3dd65df432e8
 
 jobs:
   clippy:
@@ -154,25 +156,6 @@ jobs:
       - name: Check git status
         if: ${{ !cancelled() }}
         uses: ./.github/actions/check-git-status
-
-  ios-cocoapods-compile:
-    name: iOS CocoaPods compile
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      # Only Flutter.xcframework is needed, so this job skips setup-build.
-      - name: Set up Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          channel: stable
-          flutter-version: 3.50.1
-
-      - name: Fetch Flutter iOS artifacts
-        run: flutter precache --ios
-
-      - name: Typecheck Flutter & React Native iOS sources as CocoaPods builds them
-        run: ./scripts/check-ios-cocoapods.sh
 
   # The local cluster runs an operator whose code is not public, from a private
   # image a pull request from a fork has no token for. So the jobs that run it
@@ -640,21 +623,30 @@ jobs:
       - name: Check git status
         uses: ./.github/actions/check-git-status
 
+  # The other checks that need Flutter or the same debug build of the bindings
+  # run here too, after Flutter's own.
   flutter:
-    name: Flutter (${{ matrix.os }}${{ matrix.minimum && format(', {0}', matrix.flutter) || '' }})
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        flutter: ['3.50.1']
         include:
+          - name: Flutter and React Native (Linux)
+            os: ubuntu-latest
+            flutter: '3.50.1'
+          - name: Flutter and iOS (macOS)
+            os: macos-latest
+            flutter: '3.50.1'
           # The oldest Flutter that packages/flutter/pubspec.yaml allows.
-          - os: ubuntu-latest
+          - name: Flutter 3.38.5 (Linux)
+            os: ubuntu-latest
             flutter: '3.38.5'
             minimum: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Setup build environment
         uses: ./.github/actions/setup-build
@@ -681,6 +673,7 @@ jobs:
         run: flutter pub get
 
       - name: Generate the Dart bindings
+        id: codegen
         working-directory: packages/flutter
         run: just codegen
 
@@ -722,6 +715,222 @@ jobs:
         if: runner.os == 'Linux' && !matrix.minimum
         working-directory: crates/breez-sdk/bindings/examples/cli
         run: make check-flutter
+
+      # Each check from here on runs even when one before it fails. They come after
+      # the git status check, since they install packages into the tree.
+      - name: Flutter doc snippets
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' && runner.os == 'Linux' && !matrix.minimum }}
+        run: cargo xtask check-doc-snippets -p flutter --skip-build
+
+      - name: Setup Node.js
+        if: ${{ !cancelled() && !matrix.minimum }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: React Native doc snippets
+        if: ${{ !cancelled() && runner.os == 'Linux' && !matrix.minimum }}
+        run: cargo xtask check-doc-snippets -p react-native
+
+      - name: Flutter and React Native iOS sources, as CocoaPods builds them
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          flutter precache --ios
+          ./scripts/check-ios-cocoapods.sh
+
+      # The one job that builds the Rust library for iOS. The React Native release
+      # builds it through ubrn, which takes about 3 minutes to install and compile, so
+      # a pull request does that only when it changes what ubrn reads, or this file.
+      - name: Rust library for iOS
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          if [ "$IS_PR" = true ] && git diff --quiet HEAD^1 HEAD -- packages/react-native \
+              crates/breez-sdk/bindings/Cargo.toml .github/workflows/ci.yaml; then
+            cargo build -p breez-sdk-spark-bindings --no-default-features --features mobile \
+              --target aarch64-apple-ios-sim
+          else
+            cd packages/react-native
+            yarn --mode=skip-build
+            npx patch-package
+            yarn ubrn build ios --config ubrn.config.yaml --targets aarch64-apple-ios-sim
+          fi
+
+  # The checks that generate bindings from the host's release library: the doc
+  # snippets and the language CLIs. As jobs of their own, each spent most of its
+  # time on that one build. A check runs even when one before it fails, so a run
+  # reports every failure.
+  bindings-linux:
+    name: Bindings (Linux)
+    runs-on: ubuntu-latest
+    # The checks only need a library to build against, so cargo builds it without
+    # the release profile's LTO.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: check-snippets
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+
+      - name: Retry Gradle downloads for longer
+        uses: ./.github/actions/gradle-retries
+
+      - name: Cache gobley-uniffi-bindgen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/gobley-uniffi-bindgen
+          key: gobley-uniffi-bindgen-${{ env.GOBLEY_REF }}-${{ runner.os }}
+
+      # These three take seconds and need no library.
+      - name: Python CLI
+        if: ${{ !cancelled() }}
+        run: make -C crates/breez-sdk/bindings/examples/cli check-python
+
+      - name: Wasm CLI
+        if: ${{ !cancelled() }}
+        run: make -C crates/breez-sdk/bindings/examples/cli check-wasm
+
+      - name: React Native CLI
+        if: ${{ !cancelled() }}
+        run: make -C crates/breez-sdk/bindings/examples/cli check-react-native
+
+      - name: Build the library
+        id: library
+        if: ${{ !cancelled() }}
+        run: make -C crates/breez-sdk/bindings build-release
+
+      # For Go and C#, the snippets come first: the CLI's setup writes into the
+      # generated package that the snippet check copies or packs.
+      - name: Go doc snippets
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: cargo xtask check-doc-snippets -p golang
+
+      # The snippets build with the runner's Go, the CLI with the oldest it supports.
+      - name: Setup Go
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.19"
+
+      - name: Go CLI
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: make -C crates/breez-sdk/bindings/examples/cli check-golang
+
+      - name: C# doc snippets
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: cargo xtask check-doc-snippets -p csharp
+
+      - name: C# CLI
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: make -C crates/breez-sdk/bindings/examples/cli check-csharp
+
+      - name: Python doc snippets
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: cargo xtask check-doc-snippets -p python
+
+      - name: Kotlin Multiplatform doc snippets
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: cargo xtask check-doc-snippets -p kotlin-multiplatform
+
+  # The macOS half of the job above. The swift CLI job stays apart: its scenarios
+  # already take it close to the longest job of the run.
+  bindings-macos:
+    name: Bindings (macOS)
+    runs-on: macos-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # `kotlin_target_version` in
+      # `crates/breez-sdk/bindings/uniffi.kotlin-multiplatform.toml`.
+      KOTLIN_NATIVE_VERSION: 1.9.21
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rust-cache-shared-key: check-snippets
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+
+      - name: Retry Gradle downloads for longer
+        uses: ./.github/actions/gradle-retries
+
+      - name: Cache Konan toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ env.KOTLIN_NATIVE_VERSION }}-${{ runner.os }}
+
+      - name: Cache gobley-uniffi-bindgen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/gobley-uniffi-bindgen
+          key: gobley-uniffi-bindgen-${{ env.GOBLEY_REF }}-${{ runner.os }}
+
+      - name: Build the library
+        id: library
+        run: make -C crates/breez-sdk/bindings build-release
+
+      - name: Swift doc snippets
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: cargo xtask check-doc-snippets -p swift
+
+      - name: Generate the Kotlin Multiplatform bindings
+        id: kmp
+        if: ${{ !cancelled() && steps.library.outcome == 'success' }}
+        run: make -C crates/breez-sdk/bindings build-kotlin-multiplatform-bindgen-host
+
+      # Compiles gobley's native source and the `.def` and cinterop bindings with
+      # the Kotlin/Native compiler, for all three iOS targets.
+      - name: Kotlin Multiplatform for iOS
+        if: ${{ !cancelled() && steps.kmp.outcome == 'success' }}
+        working-directory: crates/breez-sdk/bindings/langs/kotlin-multiplatform
+        run: ./gradlew :breez-sdk-spark-kmp:compileKotlinIosArm64 :breez-sdk-spark-kmp:compileKotlinIosX64 :breez-sdk-spark-kmp:compileKotlinIosSimulatorArm64
+
+      - name: Kotlin Multiplatform for macOS
+        if: ${{ !cancelled() && steps.kmp.outcome == 'success' }}
+        working-directory: crates/breez-sdk/bindings/langs/kotlin-multiplatform
+        run: ./gradlew :breez-sdk-spark-kmp:compileKotlinMacosArm64 :breez-sdk-spark-kmp:compileKotlinMacosX64
 
   docs:
     name: Docs

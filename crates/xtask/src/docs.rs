@@ -37,6 +37,22 @@ impl FromStr for DocSnippetsPackage {
     }
 }
 
+/// A command that builds with cargo, without the variables `cargo run` sets about
+/// the xtask package. The build script of `ring` reruns when they change, so with
+/// them cargo rebuilds most of the SDK after a build made outside xtask.
+fn build_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in env::vars_os() {
+        let package_variable = name
+            .to_str()
+            .is_some_and(|n| n.starts_with("CARGO_PKG_") || n.starts_with("CARGO_MANIFEST_"));
+        if package_variable {
+            command.env_remove(&name);
+        }
+    }
+    command
+}
+
 pub fn check_doc_snippets_cmd(
     package: Option<DocSnippetsPackage>,
     skip_binding_gen: bool,
@@ -155,7 +171,7 @@ fn check_doc_snippets_flutter_cmd(skip_binding_gen: bool) -> Result<()> {
         println!("Generating Flutter bindings");
 
         let flutter_package_dir = workspace_root.join("packages/flutter");
-        let status = Command::new("just")
+        let status = build_command("just")
             .arg("codegen")
             .current_dir(&flutter_package_dir)
             .status()
@@ -199,7 +215,7 @@ fn check_doc_snippets_go_cmd(skip_binding_gen: bool) -> Result<()> {
         println!("Building Go package");
 
         let bindings_dir = workspace_root.join("crates/breez-sdk/bindings");
-        let status = Command::new("make")
+        let status = build_command("make")
             .arg("bindings-golang")
             .current_dir(&bindings_dir)
             .status()?;
@@ -281,7 +297,7 @@ fn check_doc_snippets_kotlin_multiplatform_cmd(skip_binding_gen: bool) -> Result
         // copy the generated Kotlin sources into the KMP module. Skipping the
         // Android NDK build keeps this off the cargo-ndk + cross-compile path.
         let bindings_dir = workspace_root.join("crates/breez-sdk/bindings");
-        let status = Command::new("make")
+        let status = build_command("make")
             .arg("build-kotlin-multiplatform-bindgen-host")
             .current_dir(&bindings_dir)
             .status()?;
@@ -295,7 +311,7 @@ fn check_doc_snippets_kotlin_multiplatform_cmd(skip_binding_gen: bool) -> Result
         // Publish metadata + JVM + Android variants; iOS is excluded by
         // `-PskipIosTargets` so this stays off the Konan + cinterop +
         // iOS native compile path. SDK iOS compile coverage is provided
-        // by the cli-ci `kotlin-multiplatform-ios` job.
+        // by the `Bindings (macOS)` job.
         let kotlin_multiplatform_dir = bindings_dir.join("langs/kotlin-multiplatform");
         let status = Command::new("./gradlew")
             .arg("publishToMavenLocal")
@@ -351,7 +367,7 @@ fn check_doc_snippets_python_cmd(skip_binding_gen: bool) -> Result<()> {
         println!("Building Python package");
 
         let bindings_dir = workspace_root.join("crates/breez-sdk/bindings");
-        let status = Command::new("make")
+        let status = build_command("make")
             .arg("bindings-python")
             .current_dir(&bindings_dir)
             .status()?;
@@ -507,24 +523,59 @@ fn check_doc_snippets_react_native_cmd(skip_binding_gen: bool) -> Result<()> {
             anyhow::bail!("`npx patch-package` failed in packages/react-native");
         }
 
-        // The bindings come out the same from any build, so this builds one
-        // simulator library in debug rather than every iOS target in release,
-        // as `yarn ubrn:ios` does.
+        // The bindings come out the same from any build, so this reads them from a
+        // debug library for the host, with the features `ubrn.config.yaml` gives the
+        // iOS and Android libraries, rather than building either.
+        let status = build_command("cargo")
+            .args([
+                "build",
+                "-p",
+                "breez-sdk-spark-bindings",
+                "--no-default-features",
+                "--features",
+                "secp-lowmemory,release-max-level-debug",
+            ])
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("Failed to build the bindings library for React Native");
+        }
+        let debug_dir = crate::workspace_metadata()?.target_directory.join("debug");
+        let library = debug_dir.join(format!(
+            "{}breez_sdk_spark_bindings{}",
+            env::consts::DLL_PREFIX,
+            env::consts::DLL_SUFFIX
+        ));
+        let bindings_dir = workspace_root.join("crates/breez-sdk/bindings");
+        // From the bindings crate, whose metadata tells ubrn where each crate's
+        // `uniffi.toml` is.
+        let status = Command::new("node")
+            .arg(react_native_pkg_dir.join("node_modules/uniffi-bindgen-react-native/bin/cli.cjs"))
+            .args(["generate", "jsi", "bindings", "--library"])
+            .arg("--ts-dir")
+            .arg(react_native_pkg_dir.join("src/generated"))
+            .arg("--cpp-dir")
+            .arg(react_native_pkg_dir.join("cpp/generated"))
+            .arg(&library)
+            .current_dir(&bindings_dir)
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("`ubrn generate jsi bindings` failed in {:?}", bindings_dir);
+        }
         let status = Command::new("yarn")
             .args([
                 "ubrn",
-                "build",
-                "ios",
+                "generate",
+                "jsi",
+                "turbo-module",
                 "--config",
                 "ubrn.config.yaml",
-                "--targets",
-                "aarch64-apple-ios-sim",
-                "--and-generate",
+                "breez_sdk_spark",
+                "breez_sdk_spark_bindings",
             ])
             .current_dir(&react_native_pkg_dir)
             .status()?;
         if !status.success() {
-            anyhow::bail!("`yarn ubrn build ios` failed in packages/react-native");
+            anyhow::bail!("`yarn ubrn generate jsi turbo-module` failed in packages/react-native");
         }
         let status = Command::new("yarn")
             .arg("post-ubrn")
@@ -618,7 +669,7 @@ fn check_doc_snippets_csharp_cmd(skip_binding_gen: bool) -> Result<()> {
         let bindings_dir = workspace_root.join("crates/breez-sdk/bindings");
 
         // Generate C# bindings
-        let status = Command::new("make")
+        let status = build_command("make")
             .arg("bindings-csharp")
             .current_dir(&bindings_dir)
             .status()?;
@@ -740,7 +791,7 @@ fn check_doc_snippets_swift_cmd(skip_binding_gen: bool) -> Result<()> {
         let bindings_dir = workspace_root.join("crates/breez-sdk/bindings");
 
         // Generate Swift bindings and framework structure (this also builds the release binary via dependency)
-        let status = Command::new("make")
+        let status = build_command("make")
             .arg("package-xcframework-no-binaries")
             .current_dir(&bindings_dir)
             .status()?;
