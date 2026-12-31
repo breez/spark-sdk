@@ -56,6 +56,9 @@ pub enum ServiceError {
     SSPswapError(String),
     #[error("preimage share store failed: {0}")]
     PreimageShareStoreFailed(String),
+    /// The fee of a Lightning send rose above the most the caller accepts.
+    #[error("the fee is {fee_sat} sats, above the {max_fee_sat} sats accepted")]
+    FeesChanged { fee_sat: u64, max_fee_sat: u64 },
 
     // Transfer related errors
     #[error("Max retries exceeded")]

@@ -1374,9 +1374,10 @@ impl LightningService {
         if let Some(max_fee_sat) = amounts.max_fee_sat
             && fee_sat > max_fee_sat
         {
-            return Err(ServiceError::ValidationError(format!(
-                "Fee exceeds maximum allowed fee {fee_sat} > {max_fee_sat}",
-            )));
+            return Err(ServiceError::FeesChanged {
+                fee_sat,
+                max_fee_sat,
+            });
         }
 
         Ok((fee_sat.saturating_add(to_pay_sat), None))

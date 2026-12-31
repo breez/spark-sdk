@@ -573,6 +573,9 @@ impl From<SparkWalletError> for SdkError {
             SparkWalletError::ServiceError(spark_wallet::ServiceError::Quote(
                 spark_wallet::QuoteError::Expired,
             )) => SdkError::quote_expired(),
+            SparkWalletError::ServiceError(spark_wallet::ServiceError::FeesChanged { .. }) => {
+                SdkError::fees_changed()
+            }
             SparkWalletError::SilentPaymentAddressNotSupported(_) => {
                 SdkError::InvalidInput(e.to_string())
             }

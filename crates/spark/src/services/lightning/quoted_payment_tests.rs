@@ -1463,3 +1463,46 @@ async fn a_resumed_unquoted_send_asks_the_ssp_with_no_quote() {
     let input = requested_send(None).await;
     assert!(input.get("committed_quote").is_none(), "{input}");
 }
+
+// ─── unquoted sends ───────────────────────────────────────────────────
+
+/// What a send that accepts `max_fee_sat` pays, when the SSP estimates 21 sats.
+async fn validated_payment(max_fee_sat: Option<u64>) -> Result<u64, ServiceError> {
+    let (service, _, _) = service(Box::new(|op, _, _| match op {
+        "LightningSendFeeEstimate" => {
+            json!({"data": {"lightning_send_fee_estimate": {"fee_estimate": {
+                "original_value": 21,
+                "original_unit": "SATOSHI",
+                "preferred_currency_unit": "SATOSHI",
+                "preferred_currency_value_rounded": 21,
+            }}}})
+        }
+        other => panic!("unexpected {other}"),
+    }))
+    .await;
+    let amounts = LightningSendAmounts {
+        amount_sat: None,
+        max_fee_sat,
+    };
+    let invoice = bolt11(sha256::Hash::hash(b"unquoted send"), Some(INVOICE_MSATS));
+    let (total_sat, _) = service.validate_payment(&invoice, amounts, false).await?;
+    Ok(total_sat)
+}
+
+#[async_test_all]
+async fn a_fee_above_the_accepted_one_reads_as_changed() {
+    let result = validated_payment(Some(20)).await;
+    assert!(
+        matches!(
+            result,
+            Err(ServiceError::FeesChanged {
+                fee_sat: 21,
+                max_fee_sat: 20
+            })
+        ),
+        "{result:?}"
+    );
+    for accepted in [Some(21), None] {
+        assert_eq!(validated_payment(accepted).await.unwrap(), 100_021);
+    }
+}
