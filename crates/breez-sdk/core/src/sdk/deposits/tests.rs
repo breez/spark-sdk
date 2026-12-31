@@ -661,7 +661,7 @@ mod early_claim_status {
     };
 
     use crate::{
-        InstantClaimStatus,
+        InstantClaimStatus, MaxFee, MaxOnchainFee,
         sdk::{BreezSdk, test_sdk::offline_sdk_in},
         utils::utxo_fetcher::DetailedUtxo,
     };
@@ -709,7 +709,7 @@ mod early_claim_status {
             .unwrap();
         sdk.storage.delete_deposit(txid.clone(), 0).await.unwrap();
 
-        sdk.store_early_claim_status(&deposit, submitted())
+        sdk.store_early_claim_status(&deposit, None, submitted())
             .await
             .unwrap();
 
@@ -729,13 +729,38 @@ mod early_claim_status {
             .await
             .unwrap();
 
-        sdk.store_early_claim_status(&deposit, submitted())
+        sdk.store_early_claim_status(&deposit, None, submitted())
             .await
             .unwrap();
 
         let stored = sdk.stored_deposit(&txid, 0).await.unwrap().unwrap();
         assert!(stored.is_mature);
         assert_eq!(stored.instant_claim_status, Some(submitted()));
+        sdk.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_deposit_added_back_keeps_the_max_fee_of_its_claim() {
+        let sdk = offline_sdk().await;
+        let deposit = deposit();
+        let txid = deposit.txid.to_string();
+        let max_fee = MaxFee {
+            onchain: MaxOnchainFee::Fixed { amount: 1_000 },
+            proportional_ppm: None,
+            fixed_sats: None,
+        };
+        let declined = InstantClaimStatus::Declined {
+            max_fee_sats: Some(1_000),
+            confirmations: 0,
+        };
+
+        sdk.store_early_claim_status(&deposit, Some(max_fee.clone()), declined.clone())
+            .await
+            .unwrap();
+
+        let stored = sdk.stored_deposit(&txid, 0).await.unwrap().unwrap();
+        assert_eq!(stored.max_claim_fee, Some(max_fee));
+        assert_eq!(stored.instant_claim_status, Some(declined));
         sdk.disconnect().await.unwrap();
     }
 }

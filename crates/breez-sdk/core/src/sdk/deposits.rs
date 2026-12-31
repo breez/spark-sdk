@@ -112,12 +112,17 @@ impl BreezSdk {
                 detailed_utxo.vout,
             ));
         }
-        self.store_max_claim_fee(&detailed_utxo, ceiling.stored, is_mature, stored.is_some())
-            .await?;
+        self.store_max_claim_fee(
+            &detailed_utxo,
+            ceiling.stored.clone(),
+            is_mature,
+            stored.is_some(),
+        )
+        .await?;
         // Immature deposits take the early path, bounded by the same ceiling.
         if !is_mature {
             return self
-                .instant_claim_deposit(&detailed_utxo, max_fee, confirmations)
+                .instant_claim_deposit(&detailed_utxo, max_fee, ceiling.stored, confirmations)
                 .await;
         }
 
@@ -727,6 +732,7 @@ impl BreezSdk {
         &self,
         detailed_utxo: &DetailedUtxo,
         max_fee: Option<MaxFee>,
+        standing_max_fee: Option<MaxFee>,
         confirmations: u32,
     ) -> Result<ClaimDepositResponse, SdkError> {
         let fee_market = FeeMarket::new(self.chain_service.as_ref());
@@ -743,8 +749,12 @@ impl BreezSdk {
             }
         };
 
-        self.store_early_claim_status(detailed_utxo, outcome.status(confirmations))
-            .await?;
+        self.store_early_claim_status(
+            detailed_utxo,
+            standing_max_fee,
+            outcome.status(confirmations),
+        )
+        .await?;
 
         match &outcome {
             InstantClaimOutcome::Submitted(claim_id) => info!(
@@ -762,9 +772,12 @@ impl BreezSdk {
     /// claiming the deposit again, and `update_deposit` is a no-op on a deposit
     /// with no row. A pass deletes the row of a deposit it does not see yet, even
     /// while the claim runs, so the row is looked up here and not before the claim.
+    /// A row added back also gets `standing_max_fee`, the ceiling the deleted row
+    /// held, which later automatic attempts are bound by.
     async fn store_early_claim_status(
         &self,
         detailed_utxo: &DetailedUtxo,
+        standing_max_fee: Option<MaxFee>,
         status: InstantClaimStatus,
     ) -> Result<(), SdkError> {
         let txid = detailed_utxo.txid.to_string();
@@ -776,6 +789,17 @@ impl BreezSdk {
             self.storage
                 .add_deposit(txid.clone(), detailed_utxo.vout, detailed_utxo.value, false)
                 .await?;
+            if standing_max_fee.is_some() {
+                self.storage
+                    .update_deposit(
+                        txid.clone(),
+                        detailed_utxo.vout,
+                        UpdateDepositPayload::MaxClaimFee {
+                            max_fee: standing_max_fee,
+                        },
+                    )
+                    .await?;
+            }
         }
         self.storage
             .update_deposit(
