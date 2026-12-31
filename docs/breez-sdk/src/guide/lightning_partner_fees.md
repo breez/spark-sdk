@@ -49,7 +49,7 @@ The **Fees** page has a **Lightning Fees** section. For the selected period it s
 Once you set a fee, Lightning receives cost your users a fee as well as sends. Show both before the user confirms:
 
 - **Sends**: the fee is part of the Lightning fee in the prepare response, {{#name lightning_fee_sats}} for an [invoice](./send_payment.md#bolt11-invoice) and {{#name fee_sats}} for [LNURL-Pay](./lnurl_pay.md).
-- **Receives**: the receive response's {{#name fee}} reports it (see [BOLT11 invoice](./receive_payment.md#bolt11-invoice)). By default the payer covers it, and with {{#name fee_policy}} set to {{#enum FeePolicy::FeesIncluded}} it comes out of what your user receives. For Lightning address receives, the payment notification's `fee_sat` reports it (see [payment notifications](./lnurl_webhooks.md)).
+- **Receives**: the receive response's {{#name fee}} reports it (see [BOLT11 invoice](./receive_payment.md#bolt11-invoice)). By default the payer covers it, and with {{#name fee_policy}} set to {{#enum FeePolicy::FeesIncluded}} it comes out of what your user receives. For Lightning address receives, the fee always comes out of what your user receives, and the payment notification's `fee_sat` reports it (see [payment notifications](./lnurl_webhooks.md)).
 
 ## When a fee quote expires
 
