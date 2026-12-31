@@ -18,7 +18,7 @@ The response's {{#name fee}} is what receiving costs, so show it to the user. It
 
 {{#tabs receive_payment:receive-payment-lightning-bolt11}}
 
-If you serve your own LNURL-pay endpoint ([LUD-06](https://github.com/lnurl/luds/blob/luds/06.md)), the invoice you return must commit to the metadata you sent the payer. Set {{#name description}} to {{#enum Bolt11InvoiceDescription::Hash}} with the hex-encoded SHA-256 of that exact metadata string. The invoice then carries the hash instead of a text description.
+If you serve your own LNURL-pay endpoint ([LUD-06](https://github.com/lnurl/luds/blob/luds/06.md)), the invoice you return must commit to the metadata you sent the payer. Set {{#name description}} to {{#enum Bolt11InvoiceDescription::Hash}} with the hex-encoded SHA-256 of that exact metadata string. The invoice then carries the hash instead of a text description. The invoice must also be for exactly the amount the payer asked for, so set {{#name fee_policy}} to {{#enum FeePolicy::FeesIncluded}}.
 
 {{#tabs receive_payment:receive-payment-lightning-bolt11-description-hash}}
 
