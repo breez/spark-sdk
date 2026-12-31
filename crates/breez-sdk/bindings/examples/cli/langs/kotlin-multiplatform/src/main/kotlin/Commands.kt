@@ -315,6 +315,7 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
     val preimage = fp.getString("preimage")
     val descriptionHash = fp.getString("description-hash")
     val newAddress = fp.hasFlag("new-address")
+    val feesIncluded = fp.hasFlag("fees-included")
     val crossChainMaxSlippageBps = fp.getUInt("cross-chain-max-slippage-bps")
     val crossChainFeesIncluded = fp.hasFlag("cross-chain-fees-included")
     val crossChainTargetOverpayBps = fp.getUInt("cross-chain-target-overpay-bps")
@@ -334,6 +335,7 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
         println("  --preimage <hex>                           Preimage (hex) for bolt11 invoice (conflicts with --hodl)")
         println("  --description-hash <hex>                   Description hash (hex SHA-256) for bolt11 invoice (conflicts with -d)")
         println("  --new-address                              Get a new bitcoin deposit address")
+        println("  --fees-included                            Deduct a partner fee from the amount instead of adding it on top (bolt11 only)")
         println("  --cross-chain-max-slippage-bps <bps>       Max slippage in basis points (10..500, cross-chain only)")
         println("  --cross-chain-fees-included                Deduct fees from amount (cross-chain only)")
         println("  --cross-chain-target-overpay-bps <bps>     Overpay buffer in basis points (0..500, cross-chain only)")
@@ -418,7 +420,7 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
                 paymentHash = paymentHash,
                 receiverIdentityPublicKey = null,
                 preimage = preimage,
-                feePolicy = null,
+                feePolicy = if (feesIncluded) FeePolicy.FEES_INCLUDED else null,
             )
         }
 
@@ -458,6 +460,8 @@ suspend fun handleReceive(sdk: BreezSdk, reader: LineReader, args: List<String>)
     val fee = result.fee
     if (fee is ReceiveFee.Fixed && fee.amount > BigInteger.ZERO) {
         println("Prepared payment requires fee of ${fee.amount} sats/token base units")
+    } else if (fee is ReceiveFee.Rate) {
+        println("Prepared payment requires fee of ${fee.bps} bps of the amount sent plus ${fee.fixedSats} sats")
     }
 
     printValue(result)

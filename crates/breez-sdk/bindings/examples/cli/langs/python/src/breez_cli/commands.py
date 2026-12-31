@@ -306,6 +306,8 @@ def _build_receive_parser():
                    help="Description hash (hex SHA-256) for the bolt11 invoice, instead of a description")
     p.add_argument("--new-address", action="store_true", default=False,
                    help="Request a new bitcoin deposit address instead of reusing the current one")
+    p.add_argument("--fees-included", action="store_true", default=False,
+                   help="Deduct a partner fee on a bolt11 invoice from the amount instead of adding it on top for the payer")
     p.add_argument("--cross-chain-max-slippage-bps", type=int, default=None,
                    help="Max slippage in basis points for cross-chain receives (10..500)")
     p.add_argument("--cross-chain-fees-included", action="store_true", default=False,
@@ -367,7 +369,7 @@ async def _handle_receive(sdk, _token_issuer, session, args):
             payment_hash=payment_hash,
             receiver_identity_public_key=None,
             preimage=args.preimage,
-            fee_policy=None,
+            fee_policy=FeePolicy.FEES_INCLUDED if args.fees_included else None,
         )
     elif method == "crosschain":
         if args.amount is None:
@@ -405,6 +407,11 @@ async def _handle_receive(sdk, _token_issuer, session, args):
 
     if isinstance(result.fee, ReceiveFee.FIXED) and result.fee.amount > 0:
         print(f"Prepared payment requires fee of {result.fee.amount} sats/token base units\n")
+    elif isinstance(result.fee, ReceiveFee.RATE):
+        print(
+            f"Prepared payment requires fee of {result.fee.bps} bps of the amount sent plus "
+            f"{result.fee.fixed_sats} sats\n"
+        )
 
     print_value(result)
 
@@ -795,7 +802,7 @@ def _build_claim_htlc_payment_parser():
     p.add_argument("--transfer-id", default=None,
                    help="The ID of the payment to claim. The claim fails unless the claimable HTLC is this payment")
     p.add_argument("--min-amount-sats", type=int, default=None,
-                   help="The least the HTLC has to lock, in sats. The claim fails if it locks less")
+                   help="The least this wallet has to get from the HTLC, in sats. The claim fails if it gets less")
     return p
 
 async def _handle_claim_htlc_payment(sdk, _token_issuer, _session, args):

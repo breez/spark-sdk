@@ -357,6 +357,11 @@ Future<void> _handleReceive(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> 
       help: 'Description hash (hex SHA-256) for the bolt11 invoice (conflicts with -d)',
     )
     ..addFlag('new-address', defaultsTo: false, help: 'Get a new bitcoin deposit address')
+    ..addFlag(
+      'fees-included',
+      defaultsTo: false,
+      help: 'Deduct a partner fee on a bolt11 invoice from the amount instead of adding it on top',
+    )
     ..addOption(
       'cross-chain-max-slippage-bps',
       help: 'Max slippage in bps for cross-chain receives (10..500)',
@@ -431,7 +436,7 @@ Future<void> _handleReceive(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> 
         paymentHash: paymentHash,
         receiverIdentityPublicKey: null,
         preimage: callerPreimage,
-        feePolicy: null,
+        feePolicy: results.flag('fees-included') ? FeePolicy.feesIncluded : null,
       );
     case 'crosschain':
       if (amount == null) {
@@ -480,6 +485,8 @@ Future<void> _handleReceive(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> 
   final fee = result.fee;
   if (fee is FixedReceiveFee && fee.amount > BigInt.zero) {
     print('Prepared payment requires fee of ${fee.amount} sats/token base units\n');
+  } else if (fee is RateReceiveFee) {
+    print('Prepared payment requires fee of ${fee.bps} bps of the amount sent plus ${fee.fixedSats} sats\n');
   }
 
   printValue(result);
@@ -924,7 +931,10 @@ Future<void> _handleLnurlAuth(BreezSdk sdk, TokenIssuer tokenIssuer, List<String
 Future<void> _handleClaimHtlcPayment(BreezSdk sdk, TokenIssuer tokenIssuer, List<String> args) async {
   final parser = _parser('claim-htlc-payment')
     ..addOption('transfer-id', help: 'The ID of the payment to claim')
-    ..addOption('min-amount-sats', help: 'The least the HTLC has to lock, in sats');
+    ..addOption(
+      'min-amount-sats',
+      help: 'The least this wallet has to get from the HTLC, in sats. The claim fails if it gets less',
+    );
   final results = _parseArgs(
     parser,
     args,

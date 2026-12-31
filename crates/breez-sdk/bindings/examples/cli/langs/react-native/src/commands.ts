@@ -507,7 +507,7 @@ async function handleListPayments(sdk: BreezSdkInterface, _tokenIssuer: TokenIss
 async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerInterface, args: string[]): Promise<string> {
   const method = parseFlag(args, '--method', '-m')
   if (!method) {
-    return 'Usage: receive -m <method> [options]\nMethods: sparkaddress, sparkinvoice, bitcoin, bolt11, crosschain\n\nOptions:\n  -d, --description <desc>       Optional description\n  -a, --amount <amount>          Amount in sats or token base units\n  -t, --token-identifier <id>    Token identifier (sparkinvoice/crosschain)\n  -e, --expiry-secs <secs>       Expiry time in seconds from now\n  -s, --sender-public-key <key>  Sender public key (sparkinvoice only)\n  --hodl                         Create a HODL invoice (bolt11 only)\n  --preimage <hex>               Preimage (hex) for bolt11 invoice (conflicts with --hodl)\n  --description-hash <hex>       Description hash (hex SHA-256) for bolt11 invoice (conflicts with -d)\n  --cross-chain-max-slippage-bps   Max slippage bps (crosschain)\n  --cross-chain-fees-included      Deduct fees from amount (crosschain)\n  --cross-chain-target-overpay-bps Overpay buffer bps (crosschain)\n  --cross-chain-to-bitcoin         Deliver as Bitcoin instead of stable token\n  --cross-chain-refund-address <addr> Payer refund address (crosschain)'
+    return 'Usage: receive -m <method> [options]\nMethods: sparkaddress, sparkinvoice, bitcoin, bolt11, crosschain\n\nOptions:\n  -d, --description <desc>       Optional description\n  -a, --amount <amount>          Amount in sats or token base units\n  -t, --token-identifier <id>    Token identifier (sparkinvoice/crosschain)\n  -e, --expiry-secs <secs>       Expiry time in seconds from now\n  -s, --sender-public-key <key>  Sender public key (sparkinvoice only)\n  --hodl                         Create a HODL invoice (bolt11 only)\n  --preimage <hex>               Preimage (hex) for bolt11 invoice (conflicts with --hodl)\n  --description-hash <hex>       Description hash (hex SHA-256) for bolt11 invoice (conflicts with -d)\n  --fees-included                Deduct a partner fee from the amount (bolt11 only)\n  --cross-chain-max-slippage-bps   Max slippage bps (crosschain)\n  --cross-chain-fees-included      Deduct fees from amount (crosschain)\n  --cross-chain-target-overpay-bps Overpay buffer bps (crosschain)\n  --cross-chain-to-bitcoin         Deliver as Bitcoin instead of stable token\n  --cross-chain-refund-address <addr> Payer refund address (crosschain)'
   }
 
   const description = parseFlag(args, '--description', '-d')
@@ -519,6 +519,7 @@ async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerIn
   const callerPreimage = parseFlag(args, '--preimage')
   const descriptionHash = parseFlag(args, '--description-hash')
   const newAddress = hasFlag(args, '--new-address')
+  const feesIncluded = hasFlag(args, '--fees-included')
   const crossChainMaxSlippageBps = parseNumericFlag(args, '--cross-chain-max-slippage-bps')
   const crossChainFeesIncluded = hasFlag(args, '--cross-chain-fees-included')
   const crossChainTargetOverpayBps = parseNumericFlag(args, '--cross-chain-target-overpay-bps')
@@ -596,7 +597,7 @@ async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerIn
         paymentHash,
         receiverIdentityPublicKey: undefined,
         preimage: callerPreimage,
-        feePolicy: undefined,
+        feePolicy: feesIncluded ? FeePolicy.FeesIncluded : undefined,
       })
       break
     }
@@ -641,6 +642,10 @@ async function handleReceive(sdk: BreezSdkInterface, _tokenIssuer: TokenIssuerIn
 
   if (result.fee.tag === ReceiveFee_Tags.Fixed && result.fee.inner.amount > 0) {
     lines.push(`Prepared payment requires fee of ${result.fee.inner.amount} sats/token base units`)
+    lines.push('')
+  } else if (result.fee.tag === ReceiveFee_Tags.Rate) {
+    const { bps, fixedSats } = result.fee.inner
+    lines.push(`Prepared payment requires fee of ${bps} bps of the amount sent plus ${fixedSats} sats`)
     lines.push('')
   }
   lines.push(formatValue(result))

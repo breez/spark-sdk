@@ -249,6 +249,7 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
     .option('--preimage <hex>', 'Preimage (hex) to create the bolt11 invoice for, instead of one the SDK generates')
     .option('--description-hash <hex>', 'Description hash (hex SHA-256) for the bolt11 invoice, instead of a description')
     .option('--new-address', 'Request a new bitcoin deposit address instead of reusing the current one', false)
+    .option('--fees-included', 'Deduct a partner fee on a bolt11 invoice from the amount instead of adding it on top for the payer', false)
     .option('--cross-chain-max-slippage-bps <bps>', 'Maximum slippage in basis points for cross-chain receives (10..500)', parseInt)
     .option('--cross-chain-fees-included', 'Deduct fees from the specified amount for cross-chain receives', false)
     .option('--cross-chain-target-overpay-bps <bps>', 'Overpay buffer in basis points for cross-chain receives (0..500)', parseInt)
@@ -317,7 +318,8 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
             expirySecs: options.expirySecs,
             paymentHash,
             receiverIdentityPublicKey: undefined,
-            preimage: options.preimage
+            preimage: options.preimage,
+            feePolicy: options.feesIncluded ? 'feesIncluded' : undefined
           }
           break
         }
@@ -357,6 +359,9 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
 
       if (receiveResult.fee.type === 'fixed' && BigInt(receiveResult.fee.amount) > 0n) {
         console.log(`Prepared payment requires fee of ${receiveResult.fee.amount} sats/token base units\n`)
+      } else if (receiveResult.fee.type === 'rate') {
+        const { bps, fixedSats } = receiveResult.fee
+        console.log(`Prepared payment requires fee of ${bps} bps of the amount sent plus ${fixedSats} sats\n`)
       }
 
       printValue(receiveResult)
@@ -660,7 +665,7 @@ function buildProgram(getSdk, getTokenIssuer, getGetSparkStatus, rl) {
     .description('Claim an HTLC payment')
     .argument('<preimage>', 'The preimage of the HTLC (hex string)')
     .option('--transfer-id <id>', 'The ID of the payment to claim. The claim fails unless the claimable HTLC is this payment')
-    .option('--min-amount-sats <number>', 'The least the HTLC has to lock, in sats. The claim fails if it locks less', (value) => (value.trim() ? Number(value) : NaN))
+    .option('--min-amount-sats <number>', 'The least this wallet has to get from the HTLC, in sats. The claim fails if it gets less', (value) => (value.trim() ? Number(value) : NaN))
     .action(async (preimage, options) => {
       const sdk = getSdk()
       const res = await sdk.claimHtlcPayment({
