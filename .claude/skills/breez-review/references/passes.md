@@ -21,6 +21,15 @@ riskiest flow while time allows." Report correctness bugs you meet on the way, e
 with a concrete failure scenario. This pass finds what the lenses miss because it
 follows one path all the way down.
 
+Then check the whole change for two things, whichever flow they sit in:
+
+- **Lost behaviour.** For each block of shipped code the change deletes or rewrites, read
+  the base version. List each kind of input it handled and each value it passed on, and
+  find each one in the new code. One that is gone and not announced is a finding.
+- **Half kept promises.** Take each thing the description and the commit messages
+  (`git log <base>..HEAD`) say the change does. Follow it to what the user ends up with, on
+  the path it is meant for, for every form of input that path accepts.
+
 ## design
 
 Apply both `references/lens-architecture.md` and `references/lens-simplicity.md`:
