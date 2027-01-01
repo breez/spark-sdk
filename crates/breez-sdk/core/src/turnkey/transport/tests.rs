@@ -1,13 +1,5 @@
 use super::*;
 
-fn response_with_retry_after(value: &str) -> HttpResponse {
-    HttpResponse {
-        status: 429,
-        body: String::new(),
-        headers: std::iter::once(("retry-after".to_string(), value.to_string())).collect(),
-    }
-}
-
 #[test]
 fn classifies_retryable_statuses() {
     for status in [408u16, 429, 500, 502, 503, 504] {
@@ -19,31 +11,6 @@ fn classifies_retryable_statuses() {
             "{status} should not be retryable"
         );
     }
-}
-
-#[test]
-fn parses_retry_after_seconds() {
-    assert_eq!(
-        retry_after_delay(&response_with_retry_after("5")),
-        Some(Duration::from_secs(5))
-    );
-    // Parsed as-is; the retry loop refuses waits that fall outside the
-    // request's time budget rather than capping them.
-    assert_eq!(
-        retry_after_delay(&response_with_retry_after("99999")),
-        Some(Duration::from_secs(99999))
-    );
-    // The HTTP-date form is not parsed; the caller falls back to backoff.
-    assert_eq!(
-        retry_after_delay(&response_with_retry_after("Wed, 21 Oct 2015 07:28:00 GMT")),
-        None
-    );
-    let no_header = HttpResponse {
-        status: 429,
-        body: String::new(),
-        headers: HashMap::new(),
-    };
-    assert_eq!(retry_after_delay(&no_header), None);
 }
 
 #[test]

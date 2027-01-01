@@ -10,11 +10,23 @@ use tracing::debug;
 pub struct MockResponse {
     pub(crate) status_code: u16,
     pub(crate) text: String,
+    pub(crate) headers: HashMap<String, String>,
 }
 
 impl MockResponse {
     pub fn new(status_code: u16, text: String) -> Self {
-        MockResponse { status_code, text }
+        MockResponse {
+            status_code,
+            text,
+            headers: HashMap::new(),
+        }
+    }
+
+    /// Adds a response header. `name` is lowercase, as in [`HttpResponse`].
+    #[must_use]
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.insert(name.to_string(), value.to_string());
+        self
     }
 }
 
@@ -54,7 +66,7 @@ impl HttpClient for MockRestClient {
         Ok(HttpResponse {
             status,
             body,
-            headers: HashMap::new(),
+            headers: response.headers,
         })
     }
 
@@ -75,7 +87,7 @@ impl HttpClient for MockRestClient {
         Ok(HttpResponse {
             status,
             body,
-            headers: HashMap::new(),
+            headers: response.headers,
         })
     }
 
@@ -96,7 +108,7 @@ impl HttpClient for MockRestClient {
         Ok(HttpResponse {
             status,
             body,
-            headers: HashMap::new(),
+            headers: response.headers,
         })
     }
 }

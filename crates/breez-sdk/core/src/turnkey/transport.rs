@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use platform_utils::HttpClient;
 use platform_utils::time::Instant;
 use platform_utils::tokio::time::sleep;
-use platform_utils::{HttpClient, HttpResponse};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -99,14 +99,6 @@ fn retry_within_budget(elapsed: Duration, delay: Duration, timeout: Duration) ->
 /// Transport (network) failures are retried separately.
 fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500..=599)
-}
-
-/// The delay a `Retry-After` header requests, in its delta-seconds form. The
-/// HTTP-date form is not parsed, so the caller falls back to its backoff
-/// schedule for that.
-fn retry_after_delay(resp: &HttpResponse) -> Option<Duration> {
-    let secs: u64 = resp.header("retry-after")?.trim().parse().ok()?;
-    Some(Duration::from_secs(secs))
 }
 
 /// Whether to retry or surface an HTTP 409 (conflict) response.
@@ -409,7 +401,8 @@ impl TurnkeyClient {
                             || (resp.status == 409 && on_conflict == OnConflict::Retry)) =>
                 {
                     attempt = attempt.saturating_add(1);
-                    let delay = retry_after_delay(&resp)
+                    let delay = resp
+                        .retry_after()
                         .unwrap_or_else(|| self.retry.delay_for_attempt(attempt));
                     if !retry_within_budget(started.elapsed(), delay, timeout) {
                         return Err(TurnkeyError::Http {
