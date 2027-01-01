@@ -16,6 +16,10 @@ use crate::{
     },
 };
 
+/// Fits a full `ListChanges` page: 1,000 records of at most 64 KiB, and 1 KiB each
+/// for the id, schema version and revision.
+const MAX_DECODING_MESSAGE_SIZE: usize = 1_000 * 65 * 1024;
+
 #[cfg_attr(test, mockall::automock)]
 #[macros::async_trait]
 pub trait SyncerClient: Send + Sync {
@@ -51,7 +55,8 @@ impl BreezSyncerClient {
         let client = ProtoSyncerClient::with_interceptor(
             GrpcClient::new(server_url, user_agent, proxy)?.into_inner(),
             ApiKeyInterceptor { api_key_metadata },
-        );
+        )
+        .max_decoding_message_size(MAX_DECODING_MESSAGE_SIZE);
         Ok(Self { client })
     }
 }

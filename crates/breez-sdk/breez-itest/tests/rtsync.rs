@@ -1,11 +1,13 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use breez_sdk_itest::*;
 use breez_sdk_spark::*;
 use rand::RngCore;
 use rstest::*;
-use tracing::info;
+use tokio::time::Instant;
+use tracing::{info, warn};
 
 // ---------------------
 // Fixtures
@@ -66,6 +68,103 @@ async fn create_bob_sdk(env: &Environment, lnurl: &Arc<LnurlFixture>) -> Result<
     Ok(sdk)
 }
 
+/// Registers the `bob` lightning address for `bob` and returns it.
+async fn register_bob_lightning_address(bob: &SdkInstance, description: &str) -> Result<String> {
+    let address = bob
+        .sdk
+        .register_lightning_address(RegisterLightningAddressRequest {
+            username: "bob".to_string(),
+            description: Some(description.to_string()),
+        })
+        .await?
+        .lightning_address;
+    info!("Bob's Lightning address: {address}");
+    Ok(address)
+}
+
+/// Funds `alice`, pays `address` from it and returns the payment id.
+async fn fund_and_pay_lightning_address(
+    alice: &mut SdkInstance,
+    address: &str,
+    comment: &str,
+) -> Result<String> {
+    // Another instance of the same wallet may claim the deposit
+    receive_and_fund(alice, 50_000, false).await?;
+    info!("Alice funded with sats");
+
+    let InputType::LightningAddress(details) = alice.sdk.parse(address).await? else {
+        anyhow::bail!("Expected Lightning address");
+    };
+
+    let prepare_response = alice
+        .sdk
+        .prepare_lnurl_pay(PrepareLnurlPayRequest {
+            amount: 10_000,
+            pay_request: details.pay_request,
+            comment: Some(comment.to_string()),
+            validate_success_action_url: None,
+            token_identifier: None,
+            conversion_options: None,
+            fee_policy: None,
+        })
+        .await?;
+    info!(
+        "Alice prepared payment for {} sats",
+        prepare_response.amount_sats
+    );
+
+    let pay_response = alice
+        .sdk
+        .lnurl_pay(LnurlPayRequest {
+            prepare_response,
+            idempotency_key: None,
+        })
+        .await?;
+    info!("Alice initiated payment to Bob");
+
+    wait_for_payment_succeeded_event(&mut alice.events, PaymentType::Send, 30).await?;
+    info!("Alice's payment completed");
+    Ok(pay_response.payment.id)
+}
+
+/// The LNURL details of `payment_id`, once `sdk` has both the payment and a
+/// contact named `name`.
+async fn synced_lnurl_info(sdk: &BreezSdk, name: &str, payment_id: &str) -> Result<LnurlPayInfo> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let contacts = sdk
+            .list_contacts(ListContactsRequest {
+                offset: None,
+                limit: None,
+            })
+            .await?;
+        // Fails until the instance has learned of the payment
+        let payment = sdk
+            .get_payment(GetPaymentRequest {
+                payment_id: payment_id.to_string(),
+            })
+            .await
+            .map(|response| response.payment);
+        let has_contact = contacts.iter().any(|contact| contact.name == name);
+        if has_contact
+            && let Ok(Payment {
+                details:
+                    Some(PaymentDetails::Lightning {
+                        lnurl_pay_info: Some(info),
+                        ..
+                    }),
+                ..
+            }) = &payment
+        {
+            return Ok(info.clone());
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!("Not synced: contacts {contacts:?}, payment {payment:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 // ---------------------
 // Tests
 // ---------------------
@@ -93,56 +192,12 @@ async fn test_01_rtsync_lnurl_info_sync(
     let ln_address_description = "Bob's Lightning address description".to_string();
     let ln_address_comment = "Test payment".to_string();
 
-    // Fund Alice with sats for testing (allow other SDK instance to claim)
-    receive_and_fund(&mut alice1, 50_000, false).await?;
-    info!("Alice funded with sats");
-
     // Bob creates a Lightning address for receiving payments
-    let bob_lightning_address = bob
-        .sdk
-        .register_lightning_address(RegisterLightningAddressRequest {
-            username: "bob".to_string(),
-            description: Some(ln_address_description.clone()),
-        })
-        .await?
-        .lightning_address;
-
-    info!("Bob's Lightning address: {}", bob_lightning_address);
-
-    // Alice1 prepares and sends payment to Bob
-    let parse_response = alice1.sdk.parse(&bob_lightning_address).await?;
-    let InputType::LightningAddress(details) = parse_response else {
-        anyhow::bail!("Expected Lightning address");
-    };
-
-    let prepare_response = alice1
-        .sdk
-        .prepare_lnurl_pay(PrepareLnurlPayRequest {
-            amount: 10_000,
-            pay_request: details.pay_request,
-            comment: Some(ln_address_comment.clone()),
-            validate_success_action_url: None,
-            token_identifier: None,
-            conversion_options: None,
-            fee_policy: None,
-        })
-        .await?;
-
-    let amount_sats = prepare_response.amount_sats;
-    info!("Alice1 prepared payment for {amount_sats} sats");
-
-    let pay_response = alice1
-        .sdk
-        .lnurl_pay(LnurlPayRequest {
-            prepare_response,
-            idempotency_key: None,
-        })
-        .await?;
-    info!("Alice1 initiated payment to Bob");
-
-    // Wait for payment to complete on Alice1
-    wait_for_payment_succeeded_event(&mut alice1.events, PaymentType::Send, 30).await?;
-    info!("Payment completed on Alice1");
+    let bob_lightning_address =
+        register_bob_lightning_address(&bob, &ln_address_description).await?;
+    let payment_id =
+        fund_and_pay_lightning_address(&mut alice1, &bob_lightning_address, &ln_address_comment)
+            .await?;
 
     // Wait for data-sync to propagate payment metadata to Alice2
     wait_for_synced_event(&mut alice2.events, 30).await?;
@@ -151,9 +206,7 @@ async fn test_01_rtsync_lnurl_info_sync(
     // Alice2 should now see the payment, including LNURL information
     let alice2_payment = alice2
         .sdk
-        .get_payment(GetPaymentRequest {
-            payment_id: pay_response.payment.id,
-        })
+        .get_payment(GetPaymentRequest { payment_id })
         .await?
         .payment;
 
@@ -248,5 +301,63 @@ async fn test_02_rtsync_lightning_address_sync(
     info!("Alice2 get_lightning_address returns None");
 
     info!("=== Test test_02_rtsync_lightning_address_sync PASSED ===");
+    Ok(())
+}
+
+/// A wallet that moves to another sync server takes its synced data along: an
+/// instance that only knows the new server gets it.
+#[rstest]
+#[test_log::test(tokio::test)]
+async fn test_03_rtsync_switch_server(
+    #[future]
+    #[with(&[Needs::Lightning])]
+    env: Result<Environment>,
+    alice_seed: [u8; 32],
+) -> Result<()> {
+    let env = env.await?;
+    info!("=== Starting test_03_rtsync_switch_server ===");
+    if !env.can_restart_wallets() {
+        warn!("Skipping test_03_rtsync_switch_server: restarting a wallet needs SQLite storage");
+        return Ok(());
+    }
+
+    let first = Arc::new(data_sync_fixture().await);
+    let second = Arc::new(data_sync_fixture().await);
+    let mut alice = create_sdk_with_rtsync(&env, alice_seed, &first, None).await?;
+    let lnurl = Arc::new(env.lnurl_server().await?);
+    let bob = create_bob_sdk(&env, &lnurl).await?;
+
+    let bob_lightning_address =
+        register_bob_lightning_address(&bob, "Bob's Lightning address").await?;
+    let payment_id =
+        fund_and_pay_lightning_address(&mut alice, &bob_lightning_address, "Test payment").await?;
+    alice
+        .sdk
+        .add_contact(AddContactRequest {
+            name: "Bob".to_string(),
+            payment_identifier: bob_lightning_address.clone(),
+        })
+        .await?;
+
+    // The data has left Alice's queue once another instance has it, so only the
+    // move to the second server can take it there
+    let observer = create_sdk_with_rtsync(&env, alice_seed, &first, None).await?;
+    synced_lnurl_info(&observer.sdk, "Bob", &payment_id).await?;
+    observer.sdk.disconnect().await?;
+
+    let second_url = second.grpc_url().to_string();
+    let mut restarted = env
+        .restart_wallet(alice, alice_seed, move |config| {
+            config.sync_interval_secs = 1;
+            config.real_time_sync_server_url = Some(second_url);
+        })
+        .await?;
+    restarted.data_sync_fixture = Some(Arc::clone(&second));
+
+    let newcomer = create_sdk_with_rtsync(&env, alice_seed, &second, None).await?;
+    let lnurl_pay_info = synced_lnurl_info(&newcomer.sdk, "Bob", &payment_id).await?;
+    assert_eq!(lnurl_pay_info.ln_address, Some(bob_lightning_address));
+
+    info!("=== Test test_03_rtsync_switch_server PASSED ===");
     Ok(())
 }

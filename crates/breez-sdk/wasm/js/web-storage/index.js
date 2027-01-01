@@ -2192,13 +2192,12 @@ class IndexedDBStorage {
         };
         stateStore.put(stateRecord);
 
-        // Update sync_revision to track the highest known revision
         const getRevisionRequest = revisionStore.get(1);
         getRevisionRequest.onsuccess = () => {
           const current = getRevisionRequest.result || { id: 1, revision: "0" };
           const currentRevision = BigInt(current.revision);
           const recordRevision = BigInt(record.revision);
-          if (recordRevision > currentRevision) {
+          if (recordRevision === currentRevision + BigInt(1)) {
             revisionStore.put({ id: 1, revision: recordRevision.toString() });
           }
           resolve();
@@ -2325,12 +2324,15 @@ class IndexedDBStorage {
     }
 
     return new Promise((resolve, reject) => {
-      const transaction = this.db.transaction(["sync_incoming"], "readwrite");
+      const transaction = this.db.transaction(
+        ["sync_incoming", "sync_revision"],
+        "readwrite"
+      );
       const store = transaction.objectStore("sync_incoming");
+      const revisionStore = transaction.objectStore("sync_revision");
 
       // Add each record to the incoming store
-      let recordsProcessed = 0;
-
+      let highestRevision = BigInt(0);
       for (const record of records) {
         const storeRecord = {
           type: record.id.type,
@@ -2339,28 +2341,30 @@ class IndexedDBStorage {
           record: record,
         };
 
-        const request = store.put(storeRecord);
-
-        request.onsuccess = () => {
-          recordsProcessed++;
-          if (recordsProcessed === records.length) {
-            resolve();
-          }
-        };
-
-        request.onerror = (event) => {
-          reject(
-            new StorageError(
-              `Failed to insert incoming record: ${event.target.error.message}`
-            )
-          );
-        };
+        store.put(storeRecord);
+        if (BigInt(record.revision) > highestRevision) {
+          highestRevision = BigInt(record.revision);
+        }
       }
 
-      // If no records were provided
-      if (records.length === 0) {
-        resolve();
-      }
+      const getRevisionRequest = revisionStore.get(1);
+      getRevisionRequest.onsuccess = () => {
+        const current = getRevisionRequest.result || { id: 1, revision: "0" };
+        if (highestRevision > BigInt(current.revision)) {
+          revisionStore.put({ id: 1, revision: highestRevision.toString() });
+        }
+      };
+
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => {
+        reject(
+          new StorageError(
+            `Failed to insert incoming records: ${
+              transaction.error?.message || "Unknown error"
+            }`
+          )
+        );
+      };
     });
   }
 
@@ -2566,6 +2570,95 @@ class IndexedDBStorage {
         reject(
           new StorageError(
             `Failed to update record from incoming: ${event.target.error.message}`
+          )
+        );
+      };
+    });
+  }
+
+  async syncResetState() {
+    if (!this.db) {
+      throw new StorageError("Database not initialized");
+    }
+
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction(
+        ["sync_incoming", "sync_state", "sync_revision"],
+        "readwrite"
+      );
+      const incomingStore = transaction.objectStore("sync_incoming");
+      const stateStore = transaction.objectStore("sync_state");
+      const revisionStore = transaction.objectStore("sync_revision");
+
+      const stateRequest = stateStore.getAll();
+      stateRequest.onsuccess = () => {
+        const states = stateRequest.result;
+        const stateRevisions = new Map(
+          states.map((state) => [
+            JSON.stringify([state.type, state.dataId]),
+            BigInt(state.record.revision),
+          ])
+        );
+
+        const incomingRequest = incomingStore.getAll();
+        incomingRequest.onsuccess = () => {
+          // The revision is part of the key, so kept rows are added again
+          incomingStore.clear();
+          for (const row of incomingRequest.result) {
+            const key = JSON.stringify([row.type, row.dataId]);
+            if (stateRevisions.get(key) === BigInt(row.record.revision)) {
+              incomingStore.put({
+                ...row,
+                revision: 0,
+                record: { ...row.record, revision: BigInt(0) },
+              });
+            }
+          }
+
+          for (const state of states) {
+            stateStore.put({
+              ...state,
+              record: { ...state.record, revision: BigInt(0) },
+            });
+          }
+          revisionStore.put({ id: 1, revision: "0" });
+        };
+      };
+
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => {
+        reject(
+          new StorageError(
+            `Failed to reset sync state: ${
+              transaction.error?.message || "Unknown error"
+            }`
+          )
+        );
+      };
+    });
+  }
+
+  async syncGetRecords(revision) {
+    if (!this.db) {
+      throw new StorageError("Database not initialized");
+    }
+
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction("sync_state", "readonly");
+      const request = transaction.objectStore("sync_state").getAll();
+
+      request.onsuccess = () => {
+        resolve(
+          request.result
+            .map((state) => state.record)
+            .filter((record) => BigInt(record.revision) === BigInt(revision))
+        );
+      };
+
+      request.onerror = (event) => {
+        reject(
+          new StorageError(
+            `Failed to get sync records: ${event.target.error.message}`
           )
         );
       };

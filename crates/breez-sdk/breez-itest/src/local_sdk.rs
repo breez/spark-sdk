@@ -404,8 +404,33 @@ impl LocalStack {
         server_mode: bool,
         configure: impl FnOnce(&mut Config) + Send,
     ) -> Result<SdkInstance> {
-        self.build_wallet(identity, server_mode, false, |chain| chain, configure)
-            .await
+        self.build_wallet(
+            tempfile::tempdir()?,
+            identity,
+            server_mode,
+            false,
+            |chain| chain,
+            configure,
+        )
+        .await
+    }
+
+    /// [`Self::create_wallet`] on a storage directory an earlier wallet used.
+    pub(crate) async fn reopen_wallet(
+        &self,
+        storage_dir: TempDir,
+        identity: LocalIdentity,
+        configure: impl FnOnce(&mut Config) + Send,
+    ) -> Result<SdkInstance> {
+        self.build_wallet(
+            storage_dir,
+            identity,
+            false,
+            false,
+            |chain| chain,
+            configure,
+        )
+        .await
     }
 
     /// [`Self::create_wallet`] for a wallet whose chain service also reports the
@@ -415,8 +440,15 @@ impl LocalStack {
         identity: LocalIdentity,
         configure: impl FnOnce(&mut Config) + Send,
     ) -> Result<SdkInstance> {
-        self.build_wallet(identity, false, true, |chain| chain, configure)
-            .await
+        self.build_wallet(
+            tempfile::tempdir()?,
+            identity,
+            false,
+            true,
+            |chain| chain,
+            configure,
+        )
+        .await
     }
 
     /// [`Self::create_wallet`] with its chain service passed through `wrap`, for a
@@ -427,12 +459,20 @@ impl LocalStack {
         wrap: impl FnOnce(Arc<dyn BitcoinChainService>) -> Arc<dyn BitcoinChainService> + Send,
         configure: impl FnOnce(&mut Config) + Send,
     ) -> Result<SdkInstance> {
-        self.build_wallet(identity, false, false, wrap, configure)
-            .await
+        self.build_wallet(
+            tempfile::tempdir()?,
+            identity,
+            false,
+            false,
+            wrap,
+            configure,
+        )
+        .await
     }
 
     async fn build_wallet(
         &self,
+        storage_dir: TempDir,
         identity: LocalIdentity,
         server_mode: bool,
         sees_mempool: bool,
@@ -454,7 +494,6 @@ impl LocalStack {
         configure(&mut config);
         let background_tasks_enabled = config.background_tasks_enabled;
 
-        let storage_dir = tempfile::tempdir()?;
         let storage_path = storage_dir.path().to_string_lossy().into_owned();
         let chain_service: Arc<dyn BitcoinChainService> = wrap_chain(Arc::new(if sees_mempool {
             LocalBitcoindChainService::seeing_mempool(&stack.fixtures.bitcoind)

@@ -67,6 +67,12 @@ pub trait SyncStorage: Send + Sync {
 
     /// Update the sync state record from an incoming record
     async fn update_record_from_incoming(&self, record: Record) -> Result<(), SyncStorageError>;
+
+    /// Mark every synced record as not yet known to the current sync server
+    async fn reset_sync_state(&self) -> Result<(), SyncStorageError>;
+
+    /// Get the synced records whose revision is exactly `revision`
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, SyncStorageError>;
 }
 
 #[derive(Clone, Debug)]

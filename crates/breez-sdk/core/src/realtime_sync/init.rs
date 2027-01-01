@@ -8,10 +8,13 @@ use crate::{
     EventEmitter,
     error::SdkError,
     lnurl::LnurlServerClient,
-    persist::Storage,
+    persist::{Storage, StorageError},
     realtime_sync::{SyncedRecordHandler, SyncedStorage},
+    sdk::BREEZ_SYNC_SERVICE_URL,
     sync_storage::SyncStorageWrapper,
 };
+
+const SYNC_SERVER_URL_CACHE_KEY: &str = "sync_server_url";
 
 pub struct RealTimeSyncParams {
     pub server_url: String,
@@ -23,6 +26,33 @@ pub struct RealTimeSyncParams {
     pub shutdown_receiver: tokio::sync::watch::Receiver<()>,
     pub event_emitter: Arc<EventEmitter>,
     pub lnurl_server_client: Option<Arc<dyn LnurlServerClient>>,
+}
+
+/// Whether `server_url` differs from the one last synced with. Nothing stored
+/// counts as the Breez server.
+async fn sync_server_changed(
+    storage: &Arc<dyn Storage>,
+    server_url: &str,
+) -> Result<bool, StorageError> {
+    let last_url = storage
+        .get_cached_item(SYNC_SERVER_URL_CACHE_KEY.to_string())
+        .await?;
+    Ok(last_url.as_deref().unwrap_or(BREEZ_SYNC_SERVICE_URL) != server_url)
+}
+
+async fn remember_sync_server(
+    storage: &Arc<dyn Storage>,
+    server_url: String,
+) -> Result<(), StorageError> {
+    let last_url = storage
+        .get_cached_item(SYNC_SERVER_URL_CACHE_KEY.to_string())
+        .await?;
+    if last_url.as_ref() != Some(&server_url) {
+        storage
+            .set_cached_item(SYNC_SERVER_URL_CACHE_KEY.to_string(), server_url)
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn init_and_start_real_time_sync(
@@ -70,9 +100,16 @@ pub async fn init_and_start_real_time_sync(
         Arc::clone(&sync_storage),
     ));
 
-    sync_processor
-        .start(params.shutdown_receiver)
-        .await
-        .map_err(|e| SdkError::Generic(format!("Failed to start real-time sync processor: {e}")))?;
+    let server_changed = sync_server_changed(&params.storage, &params.server_url).await?;
+    sync_processor.prepare(server_changed).await.map_err(|e| {
+        SdkError::Generic(format!("Failed to prepare real-time sync processor: {e}"))
+    })?;
+    // Written only once the reset is done, so that a crash before repeats it.
+    remember_sync_server(&params.storage, params.server_url).await?;
+    sync_processor.start(params.shutdown_receiver);
     Ok(storage)
 }
+
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
+mod tests;

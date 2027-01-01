@@ -10,8 +10,8 @@ use std::{
 
 use breez_sdk_common::sync::{
     IncomingChange as CommonIncomingChange, NewRecordHandler,
-    OutgoingChange as CommonOutgoingChange, RecordChangeRequest, RecordId, RecordOutcome,
-    SchemaVersion, SyncService,
+    OutgoingChange as CommonOutgoingChange, Record as CommonRecord, RecordChangeRequest, RecordId,
+    RecordOutcome, SchemaVersion, SyncService,
 };
 use serde_json::Value;
 use tracing::{debug, error, warn};
@@ -26,13 +26,18 @@ use crate::{
         StoredCrossChainSwap, parse_cached_lightning_address,
     },
     sync_storage::{IncomingChange, OutgoingChange, Record, UnversionedRecordChange},
-    utils::{payments::emit_payment_metadata_updated, time::now_secs},
+    utils::{
+        payments::{emit_payment_metadata_updated, get_payment_with_conversion_details},
+        time::now_secs,
+    },
 };
 use serde::{Deserialize, Serialize};
 
+use super::merge;
+
 const INITIAL_SYNC_CACHE_KEY: &str = "sync_initial_complete";
 
-enum RecordType {
+pub(super) enum RecordType {
     PaymentMetadata,
     Contact,
     LightningAddress,
@@ -41,7 +46,7 @@ enum RecordType {
 
 impl RecordType {
     #[allow(clippy::match_same_arms)] // Arms will diverge as types evolve independently.
-    const fn schema_version(&self) -> SchemaVersion {
+    pub(super) const fn schema_version(&self) -> SchemaVersion {
         match self {
             Self::PaymentMetadata => SchemaVersion::new(1, 0, 0),
             Self::Contact => SchemaVersion::new(1, 0, 0),
@@ -78,7 +83,7 @@ impl FromStr for RecordType {
 }
 
 const LIGHTNING_ADDRESS_DATA_ID: &str = "current";
-const DELETED_AT_FIELD: &str = "deleted_at";
+pub(super) const DELETED_AT_FIELD: &str = "deleted_at";
 
 /// Internal sync model for contacts
 #[derive(Serialize, Deserialize)]
@@ -130,6 +135,10 @@ impl NewRecordHandler for SyncedRecordHandler {
 
     async fn on_replay_outgoing_change(&self, change: CommonOutgoingChange) -> anyhow::Result<()> {
         self.handle_outgoing_change(change).await
+    }
+
+    fn merge_unsynced(&self, local: &CommonRecord, remote: &CommonRecord) -> Option<CommonRecord> {
+        merge::merge_unsynced(local, remote)
     }
 
     async fn on_sync_completed(
@@ -315,13 +324,7 @@ impl SyncedRecordHandler {
         }
 
         match record_type {
-            RecordType::PaymentMetadata => {
-                self.handle_payment_metadata_update(
-                    change.new_state.data,
-                    change.new_state.id.data_id,
-                )
-                .await
-            }
+            RecordType::PaymentMetadata => self.handle_incoming_payment_metadata(change).await,
             RecordType::Contact => {
                 self.handle_contact_change(change.new_state.data, change.new_state.id.data_id)
                     .await
@@ -357,11 +360,8 @@ impl SyncedRecordHandler {
 
         match record_type {
             RecordType::PaymentMetadata => {
-                self.handle_payment_metadata_update(
-                    change.change.updated_fields,
-                    change.change.id.data_id,
-                )
-                .await
+                self.store_payment_metadata(change.change.updated_fields, change.change.id.data_id)
+                    .await
             }
             RecordType::Contact => {
                 self.handle_contact_change(change.change.updated_fields, change.change.id.data_id)
@@ -375,7 +375,45 @@ impl SyncedRecordHandler {
         }
     }
 
-    async fn handle_payment_metadata_update(
+    /// Stores the metadata, and announces the payment unless nothing changed: a move
+    /// brings back every record this device already has.
+    async fn handle_incoming_payment_metadata(
+        &self,
+        change: CommonIncomingChange,
+    ) -> anyhow::Result<()> {
+        let payment_id = change.new_state.id.data_id;
+        let is_announced = self.initial_pull_done.load(Ordering::Relaxed);
+        let is_known_data = change
+            .old_state
+            .is_some_and(|old_state| old_state.data == change.new_state.data);
+
+        // Known data may still be new to the payment, when storing it failed before.
+        let payment_before = if is_announced && is_known_data {
+            self.payment_as_json(&payment_id).await
+        } else {
+            None
+        };
+        self.store_payment_metadata(change.new_state.data, payment_id.clone())
+            .await?;
+        if !is_announced
+            || (is_known_data && payment_before == self.payment_as_json(&payment_id).await)
+        {
+            return Ok(());
+        }
+        emit_payment_metadata_updated(&self.storage, &self.event_emitter, &payment_id).await;
+        Ok(())
+    }
+
+    /// As text, because a JSON value cannot hold the 128-bit amounts of some tokens.
+    async fn payment_as_json(&self, payment_id: &str) -> Option<String> {
+        let storage = Arc::clone(&self.storage);
+        let payment = get_payment_with_conversion_details(payment_id.to_string(), storage)
+            .await
+            .ok()?;
+        serde_json::to_string(&payment).ok()
+    }
+
+    async fn store_payment_metadata(
         &self,
         updated_fields: HashMap<String, Value>,
         data_id: String,
@@ -387,11 +425,8 @@ impl SyncedRecordHandler {
         .map_err(|e| StorageError::Serialization(e.to_string()))?;
 
         self.storage
-            .insert_payment_metadata(data_id.clone(), metadata)
+            .insert_payment_metadata(data_id, metadata)
             .await?;
-        if self.initial_pull_done.load(Ordering::Relaxed) {
-            emit_payment_metadata_updated(&self.storage, &self.event_emitter, &data_id).await;
-        }
         Ok(())
     }
 
@@ -784,6 +819,14 @@ impl Storage for SyncedStorage {
 
     async fn update_record_from_incoming(&self, record: Record) -> Result<(), StorageError> {
         self.inner.update_record_from_incoming(record).await
+    }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        self.inner.reset_sync_state().await
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        self.inner.get_sync_records(revision).await
     }
 }
 

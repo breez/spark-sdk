@@ -253,6 +253,24 @@ async fn test_sync_storage() {
     breez_sdk_spark::storage_tests::test_sync_storage(Box::new(storage)).await;
 }
 
+#[wasm_bindgen_test]
+async fn test_sync_cursor() {
+    let storage = create_test_storage("my_sync_cursor").await;
+    breez_sdk_spark::storage_tests::test_sync_cursor(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_sync_reset() {
+    let storage = create_test_storage("my_sync_reset").await;
+    breez_sdk_spark::storage_tests::test_sync_reset(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_sync_get_records() {
+    let storage = create_test_storage("my_sync_get_records").await;
+    breez_sdk_spark::storage_tests::test_sync_get_records(Box::new(storage)).await;
+}
+
 async fn create_test_session_store(test_name: &str) -> breez_sdk_spark::SessionStoreAdapter {
     let conn_string = create_test_connection_string(test_name)
         .await

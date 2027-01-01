@@ -47,7 +47,6 @@ pub struct SdkInstance {
     pub events: mpsc::Receiver<SdkEvent>,
     /// Tracing span for attributing logs to this SDK instance (e.g. "alice" or "bob")
     pub span: tracing::Span,
-    #[allow(dead_code)]
     temp_dir: Option<TempDir>,
     #[allow(dead_code)]
     pub data_sync_fixture: Option<Arc<DataSyncFixture>>,

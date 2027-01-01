@@ -7,7 +7,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use bitcoin::{Transaction, Txid};
 use breez_sdk_spark::{
     BitcoinChainService, Config, LeafOptimizationConfig, MaxFee, MaxOnchainFee, Network,
@@ -15,13 +15,14 @@ use breez_sdk_spark::{
 };
 use rstest::fixture;
 use spark_itest::mempool::MempoolClient;
+use tempfile::TempDir;
 
 use crate::SdkInstance;
 use crate::faucet::{FaucetConfig, RegtestFaucet};
 use crate::fixtures::{lnurl::LnurlFixture, random_mnemonic, stable_balance_config};
 use crate::helpers::regtest::{
     build_sdk_with_custom_config, build_sdk_with_dir, build_sdk_with_dir_and_chain_service,
-    build_sdk_with_external_signer, default_regtest_chain_service,
+    build_sdk_with_external_signer, default_regtest_chain_service, selects_sqlite_backend,
 };
 use crate::local_sdk::{BlockHold, LocalIdentity, LocalStack};
 
@@ -182,6 +183,42 @@ impl Environment {
         self.create_configured_wallet(seed, false, configure).await
     }
 
+    /// Whether this environment's wallets keep their storage across a restart. A
+    /// local stack's are always on SQLite.
+    pub fn can_restart_wallets(&self) -> bool {
+        match self {
+            Environment::Deployed => selects_sqlite_backend(),
+            Environment::Local(_) => true,
+        }
+    }
+
+    /// Disconnects `wallet` and opens the identity `seed` again on its storage,
+    /// with `configure` applied to a new config. The new wallet is seed-based with
+    /// default options, whatever the original was. Fails unless
+    /// [`Self::can_restart_wallets`]: other backends would start from an empty database.
+    pub async fn restart_wallet(
+        &self,
+        wallet: SdkInstance,
+        seed: [u8; 32],
+        configure: impl FnOnce(&mut Config) + Send,
+    ) -> Result<SdkInstance> {
+        if !self.can_restart_wallets() {
+            bail!("restarting a wallet needs SQLite storage: unset USE_*_TREE_STORE");
+        }
+        let SdkInstance { sdk, temp_dir, .. } = wallet;
+        let dir = temp_dir.context("the wallet has no storage directory to restart on")?;
+        sdk.disconnect().await?;
+        drop(sdk);
+        match self {
+            Environment::Deployed => build_deployed_wallet(dir, seed, false, configure).await,
+            Environment::Local(stack) => {
+                stack
+                    .reopen_wallet(dir, LocalIdentity::Seed(seed), configure)
+                    .await
+            }
+        }
+    }
+
     /// An LNURL server that issues invoices for this environment's wallets.
     pub async fn lnurl_server(&self) -> Result<LnurlFixture> {
         match self {
@@ -292,17 +329,7 @@ impl Environment {
                 let dir = tempfile::Builder::new()
                     .prefix("breez-sdk-wallet")
                     .tempdir()?;
-                let path = dir.path().to_string_lossy().to_string();
-                let mut config = if server_mode {
-                    default_server_config(Network::Regtest)
-                } else {
-                    default_config(Network::Regtest)
-                };
-                config.sync_interval_secs = 5;
-                config.real_time_sync_server_url = None;
-                config.lnurl_domain = None;
-                configure(&mut config);
-                build_sdk_with_custom_config(path, seed, config, Some(dir), false).await
+                build_deployed_wallet(dir, seed, server_mode, configure).await
             }
             Environment::Local(stack) => {
                 stack
@@ -311,6 +338,25 @@ impl Environment {
             }
         }
     }
+}
+
+async fn build_deployed_wallet(
+    dir: TempDir,
+    seed: [u8; 32],
+    server_mode: bool,
+    configure: impl FnOnce(&mut Config) + Send,
+) -> Result<SdkInstance> {
+    let path = dir.path().to_string_lossy().to_string();
+    let mut config = if server_mode {
+        default_server_config(Network::Regtest)
+    } else {
+        default_config(Network::Regtest)
+    };
+    config.sync_interval_secs = 5;
+    config.real_time_sync_server_url = None;
+    config.lnurl_domain = None;
+    configure(&mut config);
+    build_sdk_with_custom_config(path, seed, config, Some(dir), false).await
 }
 
 fn manual_optimization(config: &mut Config) {

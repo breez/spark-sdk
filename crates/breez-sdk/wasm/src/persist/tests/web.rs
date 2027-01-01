@@ -227,6 +227,27 @@ async fn test_sync_storage() {
 }
 
 #[wasm_bindgen_test]
+async fn test_sync_cursor() {
+    let storage = create_test_storage("sync_cursor").await;
+
+    breez_sdk_spark::storage_tests::test_sync_cursor(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_sync_reset() {
+    let storage = create_test_storage("sync_reset").await;
+
+    breez_sdk_spark::storage_tests::test_sync_reset(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
+async fn test_sync_get_records() {
+    let storage = create_test_storage("sync_get_records").await;
+
+    breez_sdk_spark::storage_tests::test_sync_get_records(Box::new(storage)).await;
+}
+
+#[wasm_bindgen_test]
 async fn test_contacts_crud() {
     let storage = create_test_storage("contacts_crud").await;
 

@@ -593,6 +593,32 @@ impl breez_sdk_spark::Storage for WasmStorage {
         future.await.map_err(js_error_to_storage_error)?;
         Ok(())
     }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let promise = self
+            .storage
+            .sync_reset_state()
+            .map_err(js_error_to_storage_error)?;
+        let future = JsFuture::from(promise);
+        future.await.map_err(js_error_to_storage_error)?;
+        Ok(())
+    }
+
+    async fn get_sync_records(
+        &self,
+        revision: u64,
+    ) -> Result<Vec<breez_sdk_spark::sync_storage::Record>, StorageError> {
+        let promise = self
+            .storage
+            .sync_get_records(revision)
+            .map_err(js_error_to_storage_error)?;
+        let future = JsFuture::from(promise);
+        let result = future.await.map_err(js_error_to_storage_error)?;
+
+        let records: Vec<Record> = serde_wasm_bindgen::from_value(result)
+            .map_err(|e| StorageError::Serialization(e.to_string()))?;
+        Ok(records.into_iter().map(std::convert::Into::into).collect())
+    }
 }
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -642,15 +668,43 @@ const STORAGE_INTERFACE: &'static str = r#"export interface Storage {
     setCrossChainSwap: (swap: StoredCrossChainSwap) => Promise<void>;
     getCrossChainSwap: (provider: string, id: string) => Promise<StoredCrossChainSwap | null>;
     listActiveCrossChainSwaps: (provider: string) => Promise<StoredCrossChainSwap[]>;
+    /**
+     * Queue a local change, and return its queue id.
+     *
+     * Ids start at 1 and go up in queue order. 0 is never one, since it means
+     * "no queued change" to `syncCompleteOutgoingSync`.
+     */
     syncAddOutgoingChange: (record: UnversionedRecordChange) => Promise<number>;
+    /**
+     * Store a record the server accepted and drop its queued change.
+     *
+     * `localRevision` is the id of the queued change, or 0 when there is none.
+     * The cursor moves to `record.revision` only when that is the next one, so
+     * it never skips a revision another device wrote.
+     */
     syncCompleteOutgoingSync: (record: Record, localRevision: bigint) => Promise<void>;
     syncGetPendingOutgoingChanges: (limit: number) => Promise<OutgoingChange[]>;
     syncGetLastRevision: () => Promise<number>;
+    /**
+     * Insert incoming records from remote sync, and raise the cursor to the
+     * highest of their revisions in the same transaction.
+     */
     syncInsertIncomingRecords: (records: Record[]) => Promise<void>;
     syncDeleteIncomingRecord: (record: Record) => Promise<void>;
     syncGetIncomingRecords: (limit: number) => Promise<IncomingChange[]>;
     syncGetLatestOutgoingChange: () => Promise<OutgoingChange | null>;
     syncUpdateRecordFromIncoming: (record: Record) => Promise<void>;
+    /**
+     * Mark every synced record as not yet known to the current sync server.
+     *
+     * The records keep their data. Their revisions and the cursor become 0.
+     * Incoming records at the stored record's revision are kept, with revision 0.
+     * All others are deleted.
+     * Implementations must do this atomically.
+     */
+    syncResetState: () => Promise<void>;
+    /** Get the synced records whose revision is exactly `revision`. */
+    syncGetRecords: (revision: bigint) => Promise<Record[]>;
 }"#;
 
 #[wasm_bindgen]
@@ -816,4 +870,10 @@ extern "C" {
         this: &Storage,
         record: Record,
     ) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(structural, method, js_name = syncResetState, catch)]
+    pub fn sync_reset_state(this: &Storage) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(structural, method, js_name = syncGetRecords, catch)]
+    pub fn sync_get_records(this: &Storage, revision: u64) -> Result<Promise, JsValue>;
 }

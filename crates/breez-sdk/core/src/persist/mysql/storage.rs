@@ -2194,7 +2194,7 @@ impl Storage for MysqlStorage {
         let rows_deleted = result.affected_rows();
         let _: Vec<Row> = result.collect().await.map_err(map_db_error)?;
 
-        if rows_deleted == 0 {
+        if rows_deleted == 0 && local_revision != 0 {
             warn!(
                 "complete_outgoing_sync: DELETE from brz_sync_outgoing matched 0 rows \
                  (type={}, data_id={}, revision={})",
@@ -2227,13 +2227,19 @@ impl Storage for MysqlStorage {
         .await
         .map_err(map_db_error)?;
 
-        // Upsert this tenant's revision row. Migration 16 created a row at
-        // backfill, but a fresh tenant joining a shared DB after the migration
-        // won't have one yet.
+        // A fresh tenant has no revision row, which counts as revision 0.
         tx.exec_drop(
-            "INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
-             ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))",
-            (self.identity.clone(), i64::try_from(record.revision)?),
+            "INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, 0)
+             ON DUPLICATE KEY UPDATE revision = revision",
+            (self.identity.clone(),),
+        )
+        .await
+        .map_err(map_db_error)?;
+        let revision = i64::try_from(record.revision)?;
+        tx.exec_drop(
+            "UPDATE brz_sync_revision SET revision = ?
+             WHERE user_id = ? AND revision + 1 = ?",
+            (revision, self.identity.clone(), revision),
         )
         .await
         .map_err(map_db_error)?;
@@ -2313,12 +2319,17 @@ impl Storage for MysqlStorage {
         }
 
         let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+        let mut tx = conn
+            .start_transaction(tx_opts())
+            .await
+            .map_err(map_db_error)?;
         let commit_time = chrono::Utc::now().timestamp();
+        let highest_revision = records.iter().map(|record| record.revision).max();
 
         for record in records {
             let data_json = serde_json::to_string(&record.data)
                 .map_err(|e| StorageError::Serialization(e.to_string()))?;
-            conn.exec_drop(
+            tx.exec_drop(
                 "INSERT INTO brz_sync_incoming (user_id, record_type, data_id, schema_version, commit_time, data, revision)
                  VALUES (?, ?, ?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE
@@ -2338,6 +2349,18 @@ impl Storage for MysqlStorage {
             .await
             .map_err(map_db_error)?;
         }
+
+        if let Some(revision) = highest_revision {
+            tx.exec_drop(
+                "INSERT INTO brz_sync_revision (user_id, revision) VALUES (?, ?)
+                 ON DUPLICATE KEY UPDATE revision = GREATEST(revision, VALUES(revision))",
+                (self.identity.clone(), i64::try_from(revision)?),
+            )
+            .await
+            .map_err(map_db_error)?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
 
         Ok(())
     }
@@ -2496,6 +2519,64 @@ impl Storage for MysqlStorage {
         tx.commit().await.map_err(map_db_error)?;
 
         Ok(())
+    }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+        let mut tx = conn
+            .start_transaction(tx_opts())
+            .await
+            .map_err(map_db_error)?;
+
+        // Runs first: it compares revisions that the next statements overwrite.
+        for statement in [
+            "DELETE FROM brz_sync_incoming WHERE user_id = ? AND NOT EXISTS (
+                SELECT 1 FROM brz_sync_state s
+                WHERE s.user_id = brz_sync_incoming.user_id
+                  AND s.record_type = brz_sync_incoming.record_type
+                  AND s.data_id = brz_sync_incoming.data_id
+                  AND s.revision = brz_sync_incoming.revision
+             )",
+            "UPDATE brz_sync_incoming SET revision = 0 WHERE user_id = ?",
+            "UPDATE brz_sync_state SET revision = 0 WHERE user_id = ?",
+            "UPDATE brz_sync_revision SET revision = 0 WHERE user_id = ?",
+        ] {
+            tx.exec_drop(statement, (self.identity.clone(),))
+                .await
+                .map_err(map_db_error)?;
+        }
+
+        tx.commit().await.map_err(map_db_error)?;
+
+        Ok(())
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        let mut conn = self.pool.get_conn().await.map_err(map_db_error)?;
+
+        let rows: Vec<Row> = conn
+            .exec(
+                "SELECT record_type, data_id, schema_version, data, revision
+                 FROM brz_sync_state
+                 WHERE user_id = ? AND revision = ?",
+                (self.identity.clone(), i64::try_from(revision)?),
+            )
+            .await
+            .map_err(map_db_error)?;
+
+        let mut results = Vec::new();
+        for row in &rows {
+            let data_str: String = get_str(row, 3)?;
+            results.push(Record {
+                id: RecordId::new(get_str(row, 0)?, get_str(row, 1)?),
+                schema_version: get_str(row, 2)?,
+                data: serde_json::from_str(&data_str)
+                    .map_err(|e| StorageError::Serialization(e.to_string()))?,
+                revision: u64::try_from(get_i64(row, 4)?)?,
+            });
+        }
+
+        Ok(results)
     }
 }
 

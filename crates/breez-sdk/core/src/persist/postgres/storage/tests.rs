@@ -188,6 +188,24 @@ async fn test_sync_storage() {
 }
 
 #[tokio::test]
+async fn test_sync_cursor() {
+    let fixture = PostgresTestFixture::new().await;
+    crate::persist::tests::test_sync_cursor(Box::new(fixture.storage)).await;
+}
+
+#[tokio::test]
+async fn test_sync_reset() {
+    let fixture = PostgresTestFixture::new().await;
+    crate::persist::tests::test_sync_reset(Box::new(fixture.storage)).await;
+}
+
+#[tokio::test]
+async fn test_sync_get_records() {
+    let fixture = PostgresTestFixture::new().await;
+    crate::persist::tests::test_sync_get_records(Box::new(fixture.storage)).await;
+}
+
+#[tokio::test]
 async fn test_contacts_crud() {
     let fixture = PostgresTestFixture::new().await;
     crate::persist::tests::test_contacts_crud(Box::new(fixture.storage)).await;
@@ -518,6 +536,17 @@ async fn test_two_tenant_isolation() {
     }
 
     // --- sync state (brz_sync_outgoing, brz_sync_state, brz_sync_revision) ---
+    // B has no revision row yet: it counts as 0, so revision 7 is not next.
+    let rec_b_only = Record {
+        id: RecordId::new("contact".to_string(), "rec_b_only".to_string()),
+        schema_version: "1".to_string(),
+        data: HashMap::new(),
+        revision: 7,
+    };
+    fx.b.reset_sync_state().await.unwrap();
+    fx.b.complete_outgoing_sync(rec_b_only, 0).await.unwrap();
+    assert_eq!(fx.b.get_last_revision().await.unwrap(), 0);
+
     let rec_id = RecordId::new("contact".to_string(), "rec_shared".to_string());
     let updated_a: HashMap<String, String> = HashMap::new();
     fx.a.add_outgoing_change(UnversionedRecordChange {
@@ -536,19 +565,19 @@ async fn test_two_tenant_isolation() {
     // B's revision must be 0 even after A's queue is populated.
     assert_eq!(fx.b.get_last_revision().await.unwrap(), 0);
 
-    // A completes the change with revision 7; B's revision remains untouched.
+    // A completes the change with revision 1; B's revision remains untouched.
     let rec = Record {
         id: rec_id.clone(),
         schema_version: "1".to_string(),
         data: HashMap::new(),
-        revision: 7,
+        revision: 1,
     };
     let a_pending = fx.a.get_pending_outgoing_changes(100).await.unwrap();
     let a_local_rev = a_pending[0].change.local_revision;
     fx.a.complete_outgoing_sync(rec.clone(), a_local_rev)
         .await
         .unwrap();
-    assert_eq!(fx.a.get_last_revision().await.unwrap(), 7);
+    assert_eq!(fx.a.get_last_revision().await.unwrap(), 1);
     assert_eq!(
         fx.b.get_last_revision().await.unwrap(),
         0,
@@ -566,6 +595,8 @@ async fn test_two_tenant_isolation() {
     fx.a.insert_incoming_records(vec![rec_b.clone()])
         .await
         .unwrap();
+    assert_eq!(fx.a.get_last_revision().await.unwrap(), 11);
+    assert_eq!(fx.b.get_last_revision().await.unwrap(), 0);
     let b_incoming = fx.b.get_incoming_records(100).await.unwrap();
     assert!(
         b_incoming.is_empty(),
@@ -578,6 +609,17 @@ async fn test_two_tenant_isolation() {
         1,
         "tenant A's incoming must survive B's delete on the same key"
     );
+
+    // A reset stays within its tenant. B's stored version of the record
+    // matches A's incoming one, and must not make A keep it.
+    fx.b.update_record_from_incoming(rec_b.clone())
+        .await
+        .unwrap();
+    fx.a.reset_sync_state().await.unwrap();
+    assert_eq!(fx.a.get_last_revision().await.unwrap(), 0);
+    assert!(fx.a.get_incoming_records(100).await.unwrap().is_empty());
+    assert_eq!(fx.b.get_last_revision().await.unwrap(), 11);
+    assert_eq!(fx.b.get_sync_records(11).await.unwrap().len(), 1);
 
     // --- final cross-check: tenant B's full payment list still has only its row ---
     let list_b_final =

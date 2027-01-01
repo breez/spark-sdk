@@ -2048,7 +2048,7 @@ impl Storage for PostgresStorage {
             .await
             .map_err(|e| StorageError::Connection(e.to_string()))?;
 
-        if rows_deleted == 0 {
+        if rows_deleted == 0 && local_revision != 0 {
             warn!(
                 "complete_outgoing_sync: DELETE from brz_sync_outgoing matched 0 rows \
                  (type={}, data_id={}, revision={})",
@@ -2081,11 +2081,17 @@ impl Storage for PostgresStorage {
         .await
         .map_err(|e| StorageError::Connection(e.to_string()))?;
 
-        // Upsert this tenant's revision row. The migration creates a row at backfill, but
-        // a fresh tenant joining a shared DB after migration won't have one yet.
+        // A fresh tenant has no revision row, which counts as revision 0.
         tx.execute(
-            "INSERT INTO brz_sync_revision (user_id, revision) VALUES ($1, $2) \
-             ON CONFLICT (user_id) DO UPDATE SET revision = GREATEST(brz_sync_revision.revision, EXCLUDED.revision)",
+            "INSERT INTO brz_sync_revision (user_id, revision) VALUES ($1, 0) \
+             ON CONFLICT (user_id) DO NOTHING",
+            &[&self.identity],
+        )
+        .await
+        .map_err(|e| StorageError::Connection(e.to_string()))?;
+        tx.execute(
+            "UPDATE brz_sync_revision SET revision = $2 \
+             WHERE user_id = $1 AND revision + 1 = $2",
             &[&self.identity, &i64::try_from(record.revision)?],
         )
         .await
@@ -2165,33 +2171,51 @@ impl Storage for PostgresStorage {
             return Ok(());
         }
 
-        let client = self.pool.get().await.map_err(map_pool_error)?;
+        let mut client = self.pool.get().await.map_err(map_pool_error)?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
         let commit_time = chrono::Utc::now().timestamp();
+        let highest_revision = records.iter().map(|record| record.revision).max();
 
         for record in records {
             let data_json = serde_json::to_value(&record.data)
                 .map_err(|e| StorageError::Serialization(e.to_string()))?;
-            client
-                .execute(
-                    "INSERT INTO brz_sync_incoming (user_id, record_type, data_id, schema_version, commit_time, data, revision)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)
-                     ON CONFLICT(user_id, record_type, data_id, revision) DO UPDATE SET
-                        schema_version = EXCLUDED.schema_version,
-                        commit_time = EXCLUDED.commit_time,
-                        data = EXCLUDED.data",
-                    &[
-                        &self.identity,
-                        &record.id.r#type,
-                        &record.id.data_id,
-                        &record.schema_version,
-                        &commit_time,
-                        &data_json,
-                        &i64::try_from(record.revision)?,
-                    ],
-                )
-                .await
-                .map_err(|e| StorageError::Connection(e.to_string()))?;
+            tx.execute(
+                "INSERT INTO brz_sync_incoming (user_id, record_type, data_id, schema_version, commit_time, data, revision)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 ON CONFLICT(user_id, record_type, data_id, revision) DO UPDATE SET
+                    schema_version = EXCLUDED.schema_version,
+                    commit_time = EXCLUDED.commit_time,
+                    data = EXCLUDED.data",
+                &[
+                    &self.identity,
+                    &record.id.r#type,
+                    &record.id.data_id,
+                    &record.schema_version,
+                    &commit_time,
+                    &data_json,
+                    &i64::try_from(record.revision)?,
+                ],
+            )
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
         }
+
+        if let Some(revision) = highest_revision {
+            tx.execute(
+                "INSERT INTO brz_sync_revision (user_id, revision) VALUES ($1, $2) \
+                 ON CONFLICT (user_id) DO UPDATE SET revision = GREATEST(brz_sync_revision.revision, EXCLUDED.revision)",
+                &[&self.identity, &i64::try_from(revision)?],
+            )
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
 
         Ok(())
     }
@@ -2351,6 +2375,65 @@ impl Storage for PostgresStorage {
             .map_err(|e| StorageError::Connection(e.to_string()))?;
 
         Ok(())
+    }
+
+    async fn reset_sync_state(&self) -> Result<(), StorageError> {
+        let mut client = self.pool.get().await.map_err(map_pool_error)?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
+
+        // Runs first: it compares revisions that the next statements overwrite.
+        for statement in [
+            "DELETE FROM brz_sync_incoming WHERE user_id = $1 AND NOT EXISTS (
+                SELECT 1 FROM brz_sync_state s
+                WHERE s.user_id = brz_sync_incoming.user_id
+                  AND s.record_type = brz_sync_incoming.record_type
+                  AND s.data_id = brz_sync_incoming.data_id
+                  AND s.revision = brz_sync_incoming.revision
+             )",
+            "UPDATE brz_sync_incoming SET revision = 0 WHERE user_id = $1",
+            "UPDATE brz_sync_state SET revision = 0 WHERE user_id = $1",
+            "UPDATE brz_sync_revision SET revision = 0 WHERE user_id = $1",
+        ] {
+            tx.execute(statement, &[&self.identity])
+                .await
+                .map_err(|e| StorageError::Connection(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn get_sync_records(&self, revision: u64) -> Result<Vec<Record>, StorageError> {
+        let client = self.pool.get().await.map_err(map_pool_error)?;
+
+        let rows = client
+            .query(
+                "SELECT record_type, data_id, schema_version, data, revision
+                 FROM brz_sync_state
+                 WHERE user_id = $1 AND revision = $2",
+                &[&self.identity, &i64::try_from(revision)?],
+            )
+            .await
+            .map_err(|e| StorageError::Connection(e.to_string()))?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(Record {
+                id: RecordId::new(row.get(0), row.get(1)),
+                schema_version: row.get(2),
+                data: serde_json::from_value(row.get::<_, serde_json::Value>(3))
+                    .map_err(|e| StorageError::Serialization(e.to_string()))?,
+                revision: u64::try_from(row.get::<_, i64>(4))?,
+            });
+        }
+
+        Ok(results)
     }
 }
 

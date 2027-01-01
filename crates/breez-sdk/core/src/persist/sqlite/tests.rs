@@ -255,6 +255,30 @@ async fn test_sync_storage() {
 }
 
 #[tokio::test]
+async fn test_sync_cursor() {
+    let temp_dir = create_temp_dir("sqlite_sync_cursor");
+    let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+    crate::persist::tests::test_sync_cursor(Box::new(storage)).await;
+}
+
+#[tokio::test]
+async fn test_sync_reset() {
+    let temp_dir = create_temp_dir("sqlite_sync_reset");
+    let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+    crate::persist::tests::test_sync_reset(Box::new(storage)).await;
+}
+
+#[tokio::test]
+async fn test_sync_get_records() {
+    let temp_dir = create_temp_dir("sqlite_sync_get_records");
+    let storage = SqliteStorage::new(&temp_dir).unwrap();
+
+    crate::persist::tests::test_sync_get_records(Box::new(storage)).await;
+}
+
+#[tokio::test]
 async fn test_payment_metadata_merge() {
     let temp_dir = create_temp_dir("sqlite_payment_metadata_merge");
     let storage = SqliteStorage::new(&temp_dir).unwrap();
