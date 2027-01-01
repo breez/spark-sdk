@@ -1,4 +1,4 @@
-use graphql_client::{GraphQLQuery, Response};
+use graphql_client::{GraphQLQuery, QueryBody, Response};
 use rand::Rng;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -11,20 +11,22 @@ use platform_utils::{ContentType, HttpClient, add_content_type_header};
 use tokio::time::sleep;
 
 use crate::header_provider::HeaderProvider;
+use crate::quote::ReceiveAmountBasis;
 use crate::ssp::graphql::error::{GraphQLError, GraphQLResult};
 use crate::ssp::graphql::queries::{
     self, claim_static_deposit, complete_coop_exit, coop_exit_fee_quote,
     create_claim_instant_static_deposit, create_instant_static_deposit_quote,
-    delete_wallet_webhook, leaves_swap_fee_estimate, lightning_send_fee_estimate,
-    register_wallet_webhook, request_coop_exit, request_coop_exit_with_silent_payment_proof,
-    request_lightning_receive, request_lightning_send, request_swap, static_deposit_quote,
-    transfers, user_request, wallet_webhooks,
+    delete_wallet_webhook, leaves_swap_fee_estimate, lightning_receive_quote,
+    lightning_send_fee_estimate, lightning_send_quote, register_wallet_webhook, request_coop_exit,
+    request_coop_exit_with_silent_payment_proof, request_lightning_receive, request_lightning_send,
+    request_swap, static_deposit_quote, transfers, user_request, wallet_webhooks,
 };
 use crate::ssp::graphql::{
-    BitcoinNetwork, ClaimStaticDeposit, CoopExitRequest, CurrencyAmount, GraphQLClientConfig,
-    InstantStaticDepositClaim, InstantStaticDepositQuoteResult, LeavesSwapRequest,
-    LightningReceiveRequest, LightningSendRequest, SilentPaymentProof, SparkWalletWebhookEventType,
-    StaticDepositQuote, WebhookEntry,
+    BitcoinNetwork, ClaimStaticDeposit, CommittedReceiveQuote, CommittedSendQuote, CoopExitRequest,
+    CurrencyAmount, GraphQLClientConfig, InstantStaticDepositClaim,
+    InstantStaticDepositQuoteResult, IssuedQuote, LeavesSwapRequest, LightningQuote,
+    LightningReceiveRequest, LightningSendRequest, SilentPaymentProof, SparkFeeAttributionStatus,
+    SparkWalletWebhookEventType, StaticDepositQuote, WebhookEntry,
 };
 use crate::ssp::{
     ClaimStaticDepositInput, CoopExitFeeQuote, CreateClaimInstantStaticDepositInput,
@@ -47,9 +49,19 @@ pub(crate) async fn post_graphql_query<Q: GraphQLQuery, T>(
 where
     T: Serialize + Clone + Into<Q::Variables>,
 {
-    let body = Q::build_query(variables.into());
+    post_graphql_body::<Q, _>(client, url, headers, &Q::build_query(variables.into())).await
+}
+
+/// Posts `body` as `Q` and decodes `Q`'s response. Lets a request send
+/// variables the generated `Q::Variables` cannot express.
+async fn post_graphql_body<Q: GraphQLQuery, B: Serialize>(
+    client: &dyn HttpClient,
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: &B,
+) -> GraphQLResult<Q::ResponseData> {
     let body_str =
-        serde_json::to_string(&body).map_err(|e| GraphQLError::Serialization(e.to_string()))?;
+        serde_json::to_string(body).map_err(|e| GraphQLError::Serialization(e.to_string()))?;
 
     let mut all_headers = headers.clone();
     add_content_type_header(&mut all_headers, ContentType::Json);
@@ -117,18 +129,6 @@ impl GraphQLClient {
         format!("{}/{}", self.base_url, self.schema_endpoint)
     }
 
-    pub(crate) async fn post_query_inner<Q: GraphQLQuery, T>(
-        &self,
-        url: &str,
-        headers: &HashMap<String, String>,
-        variables: T,
-    ) -> GraphQLResult<Q::ResponseData>
-    where
-        T: Serialize + Clone + Into<Q::Variables>,
-    {
-        post_graphql_query::<Q, _>(self.client.as_ref(), url, headers, variables).await
-    }
-
     /// Execute a raw GraphQL query.
     ///
     /// Retries once on a 401 after force-refreshing auth headers (re-minting the
@@ -141,6 +141,15 @@ impl GraphQLClient {
     where
         T: Serialize + Clone + Into<Q::Variables>,
     {
+        self.post_body::<Q, _>(&Q::build_query(variables.into()))
+            .await
+    }
+
+    /// [`post_query`](Self::post_query) for a request body built by hand.
+    async fn post_body<Q: GraphQLQuery, B: Serialize>(
+        &self,
+        body: &B,
+    ) -> GraphQLResult<Q::ResponseData> {
         let full_url = self.get_full_url();
         let mut auth_retried = false;
         let mut force_refresh = false;
@@ -155,13 +164,13 @@ impl GraphQLClient {
             .map_err(|e| GraphQLError::Authentication(e.to_string()))?;
             force_refresh = false;
 
-            let err = match self
-                .post_query_inner::<Q, T>(&full_url, &headers, variables.clone())
-                .await
-            {
-                Ok(response) => return Ok(response),
-                Err(e) => e,
-            };
+            let err =
+                match post_graphql_body::<Q, _>(self.client.as_ref(), &full_url, &headers, body)
+                    .await
+                {
+                    Ok(response) => return Ok(response),
+                    Err(e) => e,
+                };
 
             tracing::debug!("Received error: {}", err);
 
@@ -346,6 +355,124 @@ impl GraphQLClient {
 
         let response = self
             .post_query::<queries::RequestLightningSend, _>(vars)
+            .await?;
+
+        Ok(response.request_lightning_send.request.into())
+    }
+
+    /// Request a signed fee quote for a lightning receive of `amount_sats`,
+    /// read on `amount_basis`. Zero quotes an amountless invoice.
+    /// `receiver_identity_pubkey` names the payee of a delegated receive.
+    pub(crate) async fn lightning_receive_quote(
+        &self,
+        network: BitcoinNetwork,
+        amount_sats: u64,
+        amount_basis: ReceiveAmountBasis,
+        receiver_identity_pubkey: Option<String>,
+    ) -> GraphQLResult<LightningQuote> {
+        let vars = lightning_receive_quote::Variables {
+            input: lightning_receive_quote::LightningReceiveQuoteInput {
+                network,
+                amount_sats,
+                amount_basis,
+                receiver_identity_pubkey,
+            },
+        };
+
+        let quote = self
+            .post_query::<queries::LightningReceiveQuote, _>(vars)
+            .await?
+            .lightning_receive_quote;
+        lightning_quote(
+            &quote.issued_quote.serialized_manifest,
+            &quote.issued_quote.issuer_signature,
+            quote.attribution_status,
+        )
+    }
+
+    /// Request a signed fee quote for paying `encoded_invoice`. `amount_sats`
+    /// is read on `amount_basis`: the payment on NET, needed only when the
+    /// invoice carries no amount, or the total spent on GROSS.
+    /// `transfer_id` is the transfer the quote commits, chosen by the SSP when
+    /// unset.
+    pub(crate) async fn lightning_send_quote(
+        &self,
+        encoded_invoice: &str,
+        amount_sats: Option<u64>,
+        amount_basis: ReceiveAmountBasis,
+        transfer_id: Option<String>,
+    ) -> GraphQLResult<LightningQuote> {
+        let vars = lightning_send_quote::Variables {
+            input: lightning_send_quote::LightningSendQuoteInput {
+                encoded_invoice: encoded_invoice.to_string(),
+                amount_sats,
+                amount_basis,
+                transfer_id,
+            },
+        };
+
+        let quote = self
+            .post_query::<queries::LightningSendQuote, _>(vars)
+            .await?
+            .lightning_send_quote;
+        let mut lightning_quote = lightning_quote(
+            &quote.issued_quote.serialized_manifest,
+            &quote.issued_quote.issuer_signature,
+            quote.attribution_status,
+        )?;
+        lightning_quote.payment_msats = Some(quote.payment_msats);
+        Ok(lightning_quote)
+    }
+
+    /// [`request_lightning_receive`](Self::request_lightning_receive) committing
+    /// a fee quote.
+    pub(crate) async fn request_quoted_lightning_receive(
+        &self,
+        input: RequestLightningReceiveInput,
+        quote: &CommittedReceiveQuote,
+    ) -> GraphQLResult<LightningReceiveRequest> {
+        let body = quoted_body(
+            (
+                request_lightning_receive::QUERY,
+                request_lightning_receive::OPERATION_NAME,
+            ),
+            input,
+            CommittedReceiveQuoteWire {
+                serialized_manifest: hex::encode(&quote.issued_quote.serialized_manifest),
+                issuer_signature: hex::encode(&quote.issued_quote.issuer_signature),
+                attestor_signature: hex::encode(&quote.attestor_signature),
+            },
+        );
+
+        let response = self
+            .post_body::<queries::RequestLightningReceive, _>(&body)
+            .await?;
+
+        Ok(response.request_lightning_receive.request.into())
+    }
+
+    /// [`request_lightning_send`](Self::request_lightning_send) committing a
+    /// fee quote.
+    pub(crate) async fn request_quoted_lightning_send(
+        &self,
+        input: RequestLightningSendInput,
+        quote: &CommittedSendQuote,
+    ) -> GraphQLResult<LightningSendRequest> {
+        let body = quoted_body(
+            (
+                request_lightning_send::QUERY,
+                request_lightning_send::OPERATION_NAME,
+            ),
+            input,
+            CommittedSendQuoteWire {
+                serialized_manifest: hex::encode(&quote.issued_quote.serialized_manifest),
+                issuer_signature: hex::encode(&quote.issued_quote.issuer_signature),
+                total_sats: quote.total_sats,
+            },
+        );
+
+        let response = self
+            .post_body::<queries::RequestLightningSend, _>(&body)
             .await?;
 
         Ok(response.request_lightning_send.request.into())
@@ -593,6 +720,70 @@ impl GraphQLClient {
                 event_types: w.event_types,
             })
             .collect())
+    }
+}
+
+fn lightning_quote(
+    serialized_manifest: &str,
+    issuer_signature: &str,
+    attribution_status: SparkFeeAttributionStatus,
+) -> GraphQLResult<LightningQuote> {
+    let decode = |field: &str, value: &str| {
+        hex::decode(value).map_err(|e| GraphQLError::serialization(format!("{field}: {e}")))
+    };
+    Ok(LightningQuote {
+        issued_quote: IssuedQuote {
+            serialized_manifest: decode("serialized_manifest", serialized_manifest)?,
+            issuer_signature: decode("issuer_signature", issuer_signature)?,
+        },
+        attribution_status,
+        payment_msats: None,
+    })
+}
+
+#[derive(Serialize)]
+struct CommittedReceiveQuoteWire {
+    serialized_manifest: String,
+    issuer_signature: String,
+    attestor_signature: String,
+}
+
+#[derive(Serialize)]
+struct CommittedSendQuoteWire {
+    serialized_manifest: String,
+    issuer_signature: String,
+    total_sats: u64,
+}
+
+#[derive(Serialize)]
+struct QuotedVariables<I, C> {
+    input: QuotedInput<I, C>,
+}
+
+#[derive(Serialize)]
+struct QuotedInput<I, C> {
+    #[serde(flatten)]
+    input: I,
+    committed_quote: C,
+}
+
+/// A request's own document, with `committed_quote` added to its input. The vendored
+/// schema leaves that field out so unquoted requests never send it (see the
+/// note on `RequestLightningReceiveInput` in `schema/spark.graphql`).
+fn quoted_body<I, C>(
+    (query, operation_name): (&'static str, &'static str),
+    input: I,
+    committed_quote: C,
+) -> QueryBody<QuotedVariables<I, C>> {
+    QueryBody {
+        variables: QuotedVariables {
+            input: QuotedInput {
+                input,
+                committed_quote,
+            },
+        },
+        query,
+        operation_name,
     }
 }
 

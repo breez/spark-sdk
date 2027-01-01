@@ -57,7 +57,10 @@ where
 
     if invoice.preimage.is_none() {
         invoice.preimage = Some(preimage.to_string());
-        invoice.amount_received_sat = amount_received_sat;
+        // The SSP's `htlc_amount` is what the payer sent: the gross, partner fee
+        // included.
+        invoice.amount_received_sat =
+            amount_received_sat.map(|htlc| htlc.saturating_sub(invoice.fee_sat.unwrap_or(0)));
         invoice.updated_at = now;
         db.upsert_invoice(&invoice).await?;
         debug!("Stored preimage for invoice {}", payment_hash);
@@ -94,6 +97,7 @@ pub async fn create_invoice<DB>(
     invoice: &str,
     invoice_expiry: i64,
     actual_domain: &str,
+    fee_sat: Option<i64>,
 ) -> Result<(), LnurlRepositoryError>
 where
     DB: LnurlRepository + Clone + Send + Sync + 'static,
@@ -111,6 +115,7 @@ where
         actual_domain: Some(actual_domain.to_string()),
         username: Some(user.name.clone()),
         amount_received_sat: None,
+        fee_sat,
     };
     db.upsert_invoice(&invoice_record).await?;
     debug!("Created invoice record for payment hash {}", payment_hash);

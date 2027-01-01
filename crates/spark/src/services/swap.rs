@@ -483,6 +483,7 @@ impl Swap {
                 participant: Some(Participant::ReceiverIdentityPublicKey(identity_public_key)),
                 transfer_ids: vec![incoming_transfer_id.to_string()],
                 network: self.network.to_proto_network() as i32,
+                include_all_participants: true,
                 ..Default::default()
             })
             .await?;

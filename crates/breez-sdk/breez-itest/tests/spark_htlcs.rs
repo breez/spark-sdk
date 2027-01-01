@@ -135,6 +135,7 @@ async fn create_hodl_invoice(sdk: &BreezSdk, payment_hash: &str, amount_sats: u6
             payment_hash: Some(payment_hash.to_string()),
             receiver_identity_public_key: None,
             preimage: None,
+            fee_policy: None,
         },
     })
     .await?;

@@ -93,6 +93,9 @@ pub struct WalletTransfer {
     pub transfer_type: TransferType,
     pub direction: TransferDirection,
     pub user_request: Option<SspUserRequest>,
+    /// Whether the SSP could not be asked about this transfer, so an unset
+    /// `user_request` does not mean it has none.
+    pub user_request_unknown: bool,
     pub spark_invoice: Option<String>,
     pub htlc_preimage_request: Option<PreimageRequest>,
     pub is_ssp_transfer: bool,
@@ -147,6 +150,7 @@ impl WalletTransfer {
             transfer_type: value.transfer_type,
             direction,
             user_request: ssp_transfer.and_then(|t| t.user_request),
+            user_request_unknown: false,
             spark_invoice: value.spark_invoice,
             htlc_preimage_request,
             is_ssp_transfer,
@@ -156,6 +160,23 @@ impl WalletTransfer {
 
     pub(crate) fn raw(&self) -> &Transfer {
         &self.raw
+    }
+
+    /// What `receiver` gets of this transfer, when the operators show it.
+    pub fn received_by(&self, receiver: &PublicKey) -> Option<u64> {
+        self.raw
+            .receivers
+            .iter()
+            .find(|r| r.identity_public_key == *receiver)
+            .map(|r| r.amount_sats)
+    }
+
+    /// Whether `wallet` sends or receives any of this transfer. A wallet that only
+    /// created the HODL invoice it pays does neither.
+    pub(crate) fn involves(&self, wallet: &PublicKey) -> bool {
+        self.sender_id == *wallet
+            || self.receiver_id == *wallet
+            || self.raw.receiver(wallet).is_some()
     }
 
     /// The same transfer at the status a successful claim leaves it in. Promotes

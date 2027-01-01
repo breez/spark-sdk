@@ -1,6 +1,7 @@
 use super::*;
 use crate::persist::sqlite::SqliteStorage;
 use platform_utils::create_http_client;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Fresh on-disk `SQLite` storage in a unique temp directory.
 fn temp_storage() -> Arc<dyn Storage> {
@@ -21,6 +22,7 @@ fn inner_with_storage(storage: Option<Arc<dyn Storage>>) -> Inner {
         api_key: "test-key".to_string(),
         storage: cell,
         http_client: create_http_client(Some("jwt-test")).expect("http client"),
+        last_on_demand_fetch: tokio::sync::Mutex::new(None),
     }
 }
 
@@ -97,6 +99,157 @@ impl HttpClient for Unreachable {
             "unreachable".to_string(),
         ))
     }
+}
+
+/// Serves one fresh token, counting the fetches.
+#[derive(Default)]
+struct CountingJwtServer(Mutex<u32>);
+
+#[macros::async_trait]
+impl HttpClient for CountingJwtServer {
+    async fn get(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        let mut fetches = self.0.lock().unwrap();
+        *fetches = fetches.saturating_add(1);
+        drop(fetches);
+        Ok(platform_utils::HttpResponse {
+            status: 200,
+            body: format!(r#"{{"token":"{}"}}"#, make_jwt(u64::from(now()) + 3600)),
+            headers: HashMap::new(),
+        })
+    }
+    async fn post(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        unimplemented!("the JWT is only fetched")
+    }
+    async fn delete(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        unimplemented!("the JWT is only fetched")
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_fetches_a_token_once_for_callers_close_together() {
+    let server = Arc::new(CountingJwtServer::default());
+    let provider = BreezJwtHeaderProvider::new("key".to_string(), server.clone());
+    assert!(
+        provider.headers().await.unwrap().is_empty(),
+        "nothing loaded yet"
+    );
+
+    provider.renew().await.unwrap();
+    assert!(
+        provider
+            .headers()
+            .await
+            .unwrap()
+            .contains_key(PARTNER_ID_HEADER)
+    );
+    provider.renew().await.unwrap();
+    assert_eq!(*server.0.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_refresh_serves_no_token_rather_than_failing() {
+    let provider = BreezJwtHeaderProvider::new("key".to_string(), Arc::new(Unreachable));
+    provider.renew().await.unwrap();
+    assert!(provider.headers().await.unwrap().is_empty());
+}
+
+/// Answers no request until `delay` has passed, then fails it.
+struct Hanging {
+    delay: Duration,
+    requests: AtomicU32,
+}
+
+impl Hanging {
+    fn for_a(delay: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            delay,
+            requests: AtomicU32::default(),
+        })
+    }
+}
+
+#[macros::async_trait]
+impl HttpClient for Hanging {
+    async fn get(
+        &self,
+        url: String,
+        headers: Option<HashMap<String, String>>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.delay).await;
+        Unreachable.get(url, headers).await
+    }
+    async fn post(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        unimplemented!("the JWT is only fetched")
+    }
+    async fn delete(
+        &self,
+        _url: String,
+        _headers: Option<HashMap<String, String>>,
+        _body: Option<String>,
+    ) -> Result<platform_utils::HttpResponse, platform_utils::HttpError> {
+        unimplemented!("the JWT is only fetched")
+    }
+}
+
+/// A payment waits for the token, so it must not wait for as long as the server
+/// hangs, nor may the next one start over.
+#[tokio::test]
+async fn a_refresh_gives_up_on_a_hanging_server_once_for_callers_close_together() {
+    let server = Hanging::for_a(Duration::from_secs(3600));
+    let mut inner = inner_with_storage(None);
+    inner.http_client = server.clone();
+    let renewals = async {
+        renew_within(&inner, Duration::from_millis(50)).await;
+        renew_within(&inner, Duration::from_millis(50)).await;
+    };
+
+    tokio::time::timeout(Duration::from_secs(5), renewals)
+        .await
+        .expect("the fetch is given up on");
+
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+}
+
+/// Callers that waited through a slow fetch find it recent only when it is
+/// timed from its end.
+#[tokio::test]
+async fn a_refresh_is_timed_from_the_end_of_its_fetch() {
+    let mut inner = inner_with_storage(None);
+    inner.http_client = Hanging::for_a(Duration::from_millis(1_100));
+    let started = u64::from(now());
+
+    renew_within(&inner, Duration::from_secs(5)).await;
+
+    let fetched_at = inner.last_on_demand_fetch.lock().await.unwrap();
+    assert!(fetched_at > started, "{fetched_at} is not after {started}");
+}
+
+#[tokio::test]
+async fn a_session_refresh_never_fetches_a_token() {
+    let server = Arc::new(CountingJwtServer::default());
+    let provider = BreezJwtHeaderProvider::new("key".to_string(), server.clone());
+    assert!(provider.headers_refresh().await.unwrap().is_empty());
+    assert_eq!(*server.0.lock().unwrap(), 0);
 }
 
 /// Records the instance of every warning the provider logs.

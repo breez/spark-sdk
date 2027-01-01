@@ -186,7 +186,12 @@ impl LnurlRepository for MockRepository {
         Ok(default_value.to_string())
     }
 
-    async fn set_domain_jwt(&self, _domain: &str, _jwt: &str) -> Result<(), LnurlRepositoryError> {
+    async fn set_domain_jwt(
+        &self,
+        _domain: &str,
+        _jwt: &str,
+        _key_hash: &str,
+    ) -> Result<(), LnurlRepositoryError> {
         Ok(())
     }
 
@@ -321,6 +326,7 @@ fn setup_repo_with_invoice(preimage_hex: &str, receiver_pubkey: &str) -> MockRep
             actual_domain: None,
             username: None,
             amount_received_sat: None,
+            fee_sat: None,
         },
     );
     repo
@@ -685,6 +691,7 @@ async fn webhook_already_paid_invoice_is_idempotent() {
             actual_domain: None,
             username: None,
             amount_received_sat: None,
+            fee_sat: None,
         },
     );
     let (trigger, _rx) = watch::channel(());
@@ -894,11 +901,10 @@ async fn a_payer_is_sent_the_metadata_an_invoice_is_hashed_from() {
     };
     db.upsert_user(&user, None).await.unwrap();
     let state = test_state(db).await;
-    state
-        .domains
-        .write()
-        .await
-        .insert("tips.example".to_string(), None);
+    state.domains.write().await.insert(
+        "tips.example".to_string(),
+        crate::domains::DomainSettings::default(),
+    );
     state.aliases.write().await.insert(
         "cash.example".to_string(),
         Alias {
@@ -943,11 +949,10 @@ async fn an_address_without_a_description_shows_the_servers_default() {
 
     let db = test_db().await;
     let state = test_state(db.clone()).await;
-    state
-        .domains
-        .write()
-        .await
-        .insert("tips.example".to_string(), None);
+    state.domains.write().await.insert(
+        "tips.example".to_string(),
+        crate::domains::DomainSettings::default(),
+    );
     let server = TestServer::start(crate::router(state)).await;
     let ((alice_secret, alice), (bob_secret, bob)) = (transfer_key(1), transfer_key(2));
     let signed = |secret, message: &str| hex::encode(sign(secret, message).serialize_der());
@@ -1048,11 +1053,10 @@ async fn an_empty_description_stays_empty() {
 
     let db = test_db().await;
     let state = test_state(db.clone()).await;
-    state
-        .domains
-        .write()
-        .await
-        .insert("tips.example".to_string(), None);
+    state.domains.write().await.insert(
+        "tips.example".to_string(),
+        crate::domains::DomainSettings::default(),
+    );
     let server = TestServer::start(crate::router(state)).await;
     let (secret, alice) = transfer_key(1);
 
@@ -2241,11 +2245,10 @@ async fn server_with_user(name: &str) -> crate::test_support::TestServer {
     };
     db.upsert_user(&user, None).await.unwrap();
     let state = test_state(db).await;
-    state
-        .domains
-        .write()
-        .await
-        .insert("tips.example".to_string(), None);
+    state.domains.write().await.insert(
+        "tips.example".to_string(),
+        crate::domains::DomainSettings::default(),
+    );
     state.aliases.write().await.insert(
         "cash.example".to_string(),
         Alias {

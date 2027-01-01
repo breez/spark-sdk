@@ -54,6 +54,8 @@ fn linked_errors() -> Vec<SdkError> {
         SdkError::cross_chain_amount_out_of_range(String::new(), true, None, None),
         SdkError::cross_chain_route_unavailable(String::new(), true),
         SdkError::cross_chain_disabled(),
+        SdkError::fees_changed(),
+        SdkError::quote_expired(),
         SdkError::max_deposit_claim_fee_exceeded(String::new(), 0, None, 0),
         SdkError::deposit_too_small(String::new(), 0),
         SdkError::deposit_claim_in_progress(String::new(), 0),

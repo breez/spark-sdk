@@ -29,6 +29,11 @@ const JWT_SERVE_SKEW_SECS: u64 = 30;
 const JWT_FALLBACK_INTERVAL_SECS: u64 = 60;
 const JWT_BACKOFF_MAX_SECS: u64 = 60 * 5;
 const JWT_BREEZSERVER_URL: &str = "https://nd1.breez.technology:443";
+/// How long a token fetched on demand stands before another demand fetches
+/// again, so callers refreshing together share one fetch.
+const JWT_ON_DEMAND_MIN_INTERVAL_SECS: u64 = 30;
+/// Bound on a fetch made on demand, which a payment waits for.
+const JWT_ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
 struct Jwt {
@@ -59,6 +64,9 @@ struct Inner {
     /// spawns; empty when the provider persists nothing (in-memory only).
     storage: OnceLock<Arc<dyn Storage>>,
     http_client: Arc<dyn HttpClient>,
+    /// When a token was last fetched on demand, in seconds since the epoch.
+    /// Held across the fetch, so demands made meanwhile wait for its result.
+    last_on_demand_fetch: tokio::sync::Mutex<Option<u64>>,
 }
 
 /// Header provider that injects the Breez partner JWT (`x-partner-jwt`) into
@@ -69,6 +77,8 @@ struct Inner {
 /// refreshes run on a background task. Until the first successful load,
 /// [`headers`](Self::headers) returns an empty map, so calls proceed without
 /// the `x-partner-jwt` header rather than blocking on the JWT fetch.
+/// [`renew`](HeaderProvider::renew) fetches one on demand, for a fee quote the
+/// SSP left unpriced for want of a valid token.
 ///
 /// The background task uses exponential backoff (capped at 5 minutes) on
 /// fetch failures, and refreshes near token expiry on success.
@@ -97,6 +107,7 @@ impl BreezJwtHeaderProvider {
             api_key,
             storage: OnceLock::new(),
             http_client,
+            last_on_demand_fetch: tokio::sync::Mutex::new(None),
         });
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -146,6 +157,33 @@ impl HeaderProvider for BreezJwtHeaderProvider {
             cached.token.clone(),
         )]))
     }
+
+    /// Fetches a token now, for a caller the SSP told the token was missing or
+    /// rejected. A failed fetch keeps the old one: the background task keeps
+    /// retrying.
+    async fn renew(&self) -> Result<(), HeaderProviderError> {
+        renew_within(&self.inner, JWT_ON_DEMAND_TIMEOUT).await;
+        Ok(())
+    }
+}
+
+/// Fetches a token on demand, giving up after `timeout`, unless an earlier
+/// demand did so recently.
+async fn renew_within(inner: &Inner, timeout: Duration) {
+    let mut last_fetch = inner.last_on_demand_fetch.lock().await;
+    let recent = last_fetch
+        .is_some_and(|at| u64::from(now()).saturating_sub(at) < JWT_ON_DEMAND_MIN_INTERVAL_SECS);
+    if recent {
+        return;
+    }
+    let fetch = fetch_new_jwt(&inner.api_key, &inner.http_client);
+    match tokio::time::timeout(timeout, fetch).await {
+        Ok(Ok(token)) => store_token(inner, token).await,
+        Ok(Err(err)) => warn!("Could not refresh JWT on demand: {err}"),
+        Err(_) => warn!("Could not refresh JWT on demand: no answer in {timeout:?}"),
+    }
+    // Timed from the end, so the callers that waited for this fetch share it.
+    *last_fetch = Some(u64::from(now()));
 }
 
 async fn load_cached_token(inner: &Inner) -> bool {

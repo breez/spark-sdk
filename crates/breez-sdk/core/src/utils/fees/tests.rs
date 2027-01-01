@@ -5,6 +5,7 @@ use super::{
     check_lnurl_sendable_range, conversion_fee_for_delivered, conversion_min_amount_out,
     ensure_sats_cover_fee, fee_overpayment, fees_included_amount_to_send,
     fees_included_receiver_amount, lnurl_fees_included_invoice_amount, lnurl_receiver_amount_sats,
+    slippage_margin_sats,
 };
 use crate::{FeePolicy, error::SdkError};
 use macros::test_all;
@@ -41,15 +42,10 @@ fn test_fee_overpayment_fee_unchanged() {
 #[test_all]
 fn test_fee_overpayment_fee_increased_fails() {
     let result = fee_overpayment(100, 101, 0);
-    assert!(result.is_err(), "Should fail when fee increased");
-    if let Err(SdkError::Generic(msg)) = result {
-        assert!(
-            msg.contains("Fee increased since prepare"),
-            "Error should mention fee increase"
-        );
-    } else {
-        panic!("Expected Generic error");
-    }
+    assert!(
+        matches!(result, Err(SdkError::FeesChanged { .. })),
+        "Should fail when fee increased"
+    );
 }
 
 #[test_all]
@@ -795,4 +791,12 @@ fn test_lnurl_receiver_amount_sats_table() {
             expected,
         );
     }
+}
+
+#[test_all]
+fn the_slippage_margin_rounds_up() {
+    assert_eq!(slippage_margin_sats(100_000, 10), 100);
+    assert_eq!(slippage_margin_sats(100_001, 10), 101);
+    assert_eq!(slippage_margin_sats(100_000, 0), 0);
+    assert_eq!(slippage_margin_sats(u128::MAX, 10_000), u64::MAX);
 }

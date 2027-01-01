@@ -15,9 +15,7 @@ pub(crate) fn fee_overpayment(
     allowance: u64,
 ) -> Result<u64, SdkError> {
     if current_fee > stored_fee {
-        return Err(SdkError::Generic(
-            "Fee increased since prepare. Please retry.".to_string(),
-        ));
+        return Err(SdkError::fees_changed());
     }
 
     let overpayment = stored_fee.saturating_sub(current_fee);
@@ -305,6 +303,14 @@ pub(crate) fn bolt11_conversion_floor(
     let needed =
         u128::from(msat_to_sat_ceil(invoice_amount_msat?)).saturating_add(u128::from(fee_sats));
     Some(needed.saturating_sub(held_sats))
+}
+
+/// The sats a conversion estimated to deliver `amount_out` may fall short by.
+pub(crate) fn slippage_margin_sats(amount_out: u128, max_slippage_bps: u32) -> u64 {
+    let margin = amount_out
+        .saturating_mul(u128::from(max_slippage_bps))
+        .div_ceil(10_000);
+    u64::try_from(margin).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

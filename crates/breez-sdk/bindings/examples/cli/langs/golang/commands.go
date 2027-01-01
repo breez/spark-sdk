@@ -311,6 +311,7 @@ func handleReceive(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []
 	callerPreimage := fs.String("preimage", "", "Preimage (hex) to create the bolt11 invoice for, instead of one the SDK generates")
 	descriptionHash := fs.String("description-hash", "", "Description hash (hex SHA-256) for the bolt11 invoice, instead of a description")
 	newAddress := fs.Bool("new-address", false, "Get a new bitcoin deposit address (bitcoin only)")
+	feesIncluded := fs.Bool("fees-included", false, "Deduct a partner fee on a bolt11 invoice from the amount instead of adding it on top for the payer")
 	crossChainMaxSlippageStr := fs.String("cross-chain-max-slippage-bps", "", "Max slippage in basis points for cross-chain receives (10..500)")
 	crossChainFeesIncluded := fs.Bool("cross-chain-fees-included", false, "Deduct fees from amount instead of padding onto deposit")
 	crossChainTargetOverpayStr := fs.String("cross-chain-target-overpay-bps", "", "Override for the overpay buffer in basis points (0..500)")
@@ -407,6 +408,10 @@ func handleReceive(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []
 		if *callerPreimage != "" {
 			pm.Preimage = callerPreimage
 		}
+		if *feesIncluded {
+			fp := breez_sdk_spark.FeePolicyFeesIncluded
+			pm.FeePolicy = &fp
+		}
 		paymentMethod = pm
 
 	case "crosschain":
@@ -473,8 +478,13 @@ func handleReceive(sdk *breez_sdk_spark.BreezSdk, rl *readline.Instance, args []
 		return err
 	}
 
-	if result.Fee != nil && result.Fee.Sign() > 0 {
-		fmt.Printf("Prepared payment requires fee of %s sats/token base units\n", result.Fee.String())
+	switch fee := result.Fee.(type) {
+	case breez_sdk_spark.ReceiveFeeFixed:
+		if fee.Amount != nil && fee.Amount.Sign() > 0 {
+			fmt.Printf("Prepared payment requires fee of %s sats/token base units\n", fee.Amount.String())
+		}
+	case breez_sdk_spark.ReceiveFeeRate:
+		fmt.Printf("Prepared payment requires fee of %d bps of the amount sent plus %d sats\n", fee.Bps, fee.FixedSats)
 	}
 
 	printValue(result)
@@ -1070,7 +1080,7 @@ func handleClaimHtlcPayment(sdk *breez_sdk_spark.BreezSdk, _ *readline.Instance,
 	fs := flag.NewFlagSet("claim-htlc-payment", flag.ContinueOnError)
 	transferId := fs.String("transfer-id", "", "The ID of the payment to claim")
 	var minAmountSats *uint64
-	fs.Func("min-amount-sats", "The least the HTLC has to lock, in sats", func(s string) error {
+	fs.Func("min-amount-sats", "The least this wallet has to get from the HTLC, in sats. The claim fails if it gets less", func(s string) error {
 		value, err := strconv.ParseUint(s, 10, 64)
 		minAmountSats = &value
 		return err

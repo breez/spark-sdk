@@ -31,6 +31,7 @@ fn debug_fmt_redacts_the_preimage_of_a_bolt11_receive() {
         payment_hash: None,
         receiver_identity_public_key: None,
         preimage: Some(preimage.clone()),
+        fee_policy: None,
     };
 
     let written = format!("{method:?}");

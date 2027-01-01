@@ -560,6 +560,7 @@ public static class Commands
         var preimage = GetFlag(args, "--preimage");
         var descriptionHash = GetFlag(args, "--description-hash");
         var newAddress = HasFlag(args, "--new-address");
+        var feesIncluded = HasFlag(args, "--fees-included");
         var crossChainMaxSlippageStr = GetFlag(args, "--cross-chain-max-slippage-bps");
         var crossChainFeesIncluded = HasFlag(args, "--cross-chain-fees-included");
         var crossChainTargetOverpayStr = GetFlag(args, "--cross-chain-target-overpay-bps");
@@ -643,7 +644,8 @@ public static class Commands
                     expirySecs: ParseOptionalUint(expirySecsStr),
                     paymentHash: paymentHash,
                     receiverIdentityPublicKey: null,
-                    preimage: preimage
+                    preimage: preimage,
+                    feePolicy: feesIncluded ? FeePolicy.FeesIncluded : null
                 );
                 break;
 
@@ -684,9 +686,13 @@ public static class Commands
 
         var result = await sdk.ReceivePayment(request: new ReceivePaymentRequest(paymentMethod: paymentMethod));
 
-        if (result.fee > 0)
+        if (result.fee is ReceiveFee.Fixed fixedFee && fixedFee.amount > 0)
         {
-            Console.WriteLine($"Prepared payment requires fee of {result.fee} sats/token base units");
+            Console.WriteLine($"Prepared payment requires fee of {fixedFee.amount} sats/token base units");
+        }
+        else if (result.fee is ReceiveFee.Rate rateFee)
+        {
+            Console.WriteLine($"Prepared payment requires fee of {rateFee.bps} bps of the amount sent plus {rateFee.fixedSats} sats");
         }
 
         Serialization.PrintValue(result);

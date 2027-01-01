@@ -11,9 +11,9 @@ use spark_wallet::{
     FrostJob, FrostShareResult, PrepareClaimRequest, PrepareLightningReceiveRequest,
     PrepareStaticDepositClaimRequest, PrepareStaticDepositRequest, PrepareTokenTransactionRequest,
     PrepareTransferRequest, PreparedClaim, PreparedLightningReceive, PreparedStaticDeposit,
-    PreparedStaticDepositClaim, PreparedTokenTransaction, PreparedTransfer,
+    PreparedStaticDepositClaim, PreparedTokenTransaction, PreparedTransfer, SignQuoteRequest,
     SignSparkInvoiceRequest, SignStaticDepositRefundRequest, SignWatchtowerExitRecoveryRequest,
-    SignedSparkInvoice, SignerError, StartStaticDepositRefundRequest,
+    SignedQuote, SignedSparkInvoice, SignerError, StartStaticDepositRefundRequest,
     StartWatchtowerExitRecoveryRequest, StartedStaticDepositRefund, StartedWatchtowerExitRecovery,
     TreeNodeId,
 };
@@ -23,7 +23,7 @@ use super::external_spark_types::{
     ExternalFrostJob, ExternalFrostShareResult, ExternalPrepareClaimRequest,
     ExternalPrepareLightningReceiveRequest, ExternalPrepareStaticDepositClaimRequest,
     ExternalPrepareStaticDepositRequest, ExternalPrepareTokenTransactionRequest,
-    ExternalPrepareTransferRequest, ExternalSignSparkInvoiceRequest,
+    ExternalPrepareTransferRequest, ExternalSignQuoteRequest, ExternalSignSparkInvoiceRequest,
     ExternalSignStaticDepositRefundRequest, ExternalSignWatchtowerExitRecoveryRequest,
     ExternalStartStaticDepositRefundRequest, ExternalStartWatchtowerExitRecoveryRequest,
 };
@@ -33,10 +33,11 @@ use super::external_types::ExternalTreeNodeId;
 /// `spark_wallet::SparkSigner` over it.
 pub struct ExternalSparkSignerAdapter {
     inner: Arc<dyn ExternalSparkSigner>,
-    // Read once here. Neither method has an error type, so a failed call to a
-    // foreign signer aborts the process, and background tasks can outlive the
-    // foreign code behind it.
+    // Read once here. None of these methods has an error type, so a failed call
+    // to a foreign signer aborts the process, and background tasks can outlive
+    // the foreign code behind it.
     is_remote: bool,
+    supports_split_transfers: bool,
     supports_adaptor_v2: bool,
 }
 
@@ -44,6 +45,7 @@ impl ExternalSparkSignerAdapter {
     pub fn new(inner: Arc<dyn ExternalSparkSigner>) -> Self {
         Self {
             is_remote: inner.is_remote(),
+            supports_split_transfers: inner.supports_split_transfers(),
             supports_adaptor_v2: inner.supports_adaptor_v2(),
             inner,
         }
@@ -80,6 +82,10 @@ impl spark_wallet::SparkSigner for ExternalSparkSignerAdapter {
 
     fn is_remote(&self) -> bool {
         self.is_remote
+    }
+
+    fn supports_split_transfers(&self) -> bool {
+        self.supports_split_transfers
     }
 
     fn supports_adaptor_v2(&self) -> bool {
@@ -318,6 +324,15 @@ impl spark_wallet::SparkSigner for ExternalSparkSignerAdapter {
             .await
             .map_err(to_spark_err)?
             .to_prepared_static_deposit_claim()
+            .map_err(to_spark_err)
+    }
+
+    async fn sign_quote(&self, request: SignQuoteRequest) -> Result<SignedQuote, SignerError> {
+        self.inner
+            .sign_quote(ExternalSignQuoteRequest::from_sign_quote_request(&request))
+            .await
+            .map_err(to_spark_err)?
+            .to_signed_quote()
             .map_err(to_spark_err)
     }
 }

@@ -39,6 +39,7 @@ where
         actual_domain: None,
         username: None,
         amount_received_sat: Some(1000),
+        fee_sat: None,
     };
     db.upsert_invoice(&invoice).await.unwrap();
 
@@ -91,6 +92,7 @@ where
         &invoice_str,
         i64::MAX,
         "cash.example",
+        None,
     )
     .await
     .unwrap();
@@ -136,6 +138,7 @@ where
         actual_domain: None,
         username: None,
         amount_received_sat: None,
+        fee_sat: None,
     };
     db.upsert_invoice(&invoice).await.unwrap();
 
@@ -176,6 +179,7 @@ where
         actual_domain: None,
         username: None,
         amount_received_sat: Some(1000),
+        fee_sat: None,
     };
     db.upsert_invoice(&invoice).await.unwrap();
 

@@ -1,8 +1,16 @@
 use crate::address::SparkAddress;
 use crate::core::Network;
 use crate::operator::OperatorPool;
+use crate::operator::rpc::spark::initiate_preimage_swap_request::Reason as PreimageSwapReason;
 use crate::operator::rpc::spark::{
-    InitiatePreimageSwapResponse, SecretShare, StartTransferRequest, StorePreimageShareV2Request,
+    InitiatePreimageSwapResponse, InitiatePreimageSwapV4Request, InvoiceAmount, InvoiceAmountProof,
+    SecretShare, StartTransferRequest, StorePreimageShareV2Request, TransferManifest,
+};
+use crate::quote::{
+    ManifestDenomination, QuoteError, ReceiveAmountBasis, ReceiveQuoteFee, SendManifestBucket,
+    manifest_denomination, manifest_gross_sats, manifest_has_partner_markup, receive_quote_fee,
+    send_issuance_digest, validate_quoted_receive_manifest, validate_quoted_send_manifest,
+    verify_identity_signature,
 };
 use crate::services::{
     LeafKeyTweak, Preimage, ServiceError, Transfer, TransferId, TransferObserver, TransferService,
@@ -10,27 +18,29 @@ use crate::services::{
 };
 use crate::signer::{
     OperatorRecipient, PrepareLightningReceiveRequest, PrepareTransferRequest, PreparedTransfer,
-    SparkSigner,
+    SignQuoteRequest, SparkSigner,
 };
 use crate::ssp::{
+    CommittedReceiveQuote, CommittedSendQuote, IssuedQuote, LightningQuote,
     LightningReceiveRequestStatus, RequestLightningReceiveInput, RequestLightningSendInput,
-    ServiceProvider,
+    ServiceProvider, ServiceProviderError, SparkFeeAttributionStatus,
 };
 use crate::utils::preimage_swap::{SwapNodesForPreimageRequest, swap_nodes_for_preimage};
 use crate::utils::secret_sharing;
+use crate::utils::time::prost_timestamp_to_web_time;
 use bitcoin::hashes::{Hash, sha256};
 use bitcoin::secp256k1::PublicKey;
 use hex::ToHex;
 use lightning_invoice::{Bolt11Invoice, Bolt11InvoiceDescriptionRef};
-use platform_utils::time::SystemTime;
+use platform_utils::time::{SystemTime, UNIX_EPOCH};
 use prost::Message as _;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, warn};
-use utils::amount::{msat_to_sat_ceil, sat_to_msat};
+use tracing::{debug, error, warn};
+use utils::amount::{msat_to_sat_ceil, msat_to_sat_floor, sat_to_msat};
 
 use super::models::LightningSendRequestStatus;
 
@@ -289,6 +299,10 @@ pub struct LightningReceivePayment {
     pub transfer_id: Option<TransferId>,
     pub transfer_amount_sat: Option<u64>,
     pub payment_preimage: Option<String>,
+    /// The markup of the fee quote the invoice was issued under. Unset on an
+    /// unquoted invoice.
+    #[serde(default)]
+    pub quote_fee: Option<ReceiveQuoteFee>,
 }
 
 impl TryFrom<crate::ssp::LightningReceiveRequest> for LightningReceivePayment {
@@ -321,7 +335,75 @@ impl TryFrom<crate::ssp::LightningReceiveRequest> for LightningReceivePayment {
                 None => None,
             },
             payment_preimage: value.lightning_receive_payment_preimage,
+            quote_fee: None,
         })
+    }
+}
+
+/// A receive quote that passed validation, to be attested once the invoice's
+/// payment hash exists.
+struct AcceptedReceiveQuote {
+    issued_quote: IssuedQuote,
+    /// What the invoice must be issued for: the quote's gross, or zero on an
+    /// amountless one.
+    invoiced_sats: u64,
+    fee: ReceiveQuoteFee,
+}
+
+/// What a send quote prices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendQuoteAmount {
+    /// The invoice's own amount, the fees on top.
+    Invoice,
+    /// What an amountless invoice is paid, the fees on top.
+    Payment(u64),
+    /// What the wallet spends in all. An amountless invoice is paid what is
+    /// left after the fees. An invoice with its own amount is paid that, and
+    /// the fees take the rest.
+    Total(u64),
+}
+
+/// A send quote checked against the invoice it pays, ready to fund.
+#[derive(Debug, Clone)]
+pub struct QuotedLightningSend {
+    pub issued_quote: IssuedQuote,
+    /// The transfer the quote is single-use for: the send is keyed on it.
+    pub transfer_id: TransferId,
+    pub payment_hash: sha256::Hash,
+    /// The payment the quote prices, which its signature binds.
+    pub payment_msats: u64,
+    /// `payment_msats` in sats, rounded up.
+    pub amount_sats: u64,
+    /// The amount of an amountless invoice, which the SSP is told again when
+    /// the send is committed. `None` for an invoice that carries its own.
+    pub amount_to_send: Option<u64>,
+    /// What the wallet parts with: the invoice amount plus every fee, partner
+    /// markup included.
+    pub total_sats: u64,
+    /// What to fund for each receiver, in manifest order.
+    pub buckets: Vec<SendManifestBucket>,
+    /// When the quote stops being committable, in seconds since the epoch.
+    pub expires_at: u64,
+    manifest: TransferManifest,
+}
+
+impl QuotedLightningSend {
+    /// Refuses a quote past its expiry, which the SSP no longer commits.
+    pub fn check_unexpired(&self) -> Result<(), QuoteError> {
+        check_unexpired(self.expires_at)
+    }
+
+    /// Whether the quote carries a partner fee. Without one, quoting the send
+    /// adds nothing to an unquoted one.
+    pub fn carries_partner_fee(&self) -> bool {
+        manifest_has_partner_markup(&self.manifest)
+    }
+
+    /// What this wallet signs as the quote's sole sender.
+    pub fn sign_quote_request(&self) -> SignQuoteRequest {
+        SignQuoteRequest::TransferManifest {
+            serialized_manifest: self.issued_quote.serialized_manifest.clone(),
+        }
     }
 }
 
@@ -468,6 +550,19 @@ impl LightningService {
             .collect()
     }
 
+    /// Creates a Lightning invoice paying `identity_pubkey` (this wallet when
+    /// unset).
+    ///
+    /// With `quote_basis` set, the invoice is first priced by an SSP fee quote
+    /// whose `amount_sats` is read on that basis, and this wallet attests to the
+    /// quote. The invoice is unquoted only when the SSP prices no partner fee:
+    /// a quote that can't be had, doesn't check out or can't be committed fails
+    /// the receive, like any other SSP call it depends on.
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "the receive's terms, quoted or not, come in as one call"
+    )]
     pub async fn create_lightning_invoice(
         &self,
         amount_sats: u64,
@@ -476,6 +571,7 @@ impl LightningService {
         expiry_secs: Option<u32>,
         include_spark_address: bool,
         identity_pubkey: Option<PublicKey>,
+        quote_basis: Option<ReceiveAmountBasis>,
     ) -> Result<LightningReceivePayment, ServiceError> {
         // Validate expiry_secs does not exceed i32::MAX (server limitation)
         if let Some(expiry) = expiry_secs
@@ -488,10 +584,8 @@ impl LightningService {
             )));
         }
 
-        let identity_pubkey = match identity_pubkey {
-            Some(pk) => pk,
-            None => self.spark_signer.get_identity_public_key().await?,
-        };
+        let own_identity_pubkey = self.spark_signer.get_identity_public_key().await?;
+        let identity_pubkey = identity_pubkey.unwrap_or(own_identity_pubkey);
 
         let (payment_hash, encrypted_preimage_shares) = match preimage {
             // The signer generates the preimage in-enclave (it never leaves),
@@ -537,20 +631,37 @@ impl LightningService {
             None => (None, None),
         };
 
-        let invoice = self
-            .ssp_client
-            .request_lightning_receive(RequestLightningReceiveInput {
-                receiver_identity_pubkey: Some(identity_pubkey.serialize().to_vec().encode_hex()),
-                amount_sats,
-                network: self.network.into(),
-                payment_hash: payment_hash.encode_hex(),
-                description_hash: description_hash.map(|h| h.encode_hex()),
-                expiry_secs: Some(expiry.into()),
-                memo: memo.clone(),
-                include_spark_address,
-                spark_invoice: None,
-            })
-            .await?;
+        // A Spark fallback address would let the payer settle without the fee,
+        // so a fee-bearing quote is never combined with one.
+        let quote = match quote_basis {
+            Some(basis) if !include_spark_address => {
+                self.receive_quote(amount_sats, basis, identity_pubkey, own_identity_pubkey)
+                    .await?
+            }
+            _ => None,
+        };
+        // The SSP refuses a quoted request naming anything but the manifest's gross.
+        let invoiced_sats = quote
+            .as_ref()
+            .map_or(amount_sats, |quote| quote.invoiced_sats);
+        let input = RequestLightningReceiveInput {
+            receiver_identity_pubkey: Some(identity_pubkey.serialize().to_vec().encode_hex()),
+            amount_sats: invoiced_sats,
+            network: self.network.into(),
+            payment_hash: payment_hash.encode_hex(),
+            description_hash: description_hash.map(|h| h.encode_hex()),
+            expiry_secs: Some(expiry.into()),
+            memo: memo.clone(),
+            include_spark_address,
+            spark_invoice: None,
+        };
+        let invoice = match &quote {
+            Some(quote) => {
+                self.request_quoted_lightning_receive(input, quote, payment_hash)
+                    .await?
+            }
+            None => self.ssp_client.request_lightning_receive(input).await?,
+        };
         let decoded_invoice = Bolt11Invoice::from_str(&invoice.invoice.encoded_invoice)
             .map_err(|err| ServiceError::InvoiceDecodingError(err.to_string()))?;
 
@@ -560,7 +671,7 @@ impl LightningService {
             &decoded_invoice,
             payment_hash,
             self.network.into(),
-            amount_sats,
+            invoiced_sats,
             description_hash,
             memo.as_deref(),
             expiry,
@@ -578,12 +689,101 @@ impl LightningService {
                 payment_hash,
                 encrypted_preimage_shares,
                 invoice.invoice.encoded_invoice.clone(),
-                identity_pubkey,
+                // The attestor of a quoted receive owns its preimage shares,
+                // also when it attests for another payee.
+                if quote.is_some() {
+                    own_identity_pubkey
+                } else {
+                    identity_pubkey
+                },
             )
             .await?;
         }
 
-        invoice.try_into()
+        let mut payment: LightningReceivePayment = invoice.try_into()?;
+        payment.quote_fee = quote.map(|quote| quote.fee);
+        Ok(payment)
+    }
+
+    /// A receive quote for `amount_sats` read on `basis`, checked before this
+    /// wallet attests to it. `None` when the SSP prices no partner fee.
+    async fn receive_quote(
+        &self,
+        amount_sats: u64,
+        basis: ReceiveAmountBasis,
+        payee: PublicKey,
+        attestor: PublicKey,
+    ) -> Result<Option<AcceptedReceiveQuote>, ServiceError> {
+        // Without the hashing quotes need, nothing could be attested.
+        if !cfg!(feature = "quotes") {
+            return Ok(None);
+        }
+        let delegated_payee = (payee != attestor).then_some(payee);
+        let quote = attributed_quote(&self.ssp_client, || {
+            self.ssp_client.lightning_receive_quote(
+                self.network.into(),
+                amount_sats,
+                basis,
+                delegated_payee,
+            )
+        })
+        .await?;
+        let manifest = decode_manifest(&quote.issued_quote)?;
+        // A quote with no partner fee adds nothing to an unquoted receive, and
+        // one paying its payee the whole transfer leaves the payee's wallet no
+        // share to tell its receive apart from a plain one.
+        if !manifest_has_partner_markup(&manifest) {
+            return Ok(None);
+        }
+        self.check_quote_network(&manifest)?;
+        check_unexpired(quote_expiry(&manifest)?)?;
+        validate_quoted_receive_manifest(&manifest, amount_sats, basis, &payee, &attestor)?;
+        let invoiced_sats = match manifest_denomination(&manifest) {
+            ManifestDenomination::Sats => manifest_gross_sats(&manifest)?,
+            ManifestDenomination::Bps => 0,
+        };
+        Ok(Some(AcceptedReceiveQuote {
+            issued_quote: quote.issued_quote,
+            invoiced_sats,
+            fee: receive_quote_fee(&manifest, &payee)?,
+        }))
+    }
+
+    /// Requests the invoice under `quote`, attesting to it for `payment_hash`.
+    async fn request_quoted_lightning_receive(
+        &self,
+        input: RequestLightningReceiveInput,
+        quote: &AcceptedReceiveQuote,
+        payment_hash: sha256::Hash,
+    ) -> Result<crate::ssp::LightningReceiveRequest, ServiceError> {
+        let signed = self
+            .spark_signer
+            .sign_quote(SignQuoteRequest::ReceiveAttestation {
+                serialized_manifest: quote.issued_quote.serialized_manifest.clone(),
+                payment_hash: payment_hash.to_byte_array(),
+            })
+            .await?;
+        Ok(self
+            .ssp_client
+            .request_quoted_lightning_receive(
+                input,
+                &CommittedReceiveQuote {
+                    issued_quote: quote.issued_quote.clone(),
+                    attestor_signature: signed.signature.serialize_der().to_vec(),
+                },
+            )
+            .await?)
+    }
+
+    /// Refuses a quote for another network.
+    fn check_quote_network(&self, manifest: &TransferManifest) -> Result<(), QuoteError> {
+        if manifest.network != i32::from(self.network.to_proto_network()) {
+            return Err(QuoteError::invalid(format!(
+                "quote is for network {}, not {}",
+                manifest.network, self.network
+            )));
+        }
+        Ok(())
     }
 
     pub async fn pay_lightning_invoice(
@@ -676,22 +876,16 @@ impl LightningService {
             }
         };
 
-        // The operators hold the leaves for this send from here on. An error would
-        // tell the caller that nothing was sent, and a second send would pay twice
-        // or find the wallet short.
-        let lightning_send_payment = self
-            .request_lightning_send(&transfer, transfer_id, invoice, amount_to_send)
-            .await
-            .inspect_err(|e| {
-                warn!("The request for the SSP to pay transfer {transfer_id} failed: {e:?}");
-            })
-            .ok();
-
-        Ok(PayLightningResult {
-            transfer,
-            lightning_send_payment,
-            payment_hash,
-        })
+        Ok(self
+            .request_committed_lightning_send(
+                transfer,
+                transfer_id,
+                invoice,
+                amount_to_send,
+                payment_hash,
+                None,
+            )
+            .await)
     }
 
     /// Asks the SSP to pay a send whose preimage swap is already committed with
@@ -702,11 +896,15 @@ impl LightningService {
     /// a preimage condition. The type check is what keeps a Spark-routed send,
     /// which pays the invoice without ever involving the SSP, from being paid a
     /// second time over Lightning.
+    ///
+    /// A quoted send resumes with the quote it committed its leaves under: the
+    /// SSP must pay it against the same split.
     pub async fn resume_lightning_send(
         &self,
         transfer_id: &TransferId,
         invoice: &str,
         amount_to_send: Option<u64>,
+        quote: Option<&IssuedQuote>,
     ) -> Result<Option<PayLightningResult>, ServiceError> {
         let Some(transfer) = self.transfer_service.query_transfer(transfer_id).await? else {
             return Ok(None);
@@ -723,8 +921,15 @@ impl LightningService {
             .map_err(|err| ServiceError::InvoiceDecodingError(err.to_string()))?;
         let payment_hash = *decoded_invoice.payment_hash();
 
+        let quote = quote.map(committed_send_quote).transpose()?;
         let lightning_send_payment = self
-            .request_lightning_send(&transfer, transfer_id, invoice, amount_to_send)
+            .request_lightning_send(
+                &transfer,
+                transfer_id,
+                invoice,
+                amount_to_send,
+                quote.as_ref(),
+            )
             .await?;
 
         Ok(Some(PayLightningResult {
@@ -732,6 +937,277 @@ impl LightningService {
             lightning_send_payment: Some(lightning_send_payment),
             payment_hash,
         }))
+    }
+
+    /// Asks the SSP for a fee quote on paying `invoice` for `amount`, committing
+    /// `transfer_id` when set, and checks it. A quote without a partner fee is
+    /// returned even if expired: its send goes on unquoted, so a device clock
+    /// ahead of the SSP's must not fail it.
+    pub async fn fetch_lightning_send_quote(
+        &self,
+        invoice: &str,
+        amount: SendQuoteAmount,
+        transfer_id: Option<&TransferId>,
+    ) -> Result<QuotedLightningSend, ServiceError> {
+        let (amount_sats, basis) = match amount {
+            SendQuoteAmount::Invoice => (None, ReceiveAmountBasis::Net),
+            SendQuoteAmount::Payment(sats) => (Some(sats), ReceiveAmountBasis::Net),
+            SendQuoteAmount::Total(sats) => (Some(sats), ReceiveAmountBasis::Gross),
+        };
+        let invoice_has_amount = Bolt11Invoice::from_str(invoice)
+            .map_err(|err| ServiceError::InvoiceDecodingError(err.to_string()))?
+            .amount_milli_satoshis()
+            .is_some_and(|msat| msat > 0);
+        // The SSP refuses a payment amount beside the invoice's own.
+        let amount_sats =
+            amount_sats.filter(|_| !invoice_has_amount || basis == ReceiveAmountBasis::Gross);
+        let quote = attributed_quote(&self.ssp_client, || {
+            self.ssp_client.lightning_send_quote(
+                invoice,
+                amount_sats,
+                basis,
+                transfer_id.map(ToString::to_string),
+            )
+        })
+        .await?;
+        let payment_msats = quote
+            .payment_msats
+            .ok_or_else(|| QuoteError::invalid("the send quote names no payment"))?;
+        let quoted = self
+            .verify_lightning_send_quote(invoice, &quote.issued_quote, payment_msats, amount)
+            .await?;
+        if transfer_id.is_some_and(|id| *id != quoted.transfer_id) {
+            return Err(QuoteError::invalid("the quote commits another transfer").into());
+        }
+        if quoted.carries_partner_fee() {
+            quoted.check_unexpired()?;
+        }
+        Ok(quoted)
+    }
+
+    /// Checks a send quote before any leaf is funded against it: the SSP signed
+    /// it for this invoice and `payment_msats`, which is the payment `amount`
+    /// asks for, it is for this network, and this wallet is its sole sender.
+    /// Re-run on a quote carried over from elsewhere, since only the SSP
+    /// signature vouches for it. Whether it is still committable is
+    /// [`QuotedLightningSend::check_unexpired`].
+    pub async fn verify_lightning_send_quote(
+        &self,
+        invoice: &str,
+        issued_quote: &IssuedQuote,
+        payment_msats: u64,
+        amount: SendQuoteAmount,
+    ) -> Result<QuotedLightningSend, ServiceError> {
+        let decoded_invoice = Bolt11Invoice::from_str(invoice)
+            .map_err(|err| ServiceError::InvoiceDecodingError(err.to_string()))?;
+        if decoded_invoice.network() != self.network.into() {
+            return Err(ServiceError::ValidationError(
+                "Invoice network does not match".to_string(),
+            ));
+        }
+        let manifest = decode_manifest(issued_quote)?;
+        let total_sats = manifest_gross_sats(&manifest)?;
+        let invoice_msats = decoded_invoice
+            .amount_milli_satoshis()
+            .filter(|msat| *msat > 0);
+        let expected_msats = match (invoice_msats, amount) {
+            (Some(msats), SendQuoteAmount::Invoice) => Some(msats),
+            (Some(msats), SendQuoteAmount::Payment(sats)) if sats == msat_to_sat_ceil(msats) => {
+                Some(msats)
+            }
+            (None, SendQuoteAmount::Payment(sats)) if sats > 0 => Some(sat_to_msat(sats)),
+            // An invoice with its own amount is paid exactly that: what the
+            // total leaves beyond it and the fees goes to the fees.
+            (_, SendQuoteAmount::Total(sats)) => {
+                if total_sats != sats {
+                    return Err(QuoteError::invalid(format!(
+                        "the quote spends {total_sats} sats, not the {sats} asked for"
+                    ))
+                    .into());
+                }
+                invoice_msats
+            }
+            _ => {
+                return Err(
+                    QuoteError::invalid("the quoted amount does not fit the invoice").into(),
+                );
+            }
+        };
+        if expected_msats.is_some_and(|msats| msats != payment_msats) || payment_msats == 0 {
+            return Err(QuoteError::invalid(format!(
+                "the quote prices a payment of {payment_msats} msat"
+            ))
+            .into());
+        }
+        // An amountless invoice is paid the amount the commit names, in sats.
+        let amount_to_send = match invoice_msats {
+            Some(_) => None,
+            None if sat_to_msat(msat_to_sat_floor(payment_msats)) == payment_msats => {
+                Some(msat_to_sat_floor(payment_msats))
+            }
+            None => {
+                return Err(
+                    QuoteError::invalid("an amountless invoice is paid in whole satoshis").into(),
+                );
+            }
+        };
+        let amount_sats = msat_to_sat_ceil(payment_msats);
+        let payment_hash = *decoded_invoice.payment_hash();
+
+        verify_identity_signature(
+            &send_issuance_digest(
+                &issued_quote.serialized_manifest,
+                &payment_hash.to_byte_array(),
+                payment_msats,
+            )?,
+            &issued_quote.issuer_signature,
+            &self.ssp_client.identity_public_key(),
+        )?;
+        self.check_quote_network(&manifest)?;
+        let sender = self.spark_signer.get_identity_public_key().await?;
+        let buckets = validate_quoted_send_manifest(&manifest, amount_sats, &sender)?;
+        quoted_send_expiry(&manifest)?;
+
+        Ok(QuotedLightningSend {
+            issued_quote: issued_quote.clone(),
+            transfer_id: TransferId::from_str(&manifest.transfer_id)
+                .map_err(|e| QuoteError::invalid(format!("quote transfer id: {e}")))?,
+            payment_hash,
+            payment_msats,
+            amount_sats,
+            amount_to_send,
+            total_sats,
+            buckets,
+            expires_at: quote_expiry(&manifest)?,
+            manifest,
+        })
+    }
+
+    /// Pays `invoice` under `quote`: each of `leaves` goes to the receiver it
+    /// is paired with, which must fund every bucket of the quote exactly. This
+    /// wallet signs the manifest as its sole sender, and the operators enforce
+    /// the split.
+    pub async fn pay_quoted_lightning_invoice(
+        &self,
+        invoice: &str,
+        quote: &QuotedLightningSend,
+        leaves: &[(LeafKeyTweak, PublicKey)],
+    ) -> Result<PayLightningResult, ServiceError> {
+        let request = self.prepare_quoted_lightning_send(quote, leaves);
+        let prepared = self.spark_signer.prepare_transfer(request).await?;
+        let manifest_hash_signature = self
+            .spark_signer
+            .sign_quote(quote.sign_quote_request())
+            .await?
+            .signature;
+        self.submit_quoted_lightning_send(
+            invoice,
+            quote,
+            leaves,
+            prepared,
+            &manifest_hash_signature,
+        )
+        .await
+    }
+
+    /// The signer request for a quoted send's key tweaks, each leaf going to
+    /// the receiver it is paired with, for a signer that approves it apart.
+    pub fn prepare_quoted_lightning_send(
+        &self,
+        quote: &QuotedLightningSend,
+        leaves: &[(LeafKeyTweak, PublicKey)],
+    ) -> PrepareTransferRequest {
+        self.transfer_service.build_prepare_transfer_request(
+            &quote.transfer_id,
+            leaves.iter().map(|(leaf, receiver)| (leaf, *receiver)),
+        )
+    }
+
+    /// [`pay_quoted_lightning_invoice`](Self::pay_quoted_lightning_invoice)
+    /// with the key tweaks and manifest signature produced elsewhere, by a
+    /// signer that approved them.
+    pub async fn submit_quoted_lightning_send(
+        &self,
+        invoice: &str,
+        quote: &QuotedLightningSend,
+        leaves: &[(LeafKeyTweak, PublicKey)],
+        prepared: PreparedTransfer,
+        manifest_hash_signature: &bitcoin::secp256k1::ecdsa::Signature,
+    ) -> Result<PayLightningResult, ServiceError> {
+        // Selecting and swapping leaves takes time, so the quote may have
+        // lapsed since it was checked. No margin: the SSP still commits a quote
+        // that lapses after the operators hold the transfer, as a resume does.
+        quote.check_unexpired()?;
+        check_buckets_funded(&quote.buckets, leaves)?;
+        self.notify_before_send_lightning(&quote.transfer_id, invoice, quote.amount_sats)
+            .await?;
+
+        let expiry_time = quoted_send_expiry(&quote.manifest)?;
+        let transfer_request = self
+            .transfer_service
+            .assemble_manifest_transfer(
+                &quote.transfer_id,
+                leaves,
+                Some(&quote.payment_hash),
+                expiry_time,
+                quote.manifest.clone(),
+                manifest_hash_signature,
+                prepared,
+            )
+            .await?;
+
+        let swap = self
+            .operator_pool
+            .get_coordinator()
+            .client
+            .initiate_preimage_swap_v4(
+                InitiatePreimageSwapV4Request {
+                    payment_hash: quote.payment_hash.to_byte_array().to_vec(),
+                    invoice_amount: Some(InvoiceAmount {
+                        invoice_amount_proof: Some(InvoiceAmountProof {
+                            bolt11_invoice: invoice.to_string(),
+                        }),
+                        value_sats: quote.amount_sats,
+                    }),
+                    reason: i32::from(PreimageSwapReason::Send),
+                    // A send's terms are bound by the SSP's own signature over
+                    // the payment hash, so it attests with an empty signature.
+                    attestor_identity_public_key: self
+                        .ssp_client
+                        .identity_public_key()
+                        .serialize()
+                        .to_vec(),
+                    attestor_signature: Vec::new(),
+                    transfer_v3_request: Some(transfer_request),
+                },
+                Some(quote.transfer_id.to_string()),
+            )
+            .await;
+        let transfer = match swap {
+            Ok(response) => transfer_from_preimage_swap(response)?,
+            // As on an unquoted send: the swap can commit and still lose its
+            // response, and only the SSP request below finishes the send.
+            Err(e) => {
+                self.transfer_service
+                    .recover_committed_transfer(&quote.transfer_id, e.into())
+                    .await?
+            }
+        };
+
+        let committed_quote = CommittedSendQuote {
+            issued_quote: quote.issued_quote.clone(),
+            total_sats: quote.total_sats,
+        };
+        Ok(self
+            .request_committed_lightning_send(
+                transfer,
+                &quote.transfer_id,
+                invoice,
+                quote.amount_to_send,
+                quote.payment_hash,
+                Some(&committed_quote),
+            )
+            .await)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -758,28 +1234,60 @@ impl LightningService {
         .await
     }
 
+    /// Asks the SSP to pay a send the operators already hold the leaves for. A
+    /// failed request is no error: that would tell the caller that nothing was
+    /// sent, and a second send would pay twice or find the wallet short.
+    async fn request_committed_lightning_send(
+        &self,
+        transfer: Transfer,
+        transfer_id: &TransferId,
+        invoice: &str,
+        amount_to_send: Option<u64>,
+        payment_hash: sha256::Hash,
+        quote: Option<&CommittedSendQuote>,
+    ) -> PayLightningResult {
+        let lightning_send_payment = self
+            .request_lightning_send(&transfer, transfer_id, invoice, amount_to_send, quote)
+            .await
+            .inspect_err(|e| {
+                warn!("The request for the SSP to pay transfer {transfer_id} failed: {e:?}");
+            })
+            .ok();
+        PayLightningResult {
+            transfer,
+            lightning_send_payment,
+            payment_hash,
+        }
+    }
+
     async fn request_lightning_send(
         &self,
         transfer: &Transfer,
         transfer_id: &TransferId,
         invoice: &str,
         amount_to_send: Option<u64>,
+        quote: Option<&CommittedSendQuote>,
     ) -> Result<LightningSendPayment, ServiceError> {
-        let mut lightning_send_payment: LightningSendPayment = self
-            .ssp_client
-            .request_lightning_send(RequestLightningSendInput {
-                encoded_invoice: invoice.to_string(),
-                // The transfer id keys the request, so a repeat, whether the
-                // client's own retry or a resume that cannot tell a lost response
-                // from a lost request, resolves to the request the SSP already has.
-                // Setting idempotency_key as well is refused outright: "Only
-                // idempotency_key or user_outbound_transfer_external_id is needed".
-                idempotency_key: None,
-                amount_sats: amount_to_send,
-                user_outbound_transfer_external_id: Some(transfer_id.to_string()),
-            })
-            .await?
-            .try_into()?;
+        let input = RequestLightningSendInput {
+            encoded_invoice: invoice.to_string(),
+            // The transfer id keys the request, so a repeat, whether the
+            // client's own retry or a resume that cannot tell a lost response
+            // from a lost request, resolves to the request the SSP already has.
+            // Setting idempotency_key as well is refused outright: "Only
+            // idempotency_key or user_outbound_transfer_external_id is needed".
+            idempotency_key: None,
+            amount_sats: amount_to_send,
+            user_outbound_transfer_external_id: Some(transfer_id.to_string()),
+        };
+        let request = match quote {
+            Some(quote) => {
+                self.ssp_client
+                    .request_quoted_lightning_send(input, quote)
+                    .await?
+            }
+            None => self.ssp_client.request_lightning_send(input).await?,
+        };
+        let mut lightning_send_payment: LightningSendPayment = request.try_into()?;
         if lightning_send_payment.transfer_id.is_none() {
             lightning_send_payment.transfer_id = Some(transfer.id.clone());
         }
@@ -866,9 +1374,10 @@ impl LightningService {
         if let Some(max_fee_sat) = amounts.max_fee_sat
             && fee_sat > max_fee_sat
         {
-            return Err(ServiceError::ValidationError(format!(
-                "Fee exceeds maximum allowed fee {fee_sat} > {max_fee_sat}",
-            )));
+            return Err(ServiceError::FeesChanged {
+                fee_sat,
+                max_fee_sat,
+            });
         }
 
         Ok((fee_sat.saturating_add(to_pay_sat), None))
@@ -948,6 +1457,162 @@ fn is_resumable_send(transfer_type: TransferType, status: TransferStatus) -> boo
         )
 }
 
+/// How far past the default send expiry a manifest's own may fall, for the
+/// difference between this wallet's clock and the SSP's.
+const MANIFEST_EXPIRY_SKEW_SECS: u64 = 60 * 60;
+
+/// When a quoted send's leaves come back to the sender if the SSP never settles
+/// it: the expiry its manifest names, which the operators refuse any other for,
+/// or the default when it names none. A manifest may not hold the leaves longer
+/// than an unquoted send does.
+fn quoted_send_expiry(manifest: &TransferManifest) -> Result<SystemTime, QuoteError> {
+    let default = SystemTime::now()
+        .checked_add(Duration::from_secs(DEFAULT_SEND_EXPIRY_SECS))
+        .ok_or_else(|| QuoteError::invalid("the default send expiry is out of range"))?;
+    let Some(expiry) = &manifest.transfer_expiry_time else {
+        return Ok(default);
+    };
+    let expiry = prost_timestamp_to_web_time(expiry)
+        .ok_or_else(|| QuoteError::invalid("the manifest's transfer expiry is unreadable"))?;
+    if default
+        .checked_add(Duration::from_secs(MANIFEST_EXPIRY_SKEW_SECS))
+        .is_some_and(|limit| expiry > limit)
+    {
+        return Err(QuoteError::invalid(
+            "the manifest holds the leaves longer than a send may",
+        ));
+    }
+    Ok(expiry)
+}
+
+/// Whether a quote went unattributed for a reason on the partner token's side,
+/// which a fresh token may resolve: none was sent, it was rejected, or it names
+/// a partner the SSP doesn't know.
+fn partner_token_failed(status: SparkFeeAttributionStatus) -> bool {
+    matches!(
+        status,
+        SparkFeeAttributionStatus::NotProvided
+            | SparkFeeAttributionStatus::TokenInvalid
+            | SparkFeeAttributionStatus::UnknownPartner
+    )
+}
+
+/// The quote `fetch` gets, asked for again after refreshing the partner token
+/// when it failed. A token that still fails leaves the quote without a
+/// partner fee, which is logged as an error: payments go on, but uncharged.
+async fn attributed_quote<F, Fut>(
+    ssp_client: &ServiceProvider,
+    fetch: F,
+) -> Result<LightningQuote, ServiceError>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<LightningQuote, ServiceProviderError>>,
+{
+    let quote = fetch().await?;
+    if !partner_token_failed(quote.attribution_status) {
+        return Ok(quote);
+    }
+    ssp_client.refresh_extra_headers().await;
+    let quote = fetch().await?;
+    match quote.attribution_status {
+        status if partner_token_failed(status) => {
+            error!("The partner token was not accepted ({status:?}): no partner fee is charged");
+        }
+        status => debug!("A refreshed partner token was accepted: {status:?}"),
+    }
+    Ok(quote)
+}
+
+/// The manifest format this wallet validates.
+const MANIFEST_VERSION: u32 = 1;
+
+/// The transfer a send quote commits, read without checking the quote.
+pub fn send_quote_transfer_id(issued_quote: &IssuedQuote) -> Result<TransferId, QuoteError> {
+    let manifest = decode_manifest(issued_quote)?;
+    TransferId::from_str(&manifest.transfer_id)
+        .map_err(|e| QuoteError::invalid(format!("quote transfer id: {e}")))
+}
+
+fn decode_manifest(issued_quote: &IssuedQuote) -> Result<TransferManifest, QuoteError> {
+    decode_manifest_bytes(&issued_quote.serialized_manifest)
+}
+
+/// Decodes a manifest the SSP serialized, refusing any that holds more than
+/// this wallet reads. What is signed is hashed from these bytes, while the
+/// operators are sent the decoded copy, so a field it doesn't know would be
+/// signed unchecked and dropped from what the operators see.
+fn decode_manifest_bytes(serialized: &[u8]) -> Result<TransferManifest, QuoteError> {
+    let manifest = TransferManifest::decode(serialized)
+        .map_err(|e| QuoteError::invalid(format!("undecodable manifest: {e}")))?;
+    if manifest.version != MANIFEST_VERSION {
+        return Err(QuoteError::invalid(format!(
+            "unsupported manifest version {}",
+            manifest.version
+        )));
+    }
+    if manifest.encode_to_vec() != serialized {
+        return Err(QuoteError::invalid(
+            "manifest holds fields this wallet does not read",
+        ));
+    }
+    Ok(manifest)
+}
+
+/// The quote a send committed its leaves under, as the SSP is asked to pay it.
+fn committed_send_quote(issued_quote: &IssuedQuote) -> Result<CommittedSendQuote, QuoteError> {
+    Ok(CommittedSendQuote {
+        total_sats: manifest_gross_sats(&decode_manifest(issued_quote)?)?,
+        issued_quote: issued_quote.clone(),
+    })
+}
+
+fn check_unexpired(expires_at: u64) -> Result<(), QuoteError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if expires_at <= now {
+        return Err(QuoteError::Expired);
+    }
+    Ok(())
+}
+
+fn quote_expiry(manifest: &TransferManifest) -> Result<u64, QuoteError> {
+    manifest
+        .quote_expiry_time
+        .as_ref()
+        .and_then(|t| u64::try_from(t.seconds).ok())
+        .ok_or_else(|| QuoteError::invalid("quote has no expiry"))
+}
+
+/// Refuses leaves that do not fund each bucket exactly: the operators enforce
+/// exact cover per receiver, so a mismatch would strand the leaves at prepare.
+fn check_buckets_funded(
+    buckets: &[SendManifestBucket],
+    leaves: &[(LeafKeyTweak, PublicKey)],
+) -> Result<(), QuoteError> {
+    let mut funded: Vec<(PublicKey, u64)> = Vec::new();
+    for (leaf, receiver) in leaves {
+        match funded.iter_mut().find(|(key, _)| key == receiver) {
+            Some((_, sats)) => *sats = sats.saturating_add(leaf.node.value),
+            None => funded.push((*receiver, leaf.node.value)),
+        }
+    }
+    let exact = funded.len() == buckets.len()
+        && buckets.iter().all(|bucket| {
+            funded.iter().any(|(key, sats)| {
+                *key == bucket.receiver_identity_public_key && *sats == bucket.amount_sats
+            })
+        });
+    if exact {
+        Ok(())
+    } else {
+        Err(QuoteError::invalid(
+            "the leaves do not fund each of the quote's receivers exactly",
+        ))
+    }
+}
+
 fn transfer_from_preimage_swap(
     response: InitiatePreimageSwapResponse,
 ) -> Result<Transfer, ServiceError> {
@@ -988,6 +1653,10 @@ mod get_invoice_amount_sats_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[cfg(feature = "quotes")]
+mod quoted_payment_tests;
 
 #[cfg(test)]
 mod preimage_scalar_tests;

@@ -191,7 +191,7 @@ func readPaymentOptions(_ method: SendPaymentMethod) -> SendPaymentOptions? {
         }
         return .bitcoinAddress(confirmationSpeed: speed)
 
-    case let .bolt11Invoice(_, sparkTransferFeeSats, lightningFeeSats):
+    case let .bolt11Invoice(_, sparkTransferFeeSats, lightningFeeSats, _):
         if let sparkFee = sparkTransferFeeSats {
             print("Choose payment option:")
             print("1. Spark transfer fee: \(sparkFee) sats")
@@ -401,6 +401,7 @@ func handleReceive(_ sdk: BreezSdk, _ args: [String]) async throws {
     let callerPreimage = fp.get("preimage")
     let descriptionHash = fp.get("description-hash")
     let newAddress = fp.has("new-address")
+    let feesIncluded = fp.has("fees-included")
     let crossChainMaxSlippageBps = fp.get("cross-chain-max-slippage-bps").flatMap { UInt32($0) }
     let crossChainFeesIncluded = fp.has("cross-chain-fees-included")
     let crossChainTargetOverpayBps = fp.get("cross-chain-target-overpay-bps").flatMap { UInt32($0) }
@@ -455,7 +456,8 @@ func handleReceive(_ sdk: BreezSdk, _ args: [String]) async throws {
             expirySecs: expirySecs,
             paymentHash: paymentHash,
             receiverIdentityPublicKey: nil,
-            preimage: callerPreimage
+            preimage: callerPreimage,
+            feePolicy: feesIncluded ? .feesIncluded : nil
         )
 
     case "crosschain":
@@ -495,8 +497,13 @@ func handleReceive(_ sdk: BreezSdk, _ args: [String]) async throws {
         paymentMethod: paymentMethod
     ))
 
-    if result.fee > 0 {
-        print("Prepared payment requires fee of \(result.fee) sats/token base units\n")
+    switch result.fee {
+    case let .fixed(amount):
+        if amount > 0 {
+            print("Prepared payment requires fee of \(amount) sats/token base units\n")
+        }
+    case let .rate(bps, fixedSats):
+        print("Prepared payment requires fee of \(bps) bps of the amount sent plus \(fixedSats) sats\n")
     }
     printValue(result)
 }

@@ -80,6 +80,52 @@ pub(super) fn select_leaves_by_exact_amount<L: LeafLike>(
     Ok(None)
 }
 
+/// [`select_leaves_by_exact_amounts`] using every one of `leaves`. `None` when
+/// they cannot be split that way.
+pub fn partition_by_exact_amounts<L: LeafLike>(
+    leaves: &[L],
+    amounts: &[u64],
+) -> Option<Vec<Vec<L>>> {
+    let total: u64 = leaves.iter().map(LeafLike::leaf_value).sum();
+    if amounts.iter().copied().fold(0u64, u64::saturating_add) != total {
+        return None;
+    }
+    select_leaves_by_exact_amounts(leaves, amounts)
+}
+
+/// A separate set of `leaves` for each of `amounts` that adds up to it
+/// exactly, in the order of `amounts`, leaving any other leaves out. Larger
+/// amounts are filled first, which leaves the small ones a chance among the
+/// leftovers.
+pub(super) fn select_leaves_by_exact_amounts<L: LeafLike>(
+    leaves: &[L],
+    amounts: &[u64],
+) -> Option<Vec<Vec<L>>> {
+    let mut order: Vec<(usize, u64)> = amounts.iter().copied().enumerate().collect();
+    order.sort_by_key(|&(_, amount)| std::cmp::Reverse(amount));
+
+    let mut remaining = leaves.to_vec();
+    let mut groups: Vec<Option<Vec<L>>> = vec![None; amounts.len()];
+    for (i, amount) in order {
+        let group = select_leaves_by_exact_amount(&remaining, amount).ok()??;
+        remaining.retain(|leaf| !group.iter().any(|g| g.leaf_id() == leaf.leaf_id()));
+        *groups.get_mut(i)? = Some(group);
+    }
+    groups.into_iter().collect()
+}
+
+/// The leaves [`select_leaves_by_exact_amounts`] picks for `amounts`, when
+/// [`partition_by_exact_amounts`] splits them back into those amounts: the
+/// leaves are reserved together and split again when paid, and the two
+/// searches can part ways on the same leaves.
+pub(super) fn select_resplittable_leaves<L: LeafLike>(
+    leaves: &[L],
+    amounts: &[u64],
+) -> Option<Vec<L>> {
+    let selected = select_leaves_by_exact_amounts(leaves, amounts)?.concat();
+    partition_by_exact_amounts(&selected, amounts).map(|_| selected)
+}
+
 pub(super) fn select_leaves_by_exact_denominations<L: LeafLike>(
     leaves: &[L],
     denominations: &[u64],

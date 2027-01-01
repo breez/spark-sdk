@@ -50,7 +50,9 @@ async fn crl_refuses_an_oversized_body() {
         "expected the body-limit error, got {err:?}"
     );
 }
-use super::{Args, explicit_cli_overrides, parse_auth_seed, resolve_default_api_key};
+use super::{
+    Args, explicit_cli_overrides, parse_auth_seed, resolve_default_api_key, resolve_dev_partner_jwt,
+};
 use clap::{CommandFactory, FromArgMatches};
 use figment::{Figment, providers::Serialized};
 
@@ -64,11 +66,10 @@ async fn the_router_serves_addresses_on_allowed_domains_only() {
 
     let db = test_db().await;
     let state = test_state(db).await;
-    state
-        .domains
-        .write()
-        .await
-        .insert("allowed.example".to_string(), None);
+    state.domains.write().await.insert(
+        "allowed.example".to_string(),
+        crate::domains::DomainSettings::default(),
+    );
     let server = TestServer::start(super::router(state)).await;
 
     let (secret, pubkey) = transfer_key(1);
@@ -210,6 +211,17 @@ fn default_api_key_required_on_mainnet() {
     assert!(resolve_default_api_key(None, true).is_err());
     assert!(resolve_default_api_key(Some(""), true).is_err());
     assert!(resolve_default_api_key(Some("   "), true).is_err());
+}
+
+#[test]
+fn dev_partner_jwt_is_refused_on_mainnet() {
+    assert!(resolve_dev_partner_jwt(Some("jwt"), true).is_err());
+    assert_eq!(resolve_dev_partner_jwt(None, true).unwrap(), None);
+    assert_eq!(resolve_dev_partner_jwt(Some("  "), true).unwrap(), None);
+    assert_eq!(
+        resolve_dev_partner_jwt(Some(" jwt "), false).unwrap(),
+        Some("jwt".to_string())
+    );
 }
 
 #[test]

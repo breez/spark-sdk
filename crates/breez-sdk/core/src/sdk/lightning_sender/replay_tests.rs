@@ -1,7 +1,13 @@
 use super::*;
 use crate::{
     PaymentMethod, PaymentType,
-    sdk::{BreezSdk, test_sdk::offline_sdk_in},
+    sdk::{
+        BreezSdk,
+        payments::send::quoted_send_fixtures::{
+            QUOTED, offline_sdk, record_pending as record_quoted, store_payment,
+        },
+        test_sdk::offline_sdk_in,
+    },
 };
 
 const REPLAYED: &str = "the-replayed-send";
@@ -13,6 +19,7 @@ fn record(transfer_id: &str) -> PendingLightningSend {
         invoice: "lnbc-invoice".to_string(),
         amount_sats: Some(1_000),
         displayed_amount: 1_000,
+        fee_quote: None,
     }
 }
 
@@ -96,5 +103,59 @@ async fn a_send_still_running_is_not_resumed() {
 
     assert_eq!(replayed.unwrap().status, PaymentStatus::Pending);
     assert_eq!(recorded_ids(&sdk).await, vec![OTHER, REPLAYED]);
+    sdk.disconnect().await.unwrap();
+}
+
+/// Two sends under one transfer could each commit leaves for the payment.
+#[tokio::test]
+async fn a_transfer_with_nothing_pending_is_held_by_one_send_at_a_time() {
+    let sdk = offline_sdk().await;
+    let transfer_id = TransferId::from_str(QUOTED).unwrap();
+    let retry = || sdk.lightning_sender.resume_if_pending(&transfer_id, 0);
+
+    let first = retry().await.unwrap();
+    assert!(matches!(first, Resumption::Send(_)));
+    assert!(matches!(retry().await, Err(SdkError::InvalidInput(_))));
+
+    drop(first);
+    assert!(matches!(retry().await, Ok(Resumption::Send(_))));
+    sdk.disconnect().await.unwrap();
+}
+
+/// The leaves of a stored payment are committed, so an error would invite the
+/// app to pay again.
+#[tokio::test]
+async fn a_retry_that_cannot_resume_returns_the_stored_payment() {
+    let sdk = offline_sdk().await;
+    store_payment(&sdk, PaymentStatus::Pending).await;
+    record_quoted(&sdk, QUOTED).await;
+    let transfer_id = TransferId::from_str(QUOTED).unwrap();
+
+    let resumption = sdk.lightning_sender.resume_if_pending(&transfer_id, 0);
+
+    let Ok(Resumption::Resumed(payment)) = resumption.await else {
+        panic!("expected the stored payment");
+    };
+    assert_eq!(payment.id, QUOTED);
+    assert_eq!(recorded_ids(&sdk).await, vec![QUOTED]);
+    sdk.disconnect().await.unwrap();
+}
+
+/// Nothing tells whether the leaves are committed, so the send must not start
+/// anew, and its record stays for the next try.
+#[tokio::test]
+async fn a_retry_that_cannot_resume_or_find_a_payment_fails() {
+    let sdk = offline_sdk().await;
+    record_quoted(&sdk, QUOTED).await;
+    let transfer_id = TransferId::from_str(QUOTED).unwrap();
+
+    for attempt in ["first", "second"] {
+        let resumption = sdk.lightning_sender.resume_if_pending(&transfer_id, 0);
+        assert!(
+            matches!(&resumption.await, Err(e) if !matches!(e, SdkError::InvalidInput(_))),
+            "the {attempt} retry must fail to reach the operators"
+        );
+    }
+    assert_eq!(recorded_ids(&sdk).await, vec![QUOTED]);
     sdk.disconnect().await.unwrap();
 }

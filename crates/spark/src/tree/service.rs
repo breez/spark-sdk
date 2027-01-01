@@ -296,63 +296,52 @@ impl TreeService for SynchronousTreeService {
         trace!(
             "Selecting leaves for target amounts: {target_amounts:?}, purpose: {purpose:?}, options: {options:?}"
         );
-
-        let max_wait = options.max_wait_for_pending;
-
-        let mut balance_rx = self.state.subscribe_balance_changes();
-        let wait_start = platform_utils::time::Instant::now();
-        let mut wait_count = 0u32;
-
-        loop {
-            let reserve_result = self
-                .state
-                .try_reserve_leaves(target_amounts, false, purpose)
-                .await?;
-
-            // Handle non-success cases first with early continue/return
-            let reservation = match reserve_result {
-                ReserveResult::InsufficientFunds => {
-                    return Err(TreeServiceError::InsufficientFunds);
-                }
-                ReserveResult::WaitForPending {
-                    needed,
-                    available,
-                    pending,
-                } => {
-                    // If configured for no waiting, return InsufficientFunds immediately
-                    if max_wait.is_zero() {
-                        return Err(TreeServiceError::InsufficientFunds);
-                    }
-                    info!(
-                        "Waiting for pending balance: available={available}, needed={needed}, pending={pending}",
-                    );
-                    self.wait_for_pending_balance(
-                        &mut balance_rx,
-                        &wait_start,
-                        &mut wait_count,
-                        max_wait,
-                        available,
-                        pending,
-                    )
-                    .await?;
-                    continue;
-                }
-                ReserveResult::Success(r) => r,
-            };
-
-            let reservation = self.renew_reservation_timelocks(reservation).await?;
-
-            // Check if swap is needed
-            if self.reservation_matches_target(&reservation, target_amounts) {
-                trace!("Selected leaves match requirements, no swap needed");
-                return Ok(reservation);
-            }
-
-            // Perform swap and update reservation
-            return self
-                .perform_swap_and_update_reservation(reservation, target_amounts)
-                .await;
+        let reservation = self
+            .reserve_leaves(target_amounts, purpose, options)
+            .await?;
+        if self.reservation_matches_target(&reservation, target_amounts) {
+            trace!("Selected leaves match requirements, no swap needed");
+            return Ok(reservation);
         }
+        self.perform_swap_and_update_reservation(reservation, target_amounts)
+            .await
+    }
+
+    async fn select_leaves_for_amounts(
+        &self,
+        amounts: &[u64],
+        purpose: ReservationPurpose,
+        options: SelectLeavesOptions,
+    ) -> Result<LeavesReservation, TreeServiceError> {
+        // A reservation for the total rarely splits back into the amounts, so
+        // look for the split among every available leaf first.
+        let available = self.state.get_leaves().await?.available;
+        if let Some(leaves) = select_helper::select_resplittable_leaves(&available, amounts) {
+            let ids: Vec<TreeNodeId> = leaves.into_iter().map(|l| l.id).collect();
+            // Another reservation may have taken some of them meanwhile.
+            if let Ok(reservation) = self.state.try_reserve_leaves_by_ids(&ids, purpose).await {
+                return self.renew_reservation_timelocks(reservation).await;
+            }
+        }
+        let total = amounts.iter().copied().fold(0u64, u64::saturating_add);
+        let reservation = self
+            .reserve_leaves(
+                Some(&TargetAmounts::new_amount_and_fee(total, None)),
+                purpose,
+                options,
+            )
+            .await?;
+        if select_helper::partition_by_exact_amounts(&reservation.leaves, amounts).is_some() {
+            return Ok(reservation);
+        }
+        // A swap returns each amount in leaves of its own, so a set of them
+        // funds each amount exactly, and the rest goes back as change.
+        let targets = TargetAmounts::new_exact_denominations(amounts.to_vec());
+        self.swap_into_reservation(reservation, Some(&targets), |leaves| {
+            select_helper::select_resplittable_leaves(leaves, amounts)
+                .ok_or(TreeServiceError::UnselectableAmount)
+        })
+        .await
     }
 
     async fn reserve_leaves_by_ids(
@@ -381,6 +370,25 @@ impl TreeService for SynchronousTreeService {
 
     async fn resume_swaps(&self) -> ResumedSwaps {
         self.resume_leftover_swaps().await
+    }
+
+    async fn select_leaves_for_package_by_amounts(
+        &self,
+        amounts: &[u64],
+    ) -> Result<LeafSelection, TreeServiceError> {
+        let available = self.state.get_leaves().await?.available;
+        if let Some(leaves) = select_helper::select_resplittable_leaves(&available, amounts) {
+            return Ok(LeafSelection::Exact(
+                self.renew_leaves_timelocks(leaves).await?,
+            ));
+        }
+        let total = amounts.iter().copied().fold(0u64, u64::saturating_add);
+        let target = TargetAmounts::new_amount_and_fee(total, None);
+        match self.select_leaves_for_package(Some(&target)).await? {
+            LeafSelection::Exact(leaves) | LeafSelection::SwapNeeded(leaves) => {
+                Ok(LeafSelection::SwapNeeded(leaves))
+            }
+        }
     }
 
     #[expect(clippy::too_many_lines)]
@@ -731,11 +739,81 @@ impl SynchronousTreeService {
         }
     }
 
+    /// Reserves leaves covering `target_amounts`, without swapping them,
+    /// waiting for pending balance as `options` allow. Their timelocks are
+    /// renewed where needed.
+    async fn reserve_leaves(
+        &self,
+        target_amounts: Option<&TargetAmounts>,
+        purpose: ReservationPurpose,
+        options: SelectLeavesOptions,
+    ) -> Result<LeavesReservation, TreeServiceError> {
+        let max_wait = options.max_wait_for_pending;
+        let mut balance_rx = self.state.subscribe_balance_changes();
+        let wait_start = platform_utils::time::Instant::now();
+        let mut wait_count = 0u32;
+
+        loop {
+            let reserve_result = self
+                .state
+                .try_reserve_leaves(target_amounts, false, purpose)
+                .await?;
+
+            // Handle non-success cases first with early continue/return
+            let reservation = match reserve_result {
+                ReserveResult::InsufficientFunds => {
+                    return Err(TreeServiceError::InsufficientFunds);
+                }
+                ReserveResult::WaitForPending {
+                    needed,
+                    available,
+                    pending,
+                } => {
+                    // If configured for no waiting, return InsufficientFunds immediately
+                    if max_wait.is_zero() {
+                        return Err(TreeServiceError::InsufficientFunds);
+                    }
+                    info!(
+                        "Waiting for pending balance: available={available}, needed={needed}, pending={pending}",
+                    );
+                    self.wait_for_pending_balance(
+                        &mut balance_rx,
+                        &wait_start,
+                        &mut wait_count,
+                        max_wait,
+                        available,
+                        pending,
+                    )
+                    .await?;
+                    continue;
+                }
+                ReserveResult::Success(r) => r,
+            };
+
+            return self.renew_reservation_timelocks(reservation).await;
+        }
+    }
+
     /// Performs a swap and updates the reservation with the new leaves.
     async fn perform_swap_and_update_reservation(
         &self,
         reservation: LeavesReservation,
         target_amounts: Option<&TargetAmounts>,
+    ) -> Result<LeavesReservation, TreeServiceError> {
+        self.swap_into_reservation(reservation, target_amounts, |leaves| {
+            target_leaves(leaves, target_amounts)
+        })
+        .await
+    }
+
+    /// Swaps the leaves of `reservation` for `target_amounts`, keeps the swap
+    /// outputs `select` picks in the reservation and returns the rest to the
+    /// pool as change.
+    async fn swap_into_reservation(
+        &self,
+        reservation: LeavesReservation,
+        target_amounts: Option<&TargetAmounts>,
+        select: impl FnOnce(&[TreeNode]) -> Result<Vec<TreeNode>, TreeServiceError>,
     ) -> Result<LeavesReservation, TreeServiceError> {
         trace!("Swapping leaves to match target amount");
 
@@ -782,19 +860,19 @@ impl SynchronousTreeService {
                 return Err(e);
             }
         };
-        self.reserve_swap_output(&reservation.id, target_amounts, outcome)
+        self.reserve_swap_output(&reservation.id, outcome, select)
             .await
     }
 
     /// Moves a reservation whose leaves a swap consumed onto the swap's output:
-    /// the leaves matching `target_amounts` are reserved and the rest become
-    /// available. When no selection fits, the reservation is settled instead and
-    /// every output becomes available.
+    /// the leaves `select` picks are reserved and the rest become available.
+    /// When no selection fits, the reservation is settled instead and every
+    /// output becomes available.
     async fn reserve_swap_output(
         &self,
         reservation_id: &LeavesReservationId,
-        target_amounts: Option<&TargetAmounts>,
         outcome: RenewalOutcome,
+        select: impl FnOnce(&[TreeNode]) -> Result<Vec<TreeNode>, TreeServiceError>,
     ) -> Result<LeavesReservation, TreeServiceError> {
         let RenewalOutcome {
             pedigrees: new_leaves,
@@ -803,21 +881,15 @@ impl SynchronousTreeService {
 
         // Select the exact leaves that match the target amounts
         let new_leaf_nodes: Vec<TreeNode> = new_leaves.iter().map(|p| p.leaf.clone()).collect();
-        let target_leaves =
-            match select_helper::select_leaves_by_target_amounts(&new_leaf_nodes, target_amounts) {
-                Ok(target_leaves) => target_leaves,
-                Err(e) => {
-                    error!("No selection from the swapped leaves: {e:?}, finalizing");
-                    self.finalize_swapped(reservation_id, &new_leaves, any_renewal_landed)
-                        .await;
-                    return Err(e);
-                }
-            };
-        let reserved_leaves = [
-            target_leaves.amount_leaves,
-            target_leaves.fee_leaves.unwrap_or_default(),
-        ]
-        .concat();
+        let reserved_leaves = match select(&new_leaf_nodes) {
+            Ok(leaves) => leaves,
+            Err(e) => {
+                error!("No selection from the swapped leaves: {e:?}, finalizing");
+                self.finalize_swapped(reservation_id, &new_leaves, any_renewal_landed)
+                    .await;
+                return Err(e);
+            }
+        };
 
         let reserved_ids: HashSet<_> = reserved_leaves.iter().map(|l| l.id.clone()).collect();
         let (reserved_pedigrees, change_pedigrees): (Vec<LeafPedigree>, Vec<LeafPedigree>) =
@@ -856,10 +928,6 @@ impl SynchronousTreeService {
                 Ok(final_reservation)
             }
             Err(e) => {
-                // Update failed - finalize the reservation to release the permit.
-                // We use finalize (not cancel) because the OLD leaves were
-                // consumed by the swap and no longer exist.
-                // Preserve the new swap output in the pool.
                 error!("Failed to update reservation after swap: {e:?}, finalizing");
                 let new_leaves: Vec<LeafPedigree> = reserved_pedigrees
                     .into_iter()
@@ -1326,6 +1394,19 @@ fn any_needs_renewal<'a>(
         }
     }
     Ok(false)
+}
+
+/// The leaves of `leaves` matching `target_amounts`, amount and fee together.
+fn target_leaves(
+    leaves: &[TreeNode],
+    target_amounts: Option<&TargetAmounts>,
+) -> Result<Vec<TreeNode>, TreeServiceError> {
+    let target_leaves = select_helper::select_leaves_by_target_amounts(leaves, target_amounts)?;
+    Ok([
+        target_leaves.amount_leaves,
+        target_leaves.fee_leaves.unwrap_or_default(),
+    ]
+    .concat())
 }
 
 /// Leaves as chainless pedigrees, the input shape renewal takes: it fills in the

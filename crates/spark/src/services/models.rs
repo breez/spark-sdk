@@ -502,11 +502,34 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    /// Whether `receiver` has claimed its part. A transfer with several
+    /// receivers completes only once every one of them has.
+    pub fn claimed_by(&self, receiver: &PublicKey) -> bool {
+        self.status == TransferStatus::Completed
+            || self.receiver(receiver).is_some_and(|r| r.completed)
+    }
+
     /// `receiver`'s part, when the operators show it.
     pub fn receiver(&self, receiver: &PublicKey) -> Option<&TransferReceiver> {
         self.receivers
             .iter()
             .find(|r| r.identity_public_key == *receiver)
+    }
+
+    /// The transfer as `receiver` claims it: only the leaves naming its
+    /// receiver row, or every leaf when the leaves name no receiver. The
+    /// operators reject a claim of anything but a receiver's whole own set.
+    #[must_use]
+    pub fn scoped_to(&self, receiver: &PublicKey) -> Transfer {
+        let own_id = self.receiver(receiver).map(|r| r.id.clone());
+        let mut scoped = self.clone();
+        scoped
+            .leaves
+            .retain(|leaf| match (&leaf.transfer_receiver_id, &own_id) {
+                (Some(leaf_receiver), Some(own)) => leaf_receiver == own,
+                _ => true,
+            });
+        scoped
     }
 }
 
@@ -661,6 +684,9 @@ pub struct TransferLeaf {
     pub intermediate_refund_tx: Transaction,
     pub intermediate_direct_refund_tx: Option<Transaction>,
     pub intermediate_direct_from_cpfp_refund_tx: Option<Transaction>,
+    /// The receiver of a transfer with several receivers this leaf goes to.
+    /// `None` when the operators name none.
+    pub transfer_receiver_id: Option<String>,
 }
 
 impl TransferLeaf {
@@ -738,6 +764,7 @@ impl TryFrom<operator_rpc::spark::TransferLeaf> for TransferLeaf {
             intermediate_refund_tx,
             intermediate_direct_refund_tx,
             intermediate_direct_from_cpfp_refund_tx,
+            transfer_receiver_id: Some(leaf.transfer_receiver_id).filter(|id| !id.is_empty()),
         })
     }
 }
@@ -1782,3 +1809,6 @@ where
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod transfer_receiver_tests;

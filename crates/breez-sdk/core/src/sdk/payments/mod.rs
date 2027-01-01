@@ -45,8 +45,9 @@ impl BreezSdk {
 
     /// Claims an HTLC payment with its preimage.
     ///
-    /// Set `min_amount_sats` to the least you expect to receive. An HTLC that pays
-    /// this wallet less is refused, and the preimage is not revealed.
+    /// Set `min_amount_sats` to the least you expect to receive, after any partner
+    /// fee. An HTLC that pays this wallet less is refused, and the preimage is not
+    /// revealed.
     pub async fn claim_htlc_payment(
         &self,
         request: ClaimHtlcPaymentRequest,
@@ -329,6 +330,8 @@ impl BreezSdk {
         receiver_identity_public_key: Option<String>,
         preimage: Option<String>,
     ) -> Result<LightningReceivePayment, SdkError> {
+        // Unquoted: callers of this path need an invoice for exactly the
+        // amount they name.
         receive::receive_bolt11_invoice_inner(
             self,
             description,
@@ -337,6 +340,7 @@ impl BreezSdk {
             payment_hash,
             receiver_identity_public_key,
             preimage,
+            None,
         )
         .await
     }
@@ -353,3 +357,61 @@ impl BreezSdk {
         polling::finalize_payment(self, payment).await
     }
 }
+
+/// A partner fee quote for paying `invoice` for `amount`, committing
+/// `transfer_id` when set, or `None` when the send goes unquoted: the SSP prices
+/// no partner fee, or this wallet is one the fee is paid to. A quote that can't
+/// be had or doesn't check out fails, like the fee estimate it replaces.
+pub(in crate::sdk) async fn send_fee_quote(
+    sdk: &BreezSdk,
+    invoice: &str,
+    amount: spark_wallet::SendQuoteAmount,
+    transfer_id: Option<&spark_wallet::TransferId>,
+) -> Result<Option<spark_wallet::QuotedLightningSend>, crate::error::SdkError> {
+    fee_bearing_quote(
+        sdk.spark_wallet
+            .fetch_lightning_send_quote(invoice, amount, transfer_id)
+            .await,
+    )
+}
+
+fn fee_bearing_quote(
+    fetched: Result<spark_wallet::QuotedLightningSend, spark_wallet::SparkWalletError>,
+) -> Result<Option<spark_wallet::QuotedLightningSend>, crate::error::SdkError> {
+    match fetched {
+        Ok(quote) if quote.carries_partner_fee() => Ok(Some(quote)),
+        Ok(_) => {
+            tracing::debug!("Sending without a fee quote: it carries no partner fee");
+            Ok(None)
+        }
+        Err(spark_wallet::SparkWalletError::ServiceError(spark_wallet::ServiceError::Quote(
+            spark_wallet::QuoteError::PaysSender,
+        ))) => {
+            tracing::debug!("Sending without a fee quote: this wallet is paid the partner fee");
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// What a send quote prices for a Lightning payment of `amount`: the total
+/// spent when fees are included, otherwise the invoice's own amount or, on an
+/// amountless invoice, the payment with the fees on top.
+pub(in crate::sdk) fn send_quote_amount(
+    invoice: &crate::Bolt11InvoiceDetails,
+    fee_policy: crate::FeePolicy,
+    amount: u128,
+) -> Result<spark_wallet::SendQuoteAmount, crate::error::SdkError> {
+    Ok(match (invoice.amount_msat, fee_policy) {
+        (_, crate::FeePolicy::FeesIncluded) => {
+            spark_wallet::SendQuoteAmount::Total(amount.try_into()?)
+        }
+        (Some(_), crate::FeePolicy::FeesExcluded) => spark_wallet::SendQuoteAmount::Invoice,
+        (None, crate::FeePolicy::FeesExcluded) => {
+            spark_wallet::SendQuoteAmount::Payment(amount.try_into()?)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

@@ -85,6 +85,7 @@ async fn test_send_bolt11_invoice_server_mode(
                 payment_hash: None,
                 receiver_identity_public_key: None,
                 preimage: None,
+                fee_policy: None,
             },
         })
         .await?

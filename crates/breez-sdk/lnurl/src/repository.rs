@@ -69,6 +69,9 @@ pub struct Invoice {
     pub username: Option<String>,
     /// Amount received in satoshis (from the HTLC). NULL when unknown.
     pub amount_received_sat: Option<i64>,
+    /// The partner fee the invoice was priced with, which the user does not
+    /// receive. NULL for an invoice priced without one.
+    pub fee_sat: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +89,11 @@ pub struct DomainConfig {
     pub api_key: Option<String>,
     /// The cached partner JWT if one has been fetched and persisted.
     pub jwt: Option<String>,
+    /// Hex SHA-256 of the api key `jwt` was fetched with. Unset for a token
+    /// persisted without one.
+    pub jwt_key_hash: Option<String>,
+    /// Whether the domain's invoices carry its partner fee.
+    pub quote_receives: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -282,8 +290,14 @@ pub trait LnurlRepository {
     /// Get the domains the server handles as another domain.
     async fn list_domain_aliases(&self) -> Result<Vec<DomainAliasConfig>, LnurlRepositoryError>;
 
-    /// Store the cached partner JWT for a domain.
-    async fn set_domain_jwt(&self, domain: &str, jwt: &str) -> Result<(), LnurlRepositoryError>;
+    /// Store the cached partner JWT for a domain, with the hash of the api key
+    /// it was fetched with.
+    async fn set_domain_jwt(
+        &self,
+        domain: &str,
+        jwt: &str,
+        key_hash: &str,
+    ) -> Result<(), LnurlRepositoryError>;
 
     /// Insert or update an invoice
     async fn upsert_invoice(&self, invoice: &Invoice) -> Result<(), LnurlRepositoryError>;
@@ -351,6 +365,7 @@ pub struct WebhookPayloadData {
     pub invoice: String,
     pub preimage: String,
     pub amount_received_sat: Option<i64>,
+    pub fee_sat: Option<i64>,
     pub lightning_address: Option<String>,
     pub sender_comment: Option<String>,
     pub domain: String,

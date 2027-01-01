@@ -86,3 +86,13 @@ fn a_wallet_that_gets_the_whole_transfer_has_no_share() {
 fn a_wallet_that_is_no_receiver_has_no_share() {
     assert_eq!(received(&[(FEE_PAYEE, 1_000)]).own_share, None);
 }
+
+#[test_all]
+fn a_wallet_that_only_created_the_invoice_is_not_involved() {
+    let transfer = received(&[(OURS, 800), (FEE_PAYEE, 200)]);
+
+    for wallet in [OURS, SSP, FEE_PAYEE] {
+        assert!(transfer.involves(&pk(wallet)));
+    }
+    assert!(!transfer.involves(&pk(9)));
+}

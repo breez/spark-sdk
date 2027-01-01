@@ -95,3 +95,71 @@ fn resolve_description_rejects_prefixed_hash() {
 fn resolve_description_rejects_hash_with_whitespace() {
     assert_invalid_hash(format!("{}\n", "ab".repeat(32)));
 }
+
+#[test_all]
+fn the_receiver_keeps_the_amount_unless_fees_are_included() {
+    assert_eq!(
+        receive_amount_basis(Some(1_000), None),
+        ReceiveAmountBasis::Net
+    );
+    assert_eq!(
+        receive_amount_basis(Some(1_000), Some(FeePolicy::FeesExcluded)),
+        ReceiveAmountBasis::Net
+    );
+    assert_eq!(
+        receive_amount_basis(Some(1_000), Some(FeePolicy::FeesIncluded)),
+        ReceiveAmountBasis::Gross
+    );
+}
+
+#[test_all]
+fn only_an_included_fee_lowers_what_the_receiver_gets() {
+    let fee = Some(ReceiveQuoteFee {
+        flat_sats: 20,
+        rate_bps: 0,
+    });
+    let (net, gross) = (ReceiveAmountBasis::Net, ReceiveAmountBasis::Gross);
+
+    assert_eq!(amount_after_fee(1_000, Some(gross), fee), 980);
+    assert_eq!(amount_after_fee(1_000, Some(gross), None), 1_000);
+    assert_eq!(amount_after_fee(1_000, Some(net), fee), 1_000);
+    assert_eq!(amount_after_fee(1_000, None, None), 1_000);
+}
+
+// An amountless invoice has no net to pin.
+#[test_all]
+fn an_amountless_invoice_always_deducts_the_fee() {
+    for amount in [None, Some(0)] {
+        for policy in [
+            None,
+            Some(FeePolicy::FeesExcluded),
+            Some(FeePolicy::FeesIncluded),
+        ] {
+            assert_eq!(
+                receive_amount_basis(amount, policy),
+                ReceiveAmountBasis::Gross
+            );
+        }
+    }
+}
+
+#[test_all]
+fn a_quote_fee_is_fixed_unless_it_carries_a_rate() {
+    assert_eq!(
+        receive_fee(ReceiveQuoteFee {
+            flat_sats: 2_000,
+            rate_bps: 0
+        }),
+        ReceiveFee::Fixed { amount: 2_000 }
+    );
+    assert_eq!(
+        receive_fee(ReceiveQuoteFee {
+            flat_sats: 5,
+            rate_bps: 200
+        }),
+        ReceiveFee::Rate {
+            bps: 200,
+            fixed_sats: 5
+        }
+    );
+}

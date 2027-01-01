@@ -725,7 +725,9 @@ async fn swap_output_matching_the_target_is_reserved() {
     let target = TargetAmounts::new_amount_and_fee(512, None);
 
     let reserved = service
-        .reserve_swap_output(&reservation.id, Some(&target), outcome)
+        .reserve_swap_output(&reservation.id, outcome, |leaves| {
+            target_leaves(leaves, Some(&target))
+        })
         .await
         .unwrap();
 
@@ -742,7 +744,9 @@ async fn swap_output_no_selection_fits_is_released() {
     let target = TargetAmounts::new_amount_and_fee(600, None);
 
     let result = service
-        .reserve_swap_output(&reservation.id, Some(&target), outcome)
+        .reserve_swap_output(&reservation.id, outcome, |leaves| {
+            target_leaves(leaves, Some(&target))
+        })
         .await;
 
     assert!(matches!(result, Err(TreeServiceError::UnselectableAmount)));
@@ -1313,4 +1317,142 @@ async fn a_swap_refuses_a_leaf_held_under_another_key() {
             if message.contains("not held under the key derived from its node id")),
         "{result:?}"
     );
+}
+
+/// A service holding available leaves of its own of `values`.
+async fn holding(values: &[u64]) -> (SynchronousTreeService, Vec<TreeNode>) {
+    let store = Arc::new(InMemoryTreeStore::new());
+    let service = service_over(Arc::clone(&store) as Arc<dyn TreeStore>, None).await;
+    let mut leaves = Vec::new();
+    for (i, value) in values.iter().enumerate() {
+        let mut leaf = our_leaf_with_refund_sequence(&service, &format!("leaf{i}"), 2_000).await;
+        leaf.value = *value;
+        leaves.push(leaf);
+    }
+    store.add_leaves(&leaves).await.unwrap();
+    (service, leaves)
+}
+
+fn sorted_ids(leaves: &[TreeNode]) -> Vec<TreeNodeId> {
+    let mut ids: Vec<TreeNodeId> = leaves.iter().map(|l| l.id.clone()).collect();
+    ids.sort_by_key(ToString::to_string);
+    ids
+}
+
+/// Whether every reservation has been released. Releasing checks the
+/// leaves with the coordinator, which is unreachable here, so they leave
+/// the pool until a refresh rather than turn available.
+async fn nothing_reserved(service: &SynchronousTreeService) -> bool {
+    let leaves = service.list_leaves().await.unwrap();
+    leaves.reserved_for_payment.is_empty() && leaves.reserved_for_swap.is_empty()
+}
+
+#[async_test_all]
+async fn leaves_already_split_into_the_amounts_are_reserved_as_they_are() {
+    let (service, leaves) = holding(&[1_000, 500, 250]).await;
+
+    // Any swap fails against the unroutable operators, so success means
+    // none was asked for.
+    let reservation = service
+        .select_leaves_for_amounts(
+            &[250, 1_500],
+            ReservationPurpose::Payment,
+            SelectLeavesOptions::no_wait(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(sorted_ids(&reservation.leaves), sorted_ids(&leaves));
+}
+
+#[async_test_all]
+async fn only_the_leaves_the_amounts_need_are_reserved() {
+    let (service, leaves) = holding(&[1_000, 500, 250]).await;
+
+    let reservation = service
+        .select_leaves_for_amounts(
+            &[250, 500],
+            ReservationPurpose::Payment,
+            SelectLeavesOptions::no_wait(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(sorted_ids(&reservation.leaves), sorted_ids(&leaves[1..]));
+    let available = service.list_leaves().await.unwrap().available;
+    assert_eq!(sorted_ids(&available), sorted_ids(&leaves[..1]));
+}
+
+#[async_test_all]
+async fn amounts_a_reservation_for_their_total_would_not_split_are_found_among_all_leaves() {
+    let (service, leaves) =
+        holding(&[8_192, 1_024, 512, 256, 128, 64, 32, 16, 16, 8, 8, 4, 2, 2]).await;
+
+    let reservation = service
+        .select_leaves_for_amounts(
+            &[10_000, 170, 30],
+            ReservationPurpose::Payment,
+            SelectLeavesOptions::no_wait(),
+        )
+        .await
+        .unwrap();
+
+    let reserved: u64 = reservation.leaves.iter().map(|l| l.value).sum();
+    assert_eq!(reserved, 10_200);
+    let available = service.list_leaves().await.unwrap().available;
+    assert_eq!(available.len() + reservation.leaves.len(), leaves.len());
+}
+
+#[async_test_all]
+async fn leaves_that_need_a_swap_are_released_when_it_fails() {
+    let (service, _) = holding(&[1_000, 500, 250]).await;
+
+    let result = service
+        .select_leaves_for_amounts(
+            &[600, 1_150],
+            ReservationPurpose::Payment,
+            SelectLeavesOptions::no_wait(),
+        )
+        .await;
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(nothing_reserved(&service).await);
+}
+
+async fn package_for(values: &[u64], amounts: &[u64]) -> (LeafSelection, Vec<TreeNode>) {
+    let (service, leaves) = holding(values).await;
+    let selection = service
+        .select_leaves_for_package_by_amounts(amounts)
+        .await
+        .unwrap();
+    (selection, leaves)
+}
+
+#[async_test_all]
+async fn a_package_is_funded_by_one_leaf_per_amount_among_change() {
+    let (selection, leaves) = package_for(&[10_000, 30, 4_096], &[10_000, 30]).await;
+
+    let LeafSelection::Exact(selected) = selection else {
+        panic!("expected leaves funding the amounts as they are");
+    };
+    assert_eq!(sorted_ids(&selected), sorted_ids(&leaves[..2]));
+}
+
+#[async_test_all]
+async fn a_package_is_funded_by_each_amounts_pieces_among_change() {
+    let pieces = [8_192, 1_024, 512, 256, 16, 16, 8, 4, 2];
+    let (selection, leaves) =
+        package_for(&[&pieces[..], &[4_096, 64]].concat(), &[10_000, 30]).await;
+
+    let LeafSelection::Exact(selected) = selection else {
+        panic!("expected leaves funding the amounts as they are");
+    };
+    assert_eq!(sorted_ids(&selected), sorted_ids(&leaves[..pieces.len()]));
+}
+
+#[async_test_all]
+async fn a_package_whose_leaves_cannot_be_split_needs_a_swap() {
+    let (selection, _) = package_for(&[16_384], &[10_000, 30]).await;
+
+    assert!(matches!(selection, LeafSelection::SwapNeeded(leaves) if leaves.len() == 1));
 }
