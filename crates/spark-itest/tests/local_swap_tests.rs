@@ -1028,3 +1028,59 @@ async fn test_leaf_optimizer_swaps_under_its_reservation_id() -> Result<()> {
     );
     Ok(())
 }
+
+/// A restart looks the swap of a stopped payment up by the id of its reservation, so a
+/// payment has to swap under that id.
+#[tokio::test]
+#[test_log::test]
+async fn test_a_payment_swaps_under_its_reservation_id() -> Result<()> {
+    const DEPOSIT_SATS: u64 = 3072;
+    const PAYMENT_SATS: u64 = 1000;
+
+    let fixture = setup_swap_fixture().await?;
+    deposit_with_amount(
+        &fixture.alice_wallet,
+        &fixture.fixtures.bitcoind,
+        DEPOSIT_SATS,
+    )
+    .await?;
+    let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
+    let wallet = restarted_wallet(&fixture, store.clone()).await?;
+    wallet.sync().await?;
+
+    let receiver = SparkWallet::connect(
+        fixture.fixtures.create_wallet_config().await?,
+        Arc::new(SparkSignerAdapter::new(Arc::new(create_test_signer_bob()))),
+    )
+    .await?
+    .get_spark_address()?;
+
+    // The reservation is stored only while the payment runs.
+    let mut reservation_ids = std::collections::HashSet::new();
+    let payment = wallet.transfer(PAYMENT_SATS, &receiver, None);
+    tokio::pin!(payment);
+    loop {
+        tokio::select! {
+            outcome = &mut payment => {
+                outcome?;
+                break;
+            }
+            () = tokio::time::sleep(Duration::from_millis(5)) => {
+                reservation_ids.extend(store.reservation_ids(ReservationPurpose::Payment).await?);
+            }
+        }
+    }
+
+    assert_eq!(reservation_ids.len(), 1, "one payment makes one swap");
+    let transfer_ids: Vec<String> = fixture
+        .swaps()
+        .await?
+        .into_iter()
+        .map(|swap| swap.user_transfer_id)
+        .collect();
+    assert!(
+        reservation_ids.iter().all(|id| transfer_ids.contains(id)),
+        "the daemon has no swap under the reservation's id {reservation_ids:?}: {transfer_ids:?}"
+    );
+    Ok(())
+}

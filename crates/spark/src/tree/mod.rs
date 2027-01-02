@@ -655,6 +655,8 @@ pub struct LeafPedigree {
 /// refresh can store a swap's outputs before the swap settles and another
 /// reservation can take one. [`TreeStore::update_reservation`] takes the leaves
 /// it keeps from the pool or from any other reservation.
+///
+/// A reservation's id is a UUID, because a swap is sent under it.
 #[macros::async_trait]
 pub trait TreeStore: Send + Sync {
     /// Adds leaves to the pool, except one a reservation holds, which stays with
@@ -1152,7 +1154,8 @@ pub trait TreeService: Send + Sync {
     ///   If `None`, all available leaves are selected.
     /// * `purpose` - The purpose of the reservation, which determines how reserved
     ///   leaves affect balance calculations. Use `Payment` for spending operations
-    ///   and `Swap` for leaf reorganization.
+    ///   and `Swap` for leaf reorganization. A swap made for a payment goes out under
+    ///   the reservation's id, which is how a restart finds it.
     /// * `options` - Options controlling selection behavior, such as how long to wait
     ///   for pending balance to become available.
     ///
