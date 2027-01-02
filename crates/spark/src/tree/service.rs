@@ -54,8 +54,8 @@ pub struct SynchronousTreeService {
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
     swap_service: Option<Arc<Swap>>,
-    /// The swap reservations found by the first `resume_swaps` that are not resolved
-    /// yet. `None` until that first read succeeded.
+    /// The reservations found by the first `resume_swaps` that are not resolved yet.
+    /// `None` until that first read succeeded.
     leftover_swaps: tokio::sync::Mutex<Option<Vec<(LeavesReservationId, TransferId)>>>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
