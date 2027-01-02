@@ -113,6 +113,10 @@ jobs:
         with:
           node-version-file: packages/react-native/.nvmrc
 
+      - name: Cache uniffi-bindgen-react-native
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/cache-uniffi-bindgen-react-native
+
       # Skips the postinstall hook, which downloads release artifacts keyed off
       # a `checksums` field that only exists in the published package.json.
       - name: RN Expo plugin
@@ -729,6 +733,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Cache uniffi-bindgen-react-native
+        if: ${{ !cancelled() && !matrix.minimum }}
+        uses: ./.github/actions/cache-uniffi-bindgen-react-native
 
       - name: React Native doc snippets
         if: ${{ !cancelled() && runner.os == 'Linux' && !matrix.minimum }}

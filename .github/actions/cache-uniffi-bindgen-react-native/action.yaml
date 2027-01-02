@@ -1,0 +1,13 @@
+name: 'Cache uniffi-bindgen-react-native'
+description: 'Keeps the React Native binding generator that yarn packs for packages/react-native. Use it before yarn runs there'
+runs:
+  using: 'composite'
+  steps:
+    # The generator is a git dependency: without its archive, yarn clones it, downloads
+    # Yarn Classic and installs the clone's own dependencies, and one broken download
+    # fails the job. Yarn checks the archive against the checksum in yarn.lock.
+    - name: Cache uniffi-bindgen-react-native
+      uses: actions/cache@v4
+      with:
+        path: packages/react-native/.yarn/cache/uniffi-bindgen-react-native-*.zip
+        key: uniffi-bindgen-react-native-${{ runner.os }}-${{ hashFiles('packages/react-native/yarn.lock') }}
