@@ -432,11 +432,14 @@ impl TreeStore for MysqlTreeStore {
             .collect()
     }
 
-    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+    async fn reservation_ids(
+        &self,
+        purpose: ReservationPurpose,
+    ) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
         let mut conn = self.pool.get_conn().await.map_err(map_err)?;
         conn.exec(
-            "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND purpose = 'Swap'",
-            (self.identity.clone(),),
+            "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND purpose = ?",
+            (self.identity.clone(), purpose.to_string()),
         )
         .await
         .map_err(map_err)

@@ -141,7 +141,8 @@ enum StoreCommand {
     LeavesMissingExitChains {
         response_tx: oneshot::Sender<Result<Vec<TreeNodeId>, TreeServiceError>>,
     },
-    SwapReservationIds {
+    ReservationIds {
+        purpose: ReservationPurpose,
         response_tx: oneshot::Sender<Result<Vec<LeavesReservationId>, TreeServiceError>>,
     },
     SetLeaves {
@@ -300,12 +301,15 @@ impl InMemoryTreeStore {
                 StoreCommand::LeavesMissingExitChains { response_tx } => {
                     let _ = response_tx.send(Ok(Self::process_leaves_missing_exit_chains(&state)));
                 }
-                StoreCommand::SwapReservationIds { response_tx } => {
+                StoreCommand::ReservationIds {
+                    purpose,
+                    response_tx,
+                } => {
                     #[expect(
                         clippy::let_underscore_must_use,
                         reason = "a caller that stopped waiting needs no answer"
                     )]
-                    let _ = response_tx.send(Ok(Self::process_swap_reservation_ids(&state)));
+                    let _ = response_tx.send(Ok(Self::process_reservation_ids(&state, purpose)));
                 }
                 StoreCommand::SetLeaves {
                     leaves,
@@ -535,11 +539,14 @@ impl InMemoryTreeStore {
         })
     }
 
-    fn process_swap_reservation_ids(state: &LeavesState) -> Vec<LeavesReservationId> {
+    fn process_reservation_ids(
+        state: &LeavesState,
+        purpose: ReservationPurpose,
+    ) -> Vec<LeavesReservationId> {
         state
             .leaves_reservations
             .iter()
-            .filter(|(_, entry)| entry.purpose == ReservationPurpose::Swap)
+            .filter(|(_, entry)| entry.purpose == purpose)
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -1173,9 +1180,15 @@ impl TreeStore for InMemoryTreeStore {
             .await
     }
 
-    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
-        self.send_command(|tx| StoreCommand::SwapReservationIds { response_tx: tx })
-            .await
+    async fn reservation_ids(
+        &self,
+        purpose: ReservationPurpose,
+    ) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        self.send_command(|tx| StoreCommand::ReservationIds {
+            purpose,
+            response_tx: tx,
+        })
+        .await
     }
 
     async fn set_leaves(

@@ -3429,7 +3429,9 @@ pub async fn test_swap_completion_reservation_ids(store: &dyn TreeStore) {
         ])
         .await
         .unwrap();
-    assert!(store.swap_reservation_ids().await.unwrap().is_empty());
+    for purpose in [ReservationPurpose::Payment, ReservationPurpose::Swap] {
+        assert!(store.reservation_ids(purpose).await.unwrap().is_empty());
+    }
 
     let payment = reserve_leaves(
         store,
@@ -3448,16 +3450,39 @@ pub async fn test_swap_completion_reservation_ids(store: &dyn TreeStore) {
     .await
     .unwrap();
     assert_eq!(
-        store.swap_reservation_ids().await.unwrap(),
+        store
+            .reservation_ids(ReservationPurpose::Payment)
+            .await
+            .unwrap(),
+        vec![payment.id.clone()]
+    );
+    assert_eq!(
+        store
+            .reservation_ids(ReservationPurpose::Swap)
+            .await
+            .unwrap(),
         vec![swap.id.clone()]
     );
 
     store.finalize_reservation(&swap.id, None).await.unwrap();
-    assert!(store.swap_reservation_ids().await.unwrap().is_empty());
+    assert!(
+        store
+            .reservation_ids(ReservationPurpose::Swap)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     store
         .cancel_reservation(&payment.id, &payment.leaves)
         .await
         .unwrap();
+    assert!(
+        store
+            .reservation_ids(ReservationPurpose::Payment)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Holds 300 for a swap, next to an available 50.

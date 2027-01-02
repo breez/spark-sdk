@@ -752,15 +752,18 @@ impl TreeStore for SqliteTreeStore {
 
     // ---- pool + reservations ----
 
-    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+    async fn reservation_ids(
+        &self,
+        purpose: ReservationPurpose,
+    ) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
         let conn = self.get_connection()?;
         let mut stmt = conn
-            .prepare("SELECT id FROM brz_tree_reservations WHERE purpose = 'Swap'")
-            .map_err(|e| generic("prepare swap_reservation_ids", e))?;
-        stmt.query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| generic("query swap_reservation_ids", e))?
+            .prepare("SELECT id FROM brz_tree_reservations WHERE purpose = ?1")
+            .map_err(|e| generic("prepare reservation_ids", e))?;
+        stmt.query_map(params![purpose.to_string()], |row| row.get::<_, String>(0))
+            .map_err(|e| generic("query reservation_ids", e))?
             .collect::<Result<Vec<String>, _>>()
-            .map_err(|e| generic("read swap_reservation_ids", e))
+            .map_err(|e| generic("read reservation_ids", e))
     }
 
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError> {

@@ -239,10 +239,13 @@ impl TreeStore for WasmTreeStore {
         Ok(ids)
     }
 
-    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+    async fn reservation_ids(
+        &self,
+        purpose: ReservationPurpose,
+    ) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
         let promise = self
             .tree_store
-            .swap_reservation_ids()
+            .reservation_ids(purpose.to_string())
             .map_err(js_error_to_tree_error)?;
         let result = JsFuture::from(promise)
             .await
@@ -627,7 +630,7 @@ export interface TreeStore {
     addLeaves: (leaves: TreeNode[]) => Promise<void>;
     storeAncestors: (pedigrees: LeafPedigree[]) => Promise<void>;
     leavesMissingExitChains: () => Promise<string[]>;
-    swapReservationIds: () => Promise<string[]>;
+    reservationIds: (purpose: string) => Promise<string[]>;
     getLeaves: () => Promise<Leaves>;
     getLeavesWithStatus: (statuses: string[]) => Promise<TreeNode[]>;
     getExitChains: (leafIds: string[]) => Promise<LeafPedigree[]>;
@@ -657,8 +660,8 @@ extern "C" {
     #[wasm_bindgen(structural, method, js_name = leavesMissingExitChains, catch)]
     pub fn leaves_missing_exit_chains(this: &TreeStoreJs) -> Result<Promise, JsValue>;
 
-    #[wasm_bindgen(structural, method, js_name = swapReservationIds, catch)]
-    pub fn swap_reservation_ids(this: &TreeStoreJs) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(structural, method, js_name = reservationIds, catch)]
+    pub fn reservation_ids(this: &TreeStoreJs, purpose: String) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(structural, method, js_name = getLeaves, catch)]
     pub fn get_leaves(this: &TreeStoreJs) -> Result<Promise, JsValue>;

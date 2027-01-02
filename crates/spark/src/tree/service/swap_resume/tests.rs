@@ -101,7 +101,11 @@ async fn resume_swaps_stays_open_when_the_lookup_fails() {
         Some(vec![(id.clone(), transfer_id)])
     );
     assert_eq!(
-        service.state.swap_reservation_ids().await.unwrap(),
+        service
+            .state
+            .reservation_ids(ReservationPurpose::Swap)
+            .await
+            .unwrap(),
         vec![id]
     );
 }
@@ -230,7 +234,7 @@ async fn leftover_swap_output_replaces_the_reserved_leaves() {
     assert!(
         service
             .state
-            .swap_reservation_ids()
+            .reservation_ids(ReservationPurpose::Swap)
             .await
             .unwrap()
             .is_empty()
@@ -265,7 +269,11 @@ async fn leftover_swap_without_output_keeps_the_reservation() {
 
     assert!(!stored);
     assert_eq!(
-        service.state.swap_reservation_ids().await.unwrap(),
+        service
+            .state
+            .reservation_ids(ReservationPurpose::Swap)
+            .await
+            .unwrap(),
         vec![id]
     );
     let leaves = service.list_leaves().await.unwrap();

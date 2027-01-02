@@ -638,7 +638,7 @@ async fn assert_restart_completes_swap(
     loop {
         let resumed = tree_service.resume_swaps().await;
         tree_service.refresh_leaves().await?;
-        let pending = store.swap_reservation_ids().await?;
+        let pending = store.reservation_ids(ReservationPurpose::Swap).await?;
         if pending.is_empty() {
             assert!(resumed.output_stored, "the completed swap was not reported");
             break;
@@ -708,9 +708,7 @@ async fn stop_swap_before_its_claim(
         .start_swap(transfer_id.clone(), &leaves, None, prepared)
         .await?;
     info!("The daemon took the swap; its output is in transfer {incoming_transfer_id}");
-    if purpose == ReservationPurpose::Swap {
-        assert_eq!(store.swap_reservation_ids().await?, [reservation.id]);
-    }
+    assert_eq!(store.reservation_ids(purpose).await?, [reservation.id]);
     Ok((leaf_to_swap, swap_service, transfer_id))
 }
 
@@ -757,7 +755,10 @@ async fn test_leftover_swap_completed_after_its_claim() -> Result<()> {
         DEPOSIT_SATS,
         "the first run claims the swap's output"
     );
-    assert_eq!(store.swap_reservation_ids().await?, [reservation.id]);
+    assert_eq!(
+        store.reservation_ids(ReservationPurpose::Swap).await?,
+        [reservation.id]
+    );
 
     assert_restart_completes_swap(&fixture, &store, leaf_to_swap, DEPOSIT_SATS).await
 }
@@ -795,7 +796,7 @@ async fn test_wallet_sync_resumes_a_leftover_swap() -> Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         wallet.sync().await?;
-        let pending = store.swap_reservation_ids().await?;
+        let pending = store.reservation_ids(ReservationPurpose::Swap).await?;
         if pending.is_empty() {
             break;
         }
@@ -900,7 +901,7 @@ async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
-        let pending = store.swap_reservation_ids().await?;
+        let pending = store.reservation_ids(ReservationPurpose::Swap).await?;
         if pending.is_empty() {
             break;
         }
@@ -962,7 +963,11 @@ async fn test_wallet_startup_keeps_resuming_a_swap_on_its_way() -> Result<()> {
     )?;
 
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !store.swap_reservation_ids().await?.is_empty() {
+    while !store
+        .reservation_ids(ReservationPurpose::Swap)
+        .await?
+        .is_empty()
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "the wallet's startup never completed the swap of leaf {leaf_to_swap}"
@@ -1005,7 +1010,7 @@ async fn test_leaf_optimizer_swaps_under_its_reservation_id() -> Result<()> {
                 break;
             }
             () = tokio::time::sleep(Duration::from_millis(5)) => {
-                reservation_ids.extend(store.swap_reservation_ids().await?);
+                reservation_ids.extend(store.reservation_ids(ReservationPurpose::Swap).await?);
             }
         }
     }

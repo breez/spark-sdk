@@ -7,7 +7,10 @@ use tracing::{info, warn};
 use super::SynchronousTreeService;
 use crate::{
     services::{Swap, TransferId, TransferStatus},
-    tree::{LeavesReservationId, ResumedSwaps, TreeNode, TreeService, TreeServiceError},
+    tree::{
+        LeavesReservationId, ReservationPurpose, ResumedSwaps, TreeNode, TreeService,
+        TreeServiceError,
+    },
 };
 
 /// What to do about a swap reservation found by the first call.
@@ -78,7 +81,7 @@ impl SynchronousTreeService {
         if leftover_swaps.as_ref().is_some_and(Vec::is_empty) {
             return done;
         }
-        let reservation_ids = match self.state.swap_reservation_ids().await {
+        let reservation_ids = match self.state.reservation_ids(ReservationPurpose::Swap).await {
             Ok(ids) => ids,
             Err(e) => {
                 warn!("Could not read the swap reservations: {e:?}");
@@ -172,7 +175,7 @@ impl SynchronousTreeService {
             info!("Leftover swap {reservation_id} has no leaves to store, keeping its reservation");
             return Ok(false);
         }
-        let reservation_ids = self.state.swap_reservation_ids().await?;
+        let reservation_ids = self.state.reservation_ids(ReservationPurpose::Swap).await?;
         if !reservation_ids.contains(reservation_id) {
             info!("Leftover swap {reservation_id} is no longer reserved, storing nothing");
             return Ok(false);
