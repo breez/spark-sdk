@@ -655,12 +655,14 @@ pub struct LeafPedigree {
 /// refresh can store a swap's outputs before the swap settles and another
 /// reservation can take one. [`TreeStore::update_reservation`] takes the leaves
 /// it keeps from the pool or from any other reservation.
+///
+/// A reservation's id is a UUID, because a swap is sent under it.
 #[macros::async_trait]
 pub trait TreeStore: Send + Sync {
-    /// Adds leaves to the pool. Re-adding an existing id overwrites the stored
-    /// node: the operators are the source of truth for every field, including
-    /// `value` and the verifying key. Chains are written by
-    /// [`Self::store_ancestors`].
+    /// Adds leaves to the pool, except one a reservation holds, which stays with
+    /// it. Re-adding an existing id overwrites the stored node: the operators are
+    /// the source of truth for every field, including `value` and the verifying
+    /// key. Chains are written by [`Self::store_ancestors`].
     async fn add_leaves(&self, leaves: &[TreeNode]) -> Result<(), TreeServiceError>;
 
     /// Stores the ancestors of `pedigrees`, leaving the leaf pool untouched.
@@ -685,8 +687,11 @@ pub trait TreeStore: Send + Sync {
     /// Returns ids only, but costs one lookup per stored leaf.
     async fn leaves_missing_exit_chains(&self) -> Result<Vec<TreeNodeId>, TreeServiceError>;
 
-    /// Ids of the reservations made for a swap ([`ReservationPurpose::Swap`]).
-    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError>;
+    /// Ids of the reservations made for `purpose`.
+    async fn reservation_ids(
+        &self,
+        purpose: ReservationPurpose,
+    ) -> Result<Vec<LeavesReservationId>, TreeServiceError>;
 
     /// Reconstructs the exit chains for many leaves at once, each as a
     /// [`LeafPedigree`] (the leaf plus its ancestors, nearest first), by walking
@@ -931,7 +936,7 @@ pub enum LeafSelection {
 /// What one [`TreeService::resume_swaps`] did, and whether to call it again.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ResumedSwaps {
-    /// A swap's output was stored, so new leaves became available.
+    /// A swap's output was written, so leaves may have become available.
     pub output_stored: bool,
     /// A leftover swap may still be completed by a later call.
     pub unresolved: bool,
@@ -1087,9 +1092,10 @@ pub trait TreeService: Send + Sync {
     async fn refresh_leaves(&self) -> Result<(), TreeServiceError>;
 
     /// Completes the swaps an earlier run left reserved, once the service provider
-    /// took their leaves. It looks only at the swap reservations stored when it first
-    /// ran, so the first call has to come before this run reserves leaves for a swap.
-    /// A failure is logged, and the next call looks at the swap again.
+    /// took their leaves. It looks at the reservations of swaps and of payments stored
+    /// when it first ran. One that a running swap or payment holds is looked at too,
+    /// and the store keeps each leaf with the reservation that holds it. A failure is
+    /// logged, and the next call looks at the swap again.
     async fn resume_swaps(&self) -> ResumedSwaps;
 
     /// Inserts new leaves into the tree, each with the ancestors the caller
@@ -1148,7 +1154,8 @@ pub trait TreeService: Send + Sync {
     ///   If `None`, all available leaves are selected.
     /// * `purpose` - The purpose of the reservation, which determines how reserved
     ///   leaves affect balance calculations. Use `Payment` for spending operations
-    ///   and `Swap` for leaf reorganization.
+    ///   and `Swap` for leaf reorganization. A swap made for a payment goes out under
+    ///   the reservation's id, which is how a restart finds it.
     /// * `options` - Options controlling selection behavior, such as how long to wait
     ///   for pending balance to become available.
     ///

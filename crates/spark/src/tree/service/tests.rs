@@ -211,6 +211,22 @@ fn a_changed_leaf_an_operator_reports_differently_or_not_at_all_is_dropped() {
 }
 
 #[test_all]
+fn a_payment_swaps_under_its_reservation_id() {
+    let id = "95c1f9b4-51f1-4426-8cc4-177b210273cc".to_string();
+    let no_uuid = "fake-reservation-id".to_string();
+
+    assert_eq!(
+        swap_transfer_id(&id, ReservationPurpose::Payment),
+        Some(TransferId::from_str(&id).unwrap())
+    );
+    assert_eq!(swap_transfer_id(&id, ReservationPurpose::Swap), None);
+    assert_eq!(
+        swap_transfer_id(&no_uuid, ReservationPurpose::Payment),
+        None
+    );
+}
+
+#[test_all]
 fn leaf_ids_unions_every_bucket() {
     let leaves = create_test_leaves(&[1_000, 2_000, 3_000]);
 

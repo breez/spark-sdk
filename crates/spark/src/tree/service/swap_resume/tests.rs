@@ -82,7 +82,7 @@ async fn service_with_reservation(
 
 #[async_test_all]
 async fn resume_swaps_without_reservations_is_over() {
-    let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
+    let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
 
     assert_eq!(service.resume_swaps().await, ResumedSwaps::default());
 
@@ -91,19 +91,21 @@ async fn resume_swaps_without_reservations_is_over() {
 
 #[async_test_all]
 async fn resume_swaps_stays_open_when_the_lookup_fails() {
-    let (service, id) = service_with_reservation(ReservationPurpose::Swap).await;
+    for purpose in [ReservationPurpose::Payment, ReservationPurpose::Swap] {
+        let (service, id) = service_with_reservation(purpose).await;
 
-    assert_eq!(service.resume_swaps().await, LOOK_AGAIN);
+        assert_eq!(service.resume_swaps().await, LOOK_AGAIN);
 
-    let transfer_id = TransferId::from_str(&id).unwrap();
-    assert_eq!(
-        *service.leftover_swaps.lock().await,
-        Some(vec![(id.clone(), transfer_id)])
-    );
-    assert_eq!(
-        service.state.swap_reservation_ids().await.unwrap(),
-        vec![id]
-    );
+        let transfer_id = TransferId::from_str(&id).unwrap();
+        assert_eq!(
+            *service.leftover_swaps.lock().await,
+            Some(vec![(id.clone(), transfer_id)])
+        );
+        assert_eq!(
+            service.state.reservation_ids(purpose).await.unwrap(),
+            vec![id]
+        );
+    }
 }
 
 #[async_test_all]
@@ -159,19 +161,24 @@ async fn resume_swaps_is_not_run_twice() {
 
 #[async_test_all]
 async fn resume_swaps_ignores_a_later_reservation() {
-    let (service, _) = service_with_reservation(ReservationPurpose::Payment).await;
+    let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
     service.resume_swaps().await;
 
-    let leaf = leaf_with_refund_sequence("later", 2_000);
-    service
-        .state
-        .add_leaves(std::slice::from_ref(&leaf))
-        .await
-        .unwrap();
-    service
-        .reserve_leaves_by_ids(&[leaf.id], ReservationPurpose::Swap)
-        .await
-        .unwrap();
+    for (id, purpose) in [
+        ("later payment", ReservationPurpose::Payment),
+        ("later swap", ReservationPurpose::Swap),
+    ] {
+        let leaf = leaf_with_refund_sequence(id, 2_000);
+        service
+            .state
+            .add_leaves(std::slice::from_ref(&leaf))
+            .await
+            .unwrap();
+        service
+            .reserve_leaves_by_ids(&[leaf.id], purpose)
+            .await
+            .unwrap();
+    }
     service.resume_swaps().await;
 
     assert_eq!(*service.leftover_swaps.lock().await, Some(vec![]));
@@ -187,9 +194,11 @@ async fn refresh_leaves_does_not_resume_swaps() {
     assert_eq!(*service.leftover_swaps.lock().await, None);
 }
 
-/// A service over a store holding `old` (300) reserved for a swap next to an
+/// A service over a store holding `old` (300) reserved for `purpose` next to an
 /// available `other` (50), and the reservation's id.
-async fn service_with_reserved_swap() -> (SynchronousTreeService, LeavesReservationId) {
+async fn service_with_reserved_swap(
+    purpose: ReservationPurpose,
+) -> (SynchronousTreeService, LeavesReservationId) {
     let service = service_over(Arc::new(InMemoryTreeStore::new()), None).await;
     let old = create_test_tree_node("old", 300);
     service
@@ -198,7 +207,7 @@ async fn service_with_reserved_swap() -> (SynchronousTreeService, LeavesReservat
         .await
         .unwrap();
     let reservation = service
-        .reserve_leaves_by_ids(&[old.id], ReservationPurpose::Swap)
+        .reserve_leaves_by_ids(&[old.id], purpose)
         .await
         .unwrap();
     (service, reservation.id)
@@ -219,7 +228,7 @@ fn sorted_ids(leaves: &[TreeNode]) -> Vec<String> {
 
 #[async_test_all]
 async fn leftover_swap_output_replaces_the_reserved_leaves() {
-    let (service, id) = service_with_reserved_swap().await;
+    let (service, id) = service_with_reserved_swap(ReservationPurpose::Swap).await;
 
     let stored = service
         .store_leftover_swap_output(&id, &swap_output())
@@ -230,7 +239,7 @@ async fn leftover_swap_output_replaces_the_reserved_leaves() {
     assert!(
         service
             .state
-            .swap_reservation_ids()
+            .reservation_ids(ReservationPurpose::Swap)
             .await
             .unwrap()
             .is_empty()
@@ -243,7 +252,7 @@ async fn leftover_swap_output_replaces_the_reserved_leaves() {
 
 #[async_test_all]
 async fn leftover_swap_output_is_not_stored_when_the_reservation_is_gone() {
-    let (service, id) = service_with_reserved_swap().await;
+    let (service, id) = service_with_reserved_swap(ReservationPurpose::Swap).await;
     service.state.finalize_reservation(&id, None).await.unwrap();
 
     let stored = service
@@ -259,16 +268,60 @@ async fn leftover_swap_output_is_not_stored_when_the_reservation_is_gone() {
 
 #[async_test_all]
 async fn leftover_swap_without_output_keeps_the_reservation() {
-    let (service, id) = service_with_reserved_swap().await;
+    let (service, id) = service_with_reserved_swap(ReservationPurpose::Swap).await;
 
     let stored = service.store_leftover_swap_output(&id, &[]).await.unwrap();
 
     assert!(!stored);
     assert_eq!(
-        service.state.swap_reservation_ids().await.unwrap(),
+        service
+            .state
+            .reservation_ids(ReservationPurpose::Swap)
+            .await
+            .unwrap(),
         vec![id]
     );
     let leaves = service.list_leaves().await.unwrap();
     assert_eq!(sorted_ids(&leaves.reserved_for_swap), ["old"]);
     assert_eq!(sorted_ids(&leaves.available), ["other"]);
+}
+
+#[async_test_all]
+async fn leftover_payment_swap_output_goes_to_the_pool() {
+    let (service, id) = service_with_reserved_swap(ReservationPurpose::Payment).await;
+
+    let stored = service
+        .store_leftover_swap_output(&id, &swap_output())
+        .await
+        .unwrap();
+
+    assert!(stored);
+    let leaves = service.list_leaves().await.unwrap();
+    assert_eq!(sorted_ids(&leaves.available), ["new1", "new2", "other"]);
+    assert_eq!(leaves.available_balance(), 350);
+    assert_eq!(sorted_ids(&leaves.reserved_for_payment), ["old"]);
+}
+
+#[async_test_all]
+async fn a_payment_past_its_swap_keeps_its_output() {
+    let (service, id) = service_with_reserved_swap(ReservationPurpose::Payment).await;
+    let [paid, change] = swap_output();
+    service
+        .state
+        .update_reservation(
+            &id,
+            std::slice::from_ref(&paid),
+            std::slice::from_ref(&change),
+        )
+        .await
+        .unwrap();
+
+    service
+        .store_leftover_swap_output(&id, &swap_output())
+        .await
+        .unwrap();
+
+    let leaves = service.list_leaves().await.unwrap();
+    assert_eq!(sorted_ids(&leaves.reserved_for_payment), ["new1"]);
+    assert_eq!(sorted_ids(&leaves.available), ["new2", "other"]);
 }

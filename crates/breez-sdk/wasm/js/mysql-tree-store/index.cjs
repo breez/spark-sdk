@@ -364,20 +364,21 @@ class MysqlTreeStore {
   }
 
   /**
-   * Ids of the reservations made for a swap.
+   * Ids of the reservations made for `purpose`.
+   * @param {string} purpose - "Payment" or "Swap"
    * @returns {Promise<Array<string>>}
    */
-  async swapReservationIds() {
+  async reservationIds(purpose) {
     try {
       const [rows] = await this.pool.query(
-        "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND purpose = 'Swap'",
-        [this.identity]
+        "SELECT id FROM brz_tree_reservations WHERE user_id = ? AND purpose = ?",
+        [this.identity, purpose]
       );
       return rows.map((r) => r.id);
     } catch (error) {
       if (error instanceof TreeStoreError) throw error;
       throw new TreeStoreError(
-        `Failed to get swap reservation ids: ${error.message}`,
+        `Failed to get reservation ids: ${error.message}`,
         error
       );
     }

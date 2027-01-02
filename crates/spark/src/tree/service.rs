@@ -54,8 +54,8 @@ pub struct SynchronousTreeService {
     /// a service provider itself is. Swapping is then refused; nothing else on
     /// the service depends on it.
     swap_service: Option<Arc<Swap>>,
-    /// The swap reservations found by the first `resume_swaps` that are not resolved
-    /// yet. `None` until that first read succeeded.
+    /// The reservations found by the first `resume_swaps` that are not resolved yet.
+    /// `None` until that first read succeeded.
     leftover_swaps: tokio::sync::Mutex<Option<Vec<(LeavesReservationId, TransferId)>>>,
     leaves_added: broadcast::Sender<()>,
     /// Published to when a timelock renewal rebuilds the transactions a leaf is
@@ -111,6 +111,20 @@ fn well_formed(leaf: &TreeNode, source: &str) -> bool {
             error!("Leaving out leaf {} from {source}: its {defect}", leaf.id);
             false
         }
+    }
+}
+
+/// The transfer id of the swap that fits the leaves of a new reservation to its
+/// target, or `None` to have one generated. A payment's swap goes out under its
+/// reservation's id, so a restart can find it. The id of a swap reservation stays free
+/// for the swap it was made for: the operators take one transfer per id.
+fn swap_transfer_id(
+    reservation_id: &LeavesReservationId,
+    purpose: ReservationPurpose,
+) -> Option<TransferId> {
+    match purpose {
+        ReservationPurpose::Payment => Swap::reservation_transfer_id(reservation_id),
+        ReservationPurpose::Swap => None,
     }
 }
 
@@ -350,7 +364,7 @@ impl TreeService for SynchronousTreeService {
 
             // Perform swap and update reservation
             return self
-                .perform_swap_and_update_reservation(reservation, target_amounts)
+                .perform_swap_and_update_reservation(reservation, target_amounts, purpose)
                 .await;
         }
     }
@@ -736,11 +750,13 @@ impl SynchronousTreeService {
         &self,
         reservation: LeavesReservation,
         target_amounts: Option<&TargetAmounts>,
+        purpose: ReservationPurpose,
     ) -> Result<LeavesReservation, TreeServiceError> {
         trace!("Swapping leaves to match target amount");
 
+        let transfer_id = swap_transfer_id(&reservation.id, purpose);
         let swap_result = self
-            .swap_leaves_internal(&reservation.leaves, target_amounts)
+            .swap_leaves_internal(&reservation.leaves, target_amounts, transfer_id)
             .await;
 
         let claimed_nodes = match swap_result {
@@ -1252,6 +1268,7 @@ impl SynchronousTreeService {
         &self,
         leaves: &[TreeNode],
         target_amounts: Option<&TargetAmounts>,
+        transfer_id: Option<TransferId>,
     ) -> Result<Vec<TreeNode>, TreeServiceError> {
         if leaves.is_empty() {
             return Err(TreeServiceError::Generic("no leaves to swap".to_string()));
@@ -1280,7 +1297,7 @@ impl SynchronousTreeService {
             .swap_leaves(
                 &self.leaves_to_send(leaves.to_vec()).await?,
                 target_amounts,
-                None,
+                transfer_id,
             )
             .await
             .map_err(Into::into)

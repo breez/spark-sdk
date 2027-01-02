@@ -353,12 +353,15 @@ impl TreeStore for PostgresTreeStore {
             .collect()
     }
 
-    async fn swap_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+    async fn reservation_ids(
+        &self,
+        purpose: ReservationPurpose,
+    ) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
         let client = self.pool.get().await.map_err(map_err)?;
         let rows = client
             .query(
-                "SELECT id FROM brz_tree_reservations WHERE user_id = $1 AND purpose = 'Swap'",
-                &[&self.identity],
+                "SELECT id FROM brz_tree_reservations WHERE user_id = $1 AND purpose = $2",
+                &[&self.identity, &purpose.to_string()],
             )
             .await
             .map_err(map_err)?;

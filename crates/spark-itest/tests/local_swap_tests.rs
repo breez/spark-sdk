@@ -596,11 +596,13 @@ fn refronted_leaf(swaps: &[internal_api::Swap]) -> Option<String> {
     None
 }
 
-/// Starts a run over `store` and reserves `leaf` for a swap in it.
+/// Starts a run over `store` and reserves `leaf`, which it is about to swap, for
+/// `purpose`.
 async fn run_with_reserved_swap(
     fixture: &SwapFixture,
     store: &Arc<dyn TreeStore>,
     leaf: &TreeNodeId,
+    purpose: ReservationPurpose,
 ) -> Result<(Arc<Swap>, LeavesReservation)> {
     let (swap_service, tree_service) = client_services(
         &fixture.alice_config,
@@ -611,7 +613,7 @@ async fn run_with_reserved_swap(
     .await?;
     tree_service.refresh_leaves().await?;
     let reservation = tree_service
-        .reserve_leaves_by_ids(std::slice::from_ref(leaf), ReservationPurpose::Swap)
+        .reserve_leaves_by_ids(std::slice::from_ref(leaf), purpose)
         .await?;
     Ok((swap_service, reservation))
 }
@@ -636,7 +638,7 @@ async fn assert_restart_completes_swap(
     loop {
         let resumed = tree_service.resume_swaps().await;
         tree_service.refresh_leaves().await?;
-        let pending = store.swap_reservation_ids().await?;
+        let pending = store.reservation_ids(ReservationPurpose::Swap).await?;
         if pending.is_empty() {
             assert!(resumed.output_stored, "the completed swap was not reported");
             break;
@@ -674,12 +676,13 @@ fn assert_swap_replaced(leaves: &Leaves, swapped: &TreeNodeId, deposit_sats: u64
 }
 
 /// Deposits to Alice and leaves `store` as a run does that stops once the daemon
-/// took its swap of the deposit's leaf. Returns that leaf, the run's swap service
-/// and the swap's transfer id.
+/// took its swap of the deposit's leaf, reserved for `purpose`. Returns that leaf,
+/// the run's swap service and the swap's transfer id.
 async fn stop_swap_before_its_claim(
     fixture: &SwapFixture,
     store: &Arc<dyn TreeStore>,
     deposit_sats: u64,
+    purpose: ReservationPurpose,
 ) -> Result<(TreeNodeId, Arc<Swap>, TransferId)> {
     let deposited = deposit_with_amount(
         &fixture.alice_wallet,
@@ -689,7 +692,8 @@ async fn stop_swap_before_its_claim(
     .await?;
     let leaf_to_swap = deposited[0].id.clone();
 
-    let (swap_service, reservation) = run_with_reserved_swap(fixture, store, &leaf_to_swap).await?;
+    let (swap_service, reservation) =
+        run_with_reserved_swap(fixture, store, &leaf_to_swap, purpose).await?;
     let leaves = with_node_id_keys(reservation.leaves);
     let request = swap_service.prepare_swap(
         &leaves,
@@ -704,7 +708,7 @@ async fn stop_swap_before_its_claim(
         .start_swap(transfer_id.clone(), &leaves, None, prepared)
         .await?;
     info!("The daemon took the swap; its output is in transfer {incoming_transfer_id}");
-    assert_eq!(store.swap_reservation_ids().await?, [reservation.id]);
+    assert_eq!(store.reservation_ids(purpose).await?, [reservation.id]);
     Ok((leaf_to_swap, swap_service, transfer_id))
 }
 
@@ -737,7 +741,7 @@ async fn test_leftover_swap_completed_after_its_claim() -> Result<()> {
 
     let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
     let (swap_service, reservation) =
-        run_with_reserved_swap(&fixture, &store, leaf_to_swap).await?;
+        run_with_reserved_swap(&fixture, &store, leaf_to_swap, ReservationPurpose::Swap).await?;
     let claimed = swap_service
         .swap_leaves(
             &with_node_id_keys(reservation.leaves),
@@ -751,7 +755,10 @@ async fn test_leftover_swap_completed_after_its_claim() -> Result<()> {
         DEPOSIT_SATS,
         "the first run claims the swap's output"
     );
-    assert_eq!(store.swap_reservation_ids().await?, [reservation.id]);
+    assert_eq!(
+        store.reservation_ids(ReservationPurpose::Swap).await?,
+        [reservation.id]
+    );
 
     assert_restart_completes_swap(&fixture, &store, leaf_to_swap, DEPOSIT_SATS).await
 }
@@ -764,7 +771,9 @@ async fn test_leftover_swap_completed_before_its_claim() -> Result<()> {
 
     let fixture = setup_swap_fixture().await?;
     let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
-    let (leaf_to_swap, ..) = stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS).await?;
+    let (leaf_to_swap, ..) =
+        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS, ReservationPurpose::Swap)
+            .await?;
 
     assert_restart_completes_swap(&fixture, &store, &leaf_to_swap, DEPOSIT_SATS).await
 }
@@ -776,7 +785,9 @@ async fn test_wallet_sync_resumes_a_leftover_swap() -> Result<()> {
 
     let fixture = setup_swap_fixture().await?;
     let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
-    let (leaf_to_swap, ..) = stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS).await?;
+    let (leaf_to_swap, ..) =
+        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS, ReservationPurpose::Swap)
+            .await?;
 
     // Background processing stays off: its startup task resumes swaps too, which
     // would let this pass without `sync` doing so.
@@ -785,7 +796,7 @@ async fn test_wallet_sync_resumes_a_leftover_swap() -> Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         wallet.sync().await?;
-        let pending = store.swap_reservation_ids().await?;
+        let pending = store.reservation_ids(ReservationPurpose::Swap).await?;
         if pending.is_empty() {
             break;
         }
@@ -801,6 +812,60 @@ async fn test_wallet_sync_resumes_a_leftover_swap() -> Result<()> {
     Ok(())
 }
 
+/// The run stops in a payment. The sync brings the output of its swap back and leaves
+/// the payment's reservation as it is.
+#[tokio::test]
+#[test_log::test]
+async fn test_wallet_sync_resumes_a_leftover_payment_swap() -> Result<()> {
+    const DEPOSIT_SATS: u64 = 3072;
+
+    let fixture = setup_swap_fixture().await?;
+    let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
+    let (swapped, ..) =
+        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS, ReservationPurpose::Payment)
+            .await?;
+
+    // Background processing stays off: its startup task resumes swaps too, which
+    // would let this pass without `sync` doing so.
+    let wallet = restarted_wallet(&fixture, store.clone()).await?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let leaves = loop {
+        wallet.sync().await?;
+        let leaves = store.get_leaves().await?;
+        if leaves.available_balance() == DEPOSIT_SATS {
+            break leaves;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the wallet's sync never brought back the output of the payment's swap of leaf \
+             {swapped}: {} of {DEPOSIT_SATS} sats available",
+            leaves.available_balance()
+        );
+        tokio::time::sleep(POLL).await;
+    };
+
+    assert!(
+        leaves.available.iter().all(|leaf| leaf.id != swapped),
+        "the swapped leaf {swapped} is available again"
+    );
+    assert!(
+        leaves.reserved_for_swap.is_empty(),
+        "leaves are reserved for a swap"
+    );
+    let reserved: Vec<&TreeNodeId> = leaves
+        .reserved_for_payment
+        .iter()
+        .map(|leaf| &leaf.id)
+        .collect();
+    assert_eq!(
+        reserved,
+        [&swapped],
+        "the payment's reservation is not as the stopped run left it"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 #[test_log::test]
 async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
@@ -809,7 +874,8 @@ async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
     let fixture = setup_swap_fixture().await?;
     let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
     let (leaf_to_swap, swap_service, transfer_id) =
-        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS).await?;
+        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS, ReservationPurpose::Swap)
+            .await?;
 
     // The swap has to be claimable before the wallet starts, so that the startup
     // task's first look completes it.
@@ -835,7 +901,7 @@ async fn test_wallet_startup_resumes_a_leftover_swap() -> Result<()> {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
-        let pending = store.swap_reservation_ids().await?;
+        let pending = store.reservation_ids(ReservationPurpose::Swap).await?;
         if pending.is_empty() {
             break;
         }
@@ -892,12 +958,16 @@ async fn test_wallet_startup_keeps_resuming_a_swap_on_its_way() -> Result<()> {
         Ok(wallet)
     };
     let ((leaf_to_swap, ..), _wallet) = tokio::try_join!(
-        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS),
+        stop_swap_before_its_claim(&fixture, &store, DEPOSIT_SATS, ReservationPurpose::Swap),
         start_wallet
     )?;
 
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !store.swap_reservation_ids().await?.is_empty() {
+    while !store
+        .reservation_ids(ReservationPurpose::Swap)
+        .await?
+        .is_empty()
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "the wallet's startup never completed the swap of leaf {leaf_to_swap}"
@@ -940,12 +1010,68 @@ async fn test_leaf_optimizer_swaps_under_its_reservation_id() -> Result<()> {
                 break;
             }
             () = tokio::time::sleep(Duration::from_millis(5)) => {
-                reservation_ids.extend(store.swap_reservation_ids().await?);
+                reservation_ids.extend(store.reservation_ids(ReservationPurpose::Swap).await?);
             }
         }
     }
 
     assert_eq!(reservation_ids.len(), 1, "one round makes one swap");
+    let transfer_ids: Vec<String> = fixture
+        .swaps()
+        .await?
+        .into_iter()
+        .map(|swap| swap.user_transfer_id)
+        .collect();
+    assert!(
+        reservation_ids.iter().all(|id| transfer_ids.contains(id)),
+        "the daemon has no swap under the reservation's id {reservation_ids:?}: {transfer_ids:?}"
+    );
+    Ok(())
+}
+
+/// A restart looks the swap of a stopped payment up by the id of its reservation, so a
+/// payment has to swap under that id.
+#[tokio::test]
+#[test_log::test]
+async fn test_a_payment_swaps_under_its_reservation_id() -> Result<()> {
+    const DEPOSIT_SATS: u64 = 3072;
+    const PAYMENT_SATS: u64 = 1000;
+
+    let fixture = setup_swap_fixture().await?;
+    deposit_with_amount(
+        &fixture.alice_wallet,
+        &fixture.fixtures.bitcoind,
+        DEPOSIT_SATS,
+    )
+    .await?;
+    let store: Arc<dyn TreeStore> = Arc::new(InMemoryTreeStore::default());
+    let wallet = restarted_wallet(&fixture, store.clone()).await?;
+    wallet.sync().await?;
+
+    let receiver = SparkWallet::connect(
+        fixture.fixtures.create_wallet_config().await?,
+        Arc::new(SparkSignerAdapter::new(Arc::new(create_test_signer_bob()))),
+    )
+    .await?
+    .get_spark_address()?;
+
+    // The reservation is stored only while the payment runs.
+    let mut reservation_ids = std::collections::HashSet::new();
+    let payment = wallet.transfer(PAYMENT_SATS, &receiver, None);
+    tokio::pin!(payment);
+    loop {
+        tokio::select! {
+            outcome = &mut payment => {
+                outcome?;
+                break;
+            }
+            () = tokio::time::sleep(Duration::from_millis(5)) => {
+                reservation_ids.extend(store.reservation_ids(ReservationPurpose::Payment).await?);
+            }
+        }
+    }
+
+    assert_eq!(reservation_ids.len(), 1, "one payment makes one swap");
     let transfer_ids: Vec<String> = fixture
         .swaps()
         .await?

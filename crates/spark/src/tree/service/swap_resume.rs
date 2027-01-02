@@ -4,13 +4,16 @@ use std::collections::HashMap;
 
 use tracing::{info, warn};
 
-use super::SynchronousTreeService;
+use super::{SynchronousTreeService, well_formed};
 use crate::{
     services::{Swap, TransferId, TransferStatus},
-    tree::{LeavesReservationId, ResumedSwaps, TreeNode, TreeService, TreeServiceError},
+    tree::{
+        LeavesReservationId, ReservationPurpose, ResumedSwaps, TreeNode, TreeService,
+        TreeServiceError,
+    },
 };
 
-/// What to do about a swap reservation found by the first call.
+/// What to do about a reservation found by the first call.
 #[derive(Debug, PartialEq, Eq)]
 enum LeftoverSwapAction {
     /// The service provider took the leaves: claim the swap's incoming transfer.
@@ -58,10 +61,10 @@ fn swap_transfer_ids(
 }
 
 impl SynchronousTreeService {
-    /// Completes the swaps behind the swap reservations found by the first call,
-    /// once the service provider took their leaves. A failure is logged and retried
-    /// at the next call, for as long as the reservation is stored. A later
-    /// reservation belongs to a live swap and is never looked at.
+    /// Completes the swaps behind the reservations found by the first call, once the
+    /// service provider took their leaves. A failure is logged and retried at the
+    /// next call, for as long as the reservation is stored. A later reservation
+    /// belongs to a live swap or payment and is never looked at.
     pub(super) async fn resume_leftover_swaps(&self) -> ResumedSwaps {
         let done = ResumedSwaps::default();
         let look_again = ResumedSwaps {
@@ -78,10 +81,10 @@ impl SynchronousTreeService {
         if leftover_swaps.as_ref().is_some_and(Vec::is_empty) {
             return done;
         }
-        let reservation_ids = match self.state.swap_reservation_ids().await {
+        let reservation_ids = match self.stored_reservation_ids().await {
             Ok(ids) => ids,
             Err(e) => {
-                warn!("Could not read the swap reservations: {e:?}");
+                warn!("Could not read the reservations: {e:?}");
                 return look_again;
             }
         };
@@ -111,6 +114,18 @@ impl SynchronousTreeService {
             output_stored,
             unresolved: !swaps.is_empty(),
         }
+    }
+
+    /// Ids of the stored reservations of both purposes: a payment whose leaves do not
+    /// match its amount swaps them too.
+    async fn stored_reservation_ids(&self) -> Result<Vec<LeavesReservationId>, TreeServiceError> {
+        let mut ids = self.state.reservation_ids(ReservationPurpose::Swap).await?;
+        ids.extend(
+            self.state
+                .reservation_ids(ReservationPurpose::Payment)
+                .await?,
+        );
+        Ok(ids)
     }
 
     /// Completes the swaps whose transfer completed, by the `statuses` looked up for
@@ -160,9 +175,10 @@ impl SynchronousTreeService {
             .await
     }
 
-    /// Stores the leaves claimed for a leftover swap in place of the reserved ones.
-    /// Without leaves, or once the reservation is gone, nothing is stored. Returns
-    /// whether the leaves were stored.
+    /// Stores the leaves claimed for a leftover swap. Those of a swap reservation take
+    /// the place of the reserved ones. Those of a payment go to the pool, and its
+    /// reservation stays. Without leaves, or once the reservation is gone, nothing is
+    /// stored. Returns whether leaves were written.
     async fn store_leftover_swap_output(
         &self,
         reservation_id: &LeavesReservationId,
@@ -172,18 +188,46 @@ impl SynchronousTreeService {
             info!("Leftover swap {reservation_id} has no leaves to store, keeping its reservation");
             return Ok(false);
         }
-        let reservation_ids = self.state.swap_reservation_ids().await?;
-        if !reservation_ids.contains(reservation_id) {
-            info!("Leftover swap {reservation_id} is no longer reserved, storing nothing");
-            return Ok(false);
+        let swaps = self.state.reservation_ids(ReservationPurpose::Swap).await?;
+        if swaps.contains(reservation_id) {
+            self.finalize_reservation(reservation_id.clone(), Some(leaves))
+                .await?;
+            info!(
+                "Completed leftover swap {reservation_id} with {} leaves",
+                leaves.len()
+            );
+            return Ok(true);
         }
-        self.finalize_reservation(reservation_id.clone(), Some(leaves))
+        let payments = self
+            .state
+            .reservation_ids(ReservationPurpose::Payment)
             .await?;
-        info!(
-            "Completed leftover swap {reservation_id} with {} new leaves",
-            leaves.len()
-        );
-        Ok(true)
+        if payments.contains(reservation_id) {
+            let added = self.add_payment_swap_output(leaves).await?;
+            info!("Completed leftover payment swap {reservation_id} with {added} leaves");
+            return Ok(added > 0);
+        }
+        info!("Leftover swap {reservation_id} is no longer reserved, storing nothing");
+        Ok(false)
+    }
+
+    /// Adds the output of a payment's swap to the pool and returns how many leaves
+    /// were written. A running payment can hold some of them: the store keeps those in
+    /// its reservation.
+    async fn add_payment_swap_output(
+        &self,
+        leaves: &[TreeNode],
+    ) -> Result<usize, TreeServiceError> {
+        let leaves: Vec<TreeNode> = leaves
+            .iter()
+            .filter(|leaf| well_formed(leaf, "a leftover payment swap"))
+            .cloned()
+            .collect();
+        // Not `insert_leaves`, which renews the timelocks that are due: a running
+        // payment can be renewing or sending the same leaf.
+        self.state.add_leaves(&leaves).await?;
+        self.notify_leaves_added(&leaves);
+        Ok(leaves.len())
     }
 }
 
